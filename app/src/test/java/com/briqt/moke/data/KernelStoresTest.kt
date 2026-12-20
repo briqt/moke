@@ -4,14 +4,22 @@ import com.briqt.moke.data.StoreResult.Saved
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.Block
+import com.briqt.moke.core.uniffi.EffectiveTarget
+import com.briqt.moke.core.uniffi.Kernel
+import com.briqt.moke.core.uniffi.OperationId
 import com.briqt.moke.core.uniffi.StoreCall
 import com.briqt.moke.core.uniffi.StoreReply
+import com.briqt.moke.core.uniffi.TmuxDelivery
+import com.briqt.moke.core.uniffi.openFilePage
 import com.briqt.moke.data.kernel.LegacyBlobs
+import com.briqt.moke.kernel.KERNEL_FAILURE
 import com.briqt.moke.localized
+import com.briqt.moke.terminal.HostAttempt
 import com.briqt.moke.terminal.KernelHost
 import com.briqt.moke.terminal.TmuxScope
 import com.briqt.moke.terminal.TmuxUiFixture
 import com.briqt.moke.terminal.ui
+import com.briqt.moke.ui.finishKernelHost
 import com.briqt.moke.ui.finishTerminalApplication
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -56,16 +64,26 @@ class KernelStoresTest : PreferencesStoreFixture() {
                 return adapter.answer(request, authorize)
             }
         }
+        var fixture: TmuxUiFixture? = null
+        var primary: Throwable? = null
         try {
             assertTrue(app.kernelStores.putHost(host, false) is Saved)
-            TmuxUiFixture(TmuxScope(stamp, "session"), host.id, bridge).use { terminal ->
+            fixture = TmuxUiFixture(TmuxScope(stamp, "session"), host.id, bridge)
+            fixture.use { terminal ->
                 terminal.refresh()
                 editing = true
                 test(terminal, hosts) { raw(files.getValue(Block.HOSTS), "hosts_json") }
             }
+        } catch (error: Throwable) {
+            primary = error
+            throw error
         } finally {
             try {
-                finishTerminalApplication(timeoutMs = 5_000L)
+                if (fixture == null) {
+                    withContext(NonCancellable) { finishKernelHost(bridge, timeoutMs = 5_000L) }
+                }
+            } catch (shutdown: Throwable) {
+                if (primary != null) primary.addSuppressed(shutdown) else throw shutdown
             } finally {
                 bridge.storeRequests = null
             }
@@ -120,6 +138,85 @@ class KernelStoresTest : PreferencesStoreFixture() {
                     val saved = hosts.hosts.first().single()
                     assertEquals("first", saved.tmuxSessionName)
                     assertEquals(42L, saved.lastConnectedAt)
+                }
+            }
+        }
+    }
+
+    @Test(timeout = 20_000) fun bridgeFixtureShutdownFailurePreservesTestFailure(): Unit = runBlocking {
+        val bridge = app.kernelHost
+        val summary = host.summary()
+        val access = app.connectionAccess
+        val owner = HostAttempt(app, access, access.bind(Route.Ok(summary, null, null))) {}
+        val expected = IllegalArgumentException("body failed")
+        var pinned: Pair<OperationId, AutoCloseable>? = null
+        withTimeout(12_000) {
+            try {
+                val thrown = runCatching {
+                    withHost { _, _, _ ->
+                        pinned = bridge.submitOwned(owner) { _, id ->
+                            id to openFilePage(id, EffectiveTarget(summary.routeSpec(), null, null), 0u, bridge.storeRoot)
+                        }
+                        throw expected
+                    }
+                }.exceptionOrNull()
+                assertSame(expected, thrown)
+                val closeFailure = thrown!!.suppressed.single()
+                assertTrue("expected shutdown failure, got $closeFailure", closeFailure is IllegalStateException)
+                assertNull(bridge.storeRequests)
+                assertNotNull(System.getProperty(KERNEL_FAILURE))
+            } finally {
+                withContext(NonCancellable) {
+                    withTimeout(5_000) {
+                        pinned?.let { (root, page) ->
+                            page.close()
+                            bridge.closeOwned(root, owner)
+                        }
+                        System.clearProperty(KERNEL_FAILURE)
+                        finishKernelHost(bridge)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test(timeout = 20_000) fun preConstructionFailureAttachesFallbackShutdownErrorAsSuppressed(): Unit = runBlocking {
+        val bridge = app.kernelHost
+        val summary = host.summary()
+        val access = app.connectionAccess
+        val owner = HostAttempt(app, access, access.bind(Route.Ok(summary, null, null))) {}
+        var pinned: Pair<OperationId, AutoCloseable>? = null
+        withTimeout(12_000) {
+            try {
+                bridge.start()
+                pinned = bridge.submitOwned(owner) { _, id ->
+                    id to openFilePage(id, EffectiveTarget(summary.routeSpec(), null, null), 0u, bridge.storeRoot)
+                }
+                bridge.multiplexer = object : KernelHost.TmuxDeliveries {
+                    override val busy = false
+                    override suspend fun deliver(kernel: Kernel, packet: TmuxDelivery) {}
+                }
+                val thrown = runCatching {
+                    withHost { _, _, _ -> error("unreachable") }
+                }.exceptionOrNull()
+                assertTrue("expected constructor failure, got $thrown", thrown is IllegalStateException)
+                assertTrue(thrown!!.stackTrace.any { it.className.startsWith(TmuxUiFixture::class.java.name) })
+                val fallback = thrown.suppressed.single()
+                assertTrue("expected fallback shutdown failure, got $fallback", fallback is IllegalStateException)
+                assertTrue(fallback.stackTrace.any { it.className.startsWith(KernelHost::class.java.name) })
+                assertNull(bridge.storeRequests)
+                assertNotNull(System.getProperty(KERNEL_FAILURE))
+            } finally {
+                withContext(NonCancellable) {
+                    withTimeout(5_000) {
+                        bridge.multiplexer = null
+                        pinned?.let { (root, page) ->
+                            page.close()
+                            bridge.closeOwned(root, owner)
+                        }
+                        System.clearProperty(KERNEL_FAILURE)
+                        finishKernelHost(bridge)
+                    }
                 }
             }
         }

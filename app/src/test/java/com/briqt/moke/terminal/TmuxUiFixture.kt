@@ -33,7 +33,12 @@ internal class TmuxUiFixture(scope: TmuxScope, private val host: String? = null,
         if (bridge == null) applicationKernel() else {
             check(bridge.multiplexer == null)
             bridge.multiplexer = this@TmuxUiFixture
-            bridge.start()
+            try {
+                bridge.start()
+            } catch (failure: Throwable) {
+                bridge.multiplexer = null
+                throw failure
+            }
         }
     }
     init { turn { kernel.tmuxStart() } }

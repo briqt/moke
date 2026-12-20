@@ -15,9 +15,12 @@ import com.briqt.moke.kernel.checkSharedKernel
 import com.briqt.moke.ui.PreviewTestStorage
 import com.briqt.moke.ui.finishKernelHost
 import com.briqt.moke.ui.finishTerminalApplication
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -136,6 +139,66 @@ class TerminalApplicationTeardownTest {
             val directRejected = runCatching { checkSharedKernel() }.exceptionOrNull()
             assertTrue("expected direct kernel rejection, got $directRejected", directRejected is IllegalStateException)
             assertEquals(reason, directRejected!!.message)
+        } finally {
+            host.stopTransfers = null
+            System.clearProperty(KERNEL_FAILURE)
+        }
+    }
+
+    @Test(timeout = 10_000)
+    @Config(shadows = [NoStartup::class])
+    fun suspendingDirectHostTeardownHonorsCallerCancellation(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val host = app.kernelHost
+        val entered = CompletableDeferred<Unit>()
+        val block = CompletableDeferred<Unit>()
+        host.stopTransfers = {
+            entered.complete(Unit)
+            block.await()
+        }
+        try {
+            val failure = CompletableDeferred<Throwable?>()
+            val job = launch(Dispatchers.Default) {
+                failure.complete(runCatching { finishKernelHost(host) }.exceptionOrNull())
+            }
+            withTimeout(2_000) { entered.await() }
+            job.cancel(CancellationException("outer budget expired"))
+            withTimeout(1_000) { job.join() }
+            val thrown = withTimeout(1_000) { failure.await() }
+            assertTrue("expected cancellation, got $thrown", thrown is CancellationException)
+            assertTrue(host.scope.coroutineContext[Job]!!.isCancelled)
+            val reason = checkNotNull(System.getProperty(KERNEL_FAILURE))
+            assertTrue(reason, "outer budget expired" in reason)
+        } finally {
+            block.complete(Unit)
+            host.stopTransfers = null
+            System.clearProperty(KERNEL_FAILURE)
+        }
+    }
+
+    @Test(timeout = 10_000)
+    @Config(shadows = [NoStartup::class])
+    fun storeEpochAfterRunsFallbackOnlyBeforeShutdownFailureIsMarked() {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val host = app.kernelHost
+        var calls = 0
+        var fail = false
+        host.stopTransfers = {
+            calls++
+            if (fail) error("transfer teardown failed")
+        }
+        val epochTest = com.briqt.moke.data.kernel.StoreEpochTest()
+        try {
+            epochTest.finishApplication()
+            assertEquals(1, calls)
+
+            fail = true
+            val first = runCatching { runBlocking { finishKernelHost(host) } }.exceptionOrNull()
+            assertTrue("expected shutdown failure, got $first", first is IllegalStateException)
+            assertEquals(2, calls)
+
+            epochTest.finishApplication()
+            assertEquals(2, calls)
         } finally {
             host.stopTransfers = null
             System.clearProperty(KERNEL_FAILURE)

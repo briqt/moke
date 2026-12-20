@@ -24,6 +24,7 @@ import com.briqt.moke.sync.WebDavConfig
 import com.briqt.moke.sync.syncDataStore
 import com.briqt.moke.terminal.KnownHosts
 import com.briqt.moke.terminal.store
+import com.briqt.moke.ui.finishKernelHost
 import com.briqt.moke.ui.finishTerminalApplication
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -220,7 +221,7 @@ class LegacyBlobsTest {
                     }
                 } finally {
                     try {
-                        finishTerminalApplication()
+                        finishKernelHost(bridge)
                     } finally {
                         bridge.storeRequests = null
                     }
@@ -316,7 +317,7 @@ class LegacyBlobsTest {
                     for (view in requests.awaitAll()) assertEquals(ReadState.VALUES, view?.blocks?.single()?.state)
                 } finally {
                     try {
-                        finishTerminalApplication()
+                        finishKernelHost(bridge)
                     } finally {
                         bridge.storeRequests = null
                     }

@@ -35,12 +35,13 @@ internal fun finishTerminalApplication(timeoutMs: Long = 5_000L, advanceMain: Bo
 }
 
 /**
- * Finishes [host] directly without touching the Android main looper.
+ * Finishes [host] in the caller's coroutine without touching the Android main looper.
+ * When [timeoutMs] is null, shutdown inherits the caller's cancellation and timeout budget.
  * Any shutdown failure marks the process-wide kernel unavailable for later tests.
  */
-internal suspend fun finishKernelHost(host: KernelHost, timeoutMs: Long = 5_000L) {
+internal suspend fun finishKernelHost(host: KernelHost, timeoutMs: Long? = null) {
     try {
-        withTimeout(timeoutMs) { host.finishApplication() }
+        if (timeoutMs == null) host.finishApplication() else withTimeout(timeoutMs) { host.finishApplication() }
     } catch (failure: Throwable) {
         abortKernelHost(host, failure)
         throw failure

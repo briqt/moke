@@ -12,6 +12,7 @@ import com.briqt.moke.core.uniffi.SyncCall
 import com.briqt.moke.core.uniffi.SyncReply
 import com.briqt.moke.core.uniffi.DavOp
 import com.briqt.moke.data.kernel.LegacyBlobs
+import com.briqt.moke.ui.finishKernelHost
 import com.briqt.moke.ui.finishTerminalApplication
 import kotlinx.coroutines.withTimeout
 import com.briqt.moke.terminal.TerminalAlerts
@@ -159,7 +160,7 @@ class HostSecretFlowTest : PreferencesStoreFixture() {
                 sync.close(file)
             } finally {
                 try {
-                    finishTerminalApplication()
+                    finishKernelHost(bridge)
                 } finally {
                     bridge.syncRequests = previous
                     bridge.storeRequests = null

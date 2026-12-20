@@ -12,6 +12,7 @@ import com.briqt.moke.data.summary
 import com.briqt.moke.terminal.KernelHost
 import com.briqt.moke.data.StoreResult as EditResult
 import com.briqt.moke.data.kernel.LegacyBlobs
+import com.briqt.moke.ui.finishKernelHost
 import com.briqt.moke.ui.finishTerminalApplication
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -40,7 +41,7 @@ class KernelSyncTest {
         withTimeout(10_000) {
             val host = app.kernelHost
             val root = host.storeBinding().second
-            finishTerminalApplication()
+            finishKernelHost(host)
             assertTrue(KernelSync(app).loginHints(root, listOf("n")).isEmpty())
             assertNull(app.sessions.fileBinding())
         }
@@ -101,7 +102,7 @@ class KernelSyncTest {
                 check(stores.putHost(target, false) is EditResult.Saved)
                 assertEquals((sync.upload() as SyncOutcome.Ok).value, name)
                 assertFalse(blob.toString(Charsets.ISO_8859_1).contains(key.privateKeyPem))
-                finishTerminalApplication()
+                finishKernelHost(host)
                 val destination = bind()
                 val local = Host(id = "local", host = "local")
                 check(stores.putHost(local, false) is EditResult.Saved)
@@ -148,11 +149,11 @@ class KernelSyncTest {
                 sync.awaitRelease(next)
             } finally {
                 try {
-                    finishTerminalApplication()
+                    finishKernelHost(host)
                 } finally {
                     host.storeRequests = null
                     host.syncRequests = original
-                    withContext(NonCancellable) { scope.coroutineContext.job.cancelAndJoin() }
+                    scope.coroutineContext.job.cancelAndJoin()
                 }
             }
         }

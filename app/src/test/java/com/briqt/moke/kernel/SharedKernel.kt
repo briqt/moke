@@ -11,6 +11,8 @@ import org.robolectric.pluginapi.config.Configurer
 // The native singleton and system properties span test class loaders.
 internal const val KERNEL_FAILURE = "com.briqt.moke.test.kernelFailure"
 
+internal fun kernelUnavailable(): Boolean = System.getProperty(KERNEL_FAILURE) != null
+
 internal fun checkSharedKernel() {
     System.getProperty(KERNEL_FAILURE)?.let { error(it) }
 }
