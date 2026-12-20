@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.data.kernel.LegacyBlobs
+import com.briqt.moke.data.kernel.transferPreferences
 import com.briqt.moke.ui.finishTerminalApplication
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -15,7 +16,6 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.briqt.moke.core.uniffi.*
@@ -60,9 +60,9 @@ class TransferBlockTest {
     private val app get() = ApplicationProvider.getApplicationContext<MokeApplication>()
     private val key = stringPreferencesKey("tasks_json")
     private val reset = booleanPreferencesKey("recovered_corruption")
-    private val file by lazy { tmp.newFile("queue.preferences_pb").also { it.delete() } }
+    private val file by lazy { tmp.root.resolve("queue.preferences_pb") }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val data by lazy { PreferenceDataStoreFactory.create(scope = scope) { file } }
+    private val data by lazy { transferPreferences(file, scope) }
 
     @After fun finish() {
         finishTerminalApplication()
@@ -117,6 +117,15 @@ class TransferBlockTest {
             try { assertFalse(reading.isCompleted) } finally { resume.complete(Unit) }
             assertTrue(writing.await() is StoreReply.Durable)
             assertEquals("[3]", (reading.await() as StoreReply.Present).bytes.decodeToString())
+            val durable = CompletableDeferred<Unit>()
+            store.writing = { durable.await() }
+            val saving = async(start = CoroutineStart.UNDISPATCHED) { blobs.answer(write(3u, 4u, 5u)) }
+            val stopped = async(start = CoroutineStart.UNDISPATCHED) { blobs.answer(seal(3u)) }
+            try { assertFalse(stopped.isCompleted) } finally { durable.complete(Unit) }
+            assertTrue(saving.await() is StoreReply.Durable)
+            assertEquals(StoreReply.Sealed, stopped.await())
+            assertEquals(StoreReply.Refused, blobs.answer(write(3u, 5u, 6u)))
+            assertEquals("[4]", data.data.first()[key])
         }
     }
 
@@ -145,6 +154,19 @@ class TransferBlockTest {
         }
     }
 
+    @Test fun corruptPreferencesAreBackedUpBeforeTheResetIsPublished(): Unit = runBlocking {
+        withTimeout(10_000) {
+            val original = byteArrayOf(-1, -2, 0, 127)
+            file.writeBytes(original)
+            val blobs = adapter(data)
+            assertEquals(StoreReply.TransferReset, blobs.answer(read(1u)))
+            assertArrayEquals(original, tmp.root.resolve("transfer-recovery/moke_transfers.corrupt").readBytes())
+            assertEquals(true, data.data.first()[reset])
+            assertTrue(blobs.answer(write(1u, 1u)) is StoreReply.Durable)
+            assertNull(data.data.first()[reset])
+        }
+    }
+
     @Test fun failedBackupAndWriteCannotClearTheOriginal(): Unit = runBlocking {
         withTimeout(10_000) {
             data.edit { it[key] = "[" }
@@ -161,7 +183,11 @@ class TransferBlockTest {
             assertEquals(StoreReply.Io, blobs.answer(write(2u, 2u)))
             assertEquals(true, data.data.first()[reset])
             controlled.fail = false
-            assertTrue(blobs.answer(write(2u, 3u)) is StoreReply.Durable)
+            controlled.writing = { error("unavailable") }
+            assertEquals(StoreReply.Refused, blobs.answer(write(2u, 3u)))
+            assertEquals(true, data.data.first()[reset])
+            controlled.writing = {}
+            assertTrue(blobs.answer(write(2u, 4u)) is StoreReply.Durable)
             assertNull(data.data.first()[reset])
         }
     }

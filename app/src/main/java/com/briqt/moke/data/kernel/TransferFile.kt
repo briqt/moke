@@ -8,6 +8,9 @@ import com.briqt.moke.core.uniffi.TransferBlock
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 
 private val tasksKey = stringPreferencesKey("tasks_json")
@@ -29,7 +32,10 @@ private fun backup(file: File, bytes: ByteArray) {
     }
 }
 
-internal fun transferPreferences(file: File) = PreferenceDataStoreFactory.create(
+internal fun transferPreferences(
+    file: File, scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
+) = PreferenceDataStoreFactory.create(
+    scope = scope,
     corruptionHandler = ReplaceFileCorruptionHandler {
         backup(file, file.readBytes())
         preferencesOf(resetKey to true)

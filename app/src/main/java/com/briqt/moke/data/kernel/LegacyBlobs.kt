@@ -1,18 +1,19 @@
 package com.briqt.moke.data.kernel
 
 import android.content.Context
-import java.io.File
-import androidx.datastore.preferences.preferencesDataStoreFile
-import com.briqt.moke.core.uniffi.TransferBlock
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.*
+import androidx.datastore.preferences.preferencesDataStoreFile
 import com.briqt.moke.core.uniffi.Block
 import com.briqt.moke.core.uniffi.StoreCall
 import com.briqt.moke.core.uniffi.StoreReply
+import com.briqt.moke.core.uniffi.TransferBlock
 import com.briqt.moke.data.*
 import com.briqt.moke.sync.syncDataStore
 import com.briqt.moke.terminal.KernelHost
 import com.briqt.moke.terminal.KnownHosts
+import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import kotlinx.coroutines.NonCancellable
@@ -94,7 +95,13 @@ internal class LegacyBlobs(
                     suspend fun apply() = transfers.apply(request.run, request.op, stores[name])
                     if (request.op is TransferBlock.Write) {
                         if (!transfers.writable(request.run)) return@withLock StoreReply.Refused
-                        slot.commit(request.commit) { apply() }
+                        slot.commit(request.commit) {
+                            try {
+                                apply()
+                            } catch (e: Exception) {
+                                if (e is IOException) StoreReply.Io else StoreReply.Refused
+                            }
+                        }
                     } else try { apply() } catch (_: Exception) { StoreReply.Io }
                 }
                 is StoreCall.Read -> try {

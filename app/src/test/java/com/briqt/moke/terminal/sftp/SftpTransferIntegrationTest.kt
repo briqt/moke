@@ -78,7 +78,8 @@ class SftpTransferIntegrationTest {
                 check(output.renameTo(original))
                 output.writeText("different")
             }
-            return HostAnswer.File(resource, fd, uri, 0u, true, true, false, null, null, null)
+            val actualTree = if (request is HostRequest.FileCreate) "" else null
+            return HostAnswer.File(resource, fd, uri, 0u, true, true, false, actualTree, null, null)
         }
     }
 
@@ -143,6 +144,8 @@ class SftpTransferIntegrationTest {
                         val download = settled(queue.tasks.value.last().id)
                         assertEquals(download.error, TransferState.DONE, download.state)
                         assertEquals(provider.download, download.localUri)
+                        assertEquals("", download.actualTreeUri)
+                        assertTrue(download.appendSupported)
                         assertArrayEquals(digest.digest(provider.input.readBytes()), digest.digest(provider.output.readBytes()))
                         // Recover a partial document. Interrupt before the provider hands it over.
                         withTimeout(20_000) { queue.stop() }
@@ -170,6 +173,8 @@ class SftpTransferIntegrationTest {
                         queue.retry(download.id)
                         val verified = settled(download.id)
                         assertEquals(verified.error, TransferState.DONE, verified.state)
+                        assertEquals("", verified.actualTreeUri)
+                        assertTrue(verified.appendSupported)
                     } finally { peer.deleteEntry(path, isDir = false, isLink = false) }
                 }
             }
