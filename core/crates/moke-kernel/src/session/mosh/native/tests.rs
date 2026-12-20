@@ -36,6 +36,33 @@ impl network::Catalog for Proxy {
 
 #[tokio::test(start_paused = true)]
 async fn pending_refresh_reuses_the_same_backend_and_request_before_advancing() {
+    exercise(Scenario::Pending).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn abandoned_preopen_keeps_guard_until_the_late_relay_is_closed() {
+    exercise(Scenario::Abandon).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn confirmed_timeout_ends_the_request_and_the_next_can_recover() {
+    exercise(Scenario::Timeout).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn unrelated_writes_recheck_without_restarting_or_losing_a_refresh() {
+    exercise(Scenario::Stale).await;
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Scenario {
+    Pending,
+    Timeout,
+    Abandon,
+    Stale,
+}
+
+async fn exercise(case: Scenario) {
     let exercise = async {
         let mut port = fake::port();
         port.lineage.store(1, Ordering::SeqCst);
@@ -57,6 +84,7 @@ async fn pending_refresh_reuses_the_same_backend_and_request_before_advancing() 
             },
         });
         let mut updates = bridge.subscribe();
+        let (terminal, mut ended) = mpsc::unbounded_channel();
         let serving = async {
             let mut count = 0;
             loop {
@@ -66,13 +94,15 @@ async fn pending_refresh_reuses_the_same_backend_and_request_before_advancing() 
                             count+=1;
                             let reply=match call {
                                 NetCall::RetireList|NetCall::IdentityList=>NetReply::Ids(vec![]),
+                                NetCall::OpenRelay{..}|NetCall::CloseRelay{..} if case==Scenario::Abandon=>continue,
                                 NetCall::OpenRelay{target,..}=>{
                                     assert_eq!(target,"destination.example");
                                     NetReply::Port(40200)
                                 }
-                                NetCall::StartLocalRelay{port,auth,..}=>{
-                                    assert_eq!(port,60001);
+                                NetCall::StartLocalRelay{port:remote,auth,..}=>{
+                                    assert_eq!(remote,60001);
                                     assert_eq!(auth.expose().len(),32);
+                                    if case==Scenario::Stale { port.lineage.fetch_add(1,Ordering::SeqCst); }
                                     NetReply::Done
                                 }
                                 NetCall::RefreshLocalRelay{..}=>continue,
@@ -86,6 +116,9 @@ async fn pending_refresh_reuses_the_same_backend_and_request_before_advancing() 
                     batch=port.next_control()=>{
                         let batch=batch.unwrap();
                         for item in batch.items {
+                            if let Notice::Terminal{op:owner,outcome}=item && owner==guard {
+                                terminal.send(outcome).unwrap();
+                            }
                             if let Notice::Request{id,..}=item {
                                 assert!(matches!(port.host_request(id).await.unwrap(),Some((HostRequest::Route{jump:false,..},_))));
                                 port.host_answer(id,HostAnswer::Route{target:target.clone(),epoch:1}).await.unwrap();
@@ -131,6 +164,71 @@ async fn pending_refresh_reuses_the_same_backend_and_request_before_advancing() 
                 budget: Default::default(),
                 hooks: Arc::default(),
             };
+            if case == Scenario::Abandon {
+                use crate::control::Outcome;
+                assert_eq!(
+                    port.dispatch(move |l, _| l.open_screen(guard))
+                        .await
+                        .unwrap(),
+                    Admission::Accepted
+                );
+                let opening = {
+                    tokio::select! {
+                        _=setup.open(&cell,"destination.example",22)=>panic!("open not answered"),
+                        calls=bridge.wait(1,Duration::from_secs(4),|c| matches!(c,NetCall::OpenRelay{..}))=>calls.unwrap()[0],
+                    }
+                };
+                drop(setup);
+                let finish = super::super::finish_guard(&port, guard, &cell);
+                tokio::pin!(finish);
+                let pending = async {
+                    assert_eq!(
+                        port.operation(guard).await.unwrap().unwrap().outcome,
+                        Outcome::Pending
+                    );
+                    bridge.reply(opening, NetReply::Port(40200));
+                    let close = bridge
+                        .wait(1, Duration::from_secs(4), |c| {
+                            matches!(c, NetCall::CloseRelay { .. })
+                        })
+                        .await
+                        .unwrap()[0];
+                    assert_eq!(
+                        port.operation(guard).await.unwrap().unwrap().outcome,
+                        Outcome::Pending
+                    );
+                    close
+                };
+                let close = tokio::select! {
+                    biased;
+                    _=&mut finish=>panic!("guard ended before close"),
+                    close=pending=>close,
+                };
+                assert!(matches!(
+                    ended.try_recv(),
+                    Err(mpsc::error::TryRecvError::Empty)
+                ));
+                bridge.reply(close, NetReply::Done);
+                finish.await;
+                assert_eq!(ended.recv().await, Some(Outcome::Succeeded));
+                assert!(matches!(
+                    ended.try_recv(),
+                    Err(mpsc::error::TryRecvError::Empty)
+                ));
+                assert_eq!(
+                    port.operation(guard).await.unwrap().unwrap().outcome,
+                    Outcome::Succeeded
+                );
+                assert_eq!(
+                    bridge
+                        .find(|c| matches!(c, NetCall::CloseRelay { .. }))
+                        .len(),
+                    1
+                );
+                session.stop();
+                assert!(net.finish(root).await);
+                return;
+            }
             assert!(
                 setup
                     .open(&cell, "destination.example", 22)
@@ -139,6 +237,12 @@ async fn pending_refresh_reuses_the_same_backend_and_request_before_advancing() 
                     .is_none()
             );
             setup.start(60001).await.unwrap();
+            assert_eq!(
+                bridge
+                    .find(|c| matches!(c, NetCall::StartLocalRelay { .. }))
+                    .len(),
+                1
+            );
             let control = udp::test_control();
             let (tx, rx) = mpsc::channel(1);
             let join = async {
@@ -161,6 +265,34 @@ async fn pending_refresh_reuses_the_same_backend_and_request_before_advancing() 
                     reply.try_recv(),
                     Err(oneshot::error::TryRecvError::Empty)
                 ));
+                if case == Scenario::Timeout {
+                    bridge.error(second, "TIMEOUT");
+                    tokio::select! {
+                        result=reply=>assert_eq!(result,Ok(false)),
+                        _=call(3)=>panic!("queried a terminal timeout again"),
+                    }
+                    let (next, recovered) = udp::Refresh::test_request(2);
+                    assert!(tx.send(next).await.is_ok());
+                    let third = call(3).await;
+                    assert!(matches!(
+                        bridge.call(third),
+                        Some(NetCall::RefreshLocalRelay {
+                            backend: 1,
+                            request: 2,
+                            ..
+                        })
+                    ));
+                    bridge.reply(third, NetReply::Backend(3));
+                    assert_eq!(recovered.await, Ok(true));
+                    let (last, receipt) = udp::Refresh::test_request(3);
+                    assert!(tx.send(last).await.is_ok());
+                    let late = call(4).await;
+                    drop(receipt);
+                    return late;
+                }
+                if case == Scenario::Stale {
+                    port.lineage.fetch_add(1, Ordering::SeqCst);
+                }
                 bridge.reply(second, NetReply::Backend(3));
                 assert_eq!(reply.await, Ok(true));
                 let (two, reply) = udp::Refresh::test_request(2);
@@ -174,10 +306,16 @@ async fn pending_refresh_reuses_the_same_backend_and_request_before_advancing() 
                         ..
                     })
                 ));
-                drop(reply);
+                if case == Scenario::Stale {
+                    session.stop();
+                    assert!(reply.await.is_err());
+                } else {
+                    drop(reply);
+                }
                 third
             };
-            let (_, late) = tokio::join!(setup.refresh(rx, control), join);
+            let (_, late) = tokio::join!(setup.refresh(rx, control.clone()), join);
+            assert!(!control.revoked(), "normal close is not revocation");
             drop(setup);
             drop(cell);
             net.seal_holder(guard);
@@ -197,4 +335,47 @@ async fn pending_refresh_reuses_the_same_backend_and_request_before_advancing() 
     tokio::time::timeout(Duration::from_secs(40), exercise)
         .await
         .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn revocation_excludes_installation_and_handoff_in_both_orders() {
+    tokio::time::timeout(Duration::from_secs(4), async {
+        for first in [true, false] {
+            let port = fake::port();
+            let fake = fake::Fake::new();
+            let s = fake::open(&port, fake::op(1), fake.connector()).await;
+            let control = udp::test_control();
+            let (installed, ready) = oneshot::channel();
+            let (revoked, wait) = oneshot::channel();
+            let (offer, receipt) = oneshot::channel();
+            let revoke = async {
+                if !first {
+                    ready.await.unwrap();
+                }
+                assert_eq!(s.revoke_driver(), !first);
+                s.begin_resume(8);
+                s.reconcile_resume(8, true);
+                assert!(!s.approved());
+                revoked.send(()).unwrap();
+                // Hold the bootstrap cancellation until delivery has been tried.
+                assert!(receipt.await.is_err());
+                s.stop();
+            };
+            let launch = async {
+                if first {
+                    wait.await.unwrap();
+                    assert!(!s.install_driver(&control));
+                } else {
+                    assert!(s.install_driver(&control));
+                    installed.send(()).unwrap();
+                    wait.await.unwrap();
+                }
+                s.deliver_driver(offer, ());
+                assert!(control.revoked());
+            };
+            tokio::join!(revoke, launch);
+        }
+    })
+    .await
+    .unwrap();
 }

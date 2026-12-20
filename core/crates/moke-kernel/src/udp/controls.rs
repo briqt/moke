@@ -82,6 +82,10 @@ impl Control {
             true
         });
     }
+    #[cfg(test)]
+    pub(crate) fn revoked(&self) -> bool {
+        self.0.borrow().revoked
+    }
     pub fn revoke(&self) {
         self.0.send_modify(|s| s.revoked = true);
     }

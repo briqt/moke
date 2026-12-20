@@ -105,12 +105,21 @@ impl Gate {
 #[derive(Default)]
 pub(crate) struct Hooks;
 
+#[derive(Default)]
+enum LocalRelay {
+    #[default]
+    Unused,
+    // The network may already owe a return, even without a delivered lease.
+    Opening,
+    Held(Arc<crate::network::RelayLease>),
+}
+
 /// Shared by the connector, the bootstrap task, the client and the guard task.
 struct Cell {
     guard: Mutex<Guard>,
     work: mpsc::UnboundedSender<Effect>,
     relay: Mutex<Option<Child>>,
-    local_relay: Mutex<Option<Arc<crate::network::RelayLease>>>,
+    local_relay: Mutex<LocalRelay>,
     guard_root: OperationId,
     #[cfg(test)]
     hooks: Arc<Hooks>,
@@ -286,7 +295,7 @@ impl Port {
             guard: Mutex::default(),
             work,
             relay: Mutex::new(None),
-            local_relay: Mutex::new(None),
+            local_relay: Mutex::default(),
             guard_root: guard,
             #[cfg(test)]
             hooks: hooks.clone(),
@@ -389,9 +398,15 @@ async fn settle(
     slot.close();
     // The relay request keeps its own slot until the host confirms closing it.
     drop(cell.relay.lock().unwrap().take());
-    let lease = cell.local_relay.lock().unwrap().take();
-    if lease.is_some() {
-        drop(lease);
+    finish_guard(&port, op, &cell).await;
+}
+
+async fn finish_guard(port: &Port, op: OperationId, cell: &Cell) {
+    let relay = std::mem::take(&mut *cell.local_relay.lock().unwrap());
+    if !matches!(relay, LocalRelay::Unused) {
+        if let LocalRelay::Held(lease) = relay {
+            drop(lease);
+        }
         port.network.seal_holder(op);
         while !port.network.settled(op, Duration::from_secs(30)).await {}
     }

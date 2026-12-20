@@ -1036,7 +1036,7 @@ fn loss_reordering_and_rebind_keep_one_input_stream() {
             screen_shows(s, digest).await;
             let old = *test.source.borrow();
             assert_ne!(old, 0);
-            s.driver.get().unwrap().path_changed();
+            s.driver.get().unwrap().as_ref().unwrap().path_changed();
             test.source
                 .subscribe()
                 .wait_for(|port| *port != old)

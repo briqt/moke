@@ -29,6 +29,44 @@ use tokio::sync::{mpsc, oneshot, watch};
 /// Queued operations per network; a full mailbox answers BUSY.
 pub(crate) const MAILBOX: usize = 32;
 
+/// Synchronous session facts, shared with the driver installation and revoker.
+#[derive(Clone)]
+pub struct RelaySession {
+    pub resume: watch::Receiver<(u64, Option<bool>)>,
+    pub stop: watch::Receiver<bool>,
+}
+
+impl RelaySession {
+    async fn denied(&mut self) {
+        tokio::select! {
+            _ = self.stop.wait_for(|v| *v) => {},
+            _ = self.resume.wait_for(|v| v.1 == Some(false)) => {},
+        }
+    }
+
+    async fn approved(&mut self) -> Result<u64, NetCode> {
+        tokio::select! {
+            biased;
+            _ = self.stop.wait_for(|v| *v) => Err(NetCode::Cancelled),
+            review = self.resume.wait_for(|v| v.1.is_some()) => {
+                match *review.map_err(|_|NetCode::Cancelled)? {
+                    (round, Some(true)) => Ok(round),
+                    _ => Err(NetCode::Cancelled),
+                }
+            }
+        }
+    }
+}
+
+/// A final bridge error is distinct from a missing receipt, even for TIMEOUT.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RelayResult {
+    Backend(u64),
+    Unknown,
+    NotSent,
+    Failed(NetCode),
+}
+
 pub(crate) enum LocalControl {
     Start {
         port: u16,
@@ -38,6 +76,29 @@ pub(crate) enum LocalControl {
         backend: u64,
         request: u64,
     },
+    // Only the receipt goes through admission again. Never repeat a completed start.
+    Claim(RelayResult),
+}
+
+enum LocalReply {
+    Resume(LocalControl),
+    Stale(LocalControl),
+    End(Result<RelayResult, NetCode>),
+}
+
+pub(crate) struct LocalCall {
+    work: Arc<Work>,
+    due: u64,
+    session: RelaySession,
+    round: u64,
+    lineage: u64,
+    reply: oneshot::Sender<LocalReply>,
+}
+
+impl LocalCall {
+    fn end(self, result: Result<RelayResult, NetCode>) {
+        let _ = self.reply.send(self.work.terminal(LocalReply::End(result)));
+    }
 }
 
 impl RelayLease {
@@ -45,52 +106,99 @@ impl RelayLease {
         &self,
         port: u16,
         auth: super::bridge::RelayAuth,
-        lineage: u64,
+        session: RelaySession,
+        route: &mut dyn super::Review,
     ) -> Result<(), NetCode> {
-        self.local(LocalControl::Start { port, auth }, lineage)
-            .await
-            .map(|_| ())
+        match self
+            .local(LocalControl::Start { port, auth }, session, route)
+            .await?
+        {
+            RelayResult::Backend(_) => Ok(()),
+            RelayResult::Unknown => Err(NetCode::Timeout),
+            RelayResult::NotSent => Err(NetCode::Busy),
+            RelayResult::Failed(code) => Err(code),
+        }
     }
 
     pub async fn refresh_local(
         &self,
         backend: u64,
         request: u64,
-        lineage: u64,
-    ) -> Result<u64, NetCode> {
-        self.local(LocalControl::Refresh { backend, request }, lineage)
+        session: RelaySession,
+        route: &mut dyn super::Review,
+    ) -> Result<RelayResult, NetCode> {
+        self.local(LocalControl::Refresh { backend, request }, session, route)
             .await
     }
 
-    async fn local(&self, action: LocalControl, lineage: u64) -> Result<u64, NetCode> {
+    async fn local(
+        &self,
+        mut action: LocalControl,
+        mut session: RelaySession,
+        route: &mut dyn super::Review,
+    ) -> Result<RelayResult, NetCode> {
         let rt = self.runtime().ok_or(NetCode::Cancelled)?;
         let actor = rt.actor(&self.network)?;
-        let caller = rt.caller(&actor, Some(self.root()))?;
-        let (reply, answer) = oneshot::channel();
-        actor
-            .post(Op::LocalRelay {
+        let caller = match rt.caller(&actor, Some(self.root())) {
+            Err(NetCode::Busy) => return Ok(RelayResult::NotSent),
+            result => result?,
+        };
+        let mut binding: Option<Grant> = None;
+        let mut reviews = 0;
+        loop {
+            let round = session.approved().await?;
+            let grant = tokio::select! {
+                biased;
+                _ = session.denied() => return Err(NetCode::Cancelled),
+                grant = route.review() => grant?,
+            };
+            if grant.network != self.network
+                || binding.as_ref().is_some_and(|old| !old.same(&grant))
+            {
+                return Err(NetCode::RouteChanged);
+            }
+            let lineage = grant.lineage;
+            binding = Some(grant);
+            let (reply, answer) = oneshot::channel();
+            let call = LocalCall {
                 work: caller.work.clone(),
                 due: self.due,
-                action,
+                session: session.clone(),
+                round,
                 lineage,
                 reply,
-            })
-            .map_err(|_| NetCode::Busy)?;
-        let result = answer.await;
-        #[cfg(test)]
-        caller.assert_answered();
-        result.unwrap_or(Err(NetCode::Cancelled))
+            };
+            actor
+                .post(Op::LocalRelay(call, action))
+                .map_err(|_| NetCode::Cancelled)?;
+            // Dropping this caller withdraws queued work. Submitted calls keep
+            // their responsibility record until the physical reply arrives.
+            let reply = tokio::select! {
+                biased;
+                _ = session.denied() => return Err(NetCode::Cancelled),
+                result = answer => result.map_err(|_|NetCode::Cancelled)?,
+            };
+            match reply {
+                LocalReply::Resume(previous) => action = previous,
+                LocalReply::Stale(previous) => {
+                    reviews += 1;
+                    if reviews >= super::REVIEWS {
+                        return Err(NetCode::Busy);
+                    }
+                    action = previous;
+                }
+                LocalReply::End(result) => {
+                    #[cfg(test)]
+                    caller.assert_answered();
+                    return result;
+                }
+            }
+        }
     }
 }
 
 pub(crate) enum Op {
-    LocalRelay {
-        work: Arc<Work>,
-        due: u64,
-        action: LocalControl,
-        lineage: u64,
-        reply: oneshot::Sender<Result<u64, NetCode>>,
-    },
+    LocalRelay(LocalCall, LocalControl),
     Use(UseOp),
     #[cfg(test)]
     Probe(oneshot::Sender<usize>),
@@ -212,17 +320,13 @@ pub(crate) struct ActorRef {
 impl Op {
     fn work(&self) -> &Work {
         match self {
-            Self::LocalRelay { work, .. }
-            | Self::DialError { work, .. }
-            | Self::StartRelay { work, .. } => work,
+            Self::LocalRelay(call, _) => &call.work,
+            Self::DialError { work, .. } | Self::StartRelay { work, .. } => work,
             _ => unreachable!(),
         }
     }
     fn refuse(self, code: NetCode) {
         match self {
-            Self::LocalRelay { work, reply, .. } => {
-                let _ = reply.send(work.terminal(Err(code)));
-            }
             Self::StartRelay { work, reply, .. } => {
                 let _ = reply.send(work.terminal(Err(code)));
             }
@@ -348,8 +452,7 @@ pub(super) enum Purpose {
     },
     LocalRelay {
         source: u64,
-        lineage: u64,
-        reply: Option<Borrowed<Result<u64, NetCode>>>,
+        call: Option<LocalCall>,
     },
     StartRelay {
         source: u64,
@@ -1393,23 +1496,18 @@ impl Actor {
                 }
             }
             Purpose::LocalRelay {
-                source,
-                lineage,
-                reply: Some(tx),
+                call: Some(call), ..
             } => {
-                let result = self.borrow_access(&tx.work, source).and_then(|()| {
-                    if self.rt.lineage() != lineage {
-                        return Err(NetCode::RouteChanged);
-                    }
-                    match (ok, reply) {
-                        (true, Some(NetReply::Backend(backend))) => Ok(backend),
-                        (true, Some(NetReply::Done)) => Ok(1),
-                        _ => Err(failure(how)),
-                    }
-                });
-                let _ = tx.reply.send(tx.work.terminal(result));
+                let result = match (how, reply) {
+                    (Settlement::Done(_), Some(NetReply::Backend(n))) => RelayResult::Backend(n),
+                    (Settlement::Done(_), Some(NetReply::Done)) => RelayResult::Backend(1),
+                    (Settlement::Overdue, _) => RelayResult::Unknown,
+                    (Settlement::NotExecuted, _) => RelayResult::NotSent,
+                    _ => RelayResult::Failed(failure(how)),
+                };
+                self.local_relay(call, LocalControl::Claim(result));
             }
-            Purpose::LocalRelay { reply: None, .. } => {}
+            Purpose::LocalRelay { call: None, .. } => {}
             Purpose::StartRelay { source, reply: tx } => {
                 if let Some(tx) = tx {
                     let result = if ok {
@@ -1459,37 +1557,97 @@ impl Actor {
         }
     }
 
+    fn control_busy(&self, source: u64) -> bool {
+        self.records.values().any(|r| {
+            matches!(r.purpose, Purpose::LocalRelay { source: owner, .. }
+                | Purpose::StartRelay { source: owner, .. } if owner == source)
+        })
+    }
+
+    // Initial submission, re-entry with quota and receipt delivery use the
+    // same checks. Keep both read guards through the synchronous decision.
+    fn local_relay(&mut self, call: LocalCall, action: LocalControl) {
+        let source = call.due;
+        let session = call.session.clone();
+        let review = session.resume.borrow();
+        let stop = session.stop.borrow();
+        if *stop || review.1 == Some(false) {
+            return call.end(Err(NetCode::Cancelled));
+        }
+        if let Err(code) = self.borrow_access(&call.work, source) {
+            return call.end(Err(code));
+        }
+        if *review != (call.round, Some(true)) {
+            let _ = call.reply.send(LocalReply::Resume(action));
+            return;
+        }
+        if call.lineage != self.rt.lineage() {
+            let _ = call.reply.send(LocalReply::Stale(action));
+            return;
+        }
+        if let LocalControl::Claim(result) = action {
+            return call.end(Ok(result));
+        }
+        if self.control_busy(source) {
+            return call.end(Ok(RelayResult::NotSent));
+        }
+        if self.slot.is_none() {
+            let id = self.rt.next_due();
+            if !self
+                .rt
+                .table
+                .lock()
+                .unwrap()
+                .request(Channel::Normal, id, &self.to_self)
+            {
+                self.pending
+                    .insert(id, Intent::Borrow(Box::new(Op::LocalRelay(call, action))));
+                return;
+            }
+            self.slot = Some(Channel::Normal);
+        }
+        let Resource::Relay { id, .. } = &self.records[&source].resource else {
+            unreachable!()
+        };
+        let relay = id.clone();
+        let request = match action {
+            LocalControl::Start { port, auth } => NetCall::StartLocalRelay { relay, port, auth },
+            LocalControl::Refresh { backend, request } => NetCall::RefreshLocalRelay {
+                relay,
+                backend,
+                request,
+            },
+            LocalControl::Claim(_) => unreachable!(),
+        };
+        self.foreground(
+            Purpose::LocalRelay {
+                source,
+                call: Some(call),
+            },
+            request,
+        );
+    }
+
     fn on_op(&mut self, op: Op) {
         match op {
             #[cfg(test)]
             Op::Probe(reply) => {
                 let _ = reply.send(self.records.len());
             }
+            Op::LocalRelay(call, action) => self.local_relay(call, action),
             Op::Use(u) => self.begin_use(u),
             Op::Login(l) => self.begin_login(l),
             op => {
                 let source = match &op {
-                    Op::LocalRelay { due, .. }
-                    | Op::DialError { due, .. }
-                    | Op::StartRelay { due, .. } => *due,
+                    Op::DialError { due, .. } | Op::StartRelay { due, .. } => *due,
                     _ => unreachable!(),
                 };
                 if let Err(code) = self.borrow_access(op.work(), source) {
                     return op.refuse(code);
                 }
-                if let Op::LocalRelay { lineage, .. } = &op
-                    && *lineage != self.rt.lineage()
-                {
-                    return op.refuse(NetCode::RouteChanged);
-                }
                 // Repeat the check after a slot grant. An overdue call still
                 // owns the control slot, but never the separate return lane.
-                if !matches!(op, Op::DialError { .. })
-                    && self.records.values().any(|r| {
-                        matches!(r.purpose, Purpose::LocalRelay { source: owner, .. }
-                        | Purpose::StartRelay { source: owner, .. } if owner == source)
-                    })
-                {
+                if !matches!(op, Op::DialError { .. }) && self.control_busy(source) {
                     return op.refuse(NetCode::Busy);
                 }
                 if self.slot.is_none() {
@@ -1524,38 +1682,6 @@ impl Actor {
                                 reply: Some(Borrowed { work, reply }),
                             },
                             NetCall::DialError { username },
-                        );
-                    }
-                    Op::LocalRelay {
-                        work,
-                        due,
-                        action,
-                        lineage,
-                        reply,
-                    } => {
-                        let Resource::Relay { id, .. } = &self.records[&due].resource else {
-                            unreachable!()
-                        };
-                        let relay = id.clone();
-                        let call = match action {
-                            LocalControl::Start { port, auth } => {
-                                NetCall::StartLocalRelay { relay, port, auth }
-                            }
-                            LocalControl::Refresh { backend, request } => {
-                                NetCall::RefreshLocalRelay {
-                                    relay,
-                                    backend,
-                                    request,
-                                }
-                            }
-                        };
-                        self.foreground(
-                            Purpose::LocalRelay {
-                                source,
-                                lineage,
-                                reply: Some(Borrowed { work, reply }),
-                            },
-                            call,
                         );
                     }
                     Op::StartRelay {
@@ -2876,12 +3002,9 @@ fn take_purpose(p: &mut Purpose) -> Purpose {
             owner: owner.clone(),
             reply: None,
         },
-        Purpose::LocalRelay {
-            source, lineage, ..
-        } => Purpose::LocalRelay {
+        Purpose::LocalRelay { source, .. } => Purpose::LocalRelay {
             source: *source,
-            lineage: *lineage,
-            reply: None,
+            call: None,
         },
         Purpose::StartRelay { source, .. } => Purpose::StartRelay {
             source: *source,

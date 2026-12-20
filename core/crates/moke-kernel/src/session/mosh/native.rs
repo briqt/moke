@@ -9,7 +9,11 @@ use super::{
 use crate::{
     executor::Pools,
     identity::{SessionNetworkEpoch, current_route},
-    network::{Binding, Boxed, Grant, Holder, HolderKind, RelayLease, Review, bridge::RelayAuth},
+    network::{
+        Binding, Boxed, Grant, Holder, HolderKind, RelayLease, Review,
+        actor::{RelayResult, RelaySession},
+        bridge::RelayAuth,
+    },
     session::Io,
     udp,
 };
@@ -21,6 +25,52 @@ use std::{
 };
 use tokio::sync::{Mutex, mpsc, oneshot};
 use zeroize::Zeroizing;
+
+impl Session {
+    // The holder cancels bootstrap only when no driver has taken ownership yet.
+    fn revoke_driver(&self) -> bool {
+        let mut installed = false;
+        self.resume.send_modify(|review| {
+            review.1 = Some(false);
+            if let Some(control) = self.driver.get_or_init(|| None) {
+                installed = true;
+                control.revoke();
+            }
+        });
+        installed
+    }
+
+    fn relay_session(&self) -> RelaySession {
+        RelaySession {
+            resume: self.resume.subscribe(),
+            stop: self.stop.subscribe(),
+        }
+    }
+
+    fn install_driver(&self, control: &udp::Control) -> bool {
+        let review = self.resume.borrow();
+        if self.driver.set(Some(control.clone())).is_err() {
+            control.revoke();
+            return false;
+        }
+        match review.1 {
+            None => control.suspend(),
+            Some(false) => control.revoke(),
+            _ => {}
+        }
+        true
+    }
+
+    fn deliver_driver<T>(&self, tx: oneshot::Sender<T>, link: T) {
+        // Keep the read side through the handoff itself. Revocation owns the
+        // write side both before installation and after it.
+        let review = self.resume.borrow();
+        let stopped = self.stop.borrow();
+        if !*stopped && review.1 != Some(false) {
+            let _ = tx.send(link);
+        }
+    }
+}
 
 struct Route(Arc<Platform>);
 
@@ -132,20 +182,19 @@ impl Setup {
             root: cell.guard_root,
             kind: HolderKind::Guard,
             revoke: Arc::new(move || {
-                if let Some(control) = session.driver.get() {
-                    control.revoke();
-                } else {
+                if !session.revoke_driver() {
                     session.stop();
                 }
             }),
         };
         let target = literal.as_deref().unwrap_or(host);
+        *cell.local_relay.lock().unwrap() = super::LocalRelay::Opening;
         let lease = Arc::new(
             net.open_relay(holder, grant, target.to_owned(), &mut self.route)
                 .await
                 .map_err(dial)?,
         );
-        *cell.local_relay.lock().unwrap() = Some(lease.clone());
+        *cell.local_relay.lock().unwrap() = super::LocalRelay::Held(lease.clone());
         self.relay = Some(lease);
         Ok(literal)
     }
@@ -155,9 +204,13 @@ impl Setup {
             return Ok(());
         };
         let auth = udp::LocalAuth::generate().map_err(|_| SshError::Callback)?;
-        let grant = self.route.review().await.map_err(dial)?;
         lease
-            .start_local(port, RelayAuth::new(auth.expose().to_vec()), grant.lineage)
+            .start_local(
+                port,
+                RelayAuth::new(auth.expose().to_vec()),
+                self.session.relay_session(),
+                &mut self.route,
+            )
             .await
             .map_err(dial)?;
         self.auth = Some(auth);
@@ -171,20 +224,19 @@ impl Setup {
             let request = pending.request.id;
             let work = async {
                 loop {
-                    if !self.session.approved() {
-                        self.session.await_review().await;
-                    }
-                    if !self.session.approved() {
-                        return Err(NetCode::Cancelled);
-                    }
-                    let grant = self.route.review().await?;
-                    if !self.session.approved() {
-                        continue;
-                    }
-                    match lease.refresh_local(backend, request, grant.lineage).await {
-                        Ok(0) | Err(NetCode::Timeout | NetCode::Busy) => {
-                            // Replacement still in progress or its receipt was lost.
-                            // Only this same request may find out what happened.
+                    match lease
+                        .refresh_local(
+                            backend,
+                            request,
+                            self.session.relay_session(),
+                            &mut self.route,
+                        )
+                        .await
+                    {
+                        Ok(
+                            RelayResult::Backend(0) | RelayResult::Unknown | RelayResult::NotSent,
+                        ) => {
+                            // No terminal bridge result. Keep the same backend and number.
                             tokio::time::sleep(Duration::from_millis(500)).await;
                         }
                         result => break result,
@@ -197,10 +249,11 @@ impl Setup {
                 result=work=>result,
             };
             match result {
-                Ok(next) if next > backend => {
+                Ok(RelayResult::Backend(next)) if next > backend => {
                     backend = next;
                     pending.finish(true);
                 }
+                Err(NetCode::Cancelled) if self.session.stopped() => return,
                 Err(NetCode::RouteChanged | NetCode::Cancelled | NetCode::InvalidArgument) => {
                     control.revoke();
                     return;
@@ -333,16 +386,8 @@ impl Launcher for Native {
                 return;
             };
             let control = client.control;
-            {
-                let review = setup.session.resume.borrow();
-                if setup.session.driver.set(control.clone()).is_err() {
-                    return;
-                }
-                match review.1 {
-                    None => control.suspend(),
-                    Some(false) => control.revoke(),
-                    _ => {}
-                }
+            if !setup.session.install_driver(&control) {
+                return;
             }
             let cancelled = setup.session.stopped()
                 || tx.is_closed()
@@ -366,7 +411,7 @@ impl Launcher for Native {
             #[cfg(not(test))]
             let fail = false;
             if !fail && !cancelled {
-                let _ = tx.send(link);
+                setup.session.deliver_driver(tx, link);
             } else {
                 drop(link);
                 drop(tx);

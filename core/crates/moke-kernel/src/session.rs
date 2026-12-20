@@ -93,7 +93,8 @@ pub struct Session {
     stop: watch::Sender<bool>,
     updates: watch::Receiver<u64>,
     resume: watch::Sender<(u64, Option<bool>)>,
-    driver: Arc<std::sync::OnceLock<crate::udp::Control>>,
+    // Set once under the resume lock. None seals a revoked bootstrap.
+    driver: Arc<std::sync::OnceLock<Option<crate::udp::Control>>>,
     settings: watch::Sender<Option<Setting>>,
     pub(crate) forwards: Arc<crate::forward::Registry>,
 }
@@ -103,10 +104,10 @@ impl Session {
     }
     pub fn begin_resume(&self, epoch: u64) {
         self.resume.send_if_modified(|s| {
-            if epoch <= s.0 {
+            if epoch <= s.0 || (s.1 == Some(false) && self.driver.get().is_some()) {
                 return false;
             }
-            if let Some(control) = self.driver.get() {
+            if let Some(Some(control)) = self.driver.get() {
                 control.suspend();
             }
             *s = (epoch, None);
@@ -118,14 +119,14 @@ impl Session {
             if s.0 != epoch || s.1.is_some() {
                 return false;
             }
-            if let Some(control) = self.driver.get() {
+            s.1 = Some(authorized);
+            if let Some(Some(control)) = self.driver.get() {
                 if authorized {
                     control.resume();
                 } else {
                     control.revoke();
                 }
             }
-            s.1 = Some(authorized);
             true
         });
     }
@@ -152,7 +153,7 @@ impl Session {
     }
     pub fn stop(&self) {
         self.stop.send_replace(true);
-        if let Some(control) = self.driver.get() {
+        if let Some(Some(control)) = self.driver.get() {
             control.close();
         }
         // Forwards lose admission with the session, whoever stops it.
