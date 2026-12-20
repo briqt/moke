@@ -44,7 +44,10 @@ class HostSecretFlowTest : PreferencesStoreFixture() {
             com.briqt.moke.terminal.PreviewTransport::class.java, com.briqt.moke.terminal.RefusedTransport::class.java,
             com.briqt.moke.terminal.KernelSshTransport::class.java, com.briqt.moke.terminal.KernelTelnetTransport::class.java,
             com.briqt.moke.terminal.KernelMoshTransport::class.java,
-            com.briqt.moke.terminal.sftp.SftpSession::class.java,
+            com.briqt.moke.terminal.sftp.KernelFiles::class.java,
+            com.briqt.moke.terminal.sftp.KernelTransfers::class.java,
+            com.briqt.moke.terminal.sftp.TransferHost::class.java,
+            com.briqt.moke.terminal.sftp.TransferFiles::class.java,
             com.briqt.moke.ui.FilesUiState::class.java, com.briqt.moke.ui.UploadTarget::class.java,
             Screen.Edit::class.java, Screen.KeyEdit::class.java, Screen.NetworkEdit::class.java,
             TransferTask::class.java)

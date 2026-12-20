@@ -8,7 +8,6 @@ import com.briqt.moke.data.AuthType
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.summary
 import com.briqt.moke.terminal.sftp.KernelFiles
-import com.briqt.moke.terminal.sftp.SftpSession
 import com.briqt.moke.ui.FilesController
 import com.briqt.moke.ui.FilesWork
 import com.briqt.moke.ui.MokeActivityFixture
@@ -54,13 +53,15 @@ class AuthenticationOwnerTest {
 
     @Test fun closingFileBrowserDoesNotCancelIndependentConnectionAtSameHost() {
         assertTrue(TailscaleSshAuth.pending.value.isEmpty())
-        val browser = SftpSession(host.summary(), null, context)
-        val transfer = SftpSession(host.summary(), null, context)
+        val browser = KernelFiles(host.summary(), null, context)
+        val app = context.applicationContext as com.briqt.moke.MokeApplication
+        val access = app.connectionAccess
+        val transfer = HostAttempt(app, access, access.bind(com.briqt.moke.data.Route.Ok(host.summary(), null, null))) {}
         try {
             withApproval(browser.authenticationOwner) { browsing ->
                 browsing.banner("Browsing")
                 val old = TailscaleSshAuth.pending.value.single()
-                withApproval(transfer.authenticationOwner) { independent ->
+                withApproval(transfer.owner) { independent ->
                     independent.banner("Transferring")
                     assertEquals(2, TailscaleSshAuth.pending.value.size)
                     browser.close()
@@ -73,7 +74,7 @@ class AuthenticationOwnerTest {
             }
         } finally {
             browser.close()
-            transfer.close()
+            transfer.cancel()
         }
         assertTrue(TailscaleSshAuth.pending.value.isEmpty())
     }

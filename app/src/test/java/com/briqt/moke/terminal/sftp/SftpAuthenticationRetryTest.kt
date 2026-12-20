@@ -18,20 +18,8 @@ class SftpAuthenticationRetryTest {
         }
     }
 
-    @Test fun identityFailureStopsAtTheFirstHandshake() {
-        var attempts = 0
-        val failure = SshIdentityException("rejected")
-        val thrown = assertThrows(SshIdentityException::class.java) {
-            runMutationWithPrecheck<Unit, Unit>(
-                client = { attempts++; throw failure },
-                isClosed = { false },
-                resetConnection = { fail("Unexpected reset") },
-                precheckReadOnly = {},
-                mutateOnce = { fail("Unexpected mutation") },
-            )
-        }
-        assertSame(failure, thrown)
-        assertEquals(1, attempts)
+    @Test fun identityFailureDoesNotAuthorizeARetry() {
+        assertFalse(shouldRetrySftpBrowse(SshIdentityException("rejected")))
     }
 
     @Test fun networkAuthenticationAndTrustFailuresNeedUserAction() {

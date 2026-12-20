@@ -1,6 +1,15 @@
 package com.briqt.moke.terminal.sftp
 
+import com.briqt.moke.core.uniffi.SftpAttrs
+import com.briqt.moke.data.RouteUnavailable
+import com.briqt.moke.net.NetworkException
+import com.briqt.moke.net.RecoveryKind
+import com.briqt.moke.net.causeChain
+import com.briqt.moke.net.recovery
+import com.briqt.moke.terminal.SshIdentityException
+import com.briqt.moke.terminal.TailscaleSshAuthException
 import java.io.IOException
+import kotlin.coroutines.cancellation.CancellationException
 
 /** SFTP status numbers. The v3 decoder maps unknown and extended codes to FAILURE. */
 internal object SftpStatus {
@@ -16,10 +25,6 @@ internal object SftpStatus {
 }
 
 internal class SftpStatusException(val statusCode: UInt, message: String = "SFTP status $statusCode") : IOException(message)
-
-internal enum class SftpOpenMode(val flag: Int) {
-    READ(1), WRITE(2), CREAT(8), TRUNC(16), EXCL(32),
-}
 
 internal enum class SftpFileType { REGULAR, DIRECTORY, SYMLINK, OTHER }
 
@@ -42,4 +47,45 @@ data class SftpAttributes(
     val permissionsMask: Int? get() = mode?.toInt()?.and(0xfff)
 }
 
-internal data class SftpEntry(val name: String, val attributes: SftpAttributes)
+/** UID and GID form a single optional field in SFTP v3. Never infer ownership from defaults. */
+internal fun SftpAttrs.attributes(): SftpAttributes {
+    val length = size?.toLong()
+    if (length != null && length < 0) throw IOException("Invalid remote file size")
+    return SftpAttributes(length, mtime?.toLong(), uid, mode, gid)
+}
+
+internal fun SftpAttributes.wire() = SftpAttrs(size?.toULong(), mtime?.toUInt(), uid, gid, mode)
+
+internal class DirectoryPreviewException : IOException()
+
+/** A rejected identity, approval or route needs explicit recovery. */
+internal fun shouldRetrySftpBrowse(failure: Throwable): Boolean =
+    failure.causeChain().none {
+        it is SshIdentityException || it is TailscaleSshAuthException || it is RouteUnavailable ||
+            it is CancellationException || it is DirectoryPreviewException ||
+            (it is NetworkException && it.recovery?.kind != RecoveryKind.RETRY)
+    }
+
+/** True when an SFTP status error came from a live server response rather than a broken transport. */
+internal fun isMissingSftpPath(t: Throwable): Boolean =
+    generateSequence(t) { it.cause }.take(8).any { it is SftpStatusException && it.statusCode == SftpStatus.NO_SUCH_FILE }
+
+internal fun isLiveServerSftpStatus(t: Throwable): Boolean =
+    t is SftpStatusException &&
+        t.statusCode != SftpStatus.NO_CONNECTION &&
+        t.statusCode != SftpStatus.CONNECTION_LOST
+
+/** 远端目录里的一项。[mtime] 是 epoch 秒（SFTP 协议口径）。 */
+data class RemoteEntry(
+    val name: String,
+    val path: String,
+    val isDir: Boolean,
+    val isLink: Boolean,
+    val size: Long,
+    val mtime: Long,
+    /** rwxr-xr-x 形式；解析不出时为空串。 */
+    val permissions: String,
+)
+
+/** 续传判定用的远端文件身份。 */
+data class RemoteStat(val size: Long, val mtime: Long, val isDir: Boolean)

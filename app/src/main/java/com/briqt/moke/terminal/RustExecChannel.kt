@@ -3,7 +3,6 @@ package com.briqt.moke.terminal
 import android.util.Log
 import com.briqt.moke.core.uniffi.SshConnection
 import com.briqt.moke.core.uniffi.SshExecHandle
-import com.briqt.moke.terminal.sftp.RustSftpClient
 import java.net.ServerSocket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -35,7 +34,6 @@ internal class RustSshConnection(
         return RustDirectStream(hooks.call { connection.openDirectTcpip(host, port.toUShort()) }, hooks)
     }
 
-    fun openSftp(): RustSftpClient = RustSftpClient(hooks.call { connection.openSftp() }, hooks)
 
     private val listeners = ConcurrentHashMap.newKeySet<ForwardListener>()
     private val watching = AtomicBoolean()
