@@ -811,35 +811,43 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         }
     }
 
-    suspend fun downloadForExternalApp(remotePath: String, fileName: String): File? {
-        if (_viewerState.value.let { it.active && (it.loading || it.refreshing || it.saving) }) return null
-        job?.cancel()
-        job = null
-        val ticket = work.begin() ?: return null
-        _viewerState.update { if (it.active) it.copy(sharingExternal = true) else it }
-        // Until it is returned the copy is still deleted on any failure, cancellation included.
-        val accepted = AtomicReference<Pair<KernelFiles, File>?>(null)
-        return try {
-            // The private copy keeps the file's name in a directory of its own.
-            withContext(Dispatchers.IO) {
-                work.execute(ticket) { s -> s.exportShared(remotePath, fileName).also { accepted.set(s to it) } }
-            }.also { synchronized(sharedCopies) { accepted.getAndSet(null)?.let(sharedCopies::add) } }
-        } catch (t: CancellationException) {
-            accepted.getAndSet(null)?.let { (page, file) -> page.discard(file) }
-            throw t
-        } catch (t: Throwable) {
-            accepted.getAndSet(null)?.let { (page, file) -> page.discard(file) }
-            if (_viewerState.value.active) {
-                val base = t.connectFailureText(appContext).ifBlank { t.javaClass.simpleName }
-                _viewerState.update { it.copy(saveError = base) }
-            } else {
-                fail(ticket, t)
+    suspend fun downloadForExternalApp(remotePath: String, fileName: String): File? =
+        withContext(Dispatchers.Main.immediate) {
+            if (_viewerState.value.let { it.active && (it.loading || it.refreshing || it.saving) }) return@withContext null
+            job?.cancel()
+            job = null
+            val ticket = work.begin() ?: return@withContext null
+            _viewerState.update { if (it.active) it.copy(sharingExternal = true) else it }
+            // Keep ownership across the return from IO. Only the current page can take the copy.
+            val accepted = AtomicReference<File?>(null)
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    work.execute(ticket) { it.exportShared(remotePath, fileName).also(accepted::set) }
+                }
+                val delivered = work.commit(ticket) {
+                    synchronized(sharedCopies) { sharedCopies.add(ticket.page.connection to file) }
+                    accepted.set(null)
+                }
+                file.takeIf { delivered }
+            } catch (t: CancellationException) {
+                throw t
+            } catch (t: Throwable) {
+                if (_viewerState.value.active) {
+                    val base = t.connectFailureText(appContext).ifBlank { t.javaClass.simpleName }
+                    work.commit(ticket) { _viewerState.update { it.copy(saveError = base) } }
+                } else {
+                    fail(ticket, t)
+                }
+                null
+            } finally {
+                work.commit(ticket) {
+                    _viewerState.update { if (it.active) it.copy(sharingExternal = false) else it }
+                }
+                accepted.getAndSet(null)?.let { file ->
+                    withContext(NonCancellable + Dispatchers.IO) { (appContext as MokeApplication).viewerFiles.discard(file) }
+                }
             }
-            null
-        } finally {
-            _viewerState.update { if (it.active) it.copy(sharingExternal = false) else it }
         }
-    }
 
     fun closeViewer() {
         viewerJob?.cancel()
@@ -977,7 +985,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         viewerJob?.cancel()
         viewerJob = null
         _viewerState.update {
-            it.copy(pendingSave = null, savingId = null, reviewRequired = it.reviewRequired || it.saving)
+            it.copy(pendingSave = null, savingId = null, sharingExternal = false, reviewRequired = it.reviewRequired || it.saving)
         }
         // Closing never blocks and runs on without this controller's scope, which may be gone already; its
         // prompts end here.
