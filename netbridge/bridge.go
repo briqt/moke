@@ -723,6 +723,7 @@ func (b *bridge) openUDPRelay(configJSON string) (relay.Info, error) {
 		return relay.Info{}, err
 	}
 	var network relay.Network
+	var listen func(ctx context.Context, network, address string) (net.PacketConn, error)
 	switch {
 	case n.proxy != nil:
 		if !n.proxy.SupportsUDP() {
@@ -732,11 +733,12 @@ func (b *bridge) openUDPRelay(configJSON string) (relay.Info, error) {
 		proxy := *n.proxy
 		// A network change drops the association's control connection; the relay
 		// then associates again (RFC 1928 ties the association to that connection).
-		network = relay.Network{ID: n.id, AnySource: true, Reopen: true, ListenPacket: func(string, string) (net.PacketConn, error) {
-			ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+		listen = func(ctx context.Context, _, _ string) (net.PacketConn, error) {
+			ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 			defer cancel()
 			return proxy.AssociateUDP(ctx)
-		}}
+		}
+		network = relay.Network{ID: n.id, AnySource: true, Reopen: true}
 	default:
 		// The target must be a literal address inside this tailnet, exactly like a
 		// TCP dial (the app resolves names with ResolveTarget first).
@@ -752,7 +754,24 @@ func (b *bridge) openUDPRelay(configJSON string) (relay.Info, error) {
 			b.release(n)
 			return relay.Info{}, codes.Boundary("open UDP relay", err, codes.Internal, n.secrets...)
 		}
-		network = relay.Network{ID: n.id, IPs: n.node.IPs(), Reopen: true, ListenPacket: n.node.ListenPacket}
+		node := n.node
+		listen = func(_ context.Context, network, address string) (net.PacketConn, error) {
+			return node.ListenPacket(network, address)
+		}
+		network = relay.Network{ID: n.id, IPs: n.node.IPs(), Reopen: true}
+	}
+	network.ListenPacket = func(network, address string) (net.PacketConn, error) {
+		return listen(context.Background(), network, address)
+	}
+	// Replacements open, and fail, after this call returns: redact their errors
+	// with the secrets of this exact network now.
+	secrets := n.secrets
+	network.ListenContext = func(ctx context.Context, network, address string) (net.PacketConn, error) {
+		conn, err := listen(ctx, network, address)
+		if err != nil {
+			return nil, codes.Boundary("", err, codes.Internal, secrets...)
+		}
+		return conn, nil
 	}
 	// The registered session owns this exact network's lease. Its one closing
 	// owner returns it after socket shutdown, including bulk closes; looking up
@@ -770,6 +789,31 @@ func (b *bridge) openUDPRelay(configJSON string) (relay.Info, error) {
 // key stays in memory and is removed from any error text.
 func (b *bridge) startUDPRelay(id string, port int, key string) error {
 	return codes.Boundary("start UDP relay", b.relays.Start(id, port, key), codes.InvalidArgument, key)
+}
+
+// startLocalUDPRelay starts an open relay for the in-process client with the
+// lease's loopback key. The relay keeps its own copy; key is cleared here and
+// never enters error text.
+func (b *bridge) startLocalUDPRelay(id string, port int, key []byte) error {
+	defer clear(key)
+	return codes.Boundary("start UDP relay", b.relays.StartLocal(id, port, key), codes.InvalidArgument)
+}
+
+// refreshLocalUDPRelay replaces the network side of a relay started for the
+// in-process client; see relay.Manager.Refresh.
+func (b *bridge) refreshLocalUDPRelay(id string, backend, request int64) (int64, error) {
+	if backend < 1 || request < 1 {
+		return 0, codes.New(codes.InvalidArgument, "refresh needs positive backend and request numbers")
+	}
+	current, err := b.relays.Refresh(id, uint64(backend), uint64(request))
+	if err != nil {
+		fallback := codes.Internal
+		if errors.Is(err, relay.ErrRefused) {
+			fallback = codes.InvalidArgument
+		}
+		return 0, codes.Boundary("refresh UDP relay", err, fallback)
+	}
+	return int64(current), nil
 }
 
 func (b *bridge) closeUDPRelay(id string) error {

@@ -222,6 +222,29 @@ func StartUDPRelay(id string, port int, key string) error {
 	return defaultBridge.startUDPRelay(id, port, key)
 }
 
+// StartLocalRelay starts forwarding to mosh-server's UDP port for the
+// in-process client, which wraps each datagram for this relay: one version
+// byte, the datagram, and HMAC-SHA256 keyed with localAuth over
+// "moke-relay-v1", the sending and listening loopback ports (big-endian u16)
+// and the datagram. localAuth is the relay lease's 32 random bytes, unrelated
+// to the session key; the relay keeps a copy and clears the given slice. Only
+// the datagram is forwarded. A relay is started once, by this or StartUDPRelay.
+func StartLocalRelay(id string, port int, localAuth []byte) error {
+	return defaultBridge.startLocalUDPRelay(id, port, localAuth)
+}
+
+// RefreshLocalRelay replaces the network-side socket or association of a relay
+// started with StartLocalRelay, for a backend that went silent while still
+// accepting sends. The loopback port, key and client stay. backend is the
+// sequence last seen (the first is 1); request numbers the refreshes of this
+// relay, so repeating one joins its replacement and an older one is refused. A
+// backend already replaced, also after a failed read, is not replaced again.
+// It returns the sequence of the backend in use; INVALID_ARGUMENT means the
+// request no longer applies and nothing was opened.
+func RefreshLocalRelay(id string, backend int64, request int64) (int64, error) {
+	return defaultBridge.refreshLocalUDPRelay(id, backend, request)
+}
+
 func CloseUDPRelay(id string) error { return defaultBridge.closeUDPRelay(id) }
 
 // Stats is diagnostic JSON without any configuration value.
