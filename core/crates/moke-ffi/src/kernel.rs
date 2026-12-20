@@ -5,9 +5,9 @@
 use moke_domain::EffectiveTarget;
 use moke_kernel::files::{
     LocalRefusal,
-    local::{CreateKind, OpenMode},
+    local::{CreateKind, HostFd, OpenMode},
 };
-use moke_kernel::platform::{HostAnswer, HostRequest};
+use moke_kernel::platform::{self, HostRequest};
 use moke_kernel::{
     control::*,
     executor::Phase,
@@ -90,7 +90,14 @@ pub enum LocalRefusal {
     Other,
 }
 
-#[uniffi::remote(Enum)]
+/// A host's answer as it crosses the boundary. A file's `fd` is a number the
+/// host detached for this answer; it becomes a kernel handoff only in
+/// [Kernel::answer_host].
+#[derive(uniffi::Enum)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "The host exchanges one owned route by value per hop."
+)]
 pub enum HostAnswer {
     Commands {
         startup: Option<String>,
@@ -156,6 +163,92 @@ pub enum HostAnswer {
         message: String,
         code: Option<String>,
     },
+}
+
+impl HostAnswer {
+    /// # Safety
+    ///
+    /// A file answer's `fd` must be a descriptor the host detached for this
+    /// answer and closes itself only after its offer is released or the
+    /// answer is refused.
+    unsafe fn into_kernel(self) -> platform::HostAnswer {
+        use platform::HostAnswer as K;
+        match self {
+            Self::Commands {
+                startup,
+                login,
+                trust_wait,
+            } => K::Commands {
+                startup,
+                login,
+                trust_wait,
+            },
+            Self::Route { target, epoch } => K::Route { target, epoch },
+            Self::Ticket {
+                resource,
+                host,
+                port,
+                username,
+                password,
+            } => K::Ticket {
+                resource,
+                host,
+                port,
+                username,
+                password,
+            },
+            Self::Diagnostic { code } => K::Diagnostic { code },
+            Self::Verified {
+                trusted,
+                changed,
+                notice,
+            } => K::Verified {
+                trusted,
+                changed,
+                notice,
+            },
+            Self::Password { value } => K::Password { value },
+            Self::Key { pem, passphrase } => K::Key { pem, passphrase },
+            Self::Approval => K::Approval,
+            Self::Resolved { address } => K::Resolved { address },
+            Self::Relay { resource, port } => K::Relay { resource, port },
+            Self::File {
+                resource,
+                fd,
+                uri,
+                token,
+                seekable,
+                syncable,
+                adapted,
+                size,
+                modified,
+            } => K::File {
+                resource,
+                // SAFETY: the caller's contract for file answers.
+                fd: unsafe { HostFd::detached(fd) },
+                uri,
+                token,
+                seekable,
+                syncable,
+                adapted,
+                size,
+                modified,
+            },
+            Self::Stat {
+                size,
+                modified,
+                length,
+            } => K::Stat {
+                size,
+                modified,
+                length,
+            },
+            Self::Refused { reason } => K::Refused { reason },
+            Self::Done => K::Done,
+            Self::Failed => K::Failed,
+            Self::Failure { message, code } => K::Failure { message, code },
+        }
+    }
 }
 
 #[derive(uniffi::Record)]
@@ -349,11 +442,13 @@ impl Kernel {
                 deadline_ms,
             }))
     }
-    pub async fn answer_host(
-        &self,
-        id: RequestId,
-        value: HostAnswer,
-    ) -> Result<Decision, KernelError> {
+    /// Only the foreign host calls this: Rust code cannot reach it, so no safe
+    /// Rust caller hands over a descriptor number it still owns.
+    async fn answer_host(&self, id: RequestId, value: HostAnswer) -> Result<Decision, KernelError> {
+        // SAFETY: the host detaches a file answer's descriptor for that
+        // answer, and closes it only once its offer is released or the answer
+        // is refused.
+        let value = unsafe { value.into_kernel() };
         Ok(self.0.host_answer(id, value).await?)
     }
     pub async fn instance(&self) -> u64 {

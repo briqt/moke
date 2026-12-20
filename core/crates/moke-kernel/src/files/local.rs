@@ -19,7 +19,8 @@ use std::{
     fs::File,
     future::Future,
     io,
-    os::fd::{FromRawFd, OwnedFd, RawFd},
+    mem::ManuallyDrop,
+    os::fd::{FromRawFd, IntoRawFd, OwnedFd, RawFd},
     sync::Arc,
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -76,12 +77,78 @@ pub struct Reservation {
     _slot: OwnedSemaphorePermit,
 }
 
-/// One descriptor the host detached and handed over with the offer of one
-/// request. It owns nothing until [Self::adopt] converts that offer.
+/// The descriptor a file answer hands over. It cannot be copied, and safe
+/// code makes one only by giving up an [OwnedFd]. Until the kernel adopts it,
+/// its host keeps the close: dropping one made from an owned descriptor closes
+/// it, and the host closes a detached one itself once its offer is released.
+///
+/// A number or a borrowed descriptor is not one:
+///
+/// ```compile_fail,E0277
+/// use std::os::fd::AsRawFd;
+/// let file = std::fs::File::open("/dev/null").unwrap();
+/// let fd = moke_kernel::files::local::HostFd::from(file.as_raw_fd());
+/// ```
+///
+/// ```compile_fail,E0277
+/// use std::os::fd::AsFd;
+/// let file = std::fs::File::open("/dev/null").unwrap();
+/// let fd = moke_kernel::files::local::HostFd::from(file.as_fd());
+/// ```
+pub struct HostFd {
+    fd: RawFd,
+    owned: bool,
+}
+
+impl From<OwnedFd> for HostFd {
+    fn from(fd: OwnedFd) -> Self {
+        Self {
+            fd: fd.into_raw_fd(),
+            owned: true,
+        }
+    }
+}
+
+impl HostFd {
+    /// A descriptor number a host outside Rust detached for its answer.
+    ///
+    /// # Safety
+    ///
+    /// Nothing in this process may own `fd` or close it, except that host
+    /// once the offer of the answer `fd` comes with is released or the answer
+    /// is refused. Converting that offer moves the descriptor to the kernel.
+    pub unsafe fn detached(fd: RawFd) -> Self {
+        Self { fd, owned: false }
+    }
+
+    /// Takes the descriptor over.
+    ///
+    /// # Safety
+    ///
+    /// The offer of the answer this descriptor came with must have converted.
+    unsafe fn adopt(self) -> OwnedFd {
+        let this = ManuallyDrop::new(self);
+        // SAFETY: from `From<OwnedFd>`, this value is the only owner; a
+        // detached number has no other owner once its offer converted.
+        unsafe { OwnedFd::from_raw_fd(this.fd) }
+    }
+}
+
+impl Drop for HostFd {
+    fn drop(&mut self) {
+        if self.owned {
+            // SAFETY: made from an owned descriptor and never adopted.
+            drop(unsafe { OwnedFd::from_raw_fd(self.fd) });
+        }
+    }
+}
+
+/// One descriptor the host handed over with the offer of one request. The
+/// kernel owns nothing of it until [Self::adopt] converts that offer.
 pub struct Handoff {
     op: OperationId,
     resource: u64,
-    fd: RawFd,
+    fd: HostFd,
 }
 
 /// Whether a handoff can carry `fd` for `resource`: any open descriptor
@@ -95,12 +162,10 @@ impl Handoff {
     ///
     /// # Safety
     ///
-    /// `fd` must be the descriptor the host detached for its delivered answer
-    /// to `op` offering `resource`, and nothing else in this process may own
-    /// it. The host gives it up when that offer converts and closes it
-    /// otherwise.
-    unsafe fn new(op: OperationId, resource: u64, fd: RawFd) -> Option<Self> {
-        carries(resource, fd).then_some(Self { op, resource, fd })
+    /// `fd` must be the descriptor of the delivered answer to `op` offering
+    /// `resource`: converting that offer is what ends the host's close.
+    unsafe fn new(op: OperationId, resource: u64, fd: HostFd) -> Option<Self> {
+        carries(resource, fd.fd).then_some(Self { op, resource, fd })
     }
 
     /// Converts the offer this handoff names and takes its descriptor, in the
@@ -116,9 +181,8 @@ impl Handoff {
             return None;
         }
         // SAFETY: only `new` builds a handoff, binding this descriptor to the
-        // delivered offer; converting that offer leaves the kernel its only
-        // owner, and `self` is consumed here.
-        let fd = unsafe { OwnedFd::from_raw_fd(self.fd) };
+        // delivered offer, which just converted.
+        let fd = unsafe { self.fd.adopt() };
         Some(Descriptor::adopt(fd, reservation, lane))
     }
 }
@@ -273,8 +337,7 @@ impl HostFiles {
             });
         };
         // SAFETY: `ask` returns only an answer the ledger accepted and
-        // delivered for `child.op`, whose offer names `resource`; the host
-        // detached `fd` for that answer and keeps nothing of it.
+        // delivered for `child.op`, whose offer names `resource`.
         let handoff = unsafe { Handoff::new(child.op, resource, fd) }.ok_or(other)?;
         let descriptor = self
             .port
@@ -381,8 +444,11 @@ mod tests {
     fn handoff(op: OperationId, resource: u64) -> (Handoff, RawFd) {
         let (a, _) = UnixStream::pair().unwrap();
         let fd = a.into_raw_fd();
-        // SAFETY: `fd` was just detached here and nothing else owns it.
-        (unsafe { Handoff::new(op, resource, fd) }.unwrap(), fd)
+        // SAFETY: `fd` was just detached here; this test closes it unless the
+        // kernel adopts it.
+        let fd = (unsafe { HostFd::detached(fd) }, fd);
+        // SAFETY: only `adopt` binds a handoff to an offer in these tests.
+        (unsafe { Handoff::new(op, resource, fd.0) }.unwrap(), fd.1)
     }
 
     /// Records each closed number, then really closes it.
@@ -399,6 +465,30 @@ mod tests {
             }),
         );
         (lane, closes)
+    }
+
+    #[test]
+    fn a_handoff_closes_only_a_descriptor_it_was_given() {
+        use std::io::Read;
+        // Given up by a Rust host and never adopted: dropping it closes it.
+        let (a, mut peer) = UnixStream::pair().unwrap();
+        peer.set_nonblocking(true).unwrap();
+        drop(HostFd::from(OwnedFd::from(a)));
+        assert_eq!(
+            peer.read(&mut [0u8]).ok(),
+            Some(0),
+            "an owned descriptor leaked"
+        );
+        // A detached number stays with its host.
+        let (a, mut peer) = UnixStream::pair().unwrap();
+        let fd = a.into_raw_fd();
+        // SAFETY: this test is the host and closes `fd` below.
+        drop(unsafe { HostFd::detached(fd) });
+        peer.set_nonblocking(true).unwrap();
+        let open = peer.read(&mut [0u8]).unwrap_err().kind() == io::ErrorKind::WouldBlock;
+        assert!(open, "a detached descriptor was closed");
+        // SAFETY: the peer saw no end, so `fd` still names this socket.
+        drop(unsafe { OwnedFd::from_raw_fd(fd) });
     }
 
     #[test]
@@ -621,7 +711,8 @@ mod tests {
             }
         });
         let (ours, mut peer) = UnixStream::pair().unwrap();
-        let fd = ours.into_raw_fd();
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&ours);
+        let handed = HostFd::from(OwnedFd::from(ours));
         let id = host(&port, &mut seen, |id, request| {
             assert!(matches!(
                 request,
@@ -632,7 +723,7 @@ mod tests {
             ));
             HostAnswer::File {
                 resource: id.owner.serial,
-                fd,
+                fd: handed,
                 uri: "u".into(),
                 token: 3,
                 seekable: false,

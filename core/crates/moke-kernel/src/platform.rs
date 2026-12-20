@@ -7,7 +7,7 @@ use crate::{
     control::*,
     files::{
         LocalRefusal,
-        local::{CreateKind, OpenMode},
+        local::{CreateKind, HostFd, OpenMode},
     },
     identity::{SessionNetworkEpoch, current_route},
     port::{Port, Unanswered},
@@ -143,10 +143,10 @@ pub enum HostAnswer {
         resource: u64,
         port: u16,
     },
-    /// A local file whose descriptor `fd` the host detached for this answer.
+    /// A local file and the descriptor handed over with it.
     File {
         resource: u64,
-        fd: i32,
+        fd: HostFd,
         /// Where the file actually is, which the provider may have chosen.
         uri: String,
         /// Names a private copy the host deletes unless it is received.

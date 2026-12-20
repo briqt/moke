@@ -9,7 +9,7 @@ use moke_kernel::{
     Kernel,
     control::*,
     files::{
-        local::{CreateKind, HostFiles},
+        local::{CreateKind, HostFd, HostFiles},
         page::{Change, Changed, Kept, Page, Preview},
         registry::Kind,
         remote::{Dialer, SshHandshake},
@@ -20,7 +20,7 @@ use moke_ssh::save::{SaveRequest, SaveResult};
 use std::{
     collections::HashMap,
     env,
-    os::fd::IntoRawFd,
+    os::fd::OwnedFd,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
@@ -95,7 +95,7 @@ async fn host(kernel: &'static Kernel, dir: PathBuf, copies: Copies) {
                             copies.lock().unwrap().insert(next, path.clone());
                             HostAnswer::File {
                                 resource: id.owner.serial,
-                                fd: file.into_raw_fd(),
+                                fd: HostFd::from(OwnedFd::from(file)),
                                 uri: path.display().to_string(),
                                 token: next,
                                 seekable: true,
