@@ -133,8 +133,8 @@ class HeldPasteMenuTest {
             assertTrue(uploads.isEmpty())
             view.dismissTextSelectionMode()
 
-            // A tap clears on up, even immediately after the handles appear. Until the cleared frame
-            // is drawn the old toolbar is still visible, but it must no longer accept a paste.
+            // A small move is still a tap. Keep the toolbar until the cleared frame, but refuse
+            // a paste as soon as the finger lifts.
             longPress()
             until("plain paste shown") { draw(); cursors().actionMode != null }
             val plain = checkNotNull(cursors().actionMode)
@@ -143,12 +143,19 @@ class HeldPasteMenuTest {
             assertTrue(toolbar.isShowing)
             assertTrue(toolbar.contentView !is com.termux.view.textselection.TextSelectionHandleView)
             val serial = screen.gestures
-            val now = SystemClock.uptimeMillis()
-            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
-                val event = MotionEvent.obtain(now, now, action, 100f, 100f, 0)
+            val down = SystemClock.uptimeMillis()
+            fun touch(action: Int, x: Float) {
+                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, 100f, 0)
                 event.source = InputDevice.SOURCE_TOUCHSCREEN
                 try { view.onTouchEvent(event) } finally { event.recycle() }
             }
+            touch(MotionEvent.ACTION_DOWN, 100f)
+            touch(MotionEvent.ACTION_MOVE, 101f)
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(200))
+            assertTrue(toolbar.isShowing)
+            assertTrue(checkNotNull(screen.drawn).selectionId() != 0L)
+            assertEquals(serial, screen.gestures)
+            touch(MotionEvent.ACTION_UP, 101f)
             assertEquals(serial + 1uL, screen.gestures)
             assertTrue(checkNotNull(screen.drawn).selectionId() != 0L)
             assertTrue(plain.menu.performIdentifierAction(TerminalController.ITEM_PASTE_PLAIN, 0))

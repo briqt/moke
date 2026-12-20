@@ -101,12 +101,10 @@ final class GestureAndScaleRecognizer {
             owner = Owner.PENDING;
             if (stoppedFling) tapDownTime = -1;
             gestures.setIsLongpressEnabled(!stoppedFling);
-        } else if ((action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) && tapEligible) {
-            float dx = event.getX() - downX, dy = event.getY() - downY;
-            if (dx * dx + dy * dy > tapSlopSquared) {
-                tapEligible = false;
-                tapDownTime = -1;
-            }
+        } else if ((action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP)
+                && tapEligible && isDrag(event)) {
+            tapEligible = false;
+            tapDownTime = -1;
         } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
             tapEligible = false;
             if (owner != Owner.CONSUMED && owner != Owner.SELECTION) owner = Owner.SCALE;
@@ -128,6 +126,11 @@ final class GestureAndScaleRecognizer {
             if (owner == Owner.PENDING && tapEligible && listener.onUp(event)) tapDownTime = -1;
             owner = Owner.IDLE;
         }
+    }
+
+    boolean isDrag(MotionEvent event) {
+        float dx = event.getX() - downX, dy = event.getY() - downY;
+        return owner == Owner.SCROLL || dx * dx + dy * dy > tapSlopSquared;
     }
 
     void cancel() {

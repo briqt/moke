@@ -1038,8 +1038,11 @@ public final class TerminalView extends View {
         final int action = event.getActionMasked();
         checkInputContext();
         if (isSelectingText()) {
-            updateFloatingToolbarVisibility(event);
+            // Schedule the restore before UP so a dismissal can cancel it. Let the recognizer
+            // distinguish a drag from tap jitter before hiding the toolbar on MOVE.
+            if (action != MotionEvent.ACTION_MOVE) updateFloatingToolbarVisibility(event);
             mGestureRecognizer.onTouchEvent(event);
+            if (action == MotionEvent.ACTION_MOVE && mGestureRecognizer.isDrag(event)) hideFloatingToolbar();
             return true;
         }
         if (event.isFromSource(InputDevice.SOURCE_MOUSE)) {
