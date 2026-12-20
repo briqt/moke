@@ -83,8 +83,8 @@ class KernelFilesLifecycleTest {
         assertEquals(5, pages.size)
     }
 
-    private fun controller(page: KernelFiles): FilesController {
-        val controller = FilesController(app, CoroutineScope(Job().apply { cancel() }))
+    private fun controller(page: KernelFiles, scope: CoroutineScope = CoroutineScope(Job().apply { cancel() })): FilesController {
+        val controller = FilesController(app, scope)
         val field = FilesController::class.java.getDeclaredField("work").apply { isAccessible = true }
         @Suppress("UNCHECKED_CAST")
         (field.get(controller) as FilesWork<KernelFiles>).attach(page)
@@ -179,6 +179,37 @@ class KernelFilesLifecycleTest {
             assertTrue(page.retired.await())
             assertEquals(listOf(page.authentication.fileRoot, page.authentication.fileRoot), checks)
         } finally {
+            controller.close()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun aSuccessfulRetryAfterTheRecoveryTimeoutReleasesThePage(): Unit = runBlocking {
+        val done = CompletableDeferred<Unit>()
+        var first = true
+        val page = KernelFiles(host, null, app, dialsDrained = {
+            if (first) {
+                first = false
+                throw java.io.IOException("first close failed")
+            }
+            withTimeout(10_000) { done.await() }
+            true
+        }).also { pages += it }
+        assertTrue(admits(page))
+        val controller = controller(page, this)
+        val field = FilesController::class.java.getDeclaredField("pendingRecovery").apply { isAccessible = true }
+        val pending = field.get(controller) as Set<*>
+        try {
+            assertFalse(controller.pauseForRecovery())
+            assertFalse(controller.pauseForRecovery(200))
+            assertEquals(1, pending.size)
+            done.complete(Unit)
+            withTimeout(5_000) {
+                assertTrue(page.retired.await())
+                while (pending.isNotEmpty()) kotlinx.coroutines.yield()
+            }
+        } finally {
+            done.complete(Unit)
             controller.close()
         }
     }

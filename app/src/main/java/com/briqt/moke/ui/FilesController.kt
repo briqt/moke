@@ -56,6 +56,7 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -999,11 +1000,15 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
     private fun disconnect(): FilesWork.Page<KernelFiles>? {
         val old = detach() ?: return null
         pendingRecovery.add(old)
+        observeRetirement(old, old.connection.retired)
+        return old
+    }
+
+    private fun observeRetirement(old: FilesWork.Page<KernelFiles>, result: Deferred<Boolean>) {
         scope.launch {
             work.closeAndDrain(old)
-            if (old.connection.retired.await()) pendingRecovery.remove(old)
+            if (result.await()) pendingRecovery.remove(old)
         }
-        return old
     }
 
     /** A timeout leaves the page available to the next recovery request. Its cleanup keeps running. */
@@ -1016,7 +1021,10 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         val complete = withTimeoutOrNull(timeoutMillis) {
             pending.all { old ->
                 work.closeAndDrain(old)
-                val ready = old.connection.awaitRetirement(retry = old !== detached)
+                val previous = old.connection.retired
+                val result = old.connection.retirement(retry = old !== detached)
+                if (result !== previous) observeRetirement(old, result)
+                val ready = result.await()
                 if (ready) pendingRecovery.remove(old)
                 ready
             }

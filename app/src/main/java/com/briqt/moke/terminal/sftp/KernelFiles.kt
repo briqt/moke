@@ -285,10 +285,10 @@ internal class KernelFiles(
     override fun close() = retire(null)
 
     /** Only an explicit retry can replace a failed result. Never start a second cleanup while one runs. */
-    internal suspend fun awaitRetirement(retry: Boolean): Boolean {
+    internal suspend fun retirement(retry: Boolean): Deferred<Boolean> {
         val previous = checkNotNull(retirement.get())
         if (retry && previous.isCompleted && !previous.await()) retire(previous)
-        return retired.await()
+        return retired
     }
 
     private fun retire(previous: CompletableDeferred<Boolean>?) {
