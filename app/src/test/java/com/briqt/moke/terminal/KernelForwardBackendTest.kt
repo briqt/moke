@@ -13,7 +13,9 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -73,6 +75,17 @@ class KernelForwardBackendTest {
 
     private fun entry(generation: ULong, port: UShort, state: ForwardState = ForwardState.ACTIVE, to: ForwardTarget = wanted) =
         ForwardEntry(to, generation, port, state)
+
+    /** Runs a caller's tasks only when the test hands them out. */
+    private class Paused : CoroutineDispatcher() {
+        val tasks = Channel<Runnable>(Channel.UNLIMITED)
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            tasks.trySend(block)
+        }
+        fun drain() {
+            while (true) (tasks.tryReceive().getOrNull() ?: return).run()
+        }
+    }
 
     /** Entries whose first reader waits at a gate until the test opens it. */
     private class Gated(private val items: List<ForwardEntry>) : AbstractList<ForwardEntry>() {
@@ -143,7 +156,10 @@ class KernelForwardBackendTest {
                 2uL -> ForwardConclusion.Started(3u, 5001u, 5u)
                 3uL -> ForwardConclusion.Started(5u, 5002u, 7u)
                 4uL -> ForwardConclusion.Removed(8u)
-                else -> ForwardConclusion.Started(6u, 5002u, 9u)
+                5uL -> ForwardConclusion.Started(6u, 5002u, 9u)
+                6uL -> ForwardConclusion.Started(8u, 5003u, 11u)
+                7uL -> ForwardConclusion.Removed(12u)
+                else -> ForwardConclusion.Started(9u, 5003u, 13u)
             }
         }
         val backend = KernelForwardBackend(Source(session, scope))
@@ -179,6 +195,34 @@ class KernelForwardBackendTest {
         backend.entries.first { entries -> entries.any { it.gen == 7L } }
         session.held.getValue(5u).complete(Unit)
         assertNull(renewed.await())
+
+        // A caller resumes only after its start finished in the background: a stop, or a newer generation on the
+        // same port, published before it resumes still answers nothing.
+        val fourth = PortForwards.Target(8003)
+        val far = ForwardTarget(fourth.host, 8003u)
+        val paused = Paused()
+        val caller = async(paused) { backend.start(fourth, null) }
+        paused.tasks.receive().run()
+        session.submitted.first { 6uL in it }
+        session.views.send(view(11u, entry(8u, 5003u, to = far)))
+        val resume = paused.tasks.receive()
+        assertTrue(6uL in session.forgotten.value)
+        val halting = async { backend.stop(fourth) }
+        session.views.send(view(12u))
+        halting.await()
+        resume.run()
+        paused.drain()
+        assertNull(caller.await())
+        val again = async(paused) { backend.start(fourth, null) }
+        paused.tasks.receive().run()
+        session.submitted.first { 8uL in it }
+        session.views.send(view(13u, entry(9u, 5003u, to = far)))
+        val resumeAgain = paused.tasks.receive()
+        session.views.send(view(14u, entry(10u, 5003u, to = far)))
+        backend.entries.first { entries -> entries.any { it.gen == 10L } }
+        resumeAgain.run()
+        paused.drain()
+        assertNull(again.await())
     }
 
     @Test

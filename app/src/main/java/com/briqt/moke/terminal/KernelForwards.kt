@@ -51,8 +51,13 @@ internal class KernelForwardBackend(private val source: KernelForwardSource) : F
         source.forwardScope.launch { project() }
     }
 
-    override suspend fun start(target: PortForwards.Target, localPort: Int?): Int? =
-        source.forwardScope.async { begin(target, localPort) }.await()
+    override suspend fun start(target: PortForwards.Target, localPort: Int?): Int? {
+        val wanted = ForwardTarget(target.host, target.port.toUShort())
+        val started = source.forwardScope.async { begin(wanted, localPort) }.await() ?: return null
+        // Checked last, with nothing to wait for before returning: a stop or a newer generation on the same port
+        // may have been published while the request was forgotten or this caller resumed.
+        return started.localPort.toInt().takeIf { serves(wanted, started) }
+    }
 
     override suspend fun stop(target: PortForwards.Target) {
         source.forwardScope.async { end(target) }.await()
@@ -127,19 +132,16 @@ internal class KernelForwardBackend(private val source: KernelForwardSource) : F
         }
     }
 
-    private suspend fun begin(target: PortForwards.Target, localPort: Int?): Int? {
-        val wanted = ForwardTarget(target.host, target.port.toUShort())
-        val started = request({ session, number -> session.forwardStart(number, wanted, localPort?.toUShort()) }) { session, number ->
+    /** The start's conclusion once the projection showed it serving, with its request already forgotten. */
+    private suspend fun begin(wanted: ForwardTarget, localPort: Int?): ForwardConclusion.Started? =
+        request({ session, number -> session.forwardStart(number, wanted, localPort?.toUShort()) }) { session, number ->
             when (val conclusion = session.forwardOutcome(number)) {
                 is ForwardConclusion.Started -> conclusion.takeIf { seen(it.revision) != null && serves(wanted, it) }
                 is ForwardConclusion.Failed -> null.also { seen(conclusion.revision) }
                 is ForwardConclusion.Removed -> null.also { seen(conclusion.revision) }
                 null -> null
             }
-        } ?: return null
-        // A stop or a newer generation may have been published while the request was forgotten.
-        return started.localPort.toInt().takeIf { serves(wanted, started) }
-    }
+        }
 
     private suspend fun end(target: PortForwards.Target) {
         val wanted = ForwardTarget(target.host, target.port.toUShort())
