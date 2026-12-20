@@ -105,7 +105,13 @@ class StoreMaintenanceTest {
                 }
                 withTimeout(3_000) {
                     assertEquals(StoreResult.Failed(StoreFailure.IO), deletion.await())
-                    app.storeMutex.withLock { assertTrue(stores.updateKeys { emptyList() }) }
+                    val cancelled = CompletableDeferred<String>()
+                    app.kernelHost.networkActions.register(this) { cancelled.complete(it) }
+                    val retry = app.storeMutex.withLock { stores.retireNetwork(network.summary(), delete = true) }
+                    assertEquals(StoreResult.Failed(StoreFailure.BUSY), retry)
+                    assertFalse(cancelled.isCompleted)
+                    val key = KeyEntry(id = "other", name = "other", privateKeyPem = "sample")
+                    app.storeMutex.withLock { assertTrue(stores.updateKeys { listOf(key) }) }
                 }
                 // A different operation can now claim this identity.
                 app.networks.pauseForRemoval(network.id, 0uL)

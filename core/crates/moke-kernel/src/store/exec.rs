@@ -224,6 +224,23 @@ impl<B: Blobs> Executor<B> {
         match msg {
             Message::Cancelled => {}
             Message::Submit(id, edit, Some(cancel)) => {
+                // A new network intent must not cancel login or hold the caller's
+                // store lock while a previous write is still being reloaded.
+                if self.cache.pending.contains(&Block::Networks)
+                    && matches!(
+                        *edit,
+                        StoreEdit::NetworkPrepare { .. }
+                            | StoreEdit::NetworkLogout { .. }
+                            | StoreEdit::NetworkDelete { .. }
+                    )
+                {
+                    self.registry.publish(
+                        id,
+                        StoreStatus::Busy.into(),
+                        self.port.clock.sample().elapsed,
+                    );
+                    return;
+                }
                 let lock = self.serial.for_edit(&edit);
                 let flow = flows::Flow::new(
                     self.registry.clone(),
