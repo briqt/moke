@@ -281,7 +281,30 @@ jobs:
           bash scripts/verify-netbridge.sh check
 
       - name: Assemble debug APK, run unit tests and lint all modules
-        run: ./gradlew assembleDebug testDebugUnitTest lintDebug --stacktrace
+        shell: bash
+        run: |
+          build=(./gradlew assembleDebug testDebugUnitTest lintDebug --stacktrace --console=plain --dependency-verification strict)
+          log="$RUNNER_TEMP/android-build.log"
+          if "${build[@]}" 2>&1 | tee "$log"; then
+            exit 0
+          else
+            status=("${PIPESTATUS[@]}")
+          fi
+
+          # A restored dependency cache can still require the plugin marker POM.
+          # Retry only root plugin resolution, before any build task has run.
+          plugin=org.jetbrains.kotlin.plugin.compose
+          version=$(sed -n 's/^kotlin = "\([^"]*\)"$/\1/p' gradle/libs.versions.toml)
+          if [[ ${status[0]} != 1 || ${status[1]} != 0 || -z "$version" ]] ||
+             ! grep -Fq "Build file '$PWD/build.gradle.kts' line:" "$log" ||
+             ! grep -Fq "org.gradle.api.plugins.UnknownPluginException: Plugin [id: '$plugin', version: '$version', apply: false]" "$log" ||
+             ! grep -Fq "could not resolve plugin artifact '$plugin:$plugin.gradle.plugin:$version'" "$log" ||
+             grep -Eiq '^> Task |dependency verification|verification failed|checksum|signature verification' "$log"; then
+            exit 1
+          fi
+          echo "::warning::Could not resolve the Compose plugin marker. Retrying once."
+          sleep 5
+          "${build[@]}" --info
 
       - name: Verify bundled fonts
         run: bash scripts/verify-bundled-fonts.sh apk app/build/outputs/apk/debug/app-debug.apk
