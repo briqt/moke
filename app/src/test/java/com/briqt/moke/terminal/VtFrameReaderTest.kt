@@ -161,4 +161,32 @@ class VtFrameReaderTest {
             frame.close()
         }
     }
+
+    @Test(timeout = 60_000) fun searchFocusRowTracksFreshAndReusedLines() = frames("alpha\r\nbeta\r\nTARGET\r\ndelta", 16, 4) {
+        until { LocalFrames.text(it, 2) == "TARGET" }.close()
+        val request = request()
+        val plain = reader.read(request, null) { handle.framePart(it) }
+        assertEquals(Int.MIN_VALUE, plain.searchFocusRow())
+        handle.confirm(plain.stamp)
+        plain.close()
+
+        val found = handle.search(plain.stamp.binding, 1, VtFind.Start("TARGET"))
+        assertEquals(1, found.count.toInt())
+        val full = reader.read(request, null) { handle.framePart(it) }
+        assertEquals(2, full.searchFocusRow())
+        assertTrue(full.lines[2].hasFocus)
+        handle.confirm(full.stamp)
+        full.close()
+
+        val delta = reader.read(request.copy(baseId = full.stamp.frameId), full) { handle.framePart(it) }
+        assertSame(full.lines[2], delta.lines[2])
+        assertEquals(2, delta.searchFocusRow())
+        handle.confirm(delta.stamp)
+        delta.close()
+
+        handle.search(plain.stamp.binding, 2, VtFind.Clear)
+        val cleared = reader.read(request, null) { handle.framePart(it) }
+        assertEquals(Int.MIN_VALUE, cleared.searchFocusRow())
+        cleared.close()
+    }
 }

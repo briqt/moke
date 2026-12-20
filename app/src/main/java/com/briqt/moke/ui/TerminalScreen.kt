@@ -10,6 +10,7 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.ui.text.style.TextOverflow
 import com.briqt.moke.core.uniffi.TextAction
 import com.briqt.moke.core.uniffi.TextEntity
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import com.briqt.moke.terminal.ContentSelection
@@ -162,7 +163,7 @@ internal fun TerminalCanvas(view: TerminalView, controller: TerminalController, 
                 InfoNote(notice.orEmpty(), error = true)
             }
         } else {
-            AndroidView(factory = { view }, modifier = modifier)
+            AndroidView(factory = { view }, modifier = modifier.clipToBounds())
         }
     }
 }
@@ -515,6 +516,7 @@ fun TerminalScreen(
             }
             openingContent?.cancel()
             view.mokeCancelScroll()
+            view.setMokeSearchTopOverlayPx(0)
             view.clearMokeSearch()
             view.mokeSearchListener = null
             view.mokeOnTopRowChanged = null
@@ -637,9 +639,20 @@ fun TerminalScreen(
         searchQuery = ""
         searchCurrent = 0
         searchTotal = 0
+        view.setMokeSearchTopOverlayPx(0)
         view.clearMokeSearch()
         keyboard?.hide()
         view.requestFocus()
+    }
+    val searchOverlayPx = if (!searchOpen) {
+        0
+    } else if (searchBarHeightPx > 0) {
+        searchBarHeightPx + with(LocalDensity.current) { 16.dp.roundToPx() }
+    } else {
+        with(LocalDensity.current) { 84.dp.roundToPx() }
+    }
+    LaunchedEffect(ts.id, searchOverlayPx) {
+        view.setMokeSearchTopOverlayPx(searchOverlayPx)
     }
     LaunchedEffect(ts.id, searchOpen, searchQuery) {
         if (!searchOpen) searchBarHeightPx = 0

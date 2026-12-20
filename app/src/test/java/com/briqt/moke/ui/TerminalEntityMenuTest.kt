@@ -232,6 +232,15 @@ class TerminalEntityMenuTest {
         assertFalse(entityMenuAnchorsTop(listOf(GridSpan(0, 0, 40), GridSpan(14, 0, 10)), topRow = 0, visibleRows = 24))
     }
 
+    @Test fun menuAccountsForSearchOverlayShift() {
+        // 14-row canvas shifted down by 5 rows: link 6 rows below firstRow sits at visual row 11 (2 rows from bottom).
+        assertTrue(entityMenuAnchorsTop(listOf(GridSpan(-194, 0, 20)), topRow = -200, visibleRows = 14, topShiftRows = 5f))
+        // Link on the top shifted row itself (visual row 5) stays below the search bar, so the card anchors at bottom.
+        assertFalse(entityMenuAnchorsTop(listOf(GridSpan(-200, 0, 20)), topRow = -200, visibleRows = 14, topShiftRows = 5f))
+        // Link 3 rows below firstRow (visual row 8): 3 unobstructed rows above vs 5 rows below -> anchors at bottom.
+        assertFalse(entityMenuAnchorsTop(listOf(GridSpan(-197, 0, 20)), topRow = -200, visibleRows = 14, topShiftRows = 5f))
+    }
+
     @Test fun entityMenuSessionTracksFullMultiRowSpansAcrossScroll() {
         val wholeSpans = listOf(GridSpan(1, 10, 53), GridSpan(2, 0, 4))
         val firstSpans = listOf(GridSpan(1, 10, 53))

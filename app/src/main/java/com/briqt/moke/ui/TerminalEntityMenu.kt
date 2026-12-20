@@ -156,14 +156,20 @@ internal fun entityMenuSearchClearance(
  * Whether [EntityActionMenu] should anchor near the top of the viewport so it does not cover a selection
  * or its handles in the lower portion of the visible terminal rows.
  */
-internal fun entityMenuAnchorsTop(spans: List<GridSpan>, topRow: Int, visibleRows: Int): Boolean {
+internal fun entityMenuAnchorsTop(
+    spans: List<GridSpan>,
+    topRow: Int,
+    visibleRows: Int,
+    topShiftRows: Float = 0f,
+): Boolean {
     if (visibleRows <= 0 || spans.isEmpty()) return false
-    val minScreenRow = spans.minOf { it.row - topRow }
-    val maxScreenRow = spans.maxOf { it.row - topRow }
+    val shift = if (topShiftRows.isFinite() && topShiftRows > 0f) topShiftRows else 0f
+    val minScreenRow = spans.minOf { it.row - topRow } + shift
+    val maxScreenRow = spans.maxOf { it.row - topRow } + shift
     val threshold = (visibleRows * 0.55f).toInt().coerceAtLeast(1)
     if (maxScreenRow < threshold || maxScreenRow >= visibleRows + 2) return false
-    val spaceAbove = minScreenRow.coerceAtLeast(0)
-    val spaceBelow = (visibleRows - 1 - maxScreenRow).coerceAtLeast(0)
+    val spaceAbove = (minScreenRow - shift).coerceAtLeast(0f)
+    val spaceBelow = (visibleRows - 1 - maxScreenRow).coerceAtLeast(0f)
     return spaceAbove >= spaceBelow
 }
 

@@ -287,10 +287,18 @@ public class TextSelectionCursorController implements CursorController {
         if (!terminalView.mEmulator.isAlternateBufferActive()) {
             int row = terminalView.getCursorY(y);
             int topRow = terminalView.getTopRow();
+            int bottomTriggerRow = topRow + terminalView.mEmulator.getRows();
+            float shiftY = terminalView.getTranslationY();
+            if (shiftY > 0f && terminalView.getHeight() > 0) {
+                int visibleBottomRow = terminalView.getCursorY(terminalView.getHeight() - shiftY);
+                if (visibleBottomRow > topRow && visibleBottomRow < bottomTriggerRow) {
+                    bottomTriggerRow = visibleBottomRow;
+                }
+            }
             int target = topRow;
             if (row <= topRow) {
                 target = Math.max(topRow - 1, -terminalView.mEmulator.getScreen().getActiveTranscriptRows());
-            } else if (row >= topRow + terminalView.mEmulator.getRows()) {
+            } else if (row >= bottomTriggerRow) {
                 target = Math.min(topRow + 1, 0);
             }
             if (target != topRow) {

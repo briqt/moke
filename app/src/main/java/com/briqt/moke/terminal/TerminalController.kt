@@ -875,8 +875,8 @@ class TerminalController(
 
     /** Where a card for an engine-held selection should sit, from the frame last drawn. */
     internal data class HeldPlacement(val selection: ContentSelection, val anchorsTop: Boolean)
-    /** Whether a card for spans drawn below a frame's first row, of so many rows, goes to the top. */
-    internal var cardAnchorsTop: (List<com.briqt.moke.core.uniffi.GridSpan>, Int, Int) -> Boolean = { _, _, _ -> false }
+    /** Whether a card for spans drawn below a frame's first row, of so many rows and shift, goes to the top. */
+    internal var cardAnchorsTop: (List<com.briqt.moke.core.uniffi.GridSpan>, Int, Int, Float) -> Boolean = { _, _, _, _ -> false }
     private val heldPlacementState = MutableStateFlow<HeldPlacement?>(null)
     internal val heldPlacement: StateFlow<HeldPlacement?> = heldPlacementState.asStateFlow()
 
@@ -952,7 +952,10 @@ class TerminalController(
                     com.briqt.moke.core.uniffi.GridSpan(frame.selectionStartRow(), frame.selectionStartColumn(), frame.selectionStartColumn() + 1),
                     com.briqt.moke.core.uniffi.GridSpan(frame.selectionEndRow(), frame.selectionEndColumn(), frame.selectionEndColumn() + 1),
                 )
-                val placement = HeldPlacement(link, cardAnchorsTop(ends, frame.firstRow(), frame.terminalRows()))
+                val placement = HeldPlacement(
+                    link,
+                    cardAnchorsTop(ends, frame.firstRow(), frame.terminalRows(), v.searchOverlayShiftRows),
+                )
                 if (heldPlacementState.value != placement) heldPlacementState.value = placement
             }
             if (!held.hold || handles !== held) continue
@@ -978,7 +981,7 @@ class TerminalController(
             if (target != null && again != null && dragTargetDrawn(target.first, target.second, frame.firstRow(), frame.fraction())) {
                 held.dragTarget = null
                 held.dragAgain = null
-                drag(held, again.first, again.second, again.third, scrolled = false)
+                drag(held, again.first, again.second, again.third - v.translationY, scrolled = false)
             }
         }
     }
@@ -1007,9 +1010,9 @@ class TerminalController(
         val frame = screen.drawn ?: return
         val (r, c) = cell(v, frame, x, y)
         screen.drag(start, r, c)
-        // While a scrolled viewport is still to be drawn, keep the latest touch to report there.
+        // While a scrolled viewport is still to be drawn, keep the latest touch in canvas coordinates to report there.
         if (scrolled) held.dragTarget = v.topRow to v.viewportFraction()
-        held.dragAgain = if (held.dragTarget != null) Triple(start, x, y) else null
+        held.dragAgain = if (held.dragTarget != null) Triple(start, x, y + v.translationY) else null
     }
 
     /**
@@ -1151,7 +1154,7 @@ internal class HeldSelection(
     /** A tap revokes actions immediately. Keep the controls through any redraw of the old frame. */
     var clearing = false
     fun lost() = if (clearing) screen.drawnRecord(held) == null else screen.lost(held)
-    /** The viewport a handle scrolled to, not yet drawn, and the latest touch to report once it is. */
+    /** The viewport a handle scrolled to, not yet drawn, and the latest touch (canvas Y) to report once it is. */
     var dragTarget: Pair<Int, Float>? = null
     var dragAgain: Triple<Boolean, Float, Float>? = null
 }

@@ -170,8 +170,10 @@ internal class KernelScreen(
                         retryMillis = 16L
                         oversized = false
                         base = image
+                        val view = (client as? TerminalController)?.view
+                        view?.onEngineFrameInstalled(image)
                         if (image.firstRow() == top && image.stamp.fractionQ16 == fraction) {
-                            (client as? TerminalController)?.view?.invalidate()
+                            view?.invalidate()
                         }
                     } catch (cancel: CancellationException) { throw cancel }
                     catch (failure: Exception) {
@@ -594,7 +596,9 @@ internal class KernelScreen(
                 catch (e: Exception) { failure = e }
                 running = false
                 if (search !== this@Results || binding != owner || dead) return@launch
-                val view = (client as? TerminalController)?.view
+                val view = (client as? TerminalController)?.view?.takeIf {
+                    it.mEmulator === this@KernelScreen && it.bindingGeneration == owner
+                }
                 val found = value
                 when {
                     // No confirmed frame yet, or a screen change dropped the pages: a pass that is due starts over.
@@ -603,8 +607,9 @@ internal class KernelScreen(
                     found == null || !found.complete -> return@launch
                     moves != 0 -> {
                         result = found
-                        request()
                         view?.onSearchStep(this@Results)
+                        if (search !== this@Results || binding != owner || dead) return@launch
+                        request()
                     }
                     else -> {
                         // Steps asked for on another screen do not carry over to this one.
@@ -612,6 +617,8 @@ internal class KernelScreen(
                         result = found
                         scanned = found.textVersion
                         fresh = true
+                        if (view?.onSearchResult(this@Results) == true) fresh = false
+                        if (search !== this@Results || binding != owner || dead) return@launch
                         request()
                     }
                 }

@@ -24,7 +24,7 @@ internal fun ByteArray.i32(i: Int) = u16(i) or (u16(i + 2) shl 16)
 
 /** Every retained row owns exactly its payload, including the row-local link table.
  * A single surviving row must never keep an old frame or a whole part alive. */
-internal class VtLine(val bytes: ByteArray, val overlays: ByteArray?, val hasGraphics: Boolean) {
+internal class VtLine(val bytes: ByteArray, val overlays: ByteArray?, val hasGraphics: Boolean, val hasFocus: Boolean = false) {
     val units = bytes.i32(1)
     val clusters = ROW_HEADER + 2 * units
     val runs = clusters + CLUSTER_BYTES * bytes.i32(5)
@@ -49,7 +49,15 @@ internal class VtFrame(
     override fun selectionStartColumn() = selection.cells[1]
     override fun selectionEndRow() = selection.cells[2]
     override fun selectionEndColumn() = selection.cells[3]
+    private var focusRow = Int.MIN_VALUE
+    override fun searchFocusRow() = focusRow
     val lines = ArrayList<VtLine>(stamp.rowCount)
+    internal fun addLine(line: VtLine) {
+        if (focusRow == Int.MIN_VALUE && line.hasFocus) {
+            focusRow = firstRow() + lines.size
+        }
+        lines.add(line)
+    }
     var phase = true
     var discarded = false
     override fun overlayDiscarded() = discarded
@@ -230,7 +238,7 @@ internal class VtFrameReader {
                 }
                 total += line.bytes.size + 4
                 require(total <= MAX_WINDOW)
-                f.lines.add(line)
+                f.addLine(line)
             }
             require(offset == limit)
             part++
@@ -321,12 +329,14 @@ internal class VtFrameReader {
             x = end
         }
         require(x == cols)
+        var hasFocus = false
         val marks = if (overlays == 0) null else {
             // Maximum end by start and kind keeps overlapping spans linear in input size.
             if (ends.size < cols * 4) ends = IntArray(cols * 4)
             ends.fill(0, 0, cols * 4)
             repeat(overlays) {
                 val kind = byte()
+                if (kind == 2) hasFocus = true
                 val left = int()
                 val right = int()
                 require(kind <= 3 && left in 0 until right && right <= cols && boundaries[left] && boundaries[right])
@@ -371,7 +381,7 @@ internal class VtFrameReader {
         }
         require(offset == limit)
         limit = data.size
-        return VtLine(data.copyOfRange(begin, offset), marks, graphics)
+        return VtLine(data.copyOfRange(begin, offset), marks, graphics, hasFocus)
     }
 
     // Check link bytes without allocating per-link strings. Recognition uses the native table.
