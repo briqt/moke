@@ -255,8 +255,9 @@ pub async fn open_file_page(
     epoch: u64,
 ) -> Result<Arc<FilePage>, FileError> {
     let kernel = crate::legacy::kernel();
-    let owner = kernel.files.admit(root, Kind::Page).map_err(|r| match r {
+    let owner = kernel.files.admit(root, Kind::Page, None).map_err(|r| match r {
         Refusal::Busy | Refusal::Duplicate => FileError::Busy,
+        Refusal::Revoked => FileError::Cancelled,
     })?;
     let target = Arc::new(target);
     let notice = Arc::new(Mutex::new(None));
@@ -516,7 +517,7 @@ mod batches {
         let kernel = crate::legacy::kernel();
         let owner = kernel
             .files
-            .admit(root, Kind::Attachment { session })
+            .admit(root, Kind::Attachment { session }, None)
             .map_err(|_| FileError::Busy)?;
         let (progress, receiver) = watch::channel(0);
         let target = Arc::new(target);

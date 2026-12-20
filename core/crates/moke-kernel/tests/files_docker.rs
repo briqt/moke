@@ -168,7 +168,7 @@ impl Fixture {
             instance: kernel.port.instance(),
             serial,
         };
-        let owner = kernel.files.admit(root, Kind::Page).unwrap();
+        let owner = kernel.files.admit(root, Kind::Page, None).unwrap();
         let target = Arc::new(target());
         let notice = Arc::new(Mutex::new(None));
         let connector = Dialer {
@@ -226,7 +226,7 @@ impl Fixture {
             instance: self.kernel.port.instance(),
             serial: 1 << 62,
         };
-        let owner = self.kernel.files.admit(last, Kind::Page).unwrap();
+        let owner = self.kernel.files.admit(last, Kind::Page, None).unwrap();
         let local = HostFiles {
             port: self.kernel.port.clone(),
             root: last,
@@ -469,7 +469,7 @@ fn attachment_uses_a_private_directory_and_cleans_up_on_cancel() {
     fixture.run(async {
         for cancel in [false, true] {
             let root = OperationId { instance: stamp, serial: if cancel { 5 } else { 4 } };
-            let owner = kernel.files.admit(root, Kind::Attachment { session: None }).unwrap();
+            let owner = kernel.files.admit(root, Kind::Attachment { session: None }, None).unwrap();
             let target = Arc::new(target());
             let username = target.host.endpoint.username.clone();
             let job = Attachment {

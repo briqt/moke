@@ -665,7 +665,7 @@ mod tests {
             serial: 1,
         };
         let files = Registry::default();
-        let owner = files.admit(root, Kind::Page).unwrap();
+        let owner = files.admit(root, Kind::Page, None).unwrap();
         let dial = |stop| {
             let dialer = Dialer {
                 port: port.clone(),

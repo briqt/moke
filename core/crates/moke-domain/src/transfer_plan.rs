@@ -183,7 +183,7 @@ pub struct TransferFacts {
     pub effect: TransferEffect,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TransferResult {
     Completed {
         pos: i64,

@@ -802,7 +802,7 @@ mod tests {
         let pools = Pools::new(Handle::current(), 1, 1, 1);
         let (lane, mut closes) = recording(&pools, 1);
         let files = Registry::default();
-        let owner = files.admit(ROOT, Kind::Page).unwrap();
+        let owner = files.admit(ROOT, Kind::Page, None).unwrap();
         let reservation = lane.reserve(&owner).unwrap();
         let (a, _) = UnixStream::pair().unwrap();
         let fd = std::os::fd::AsRawFd::as_raw_fd(&a);

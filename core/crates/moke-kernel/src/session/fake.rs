@@ -1304,7 +1304,7 @@ async fn an_attachment_insert_is_decided_once_at_the_ordered_entry() {
         use crate::files::{Registry, registry::Kind};
         let files = Registry::default();
         let batch = |id| {
-            files.admit(op(id), Kind::Attachment { session: Some(op(id)) }).unwrap();
+            files.admit(op(id), Kind::Attachment { session: Some(op(id)) }, None).unwrap();
             files.insertion(op(id)).unwrap()
         };
         let port = port();

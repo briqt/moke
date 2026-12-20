@@ -682,7 +682,7 @@ mod tests {
                 let fs = Fs::new();
                 fs.hold(op);
                 let owner = files
-                    .admit(root, Kind::Attachment { session: None })
+                    .admit(root, Kind::Attachment { session: None }, None)
                     .unwrap();
                 let job = batch(&fs, owner.clone());
                 let (stop, stopped) = oneshot::channel();

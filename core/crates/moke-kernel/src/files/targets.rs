@@ -1,0 +1,385 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Evidence about a write belongs to its destination, even after its row is gone.
+use super::queue::Ticket;
+use moke_domain::{TransferDestination, UPLOAD_BATCH_BYTES, normalize_remote_path};
+use moke_ssh::SftpAttrs;
+use std::sync::Arc;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Key {
+    Remote(Box<TransferDestination>, String),
+    Local(String),
+}
+impl Key {
+    pub fn remote(destination: TransferDestination, path: &str) -> Self {
+        Self::Remote(Box::new(destination), normalize_remote_path(path))
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    Write,
+    Resume,
+    Replace,
+}
+#[derive(Clone, Debug)]
+pub enum Operation {
+    Open,
+    Destructive,
+    Batch(u64),
+    Commit(String),
+    Isolate,
+}
+impl Operation {
+    pub fn open(expected: Option<&SftpAttrs>, offset: u64) -> Self {
+        if expected.is_none()
+            || offset == 0
+            || expected.is_some_and(|e| e.size.is_none_or(|n| n > offset))
+        {
+            Self::Destructive
+        } else {
+            Self::Open
+        }
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Done,
+    Failed,
+    Unknown,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    Wait,
+    Confirm,
+    Full,
+}
+
+struct Batch {
+    offset: u64,
+    bytes: Option<Arc<[u8]>>,
+    replay: bool,
+}
+#[derive(Default)]
+pub struct Evidence {
+    destructive: bool,
+    rename: Option<String>,
+    batches: Vec<Batch>,
+    // A single conservative high water mark covers all earlier identical replays.
+    covered: u64,
+    task: Option<(u64, String)>,
+    holder: Option<Ticket>,
+    pending: Option<Operation>,
+    age: u64,
+}
+impl Evidence {
+    pub fn rename(&self) -> Option<&str> {
+        self.rename.as_deref()
+    }
+    pub fn dirty(&self) -> bool {
+        self.destructive || self.rename.is_some() || self.covered != 0 || !self.batches.is_empty()
+    }
+    fn own(&self, t: &Ticket) -> bool {
+        self.task
+            .as_ref()
+            .is_some_and(|(run, id)| *run == t.run && id == &t.task)
+    }
+    pub fn guard(&self, t: &Ticket, p: Purpose) -> Result<(), Refused> {
+        if self.holder.as_ref() != Some(t) || self.pending.is_some() {
+            return Err(Refused::Wait);
+        }
+        if !self.dirty() || p == Purpose::Replace {
+            return Ok(());
+        }
+        if p == Purpose::Resume
+            && self.own(t)
+            && !self.destructive
+            && self.rename.is_none()
+            && self.batches.iter().all(|b| b.bytes.is_some())
+        {
+            return Ok(());
+        }
+        Err(Refused::Confirm)
+    }
+    pub fn retained(&self) -> Vec<(u64, Arc<[u8]>)> {
+        let mut v: Vec<_> = self
+            .batches
+            .iter()
+            .filter_map(|b| Some((b.offset, b.bytes.clone()?)))
+            .collect();
+        v.sort_by_key(|e| e.0);
+        v
+    }
+    pub fn begin(&mut self, t: &Ticket, p: Purpose, op: Operation) -> Result<(), Refused> {
+        self.guard(t, p)?;
+        self.pending = Some(op);
+        Ok(())
+    }
+    pub fn end(&mut self, outcome: Outcome) {
+        let Some(op) = self.pending.take() else {
+            return;
+        };
+        match op {
+            Operation::Open => (),
+            Operation::Destructive => self.destructive |= outcome == Outcome::Unknown,
+            Operation::Isolate => {
+                if outcome == Outcome::Done {
+                    self.rename = None
+                }
+            }
+            Operation::Commit(source) => match outcome {
+                Outcome::Done => {
+                    self.destructive = false;
+                    self.batches.clear();
+                    self.covered = 0;
+                    self.task = None;
+                    self.rename = None;
+                }
+                Outcome::Failed => (),
+                Outcome::Unknown => self.rename = Some(source),
+            },
+            Operation::Batch(offset) => {
+                if outcome != Outcome::Done {
+                    return;
+                }
+                if let Some(i) = self.batches.iter().position(|b| b.offset == offset) {
+                    let b = self.batches.remove(i);
+                    if b.replay {
+                        self.covered = self
+                            .covered
+                            .max(offset + b.bytes.as_ref().map_or(1, |a| a.len() as u64));
+                    }
+                }
+            }
+        }
+    }
+}
+#[derive(Default)]
+pub struct Targets {
+    slots: Vec<(Key, Evidence)>,
+    clock: u64,
+}
+impl Targets {
+    pub fn claim(&mut self, key: &Key, t: &Ticket) -> Result<(), Refused> {
+        self.clock += 1;
+        let e = if let Some(i) = self.slots.iter().position(|(k, _)| k == key) {
+            &mut self.slots[i].1
+        } else {
+            if self.slots.len() >= 256 {
+                return Err(Refused::Full);
+            }
+            self.slots.push((key.clone(), Evidence::default()));
+            &mut self.slots.last_mut().unwrap().1
+        };
+        if e.holder.as_ref().is_some_and(|h| h != t) {
+            return Err(Refused::Wait);
+        }
+        e.holder = Some(t.clone());
+        e.age = self.clock;
+        Ok(())
+    }
+    pub fn held(&mut self, t: &Ticket) -> Result<&mut Evidence, Refused> {
+        self.slots
+            .iter_mut()
+            .find(|(_, e)| e.holder.as_ref() == Some(t))
+            .map(|(_, e)| e)
+            .ok_or(Refused::Confirm)
+    }
+    pub fn batch(
+        &mut self,
+        t: &Ticket,
+        p: Purpose,
+        offset: u64,
+        bytes: Arc<[u8]>,
+        replay: bool,
+    ) -> Result<(), Refused> {
+        if bytes.is_empty()
+            || bytes.len() > UPLOAD_BATCH_BYTES as usize
+            || offset
+                .checked_add(bytes.len() as u64)
+                .is_none_or(|n| n > i64::MAX as u64)
+        {
+            return Err(Refused::Confirm);
+        }
+        let e = self.held(t)?;
+        e.guard(t, p)?;
+        if replay {
+            let b = e
+                .batches
+                .iter_mut()
+                .find(|b| {
+                    b.offset == offset && b.bytes.as_ref().is_some_and(|v| Arc::ptr_eq(v, &bytes))
+                })
+                .ok_or(Refused::Confirm)?;
+            b.replay = true;
+        } else {
+            if e.batches.len() >= 2
+                || e.batches.iter().any(|b| b.offset == offset)
+                || offset < e.covered
+            {
+                return Err(Refused::Confirm);
+            }
+            if self
+                .slots
+                .iter()
+                .flat_map(|(_, e)| &e.batches)
+                .filter(|b| b.bytes.is_some())
+                .count()
+                >= 8
+            {
+                let victim = self
+                    .slots
+                    .iter_mut()
+                    .map(|(_, e)| e)
+                    .filter(|e| e.holder.is_none() && e.batches.iter().any(|b| b.bytes.is_some()))
+                    .min_by_key(|e| e.age)
+                    .ok_or(Refused::Full)?;
+                for b in &mut victim.batches {
+                    b.bytes = None
+                }
+            }
+            let e = self.held(t)?;
+            e.task = Some((t.run, t.task.clone()));
+            e.batches.push(Batch {
+                offset,
+                bytes: Some(bytes),
+                replay: false,
+            });
+        }
+        self.held(t)?.pending = Some(Operation::Batch(offset));
+        Ok(())
+    }
+    /// Called only after all descriptor workers and provider copies exited.
+    pub fn exit(&mut self, t: &Ticket) {
+        if let Ok(e) = self.held(t) {
+            e.end(Outcome::Unknown);
+            e.holder = None;
+        }
+        self.slots.retain(|(_, e)| e.holder.is_some() || e.dirty());
+    }
+    pub fn forget(&mut self, run: u64, task: &str) {
+        for (_, e) in &mut self.slots {
+            if e.task
+                .as_ref()
+                .is_some_and(|(r, id)| *r == run && id == task)
+            {
+                for b in &mut e.batches {
+                    b.bytes = None
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn ticket(n: u64) -> Ticket {
+        Ticket {
+            run: 1,
+            task: "a".into(),
+            attempt: n,
+        }
+    }
+    #[test]
+    fn writes_to_one_target_are_owned_by_the_target() {
+        let mut targets = Targets::default();
+        let key = Key::Local("uri".into());
+        let a = ticket(1);
+        let b = ticket(2);
+        targets.claim(&key, &a).unwrap();
+        let bytes: Arc<[u8]> = Arc::from(&b"abc"[..]);
+        targets
+            .batch(&a, Purpose::Write, 0, bytes.clone(), false)
+            .unwrap();
+        for n in 2..4 {
+            assert_eq!(targets.claim(&key, &ticket(n)), Err(Refused::Wait));
+        }
+        targets.exit(&a);
+        targets.claim(&key, &b).unwrap();
+        let e = targets.held(&b).unwrap();
+        assert_eq!(e.guard(&b, Purpose::Write), Err(Refused::Confirm));
+        assert_eq!(e.retained()[0].1, bytes);
+        targets
+            .batch(&b, Purpose::Resume, 0, bytes.clone(), true)
+            .unwrap();
+        targets.exit(&b);
+        targets.claim(&key, &b).unwrap();
+        targets.batch(&b, Purpose::Resume, 0, bytes, true).unwrap();
+        let e = targets.held(&b).unwrap();
+        e.end(Outcome::Done);
+        assert!(e.dirty() && e.retained().is_empty());
+        targets
+            .batch(&b, Purpose::Resume, 3, Arc::from([4]), false)
+            .unwrap();
+        targets.exit(&b);
+        targets.forget(1, "a");
+        let other = Ticket {
+            task: "b".into(),
+            ..ticket(4)
+        };
+        targets.claim(&key, &other).unwrap();
+        let e = targets.held(&other).unwrap();
+        assert!(e.guard(&other, Purpose::Resume).is_err());
+        for result in [Outcome::Failed, Outcome::Unknown] {
+            e.begin(&other, Purpose::Replace, Operation::Commit("old".into()))
+                .unwrap();
+            e.end(result);
+            assert!(e.dirty());
+        }
+        assert_eq!(e.rename(), Some("old"));
+        e.begin(&other, Purpose::Replace, Operation::Isolate)
+            .unwrap();
+        e.end(Outcome::Done);
+        assert!(e.dirty());
+        e.begin(&other, Purpose::Replace, Operation::Commit("new".into()))
+            .unwrap();
+        e.end(Outcome::Done);
+        assert!(!e.dirty());
+        let attrs = SftpAttrs {
+            size: Some(2),
+            mtime: None,
+            mode: None,
+            uid: None,
+            gid: None,
+        };
+        e.begin(&other, Purpose::Write, Operation::open(Some(&attrs), 0))
+            .unwrap();
+        e.end(Outcome::Unknown);
+        assert!(e.guard(&other, Purpose::Resume).is_err());
+    }
+    #[test]
+    fn lost_buffers_never_allow_automatic_reuse() {
+        let mut targets = Targets::default();
+        for n in 0..9 {
+            let t = ticket(n);
+            targets.claim(&Key::Local(n.to_string()), &t).unwrap();
+            targets
+                .batch(&t, Purpose::Write, 0, Arc::from([0]), false)
+                .unwrap();
+            targets.exit(&t);
+        }
+        let a = ticket(10);
+        targets.claim(&Key::Local("0".into()), &a).unwrap();
+        assert!(
+            targets
+                .held(&a)
+                .unwrap()
+                .guard(&a, Purpose::Resume)
+                .is_err()
+        );
+        targets.exit(&a);
+        targets.claim(&Key::Local("8".into()), &a).unwrap();
+        targets
+            .batch(&a, Purpose::Resume, 1, Arc::from([0]), false)
+            .unwrap();
+        targets.held(&a).unwrap().end(Outcome::Unknown);
+        assert!(
+            targets
+                .batch(&a, Purpose::Resume, 2, Arc::from([0]), false)
+                .is_err()
+        );
+    }
+}

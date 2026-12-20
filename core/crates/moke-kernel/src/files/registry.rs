@@ -30,6 +30,7 @@ pub enum Refusal {
     /// A quota is full. Nothing was admitted.
     Busy,
     Duplicate,
+    Revoked,
 }
 
 pub const PAGES: usize = 4;
@@ -38,22 +39,77 @@ pub const ATTEMPTS: usize = 2;
 pub const ATTACHMENTS: usize = 4;
 
 struct Root {
+    stamp: Option<Stamp>,
     kind: Kind,
     owner: Owner,
     #[cfg(feature = "vt")]
     insertion: Option<std::sync::Arc<crate::session::AttachClaim>>,
 }
 
-/// File owners of one kernel. A root keeps its quota until it is drained.
-#[derive(Default)]
-pub struct Registry {
-    roots: Mutex<HashMap<OperationId, Root>>,
+use super::{
+    queue::{Job, Queue, Row, Ticket},
+    targets::Targets,
+};
+use crate::identity::SessionNetworkEpoch;
+use tokio::sync::watch;
+
+pub type StoreBinding = OperationId;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stamp {
+    pub binding: StoreBinding,
+    pub network: String,
+    pub epoch: SessionNetworkEpoch,
+}
+#[derive(Debug, Clone)]
+pub struct NetworkCut {
+    pub binding: StoreBinding,
+    pub network: String,
+    pub below: SessionNetworkEpoch,
+}
+impl NetworkCut {
+    fn includes(&self, s: Option<&Stamp>) -> bool {
+        s.is_some_and(|s| {
+            s.binding == self.binding && s.network == self.network && s.epoch.0 < self.below.0
+        })
+    }
 }
 
-impl Registry {
-    /// Registers `root` and returns its owner. Registration only: no I/O.
-    pub fn admit(&self, root: OperationId, kind: Kind) -> Result<Owner, Refusal> {
-        let mut roots = self.roots.lock().unwrap();
+impl Root {
+    fn revoke(&self) {
+        #[cfg(feature = "vt")]
+        if let Some(claim) = &self.insertion {
+            claim.withdraw();
+        }
+        self.owner.revoke();
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Book {
+    roots: HashMap<OperationId, Root>,
+    binding: Option<StoreBinding>,
+    below: HashMap<String, u64>,
+    pub queue: Queue,
+    pub targets: Targets,
+}
+impl Book {
+    pub fn allowed(&self, stamp: Option<&Stamp>) -> bool {
+        stamp.is_none_or(|s| {
+            Some(s.binding) == self.binding
+                && self.below.get(&s.network).is_none_or(|v| s.epoch.0 >= *v)
+        })
+    }
+    pub fn admit(
+        &mut self,
+        root: OperationId,
+        kind: Kind,
+        stamp: Option<Stamp>,
+    ) -> Result<Owner, Refusal> {
+        if !self.allowed(stamp.as_ref()) {
+            return Err(Refusal::Revoked);
+        }
+        let roots = &mut self.roots;
         if roots.contains_key(&root) {
             return Err(Refusal::Duplicate);
         }
@@ -74,11 +130,157 @@ impl Registry {
             root,
             Root {
                 kind,
+                stamp,
                 owner: owner.clone(),
                 #[cfg(feature = "vt")]
                 insertion: None,
             },
         );
+        Ok(owner)
+    }
+
+    pub fn stop_matching(
+        &mut self,
+        cancel: bool,
+        filter: impl Fn(&super::queue::Entry) -> bool,
+    ) -> usize {
+        let (count, ids) = self.queue.stop_matching(cancel, filter);
+        for id in ids {
+            if let Some(root) = self.roots.get(&id) {
+                root.revoke();
+            }
+        }
+        count
+    }
+}
+
+/// Roots, admission fences and the queue share a single linearization point.
+#[derive(Default)]
+pub struct Registry {
+    pub(super) book: Mutex<Book>,
+    signal: watch::Sender<u64>,
+}
+impl Registry {
+    pub fn rebind(&self, binding: StoreBinding) {
+        let mut b = self.book.lock().unwrap();
+        if b.binding != Some(binding) {
+            b.binding = Some(binding);
+            b.below.clear();
+        }
+    }
+    pub fn admit(
+        &self,
+        root: OperationId,
+        kind: Kind,
+        stamp: Option<Stamp>,
+    ) -> Result<Owner, Refusal> {
+        self.book.lock().unwrap().admit(root, kind, stamp)
+    }
+    pub fn interrupt_network(&self, cut: &NetworkCut) -> usize {
+        let mut b = self.book.lock().unwrap();
+        if b.binding != Some(cut.binding) {
+            return 0;
+        }
+        let below = b.below.entry(cut.network.clone()).or_default();
+        if *below >= cut.below.0 {
+            return 0;
+        }
+        *below = cut.below.0;
+        let mut count = b.stop_matching(false, |e| cut.includes(e.stamp.as_ref()));
+        for root in b.roots.values() {
+            if cut.includes(root.stamp.as_ref()) && root.owner.phase() == Phase::Open {
+                root.revoke();
+                count += 1;
+            }
+        }
+        if count != 0 {
+            self.notify()
+        }
+        count
+    }
+    pub fn notify(&self) {
+        self.signal.send_modify(|v| *v += 1)
+    }
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.signal.subscribe()
+    }
+    pub fn start_queue(&self) -> Option<u64> {
+        let mut b = self.book.lock().unwrap();
+        if b.queue.live(b.queue.run) {
+            return None;
+        }
+        let run = b.queue.run + 1;
+        b.queue = Queue {
+            run,
+            ..Queue::default()
+        };
+        self.notify();
+        Some(run)
+    }
+    pub fn enqueue(
+        &self,
+        run: u64,
+        rows: Vec<(Row, Option<moke_ssh::SftpAttrs>)>,
+        stamp: Option<Stamp>,
+    ) -> Result<(), Refusal> {
+        let mut b = self.book.lock().unwrap();
+        if !b.queue.live(run) {
+            return Err(Refusal::Revoked);
+        }
+        let mut ids: std::collections::HashSet<_> =
+            b.queue.entries.iter().map(|e| e.row.id.as_str()).collect();
+        if rows.iter().any(|(row, _)| !ids.insert(row.id.as_str())) {
+            return Err(Refusal::Duplicate);
+        }
+        let valid = b.allowed(stamp.as_ref());
+        for (row, approval) in rows {
+            b.queue.add(row, stamp.clone(), approval, valid)
+        }
+        self.notify();
+        Ok(())
+    }
+    pub fn retry(&self, run: u64, task: &str, restart: Option<u64>, stamp: Option<Stamp>) {
+        let mut b = self.book.lock().unwrap();
+        if b.queue.live(run) {
+            let valid = b.allowed(stamp.as_ref());
+            b.queue.retry(task, restart, stamp, valid);
+            self.notify();
+        }
+    }
+    pub fn claim_task(&self, run: u64) -> Option<Job> {
+        let mut b = self.book.lock().unwrap();
+        if !b.queue.live(run)
+            || b.roots.values().filter(|r| r.kind == Kind::Attempt).count() >= ATTEMPTS
+        {
+            return None;
+        }
+        b.queue.claim()
+    }
+    pub fn accept_attempt(
+        &self,
+        t: &Ticket,
+        root: OperationId,
+        stamp: Option<Stamp>,
+    ) -> Result<Owner, Refusal> {
+        use moke_domain::CheckpointState;
+        let mut b = self.book.lock().unwrap();
+        let e = b
+            .queue
+            .current(t)
+            .filter(|e| e.root.is_none())
+            .ok_or(Refusal::Revoked)?;
+        if e.stamp != stamp || !b.allowed(stamp.as_ref()) {
+            let error = e.row.changed();
+            b.queue.settle(t, Err(error), None);
+            self.notify();
+            return Err(Refusal::Revoked);
+        }
+        let owner = b.admit(root, Kind::Attempt, stamp)?;
+        b.queue.update(t, |e| {
+            e.row.state = CheckpointState::Running;
+            e.root = Some(root)
+        });
+        self.notify();
         Ok(owner)
     }
     /// Arm at most one insertion under the same lock as revocation.
@@ -87,7 +289,8 @@ impl Registry {
         &self,
         root: OperationId,
     ) -> Option<std::sync::Arc<crate::session::AttachClaim>> {
-        let mut roots = self.roots.lock().unwrap();
+        let mut book = self.book.lock().unwrap();
+        let roots = &mut book.roots;
         let entry = roots.get_mut(&root)?;
         if !matches!(entry.kind, Kind::Attachment { session: Some(_) })
             || entry.owner.phase() != Phase::Open
@@ -101,9 +304,10 @@ impl Registry {
     }
 
     pub fn lookup(&self, root: OperationId) -> Option<Phase> {
-        self.roots
+        self.book
             .lock()
             .unwrap()
+            .roots
             .get(&root)
             .map(|r| r.owner.phase())
     }
@@ -113,32 +317,32 @@ impl Registry {
     }
     /// Revokes `root`. Its workers keep their quota until they exit.
     pub fn cancel(&self, root: OperationId) -> Option<Phase> {
-        let roots = self.roots.lock().unwrap();
+        let book = self.book.lock().unwrap();
+        let roots = &book.roots;
         let entry = roots.get(&root)?;
-        #[cfg(feature = "vt")]
-        if let Some(claim) = &entry.insertion {
-            claim.withdraw();
-        }
-        entry.owner.revoke();
+        entry.revoke();
         Some(entry.owner.phase())
     }
     /// Waits until `root` is reclaimed, then forgets it and returns its
     /// quota. `false` for an unknown root.
     pub async fn drain(&self, root: OperationId) -> bool {
         let Some(owner) = self
-            .roots
+            .book
             .lock()
             .unwrap()
+            .roots
             .get(&root)
             .map(|r| r.owner.clone())
         else {
             return false;
         };
         owner.reclaimed().await;
-        self.roots.lock().unwrap().remove(&root).is_some()
+        let removed = self.book.lock().unwrap().roots.remove(&root).is_some();
+        self.notify();
+        removed
     }
     pub fn len(&self) -> usize {
-        self.roots.lock().unwrap().len()
+        self.book.lock().unwrap().roots.len()
     }
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -247,9 +451,12 @@ mod tests {
     async fn recover_admission() {
         let files = Registry::default();
         // Admission ran and work started, but its receipt never arrived.
-        let owner = files.admit(root(1), Kind::Page).unwrap();
+        let owner = files.admit(root(1), Kind::Page, None).unwrap();
         let worker = owner.enter().unwrap();
-        assert_eq!(files.admit(root(1), Kind::Page).err(), Some(Refusal::Duplicate));
+        assert_eq!(
+            files.admit(root(1), Kind::Page, None).err(),
+            Some(Refusal::Duplicate)
+        );
         // The application finds it by root, revokes it and drains it.
         assert_eq!(files.lookup(root(1)), Some(Phase::Open));
         assert_eq!(files.cancel(root(1)), Some(Phase::Revoked));
@@ -259,38 +466,54 @@ mod tests {
         assert!(futures_poll(&mut drain).is_none());
         // Still counted until its worker exits.
         for serial in 2..5 {
-            files.admit(root(serial), Kind::Page).unwrap();
+            files.admit(root(serial), Kind::Page, None).unwrap();
         }
-        assert_eq!(files.admit(root(5), Kind::Page).err(), Some(Refusal::Busy));
+        assert_eq!(
+            files.admit(root(5), Kind::Page, None).err(),
+            Some(Refusal::Busy)
+        );
         drop(worker);
         assert!(drain.await);
         assert_eq!(files.lookup(root(1)), None);
         assert!(!files.drain(root(1)).await);
-        files.admit(root(5), Kind::Page).unwrap();
+        files.admit(root(5), Kind::Page, None).unwrap();
 
         // Attempts and attachments have their own quotas.
-        files.admit(root(10), Kind::Attempt).unwrap();
-        files.admit(root(11), Kind::Attempt).unwrap();
-        assert_eq!(files.admit(root(12), Kind::Attempt).err(), Some(Refusal::Busy));
-        let session = Some(root(99));
-        files.admit(root(20), Kind::Attachment { session }).unwrap();
+        files.admit(root(10), Kind::Attempt, None).unwrap();
+        files.admit(root(11), Kind::Attempt, None).unwrap();
         assert_eq!(
-            files.admit(root(21), Kind::Attachment { session }).err(),
+            files.admit(root(12), Kind::Attempt, None).err(),
+            Some(Refusal::Busy)
+        );
+        let session = Some(root(99));
+        files
+            .admit(root(20), Kind::Attachment { session }, None)
+            .unwrap();
+        assert_eq!(
+            files
+                .admit(root(21), Kind::Attachment { session }, None)
+                .err(),
             Some(Refusal::Busy)
         );
         for serial in 22..25 {
             files
-                .admit(root(serial), Kind::Attachment { session: None })
+                .admit(root(serial), Kind::Attachment { session: None }, None)
                 .unwrap();
         }
         assert_eq!(
             files
-                .admit(root(25), Kind::Attachment { session: Some(root(98)) })
+                .admit(
+                    root(25),
+                    Kind::Attachment {
+                        session: Some(root(98))
+                    },
+                    None
+                )
                 .err(),
             Some(Refusal::Busy)
         );
         // Once every root is drained, nothing is left.
-        let all: Vec<_> = files.roots.lock().unwrap().keys().copied().collect();
+        let all: Vec<_> = files.book.lock().unwrap().roots.keys().copied().collect();
         for r in all {
             files.cancel(r);
             assert!(files.drain(r).await);
