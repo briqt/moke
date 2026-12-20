@@ -798,7 +798,7 @@ class TerminalController(
             override fun rowSpans() = entitySpans
             override fun isCurrent() = if (held != null) {
                 !held.ended && this@TerminalController.view === view && view.bindingGeneration == binding &&
-                    !held.screen.lost(held.held)
+                    !held.lost()
             } else if (plain) {
                 this@TerminalController.view === view && view.currentSession === session && view.bindingGeneration == binding
             } else selected != null && current(selected)
@@ -812,6 +812,13 @@ class TerminalController(
             override fun onDismiss() {
                 detachFocusListener()
                 if (held != null) end(held, release = true)
+            }
+
+            override fun onDismissTap() {
+                if (held == null || held.ended || held.clearing) return
+                held.clearing = true
+                held.operation = null
+                held.screen.release(held.held)
             }
 
             override fun onHandleDragged(start: Boolean, x: Float, y: Float, scrolled: Boolean) {
@@ -834,6 +841,7 @@ class TerminalController(
             }
 
             override fun click(id: Int, free: Boolean): Boolean {
+                if (held?.clearing == true) return true
                 menu?.click(id, free) ?: return false
                 return true
             }
@@ -1014,7 +1022,7 @@ class TerminalController(
             if (held.ended) continue
             val v = held.view
             val screen = held.screen
-            if (view !== v || v.mEmulator !== screen || v.bindingGeneration != held.binding || screen.lost(held.held)) {
+            if (view !== v || v.mEmulator !== screen || v.bindingGeneration != held.binding || held.lost()) {
                 end(held, release = true)
                 continue
             }
@@ -1038,6 +1046,7 @@ class TerminalController(
             }
             v.updateHeldSelection(frame, frame.selectionStartRow(), frame.selectionStartColumn(),
                 frame.selectionEndRow(), frame.selectionEndColumn())
+            if (held.clearing) continue
             // Becoming a plain range may start a toolbar and close the entity card: not during a draw.
             if (frame.selectionKind() == 1 && !held.free) {
                 held.free = true
@@ -1111,7 +1120,7 @@ class TerminalController(
     private fun heldAction(held: HeldSelection, action: TextAction, card: Boolean) {
         val v = held.view
         val screen = held.screen
-        if (held.ended || held.operation != null) return
+        if (held.ended || held.clearing || held.operation != null) return
         if (view !== v || v.mEmulator !== screen || v.bindingGeneration != held.binding) return
         val route = heldRoute(card, action, screen.drawnRecord(held.held)?.selectionKind() ?: 0, held.free)
         if (route == HeldRoute.NONE) return
@@ -1219,6 +1228,9 @@ internal class HeldSelection(
     /** The copy or action in flight. Replaced or cleared, its result is not used. */
     var operation: Any? = null
     var ended = false
+    /** A tap revokes actions immediately. Keep the controls through any redraw of the old frame. */
+    var clearing = false
+    fun lost() = if (clearing) screen.drawnRecord(held) == null else screen.lost(held)
     /** The viewport a handle scrolled to, not yet drawn, and the latest touch to report once it is. */
     var dragTarget: Pair<Int, Float>? = null
     var dragAgain: Triple<Boolean, Float, Float>? = null

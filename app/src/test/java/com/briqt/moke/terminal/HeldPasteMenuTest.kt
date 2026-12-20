@@ -52,7 +52,8 @@ class HeldPasteMenuTest {
 
     @Test(timeout = 60_000)
     fun nativeActionModeRejectsSwappedAndStaleUploadCallbacks(): Unit = runBlocking {
-        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val window = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = window.get()
         val app = activity.application as MokeApplication
         shadowOf(app.packageManager).addOrUpdateProvider(ProviderInfo().apply {
             authority = "com.example.gallery.provider"
@@ -92,6 +93,7 @@ class HeldPasteMenuTest {
             view.setTextSize(16)
             view.isFocusableInTouchMode = true
             activity.setContentView(view, FrameLayout.LayoutParams(600, 400))
+            window.windowFocusChanged(true)
             view.layout(0, 0, 600, 400)
             view.attachSession(session)
             val screen = session.emulator as KernelScreen
@@ -130,6 +132,36 @@ class HeldPasteMenuTest {
             assertTrue(pastes.isEmpty())
             assertTrue(uploads.isEmpty())
             view.dismissTextSelectionMode()
+
+            // A tap clears on up, even immediately after the handles appear. Until the cleared frame
+            // is drawn the old toolbar is still visible, but it must no longer accept a paste.
+            longPress()
+            until("plain paste shown") { draw(); cursors().actionMode != null }
+            val plain = checkNotNull(cursors().actionMode)
+            assertNotNull(plain.menu.findItem(TerminalController.ITEM_PASTE_PLAIN))
+            val toolbar = checkNotNull(shadowOf(app).latestPopupWindow)
+            assertTrue(toolbar.isShowing)
+            assertTrue(toolbar.contentView !is com.termux.view.textselection.TextSelectionHandleView)
+            val serial = screen.gestures
+            val now = SystemClock.uptimeMillis()
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val event = MotionEvent.obtain(now, now, action, 100f, 100f, 0)
+                event.source = InputDevice.SOURCE_TOUCHSCREEN
+                try { view.onTouchEvent(event) } finally { event.recycle() }
+            }
+            assertEquals(serial + 1uL, screen.gestures)
+            assertTrue(checkNotNull(screen.drawn).selectionId() != 0L)
+            assertTrue(plain.menu.performIdentifierAction(TerminalController.ITEM_PASTE_PLAIN, 0))
+            until("first frame without the selection") {
+                draw()
+                val selected = checkNotNull(screen.drawn).selectionId() != 0L
+                assertEquals(selected, view.isSelectingText)
+                assertEquals(selected, cursors().actionMode != null)
+                assertEquals(selected, toolbar.isShowing)
+                !selected
+            }
+            assertTrue(pastes.isEmpty())
+            assertTrue(uploads.isEmpty())
         } finally {
             session.dispose()
             until("preview reclaimed") { app.kernelHost.idle }

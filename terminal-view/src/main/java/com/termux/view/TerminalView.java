@@ -193,6 +193,13 @@ public final class TerminalView extends View {
         mGestureRecognizer = new GestureAndScaleRecognizer(context, new GestureAndScaleRecognizer.Listener() {
             @Override public boolean onUp(MotionEvent event) {
                 if (mEmulator == null || checkInputContext()) return true;
+                // A tap with handles has just one meaning. Consume it before double-tap confirmation.
+                SelectionContent held = heldSelectionContent();
+                if (held != null) {
+                    removeCallbacks(mShowFloatingToolbar);
+                    held.onDismissTap();
+                    return true;
+                }
                 if (!isSelectingText() && mEmulator.isMouseTrackingActive()) {
                     followCurrentScreen();
                     sendMouseEventCode(event, TerminalEngine.MOUSE_LEFT_BUTTON, true);
@@ -208,7 +215,8 @@ public final class TerminalView extends View {
                 if (mEmulator == null) return true;
                 if (checkInputContext()) return true;
                 if (isSelectingText()) {
-                    stopTextSelectionMode();
+                    // A slow tap may be confirmed during UP, before onUp handles it.
+                    if (heldSelectionContent() == null) stopTextSelectionMode();
                 } else if (mEmulator.isMouseTrackingActive()) {
                     // Remote input and local keyboard activation share the tap, without link handling.
                     followCurrentScreen();

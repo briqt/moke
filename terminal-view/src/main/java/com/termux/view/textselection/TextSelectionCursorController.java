@@ -97,7 +97,11 @@ public class TextSelectionCursorController implements CursorController {
         mSelX1 = mSelY1 = mSelX2 = mSelY2 = -1;
         mIsSelectingText = false;
         if (oldContent != null) oldContent.onDismiss();
-        if (mode != null) mode.finish();
+        if (mode != null) {
+            // Hide on this frame before finish starts the floating toolbar's delayed exit.
+            if (mode.getType() == ActionMode.TYPE_FLOATING) mode.hide(-1);
+            mode.finish();
+        }
 
         return true;
     }

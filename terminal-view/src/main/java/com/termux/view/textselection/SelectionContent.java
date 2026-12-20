@@ -44,6 +44,9 @@ public abstract class SelectionContent {
     /** Notifies the host when text selection mode ends so any selection-scoped listeners can be detached. */
     public void onDismiss() {}
 
+    /** Request a clear. The drawn frame determines when the handles and toolbar close. */
+    public void onDismissTap() {}
+
     /**
      * For a selection the engine holds: a handle was dragged to view pixel (x, y), and [scrolled] when that moved
      * the viewport. Endpoints follow drawn frames.
