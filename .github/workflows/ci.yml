@@ -299,15 +299,53 @@ jobs:
 
           # A restored dependency cache can still require the plugin marker POM.
           # Retry only root plugin resolution, before any build task has run.
-          plugin=org.jetbrains.kotlin.plugin.compose
-          version=$(sed -n 's/^kotlin = "\([^"]*\)"$/\1/p' gradle/libs.versions.toml)
-          if [[ ${status[0]} != 1 || ${status[1]} != 0 || -z "$version" ]] ||
-             ! grep -Fq "Build file '$PWD/build.gradle.kts' line:" "$log" ||
-             ! grep -Fq "org.gradle.api.plugins.UnknownPluginException: Plugin [id: '$plugin', version: '$version', apply: false]" "$log" ||
-             ! grep -Fq "could not resolve plugin artifact '$plugin:$plugin.gradle.plugin:$version'" "$log" ||
+          if [[ ${status[0]} != 1 || ${status[1]} != 0 ]] ||
              grep -Eiq '^> Task |dependency verification|verification failed|checksum|signature verification' "$log"; then
             exit 1
           fi
+          python3 -I - "$log" <<'PYTHON'
+          import re
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          version = tomllib.loads(Path("gradle/libs.versions.toml").read_text())["versions"]["kotlin"]
+          plugin = "org.jetbrains.kotlin.plugin.compose"
+          message = f"Plugin [id: '{plugin}', version: '{version}', apply: false] was not found in any of the following sources:"
+          coordinate = f"{plugin}:{plugin}.gradle.plugin:{version}"
+          lines = [line.strip() for line in Path(sys.argv[1]).read_text().splitlines() if line.strip()]
+          headers = [line for line in lines if line.startswith(("FAILURE:", "* ")) or re.match(r"\d+: ", line)]
+          if headers != ["FAILURE: Build failed with an exception.", "* Where:", "* What went wrong:", "* Try:", "* Exception is:"]:
+              sys.exit(1)
+
+          # Match the diagnostic and its stacktrace together, never across failures.
+          start = lines.index(headers[0]) + 1
+          if lines[start].startswith("gradle/actions: Writing build results to "):
+              start += 1
+          where = lines.index("* Where:")
+          what = lines.index("* What went wrong:")
+          location = re.escape(str(Path.cwd() / "build.gradle.kts"))
+          if (where != start or what != where + 2
+                  or not re.fullmatch(rf"Build file '{location}' line: [0-9]+", lines[where + 1])):
+              sys.exit(1)
+          sources = [
+              "- Gradle Core Plugins (plugin is not in 'org.gradle' namespace)",
+              "- Included Builds (No included builds contain this plugin)",
+              f"- Plugin Repositories (could not resolve plugin artifact '{coordinate}')",
+              "Searched in the following repositories:", "Google", "MavenRepo", "Gradle Central Plugin Repository",
+          ]
+          hints = lines.index("* Try:")
+          exception = lines.index("* Exception is:")
+          if (lines[what + 1:hints] != [message, *sources] or exception <= hints + 1
+                  or any(not line.startswith("> ") for line in lines[hints + 1:exception])):
+              sys.exit(1)
+          expected = ["org.gradle.api.plugins.UnknownPluginException: " + message, *sources]
+          if lines[exception + 1:exception + 1 + len(expected)] != expected:
+              sys.exit(1)
+          tail = lines[exception + 1 + len(expected):]
+          if not tail or not tail[-1].startswith("BUILD FAILED in ") or any(not line.startswith("at ") for line in tail[:-1]):
+              sys.exit(1)
+          PYTHON
           echo "::warning::Could not resolve the Compose plugin marker. Retrying once."
           sleep 5
           "${build[@]}" --info
