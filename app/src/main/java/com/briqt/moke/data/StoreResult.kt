@@ -23,8 +23,3 @@ fun storeFailureMessage(reason: StoreFailure): Int = when (reason) {
 }
 
 const val MAX_TAILNET_ENTRIES = 8
-
-/** Fields captured by a connection that must still match before it may remember a tmux session. */
-internal fun sameTmuxTarget(a: HostSummary, b: HostSummary): Boolean =
-    a.id == b.id && a.host == b.host && a.port == b.port && a.username == b.username &&
-        a.jumpHostId == b.jumpHostId && (a.jumpHostId.isNotBlank() || a.networkId == b.networkId)
