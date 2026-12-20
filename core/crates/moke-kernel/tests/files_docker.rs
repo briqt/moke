@@ -132,6 +132,7 @@ async fn host(kernel: &'static Kernel, dir: PathBuf, copies: Copies) {
                                 seekable: true,
                                 syncable: true,
                                 adapted: false,
+                                actual_tree: None,
                                 size: None,
                                 modified: None,
                             }
@@ -152,6 +153,7 @@ async fn host(kernel: &'static Kernel, dir: PathBuf, copies: Copies) {
                                 seekable: true,
                                 syncable: true,
                                 adapted: false,
+                                actual_tree: None,
                                 size: None,
                                 modified: None,
                             }
@@ -553,7 +555,7 @@ fn transfer_resumes_after_abort_through_the_same_descriptor(){
         let files=&kernel.files;
         let row=Row{
             id:"one".into(),host:"a".into(),label:String::new(),upload:true,path:path.clone(),
-            name:"resume".into(),uri:source.display().to_string(),tree:String::new(),
+            name:"resume".into(),uri:source.display().to_string(),tree:String::new(),actual_tree:None,
             total:Some(len as i64),done:0,state:State::Queued,error:None,size:None,modified:None,
             verified:false,uid:None,gid:None,append:true,created:0,
             destination:Some(transfer_destination(target().host.endpoint,None,None)),restart:None,

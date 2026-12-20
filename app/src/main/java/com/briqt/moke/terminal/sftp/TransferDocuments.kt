@@ -16,12 +16,15 @@ internal class TransferDocuments(
     private val strings: TransferStrings,
     private val onTreeUnusable: () -> Unit,
 ) {
-    fun createTarget(name: String, tree: String?): Uri {
-        if (tree.isNullOrBlank()) return createInDownloads(name)
-        return runCatching { createInTree(Uri.parse(tree), name) }.getOrElse {
+    data class DownloadTarget(val uri: Uri, val tree: String)
+
+    fun createTarget(name: String, tree: String?): DownloadTarget {
+        if (!tree.isNullOrBlank()) {
+            val uri = runCatching { createInTree(Uri.parse(tree), name) }.getOrNull()
+            if (uri != null) return DownloadTarget(uri, tree)
             onTreeUnusable()
-            createInDownloads(name)
         }
+        return DownloadTarget(createInDownloads(name), "")
     }
 
     // A viewer hint such as text/plain can make a provider append an unrelated extension.

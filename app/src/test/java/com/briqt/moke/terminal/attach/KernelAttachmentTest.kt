@@ -57,7 +57,7 @@ class KernelAttachmentTest {
             val fd = lib.getFunction("open").invokeInt(arrayOf<Any>(file.path, 0))
             check(fd >= 0)
             hand(AutoCloseable { lib.getFunction("close").invokeInt(arrayOf(fd)) })
-            return HostAnswer.File(resource, fd, file.path, 0u, true, true, false, null, null)
+            return HostAnswer.File(resource, fd, file.path, 0u, true, true, false, null, null, null)
         }
     }
 

@@ -31,6 +31,8 @@ pub struct Row {
     pub name: String,
     pub uri: String,
     pub tree: String,
+    /// Directory used at creation. Empty means system downloads, absent means unknown.
+    pub actual_tree: Option<String>,
     pub total: Option<i64>,
     pub done: i64,
     pub state: State,
@@ -75,6 +77,7 @@ impl Row {
         self.append = true;
         if !self.upload {
             self.uri.clear();
+            self.actual_tree = None;
         }
     }
 }
@@ -181,7 +184,7 @@ impl Queue {
         valid: bool,
     ) {
         // The provider assigns a URI after admission. Match the requested
-        // directory even when the first attempt has already opened its file.
+        // directory until creation reports where the file was actually placed.
         if !row.upload
             && row.destination.is_some()
             && self.entries.iter().any(|entry| {
@@ -194,7 +197,7 @@ impl Queue {
                     && other.path == row.path
                     && other.compatible_source(&row)
                     && other.name == row.name
-                    && other.tree == row.tree
+                    && other.actual_tree.as_ref().unwrap_or(&other.tree) == &row.tree
             })
         {
             return;
@@ -537,6 +540,7 @@ pub(super) fn row(id: &str) -> Row {
         name: "item".into(),
         uri: String::new(),
         tree: String::new(),
+        actual_tree: None,
         total: None,
         done: 0,
         state: State::Queued,

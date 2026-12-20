@@ -11,7 +11,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 internal fun TransferTask.row(target: UploadDestination? = destination) = TransferRow(
-    id, hostId, hostLabel, direction == TransferDirection.UPLOAD, remotePath, name, localUri, treeUri,
+    id, hostId, hostLabel, direction == TransferDirection.UPLOAD, remotePath, name, localUri, treeUri, actualTreeUri,
     total.knownLength(), done, CheckpointState.valueOf(state.name),
     error.takeIf { it.isNotEmpty() }?.let { TransferProblem.Text(it) }, remoteSize.knownLength(), remoteMtime.knownLength(),
     sourceVerified, remoteUid, remoteGid, appendSupported, createdAt, target?.toCore(), null,
@@ -33,7 +33,7 @@ internal fun TransferRow.task(strings: TransferStrings) = TransferTask(
         }
     },
     size ?: -1L, modified ?: -1L, verified, uid, gid, restart?.toLong(), append, created,
-    if (upload) null else destination?.let { UploadDestination.fromCore(it) },
+    if (upload) null else destination?.let { UploadDestination.fromCore(it) }, actualTree,
 )
 
 /** The durable write and the next run's first read always take the same lock. */

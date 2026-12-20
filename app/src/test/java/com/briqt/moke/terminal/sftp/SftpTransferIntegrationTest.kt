@@ -75,7 +75,7 @@ class SftpTransferIntegrationTest {
                 check(output.renameTo(original))
                 output.writeText("different")
             }
-            return HostAnswer.File(resource, fd, uri, 0u, true, true, false, null, null)
+            return HostAnswer.File(resource, fd, uri, 0u, true, true, false, null, null, null)
         }
     }
 

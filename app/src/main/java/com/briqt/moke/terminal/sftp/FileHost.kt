@@ -67,6 +67,7 @@ internal class FileHost(
             seekable = true,
             syncable = true,
             adapted = false,
+            actualTree = null,
             size = null,
             modified = null,
         )

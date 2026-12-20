@@ -21,7 +21,7 @@ class DownloadFilesTest {
     private val documents = TransferDocuments(resolver, TransferMessages(context)) { error("Unexpected tree") }
 
     private inline fun download(name: String, check: (Uri) -> Unit) {
-        val uri = documents.createTarget(name, null)
+        val uri = documents.createTarget(name, null).uri
         try {
             check(uri)
         } finally {

@@ -180,6 +180,8 @@ pub enum HostAnswer {
         syncable: bool,
         /// Requires a host finish receipt for a copy or a retained error channel.
         adapted: bool,
+        /// Actual directory on download creation, empty for system downloads.
+        actual_tree: Option<String>,
         size: Option<u64>,
         modified: Option<i64>,
     },

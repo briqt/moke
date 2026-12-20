@@ -76,11 +76,11 @@ internal class TransferFiles(
                     }
                 }
                 is HostRequest.FileOpen -> if (request.mode == OpenMode.READ) sources.open(source, resource, request, hand)
-                    else downloads.output(selected, resource, append = true, hand)
+                    else downloads.output(selected, resource, append = true, hand = hand)
                 is HostRequest.FileCreate -> {
                     val target = documents.createTarget(attempt.name, attempt.tree.ifEmpty { null })
-                    if (!Attachments.acceptable(app, target)) return denied()
-                    downloads.output(target, resource, append = false, hand)
+                    if (!Attachments.acceptable(app, target.uri)) return denied()
+                    downloads.output(target.uri, resource, append = false, target.tree, hand)
                 }
                 else -> return denied()
             }
@@ -110,7 +110,9 @@ internal class DownloadFiles(
 ) {
     fun length(uri: Uri) = resolver.openFileDescriptor(uri, "r")?.use { it.statSize.knownLength() }
 
-    fun output(target: Uri, id: ULong, append: Boolean, hand: (AutoCloseable) -> Unit): HostAnswer {
+    fun output(
+        target: Uri, id: ULong, append: Boolean, actualTree: String? = null, hand: (AutoCloseable) -> Unit,
+    ): HostAnswer {
         val asset = resolver.openAssetFileDescriptor(target, if (append) "rw" else "w")
             ?: return HostAnswer.Refused(LocalRefusal.UNREADABLE)
         var transferred = false
@@ -148,7 +150,7 @@ internal class DownloadFiles(
                 }
             }
             hand(AutoCloseable { PlatformDescriptors.close(fd) })
-            return HostAnswer.File(id, fd, target.toString(), 0u, regular, regular, monitored || !regular, null, null)
+            return HostAnswer.File(id, fd, target.toString(), 0u, regular, regular, monitored || !regular, actualTree, null, null)
         } finally {
             if (!transferred) asset.close()
         }

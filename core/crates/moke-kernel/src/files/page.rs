@@ -1374,6 +1374,7 @@ mod tests {
                 seekable: true,
                 syncable: true,
                 adapted: false,
+                actual_tree: None,
                 size: None,
                 modified: None,
             })

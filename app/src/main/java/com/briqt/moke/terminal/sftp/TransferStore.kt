@@ -1,6 +1,7 @@
 package com.briqt.moke.terminal.sftp
 
 import android.content.Context
+import android.provider.MediaStore
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
@@ -112,14 +113,20 @@ internal class TransferStore(
                 require(n is Number && n.toString().toLong() >= if (field == "done") 0L else -1L)
             }
         }
-        for (field in listOf("localUri", "treeUri", "hostLabel", "error")) {
+        for (field in listOf("localUri", "treeUri", "actualTreeUri", "hostLabel", "error")) {
             if (row.has(field)) require(row.get(field) is String)
         }
         for (field in listOf("appendSupported", "sourceVerified")) {
             if (row.has(field)) require(row.get(field) is Boolean)
         }
         if (row.has("destination")) require(UploadDestination.fromJson(row.getJSONObject("destination")) != null)
-        return TransferTask.fromJson(row)
+        val task = TransferTask.fromJson(row)
+        // Older checkpoints only recorded the requested tree and the actual document URI.
+        if (task.actualTreeUri == null && task.treeUri.isNotEmpty() && task.localUri.isNotEmpty() &&
+            task.localUri.startsWith("${MediaStore.Downloads.EXTERNAL_CONTENT_URI}/")) {
+            return task.copy(actualTreeUri = "")
+        }
+        return task
     }
 
     override suspend fun save(list: List<TransferTask>) {

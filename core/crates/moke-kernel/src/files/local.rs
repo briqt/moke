@@ -280,6 +280,7 @@ pub struct Opened {
     pub syncable: bool,
     /// Requires a host finish receipt for a copy or a retained error channel.
     pub adapted: bool,
+    pub actual_tree: Option<String>,
     pub size: Option<u64>,
     pub modified: Option<i64>,
 }
@@ -329,6 +330,7 @@ impl HostFiles {
             seekable,
             syncable,
             adapted,
+            actual_tree,
             size,
             modified,
         } = answer
@@ -356,6 +358,7 @@ impl HostFiles {
             seekable,
             syncable,
             adapted,
+            actual_tree,
             size,
             modified,
         })
@@ -740,6 +743,7 @@ mod tests {
                 seekable: false,
                 syncable: false,
                 adapted: false,
+                actual_tree: None,
                 size: None,
                 modified: None,
             }

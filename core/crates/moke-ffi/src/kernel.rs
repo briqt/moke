@@ -170,6 +170,7 @@ pub enum HostAnswer {
         seekable: bool,
         syncable: bool,
         adapted: bool,
+        actual_tree: Option<String>,
         size: Option<u64>,
         modified: Option<i64>,
     },
@@ -256,6 +257,7 @@ impl HostAnswer {
                 seekable,
                 syncable,
                 adapted,
+                actual_tree,
                 size,
                 modified,
             } => K::File {
@@ -267,6 +269,7 @@ impl HostAnswer {
                 seekable,
                 syncable,
                 adapted,
+                actual_tree,
                 size,
                 modified,
             },

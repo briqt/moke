@@ -412,6 +412,7 @@ mod tests {
                 seekable: false,
                 syncable: false,
                 adapted: uri == "short",
+                actual_tree: None,
                 size: None,
                 modified: None,
             })

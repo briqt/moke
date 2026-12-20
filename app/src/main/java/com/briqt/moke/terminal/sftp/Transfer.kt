@@ -53,6 +53,8 @@ data class TransferTask(
     val appendSupported: Boolean = true,
     val createdAt: Long = 0L,
     val destination: UploadDestination? = null,
+    /** Empty for system downloads. Keep the original choice for a confirmed restart. */
+    val actualTreeUri: String? = null,
 ) {
     val finished: Boolean get() = state == TransferState.DONE
     val active: Boolean get() = state == TransferState.QUEUED || state == TransferState.RUNNING
@@ -69,6 +71,7 @@ data class TransferTask(
         put("name", name)
         put("localUri", localUri)
         put("treeUri", treeUri)
+        actualTreeUri?.let { put("actualTreeUri", it) }
         put("total", total)
         put("done", done)
         put("state", state.name)
@@ -94,6 +97,7 @@ data class TransferTask(
             name = o.optString("name", ""),
             localUri = o.optString("localUri", ""),
             treeUri = o.optString("treeUri", ""),
+            actualTreeUri = o.opt("actualTreeUri") as? String,
             total = o.optLong("total", -1),
             done = o.optLong("done", 0),
             state = runCatching { TransferState.valueOf(o.optString("state", "QUEUED")) }

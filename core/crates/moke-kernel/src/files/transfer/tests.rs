@@ -59,6 +59,7 @@ enum Change {
     Swap,
     ShortOutput,
     CloseError,
+    Fallback,
     NewSource,
     SameAttributes,
     Replace,
@@ -280,6 +281,7 @@ impl Fixture {
                                 seekable: change != Change::ShortOutput,
                                 syncable: change != Change::ShortOutput,
                                 adapted: matches!(change, Change::ShortOutput | Change::CloseError),
+                                actual_tree: (change == Change::Fallback).then(String::new),
                                 size: None,
                                 modified: None,
                             }
@@ -383,6 +385,44 @@ async fn seekable_downloads_still_require_the_provider_receipt() {
             ));
             assert!(f.files.snapshot(1).unwrap().rows[0].append);
         }
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_creation_fallback_matches_downloads_but_keeps_the_selected_tree_for_restart() {
+    bounded(async {
+        let f = Fixture::new();
+        f.fs.file("/item", b"abcd");
+        let mut selected = f.task(false);
+        selected.tree = "selected".into();
+        let (job, owner) = f.start(selected.clone());
+        let conn = connect_owned(&owner, &f.fs.connector(), &Stop::default())
+            .await
+            .unwrap();
+        f.drive(Change::Fallback, f.attempt(&job, &owner).download(&*conn))
+            .await
+            .unwrap();
+        let mut book = f.files.book.lock().unwrap();
+        let queue = &mut book.queue;
+        let saved = queue.checkpoint().unwrap().1;
+        assert_eq!(saved[0].actual_tree.as_deref(), Some(""));
+        assert_eq!(saved[0].tree, "selected");
+        selected.id = "tree".into();
+        queue.add(selected, None, None, true);
+        assert_eq!(queue.entries.len(), 2);
+        let mut default = f.task(false);
+        default.id = "default".into();
+        queue.add(default, None, None, true);
+        assert_eq!(queue.entries.len(), 2);
+        assert!(queue.settle(
+            &job.ticket,
+            Err(Failure::Result(ResultKind::NeedsConfirmation)),
+            None
+        ));
+        assert!(queue.retry("id", Some(job.ticket.attempt), None, true));
+        assert_eq!(queue.entries[0].row.tree, "selected");
+        assert_eq!(queue.entries[0].row.actual_tree, None);
     })
     .await;
 }

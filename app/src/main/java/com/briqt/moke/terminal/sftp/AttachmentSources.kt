@@ -65,7 +65,7 @@ internal class AttachmentSources(private val context: Context, private val scope
                     }
                 }
                 hand(AutoCloseable { PlatformDescriptors.close(fd) })
-                HostAnswer.File(id, fd, request.uri, 0uL, regular, regular, !regular, null, null)
+                HostAnswer.File(id, fd, request.uri, 0uL, regular, regular, !regular, null, null, null)
             } finally {
                 if (!transferred) asset.close()
             }

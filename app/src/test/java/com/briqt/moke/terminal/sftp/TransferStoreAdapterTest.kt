@@ -127,9 +127,11 @@ class TransferStoreAdapterTest {
                 val store = TransferStore(data, file)
                 val key = stringPreferencesKey("tasks_json")
                 val adapter = TransferStoreAdapter(store, TransferTestStrings)
-                store.save(listOf(testRow("one")))
+                store.save(listOf(testRow("one").copy(treeUri = "selected", actualTreeUri = "")))
                 val canonical = data.data.first()[key]
                 val first = adapter.answer(TransferCall.Restore(1u)) as HostAnswer.Restored
+                assertEquals("selected", first.rows.single().tree)
+                assertEquals("", first.rows.single().actualTree)
                 assertEquals(HostAnswer.Done, adapter.answer(TransferCall.Checkpoint(1u, 1u, first.rows)))
                 assertEquals(canonical, data.data.first()[key])
                 val old = testRow("old").toJson().apply { remove("sourceVerified"); remove("remoteUid"); remove("appendSupported") }

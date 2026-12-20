@@ -28,6 +28,7 @@ pub struct TransferRow {
     pub name: String,
     pub uri: String,
     pub tree: String,
+    pub actual_tree: Option<String>,
     pub total: Option<i64>,
     pub done: i64,
     pub state: CheckpointState,

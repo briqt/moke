@@ -1364,6 +1364,7 @@ impl Attempt<'_> {
             e.row.gid = source.gid;
             if !existing {
                 e.row.append = can_position(&output);
+                e.row.actual_tree.clone_from(&output.actual_tree);
             }
         })?;
         self.destination().await?;
