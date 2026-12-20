@@ -73,7 +73,10 @@ internal fun planInlineKeyMigration(
             val pass = h.passphrase
             val existingMatch = existingByMaterial[pem to pass]
             val targetId = existingMatch?.id ?: deterministicKeyId(pem, pass)
-            if (targetId !in keysById) {
+            // A key can be replaced in place without changing its original ID.
+            val target = keysById[targetId]
+            if (target != null && !target.matches(pem, pass)) return@map h
+            if (target == null) {
                 val parsed = (SshKeys.inspectPrivateKey(pem, pass) as? KeyParseResult.Ok)?.key
                 val rawName = when {
                     parsed != null && parsed.comment.isNotBlank() -> parsed.comment
@@ -106,10 +109,13 @@ internal fun planInlineKeyMigration(
     return KeyMigrationPlan(keys = keysById.values.toList(), hosts = migratedHosts)
 }
 
+private fun KeyEntry.matches(pem: String, pass: String): Boolean =
+    normalizeKeyPem(privateKeyPem) == pem && passphrase == pass
+
 /**
  * Crash-safe, idempotent two-store migration (`KeyStore` first, `HostStore` second) guarded by
  * [mutex] and requiring both stores to be [ListState.Ready]. Inline host keys are cleared only
- * after verifying the target [KeyEntry.id] is durably present in [keyStore].
+ * after verifying both the target ID and its material in the persisted [keyStore].
  */
 internal suspend fun migrateInlineKeysIfNeeded(
     hostStore: HostStore,
@@ -137,16 +143,18 @@ internal suspend fun migrateInlineKeysLocked(
     if (!keysOk) return false
 
     val durableKeys = (keyStore.state.first() as? ListState.Ready)?.items ?: return false
-    val durableIds = durableKeys.mapTo(HashSet()) { it.id }
+    val durable = durableKeys.associateBy { it.id }
 
     return hostStore.updateAll { currentHosts ->
         val plan = planInlineKeyMigration(currentHosts, durableKeys, now) ?: return@updateAll null
-        val byId = currentHosts.associateBy { it.id }
-        val allDurable = plan.hosts.all { next ->
-            val prev = byId[next.id]
-            prev == null || normalizeKeyPem(prev.privateKeyPem).isEmpty() || next.keyId in durableIds
+        val next = currentHosts.zip(plan.hosts) { old, proposed ->
+            val pem = normalizeKeyPem(old.privateKeyPem)
+            when {
+                old == proposed || pem.isEmpty() -> proposed
+                durable[proposed.keyId]?.matches(pem, old.passphrase) == true -> proposed
+                else -> old
+            }
         }
-        if (!allDurable) return@updateAll null
-        plan.hosts.takeIf { it != currentHosts }
+        next.takeIf { it != currentHosts }
     }
 }

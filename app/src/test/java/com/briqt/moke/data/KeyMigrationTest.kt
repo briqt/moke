@@ -15,6 +15,26 @@ import org.junit.Test
 
 class KeyMigrationTest : PreferencesStoreFixture() {
 
+    @Test(timeout = 10_000)
+    fun rotatedKeyDoesNotReplaceInlineMaterial() = runBlocking {
+        val original = Host(id = "a", privateKeyPem = "inline", passphrase = " p ")
+        val id = deterministicKeyId(original.privateKeyPem, original.passphrase)
+        val rotated = KeyEntry(id = id, name = "new", privateKeyPem = "replacement", passphrase = " p ")
+        val changedPass = rotated.copy(privateKeyPem = original.privateKeyPem, passphrase = "p")
+        assertEquals(original, planInlineKeyMigration(listOf(original), listOf(changedPass))!!.hosts.single())
+        val other = original.copy(id = "b", privateKeyPem = "other")
+        val shared = rotated.copy(id = "shared", privateKeyPem = "other")
+        val records = listOf(original, other)
+        val entries = listOf(rotated, shared)
+        val expected = listOf(original, other.copy(keyId = shared.id, privateKeyPem = "", passphrase = ""))
+        assertEquals(expected, planInlineKeyMigration(records, entries)!!.hosts)
+        val hosts = HostStore(preferences("hosts_json", JSONArray(records.map { it.toJson() }).toString()), encrypt, decrypt)
+        val keys = KeyStore(preferences("keys_json", JSONArray(entries.map { it.toJson() }).toString()), encrypt, decrypt)
+        assertTrue(migrateInlineKeysIfNeeded(hosts, keys, Mutex()))
+        assertEquals(expected, hosts.hosts.first())
+        assertEquals(entries, (keys.state.first() as ListState.Ready).items)
+    }
+
     @Test
     fun `deduplicates identical key and passphrase across hosts including non-KEY auth types`() {
         val k1 = SshKeys.generate(KeyGenAlgorithm.ED25519, passphrase = "", comment = "ops@ workstation")
