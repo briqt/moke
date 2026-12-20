@@ -1363,7 +1363,7 @@ mod admission {
 mod approval {
     use super::super::*;
     use crate::control::Notice;
-    use crate::platform::{Pending, RETRY};
+    use crate::platform::Pending;
     use crate::session::fake::{Fake, bounded, op, open, port, seed};
     use moke_ssh::hooks::{AsyncHooks, Hop};
 
@@ -1371,10 +1371,18 @@ mod approval {
     /// or an end of authentication with the prompt it names.
     type Seen = (&'static str, Option<u64>);
 
-    /// Answers authentication with an approval prompt and records requests.
-    /// The answer that ends authentication waits while `held`.
-    fn host(port: &Port, held: watch::Receiver<bool>) -> watch::Receiver<Vec<Seen>> {
+    /// What the host saw and which requests' last notices it acknowledged.
+    struct Host {
+        record: watch::Receiver<Vec<Seen>>,
+        acked: watch::Receiver<Vec<OperationId>>,
+    }
+
+    /// Answers authentication with an approval prompt and records requests in
+    /// the order it fetched them. Each answer runs in its own task, as in the
+    /// host's pool; one that ends authentication waits while `held`.
+    fn host(port: &Port, held: watch::Receiver<bool>) -> Host {
         let (seen, record) = watch::channel(Vec::new());
+        let (ended, acked) = watch::channel(Vec::new());
         let port = port.clone();
         tokio::spawn(async move {
             while let Ok(batch) = port.next_control().await {
@@ -1396,17 +1404,27 @@ mod approval {
                     };
                     // Recorded before the answer can release anyone.
                     seen.send_modify(|v| v.push(seen_as));
-                    if seen_as.0 == "authenticated" {
-                        let _ = held.clone().wait_for(|h| !*h).await;
-                    }
-                    let _ = port.host_answer(id, answer).await;
+                    let (port, mut held) = (port.clone(), held.clone());
+                    tokio::spawn(async move {
+                        if seen_as.0 == "authenticated" {
+                            let _ = held.wait_for(|h| !*h).await;
+                        }
+                        let _ = port.host_answer(id, answer).await;
+                    });
                 }
                 if port.ack(batch.instance, batch.sequence).await != Ok(true) {
                     break;
                 }
+                // A request may be disposed once its terminal notice is acknowledged.
+                ended.send_modify(|v| {
+                    v.extend(batch.items.iter().filter_map(|n| match *n {
+                        Notice::Terminal { op, .. } => Some(op),
+                        _ => None,
+                    }))
+                });
             }
         });
-        record
+        Host { record, acked }
     }
 
     fn dial(port: &Port, notices: &mpsc::Sender<Progress>) -> Arc<Platform> {
@@ -1456,10 +1474,6 @@ mod approval {
         taken
     }
 
-    fn quiet_timeout() -> Duration {
-        HostRequest::Authenticated { approval: None }.timeout()
-    }
-
     fn ended(record: &watch::Receiver<Vec<Seen>>) -> Vec<Option<u64>> {
         let seen = record.borrow();
         seen.iter().filter(|s| s.0 == "authenticated").map(|s| s.1).collect()
@@ -1471,7 +1485,7 @@ mod approval {
             let port = port();
             let _session = open(&port, op(1), Fake::new().connector()).await;
             let (hold, held) = watch::channel(true);
-            let mut record = host(&port, held);
+            let mut record = host(&port, held).record;
             let prompts: Arc<tokio::sync::Mutex<()>> = Arc::default();
             let (notices, _progress) = mpsc::channel(16);
             // A dial that showed a prompt is abandoned.
@@ -1527,9 +1541,28 @@ mod approval {
             let port = port();
             let _session = open(&port, op(1), Fake::new().connector()).await;
             let (hold, held) = watch::channel(false);
-            let mut record = host(&port, held);
+            let Host {
+                mut record,
+                mut acked,
+            } = host(&port, held);
             let prompts: Arc<tokio::sync::Mutex<()>> = Arc::default();
             let (notices, _progress) = mpsc::channel(16);
+            // Gives one filler's slot back once the host acknowledged its end.
+            let mut free = async |taken: &mut Vec<OperationId>| {
+                let op = taken.pop().unwrap();
+                acked.wait_for(|a| a.contains(&op)).await.unwrap();
+                assert!(port.dispose(op).await.unwrap());
+            };
+            // The next holder of the root's turn sees what the host was asked
+            // by the time it got the turn.
+            let watching = record.clone();
+            let next_turn = || {
+                let (prompts, record) = (prompts.clone(), watching.clone());
+                tokio::spawn(async move {
+                    let _turn = prompts.lock_owned().await;
+                    ended(&record)
+                })
+            };
             let first = dial(&port, &notices);
             let a = prompt(&first, &mut record).await;
             // Every free slot is taken.
@@ -1538,22 +1571,16 @@ mod approval {
                 platform: first,
                 turn: Some(prompts.clone().lock_owned().await),
             });
-            // A refused withdrawal keeps the turn and goes once a slot is free.
-            tokio::time::sleep(RETRY * 5).await;
-            assert!(ended(&record).is_empty());
-            assert!(prompts.try_lock().is_err());
-            let free = |op| {
-                let port = port.clone();
-                async move { while !port.dispose(op).await.unwrap() {
-                    tokio::task::yield_now().await;
-                } }
-            };
-            free(taken.pop().unwrap()).await;
-            drop(prompts.clone().lock_owned().await);
-            assert_eq!(ended(&record), [Some(a)]);
-            // One the host held past its deadline goes again too.
+            // The withdrawal asks first and is refused; the ledger answers in order.
+            tokio::task::yield_now().await;
+            port.resume().await.unwrap();
+            let waiting = next_turn();
+            free(&mut taken).await;
+            // It goes once a slot is free and keeps the turn until then.
+            assert_eq!(waiting.await.unwrap(), [Some(a)]);
+            // One the host held past its deadline goes again.
             for _ in 0..3 {
-                free(taken.pop().unwrap()).await;
+                free(&mut taken).await;
             }
             let second = dial(&port, &notices);
             let b = prompt(&second, &mut record).await;
@@ -1562,16 +1589,16 @@ mod approval {
                 platform: second,
                 turn: Some(prompts.clone().lock_owned().await),
             });
-            // Past the first copy's deadline, before the second copy's.
-            tokio::time::sleep(quiet_timeout() * 3 / 2).await;
-            assert_eq!(ended(&record), [Some(a), Some(b)]);
-            assert!(prompts.try_lock().is_err());
+            let waiting = next_turn();
+            record
+                .wait_for(|r| r.iter().filter(|s| *s == &("authenticated", Some(b))).count() == 2)
+                .await
+                .unwrap();
             hold.send_replace(false);
-            drop(prompts.clone().lock_owned().await);
-            assert_eq!(ended(&record), [Some(a), Some(b), Some(b)]);
+            assert_eq!(waiting.await.unwrap(), [Some(a), Some(b), Some(b)]);
             // A refused withdrawal stops once its root ended, whose host
             // closes its prompts itself.
-            free(taken.pop().unwrap()).await;
+            free(&mut taken).await;
             let third = dial(&port, &notices);
             prompt(&third, &mut record).await;
             fill(&port, &mut record).await;
@@ -1580,8 +1607,7 @@ mod approval {
                 platform: third,
                 turn: Some(prompts.clone().lock_owned().await),
             });
-            drop(prompts.clone().lock_owned().await);
-            assert_eq!(ended(&record).len(), 3);
+            assert_eq!(next_turn().await.unwrap().len(), 3);
         })
         .await;
     }
