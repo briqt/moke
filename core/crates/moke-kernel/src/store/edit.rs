@@ -483,9 +483,14 @@ impl StoreEdit {
                     proof.as_ref().map(|(_, fp)| fp.as_str()),
                 );
                 if let Some((id, _)) = &proof {
-                    port.gates
-                        .claim(*id, || port.clock.sample().elapsed)
-                        .ok_or(StoreStatus::Cancelled)?;
+                    let now = || port.clock.sample().elapsed;
+                    if matches!(decision, FingerprintCommit::Conflict { .. }) {
+                        if !port.gates.check_open(*id, now) {
+                            return Err(StoreStatus::Cancelled.into());
+                        }
+                    } else {
+                        port.gates.claim(*id, now).ok_or(StoreStatus::Cancelled)?;
+                    }
                 }
                 match decision {
                     FingerprintCommit::AlreadyDone => return Err(StoreStatus::AlreadyDone.into()),

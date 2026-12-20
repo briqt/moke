@@ -80,6 +80,18 @@ impl TrustGates {
     pub(crate) fn close(&self, id: OperationId) {
         self.0.lock().unwrap().remove(&id);
     }
+    // A mismatch before any write leaves the same live request free to decide again.
+    pub(super) fn check_open(
+        &self,
+        id: OperationId,
+        now: impl FnOnce() -> std::time::Duration,
+    ) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .get(&id)
+            .is_some_and(|proof| now() < proof.deadline)
+    }
     /// The request owner and the store compete for the same single-use proof.
     pub fn claim(
         &self,

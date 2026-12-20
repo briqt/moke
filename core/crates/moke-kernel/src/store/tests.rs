@@ -761,3 +761,111 @@ async fn route_lineage_advances_before_write_and_survives_a_lost_receipt() {
 }
 
 mod flows;
+
+#[tokio::test(start_paused = true)]
+async fn only_a_prewrite_conflict_preserves_the_verification() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let (store, port, root) = (Storage::default(), port(), id(1));
+        let mut rx = start(&store, &port, root);
+        let (cache, host) = route_cache();
+        for (index, outcome) in ["cancel", "expire", "physical conflict", "save"]
+            .into_iter()
+            .enumerate()
+        {
+            let n = 2 + 3 * index as u64;
+            let op = id((1 << 63) + n);
+            port.gates.register(
+                op,
+                Proof {
+                    target: Arc::new(moke_domain::EffectiveTarget {
+                        host: host.clone(),
+                        jump: None,
+                        network: None,
+                    }),
+                    fingerprint: "current".into(),
+                    epoch: 0,
+                    jump: false,
+                    deadline: port.clock.sample().elapsed + Duration::from_secs(2),
+                },
+            );
+            let submit = |serial, expected| {
+                assert_eq!(
+                    store.submit(
+                        root,
+                        id(serial),
+                        StoreEdit::TrustSet {
+                            key: ":22".into(),
+                            expected,
+                            waiter: Some(op.serial),
+                        }
+                    ),
+                    Admission::Accepted
+                )
+            };
+            // The old value was cleared between the read and the migration.
+            submit(n, Some("legacy".into()));
+            for _ in 0..if index == 0 { 4 } else { 0 } {
+                let (call, tx) = next(&mut rx).await;
+                let StoreCall::Read { name, .. } = call else {
+                    panic!()
+                };
+                answer(
+                    tx,
+                    StoreReply::Present {
+                        version: 1,
+                        bytes: cache.blocks[&name].bytes.clone().unwrap(),
+                    },
+                );
+            }
+            assert_eq!(
+                store.result(root, id(n)).await.unwrap().status,
+                StoreStatus::Conflict
+            );
+            assert!(port.gates.inspect(op).is_some());
+            match outcome {
+                "cancel" => port.gates.close(op),
+                "expire" => tokio::time::advance(Duration::from_secs(2)).await,
+                _ => {}
+            }
+            submit(n + 1, None);
+            let expected = match outcome {
+                "cancel" | "expire" => StoreStatus::Cancelled,
+                _ => {
+                    let (call, tx) = next(&mut rx).await;
+                    assert!(matches!(call,StoreCall::Write{waiter:Some(v),..} if v==op.serial));
+                    if outcome == "save" {
+                        answer(tx, StoreReply::Durable { version: 2 });
+                        StoreStatus::Saved
+                    } else {
+                        answer(tx, StoreReply::Conflict);
+                        StoreStatus::Conflict
+                    }
+                }
+            };
+            assert_eq!(
+                store.result(root, id(n + 1)).await.unwrap().status,
+                expected
+            );
+            submit(n + 2, None);
+            if outcome == "physical conflict" {
+                let (call, tx) = next(&mut rx).await;
+                assert!(matches!(
+                    call,
+                    StoreCall::Read {
+                        name: Block::Trust,
+                        ..
+                    }
+                ));
+                answer(tx, StoreReply::Missing { version: 2 });
+            }
+            assert_eq!(
+                store.result(root, id(n + 2)).await.unwrap().status,
+                StoreStatus::Cancelled
+            );
+            assert!(rx.try_recv().is_err());
+        }
+        finish(&store, root, &mut rx).await;
+    })
+    .await
+    .unwrap()
+}
