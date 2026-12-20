@@ -290,9 +290,51 @@ async fn intents() {
                     .is_ok()
             );
             if serial == 8 {
-                commit(&mut rx, 9).await;
+                let (call, write) = next(&mut rx).await;
+                assert!(matches!(
+                    call,
+                    StoreCall::Write {
+                        name: Block::Networks,
+                        ..
+                    }
+                ));
+                // Keep the public view queue full while the removal loses its receipt.
+                let mut readers = Vec::new();
+                for _ in 0..64 {
+                    let mut view = Box::pin(store.view(root, vec![Block::Networks], true, false));
+                    tokio::select! {
+                        biased;
+                        _ = &mut view => panic!("premature view"),
+                        _ = tokio::task::yield_now() => {}
+                    }
+                    readers.push(view);
+                }
+                drop(write);
+                let (call, resolve) = next(&mut rx).await;
+                assert!(matches!(
+                    call,
+                    StoreCall::Resolve {
+                        name: Block::Networks,
+                        ..
+                    }
+                ));
+                // A non-waiting read is also a barrier behind all previously enqueued views.
+                let pending = store
+                    .view(root, vec![Block::Networks], false, false)
+                    .await
+                    .unwrap();
+                assert_eq!(pending.blocks[0].state, ReadState::Pending);
+                answer(resolve, StoreReply::Durable { version: 9 });
+                let (_, reload) = next(&mut rx).await;
+                answer(reload, present(9, b"[]"));
+                for view in readers {
+                    assert_eq!(view.await.unwrap().blocks[0].state, ReadState::Values);
+                }
             }
-            let result = store.result(root, id(serial)).await.unwrap();
+            let result = tokio::select! {
+                value = store.result(root, id(serial)) => value.unwrap(),
+                _ = rx.recv() => panic!("unexpected write after cleanup"),
+            };
             let expected = match serial {
                 4 => StoreStatus::Conflict,
                 7 => StoreStatus::Io,
@@ -344,9 +386,46 @@ async fn intents() {
         }],
     };
     submit(11, stale);
+    tokio::select! {
+        value = store.result(root,id(11)) => assert_eq!(value.unwrap().status,StoreStatus::Conflict),
+        _ = rx.recv() => panic!("obsolete cleanup authorized a write"),
+    }
+
+    // While cancellation of login is blocked, another intent for the same
+    // identity cannot advance the epoch. Both waits can still be cancelled.
+    let proxy = RouteNetwork {
+        id: "n".into(),
+        revision: 1,
+        config: RouteNetworkConfig::Proxy {
+            proxy_type: "SOCKS5".into(),
+            host: "proxy".into(),
+            port: 1080,
+        },
+    };
+    submit(
+        12,
+        StoreEdit::NetworkLogout {
+            expected: proxy.clone(),
+        },
+    );
+    let (call, blocked) = host.recv().await.unwrap();
+    assert!(matches!(call, HostRequest::NetworkCancelLogin { .. }));
+    submit(13, StoreEdit::NetworkPrepare { expected: proxy });
+    let barrier = store.view(root, vec![], false, false).await.unwrap();
+    assert_eq!(barrier.epochs, current.epochs);
+    assert!(store.cancel(root, id(13)));
     assert_eq!(
-        store.result(root, id(11)).await.unwrap().status,
-        StoreStatus::Conflict
+        store.result(root, id(13)).await.unwrap().status,
+        StoreStatus::Cancelled
+    );
+    assert!(blocked.send(Err(StoreStatus::Busy)).is_ok());
+    assert_eq!(
+        store.result(root, id(12)).await.unwrap().status,
+        StoreStatus::Busy
+    );
+    assert_eq!(
+        store.view(root, vec![], false, false).await.unwrap().epochs,
+        current.epochs
     );
     finish(&store, root, &mut rx).await;
 }

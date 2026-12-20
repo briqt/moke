@@ -14,6 +14,7 @@ use tokio::{
 };
 
 pub(super) enum Message {
+    Cancelled,
     Submit(OperationId, Box<StoreEdit>, Option<watch::Receiver<bool>>),
     Step(Box<flows::Step>, oneshot::Sender<StoreResult>),
     View {
@@ -92,6 +93,9 @@ pub(super) struct Executor<B> {
     commit: u64,
     resolving: JoinSet<Resolution>,
     parked: Vec<Message>,
+    // Only one write to this block can be unresolved. Its result must not
+    // compete with ordinary views for admission after the host has stopped.
+    removal: Option<(String, oneshot::Sender<StoreResult>)>,
     tasks: JoinSet<(OperationId, StoreResult)>,
     serial: flows::Serial,
     notifications: JoinSet<(String, u64)>,
@@ -109,6 +113,7 @@ impl<B: Blobs> Executor<B> {
             commit: 0,
             resolving: JoinSet::new(),
             parked: vec![],
+            removal: None,
             tasks: JoinSet::new(),
             serial: flows::Serial::default(),
             notifications: JoinSet::new(),
@@ -121,6 +126,11 @@ impl<B: Blobs> Executor<B> {
         mut stop: watch::Receiver<bool>,
     ) {
         loop {
+            self.parked.retain(|msg| match msg {
+                Message::View { tx, .. } => !tx.is_closed(),
+                Message::Step(step, tx) => !tx.is_closed() && !step.cancelled(),
+                _ => false,
+            });
             let expiry = self.registry.expire(self.port.clock.sample().elapsed);
             tokio::select! {
                 biased;
@@ -153,6 +163,9 @@ impl<B: Blobs> Executor<B> {
                         Resolution::Reloaded(name, reply) => {
                             self.install(name, reply);
                             self.cache.pending.remove(&name);
+                            if name == Block::Networks {
+                                self.confirm_removal();
+                            }
                             for msg in std::mem::take(&mut self.parked) {
                                 self.receive(msg).await;
                             }
@@ -165,6 +178,7 @@ impl<B: Blobs> Executor<B> {
         }
         rx.close();
         self.parked.clear();
+        self.removal.take();
         while let Ok(msg) = rx.try_recv() {
             if let Message::Submit(id, _, _) = msg {
                 self.registry.publish(
@@ -204,8 +218,25 @@ impl<B: Blobs> Executor<B> {
             (network, epoch)
         });
     }
+    fn confirm_removal(&mut self) {
+        let Some((id, tx)) = self.removal.take() else {
+            return;
+        };
+        let status = if !self.cache.physical.contains_key(&Block::Networks) {
+            StoreStatus::Unreadable
+        } else {
+            match edit::networks(self.cache.raw(Block::Networks), &self.port) {
+                Ok(rows) if rows.iter().all(|row| row.record.id != id) => StoreStatus::Saved,
+                Ok(_) => StoreStatus::Io,
+                Err(_) => StoreStatus::Unreadable,
+            }
+        };
+        let _ = tx.send(status.into());
+    }
+
     async fn receive(&mut self, msg: Message) {
         match msg {
+            Message::Cancelled => {}
             Message::Submit(id, edit, Some(cancel)) => {
                 let lock = self.serial.for_edit(&edit);
                 let flow = flows::Flow::new(
@@ -230,7 +261,19 @@ impl<B: Blobs> Executor<B> {
                 } else if !step.matches(&self.cache) {
                     let _ = tx.send(StoreStatus::Conflict.into());
                 } else if let Some(edit) = step.edit {
-                    let _ = tx.send(self.commit_edit(edit, false).await);
+                    let removing = match &edit {
+                        StoreEdit::NetworkRemove { id, .. } => Some(id.clone()),
+                        _ => None,
+                    };
+                    let result = self.commit_edit(edit, false).await;
+                    if let Some(id) = removing
+                        && result.status == StoreStatus::Unknown
+                        && self.cache.pending.contains(&Block::Networks)
+                    {
+                        self.removal = Some((id, tx));
+                    } else {
+                        let _ = tx.send(result);
+                    }
                 } else {
                     let _ = tx.send(StoreStatus::Unchanged.into());
                 }
@@ -250,11 +293,6 @@ impl<B: Blobs> Executor<B> {
                     return;
                 }
                 if wait && names.iter().any(|n| self.cache.pending.contains(n)) {
-                    self.parked.retain(|m| match m {
-                        Message::View { tx, .. } => !tx.is_closed(),
-                        Message::Step(_, tx) => !tx.is_closed(),
-                        Message::Submit(..) => false,
-                    });
                     if self.parked.len() < 64 {
                         self.parked.push(Message::View {
                             names,

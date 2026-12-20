@@ -235,6 +235,9 @@ private fun StoreStatus.failure() = EditResult.Failed(when (this) {
     StoreStatus.DUPLICATE_NAME -> StoreFailure.DUPLICATE_NAME
     StoreStatus.TAILNET_LIMIT -> StoreFailure.TAILNET_LIMIT
     StoreStatus.INVALID -> StoreFailure.INVALID
+    StoreStatus.UNKNOWN -> StoreFailure.UNKNOWN
+    StoreStatus.BUSY -> StoreFailure.BUSY
+    StoreStatus.CANCELLED -> StoreFailure.CANCELLED
     else -> StoreFailure.IO
 })
 

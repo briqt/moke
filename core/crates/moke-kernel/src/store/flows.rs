@@ -409,25 +409,7 @@ impl<B: Blobs> Flow<B> {
                 expected: row.value().to_string().into_bytes().into(),
                 epoch,
             };
-            if let Err(status) = self.step(&current, Some(id), Some(remove)).await {
-                if status != StoreStatus::Unknown {
-                    return Err(status);
-                }
-                let view = self
-                    .store
-                    .view(self.root, vec![Block::Networks], true, false)
-                    .await
-                    .ok_or(StoreStatus::Unknown)?;
-                let block = view.block(Block::Networks);
-                if !matches!(block.state, ReadState::Values | ReadState::Missing)
-                    || edit::networks(view.raw(Block::Networks), &self.port)
-                        .map_err(|_| StoreStatus::Unknown)?
-                        .iter()
-                        .any(|r| r.record.id == id)
-                {
-                    return Err(StoreStatus::Unknown);
-                }
-            }
+            self.step(&current, Some(id), Some(remove)).await?;
         }
         Ok(result)
     }

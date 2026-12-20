@@ -149,15 +149,20 @@ impl Storage {
     }
     pub fn cancel(&self, root: OperationId, id: OperationId) -> bool {
         let state = self.0.lock().unwrap();
-        let Some(cancel) = state
+        let Some(binding) = state
             .binding
             .as_ref()
             .filter(|b| b.root == root && id.instance == root.instance)
-            .and_then(|b| b.flows.get(&id.serial))
         else {
             return false;
         };
+        let Some(cancel) = binding.flows.get(&id.serial) else {
+            return false;
+        };
         cancel.send_replace(true);
+        // Wake the executor even when the cancelled step was parked. If its
+        // queue is full it already has a reason to check for cancellation.
+        let _ = binding.tx.try_send(Message::Cancelled);
         true
     }
 

@@ -8,13 +8,13 @@ sealed interface StoreResult<out T> {
     data class Failed(val reason: StoreFailure) : StoreResult<Nothing>
 }
 
-enum class StoreFailure { UNREADABLE, ENCRYPTION, IO, MISSING, CONFLICT, DUPLICATE_NAME, TAILNET_LIMIT, INVALID }
+enum class StoreFailure { UNREADABLE, ENCRYPTION, IO, MISSING, CONFLICT, DUPLICATE_NAME, TAILNET_LIMIT, INVALID, UNKNOWN, BUSY, CANCELLED }
 
 @StringRes
 fun storeFailureMessage(reason: StoreFailure): Int = when (reason) {
     StoreFailure.UNREADABLE -> R.string.store_failure_unreadable
     StoreFailure.ENCRYPTION -> R.string.store_failure_encryption
-    StoreFailure.IO -> R.string.store_failure_io
+    StoreFailure.IO, StoreFailure.UNKNOWN, StoreFailure.BUSY, StoreFailure.CANCELLED -> R.string.store_failure_io
     StoreFailure.MISSING -> R.string.store_failure_missing
     StoreFailure.CONFLICT -> R.string.store_failure_conflict
     StoreFailure.DUPLICATE_NAME -> R.string.store_failure_duplicate_name
