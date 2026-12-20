@@ -70,8 +70,9 @@ internal class LoopbackTelnet private constructor(private val app: MokeApplicati
     private fun start(columns: Int, rows: Int) {
         var added = false
         val stored = runBlocking {
-            app.hostStore.updateAll { current ->
-                if (current.any { it.id == host.id }) null else (current + host).also { added = true }
+            app.kernelStores.updateHosts { current ->
+                added = current.none { it.id == host.id }
+                if (added) current + host else null
             }
         }
         saved = stored && added
@@ -147,7 +148,7 @@ internal class LoopbackTelnet private constructor(private val app: MokeApplicati
             }
             server.close()
             reader.join(5_000)
-            if (saved) runBlocking { app.hostStore.remove(host.id) }
+            if (saved) runBlocking { app.kernelStores.removeHost(host.id) }
         }
     }
 

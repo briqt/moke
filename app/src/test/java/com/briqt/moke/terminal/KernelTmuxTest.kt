@@ -1,5 +1,9 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.data.SessionPersistence
+import com.briqt.moke.data.TmuxTargetStamp
+import com.briqt.moke.core.uniffi.Block
+import com.briqt.moke.data.kernel.records
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
@@ -24,9 +28,9 @@ class KernelTmuxTest {
         assumeNotNull(server)
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         val sessions = app.sessions
-        val host = Host(host = server!!.substringBeforeLast(':'), port = server.substringAfterLast(':').toInt(),
+        val host = Host(persistence = SessionPersistence.TMUX, host = server!!.substringBeforeLast(':'), port = server.substringAfterLast(':').toInt(),
             username = checkNotNull(System.getenv("MOKE_SSH_IT_USER")), password = checkNotNull(System.getenv("MOKE_SSH_IT_PASS")))
-        assertTrue(app.hostStore.save(listOf(host)))
+        assertTrue(app.kernelStores.updateHosts { listOf(host) })
         val old = HostKeyPrompt.autoTrust
         HostKeyPrompt.autoTrust = true
         val name = "test-" + System.nanoTime()
@@ -45,7 +49,18 @@ class KernelTmuxTest {
             return job.await()
         }
         try {
-            val source = sessions.open(host.summary(), startupCommand = "exit 0", ephemeral = true)
+            suspend fun remembered(expected: String) = action("remembered") {
+                val stamp = TmuxTargetStamp.of(host.summary(), null, null)
+                withTimeout(15_000) {
+                    while (true) {
+                        val block = app.kernelStores.view(Block.HOSTS, wait = true)?.blocks?.single()
+                        val saved = block?.records(Host::fromJson)?.singleOrNull()
+                        if (saved?.tmuxSessionName == expected && saved.tmuxTargetStamp == stamp) break
+                        yield()
+                    }
+                }
+            }
+            val source = sessions.open(host.summary(), rememberEpoch = sessions.nextTmuxChoice(host.id), startupCommand = "exit 0", ephemeral = true)
             source.session.updateSize(80, 24, 8, 16)
             until("source ended") { !source.alive.value && source.tmuxState.value.presence is TmuxPresence.Ended }
             val id = action("create") { sessions.tmux.create(source, name) }
@@ -61,12 +76,14 @@ class KernelTmuxTest {
             } finally {
                 attached.tmux.visibility(visit, false)
             }
+            remembered(name)
             fun selected(label: String): TmuxSelection {
                 val state = attached.tmuxState.value
                 return checkNotNull(state.selectionFor(state.sessions.single { it.name == label }))
             }
             assertEquals(id, action("reuse") { sessions.tmux.select(attached, selected(name), false) })
             assertTrue(action("rename") { sessions.tmux.rename(attached, selected(name), name + "a") })
+            remembered(name + "a")
             assertTrue(action("end") { sessions.tmux.endCurrent(attached, selected(name + "a")) })
             until("end acknowledged") { !attached.alive.value }
         } finally {

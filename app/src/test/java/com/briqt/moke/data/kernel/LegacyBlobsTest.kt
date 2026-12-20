@@ -180,11 +180,14 @@ class LegacyBlobsTest {
                     val key = KeyEntry(id = "other", name = "other", privateKeyPem = "sample")
                     assertEquals(EditResult.Saved(key), stores.putKey(key, false, null))
                     assertTrue(stores.updateKeys { it.reversed() })
-                    val edits = listOf(StoreEdit.HostTouch("a", 42),
+                    assertTrue(stores.touchHost("a", 42))
+                    assertTrue(stores.updateHosts { rows -> rows.map { it.copy(label = "updated") } })
+                    val edits = listOf(
                         StoreEdit.LayoutSet(listOf("new"), emptyList(), true),
                         StoreEdit.TrustSet("record", "sample", null))
                     for (edit in edits) assertEquals(StoreStatus.SAVED, stores.submit(edit).status)
                     assertEquals(42L, hosts.hosts.first().single().lastConnectedAt)
+                    assertEquals("updated", hosts.hosts.first().single().label)
                     val doc = data.getValue(Block.HOSTS).data.first()[stringPreferencesKey("hosts_json")]!!
                     assertEquals(123, org.json.JSONArray(decrypt(doc)).getJSONObject(0).getInt("future"))
                     assertEquals("saved", (NetworkStore(data.getValue(Block.NETWORKS), encrypt, decrypt).state.first() as ListState.Ready).items.single().name)

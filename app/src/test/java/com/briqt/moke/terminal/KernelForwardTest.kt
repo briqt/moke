@@ -56,7 +56,7 @@ class KernelForwardTest {
         val host = Host(host = server!!.substringBeforeLast(':'), port = server.substringAfterLast(':').toInt(),
             username = checkNotNull(System.getenv("MOKE_SSH_IT_USER")), password = checkNotNull(System.getenv("MOKE_SSH_IT_PASS")),
             forwardPorts = "$remote")
-        assertTrue(app.hostStore.save(listOf(host)))
+        assertTrue(app.kernelStores.updateHosts { listOf(host) })
         val old = HostKeyPrompt.autoTrust
         HostKeyPrompt.autoTrust = true
         val ts = app.sessions.open(host.summary(), ephemeral = true)

@@ -27,6 +27,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = MokeApplication::class, shadows = [PreviewTestStorage::class])
 class SftpTransferIntegrationTest {
+    @org.junit.After fun closeKernel() = com.briqt.moke.ui.finishTerminalApplication()
+
     @Test fun staleReplacementRequiresFreshApprovalAndBothDirectionsPreserveBytes(): Unit = runBlocking(Dispatchers.IO) {
         val server = System.getenv("MOKE_SSH_IT")
         assumeTrue(server != null)
@@ -38,7 +40,7 @@ class SftpTransferIntegrationTest {
             username = checkNotNull(System.getenv("MOKE_SSH_IT_USER")),
             password = checkNotNull(System.getenv("MOKE_SSH_IT_PASS")),
         )
-        assertTrue(app.hostStore.save(listOf(host)))
+        assertTrue(app.kernelStores.updateHosts { listOf(host) })
         val trust = HostKeyPrompt.autoTrust
         val name = "transfer-${UUID.randomUUID()}"
         val source = File(app.cacheDir, name)

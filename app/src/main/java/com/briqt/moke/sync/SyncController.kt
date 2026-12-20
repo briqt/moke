@@ -376,12 +376,12 @@ class SyncController internal constructor(
             val networks = (networkStore.state.first() as? ListState.Ready)?.items
             val keys = (keyStore.state.first() as? ListState.Ready)?.items
             if (networks == null || keys == null) return@withStoreLock false
-            hostStore.updateAll { current ->
+            updates.updateHosts { current ->
                 val preview = snapshot(hosts = base.local.hosts, groupOrder = base.local.hostGroupOrder, collapsed = base.local.hostCollapsedGroups)
                 val now = snapshot(hosts = current, groupOrder = order, collapsed = collapsed)
                 if (restoreStale(preview, now, base.options).any()) {
                     stale = true
-                    return@updateAll null
+                    return@updateHosts null
                 }
                 blocked = restoreBlocked(base.changes, base.file, with(RestorePlanner) { base.local.snapshot() },
                     snapshot(hosts = current, networks = networks, keys = keys)).hostIds.toSet()

@@ -1,5 +1,10 @@
 package com.briqt.moke.data.kernel
 
+import com.briqt.moke.data.Host
+import com.briqt.moke.data.HostSummary
+import com.briqt.moke.data.NetworkSummary
+import com.briqt.moke.data.SessionPersistence
+import com.briqt.moke.data.routeSpec
 import com.briqt.moke.data.KeyEntry
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.StoreFailure
@@ -100,6 +105,35 @@ internal class KernelStores(
     override suspend fun updateKeys(transform: (List<KeyEntry>) -> List<KeyEntry>?) =
         replace(Block.KEYS, KeyEntry::fromJson, KeyEntry::toJson, transform)
 
+    suspend fun putHost(entry: Host, editing: Boolean, original: Host? = null) =
+        submit(StoreEdit.HostPut(entry.toJson().bytes(), editing, original?.toJson()?.bytes())).record(Host::fromJson)
+
+    suspend fun removeHost(id: String) = submit(StoreEdit.HostRemove(id)).done()
+
+    suspend fun touchHost(id: String, at: Long) = submit(StoreEdit.HostTouch(id, at)).status.saved
+
+    suspend fun reorderHosts(ids: List<String>) = submit(StoreEdit.HostReorder(ids)).status.saved
+
+    suspend fun forgetNetwork(id: String) = submit(StoreEdit.TmuxForget(id)).done()
+
+    override suspend fun updateHosts(transform: (List<Host>) -> List<Host>?) =
+        replace(Block.HOSTS, Host::fromJson, Host::toJson, transform)
+
+    suspend fun remember(
+        evidence: TmuxRemember, captured: HostSummary, network: NetworkSummary?,
+    ): TmuxRememberFailure? {
+        if (captured.id != evidence.hostId) return null
+        val edit = StoreEdit.TmuxRemember(evidence.step, captured.routeSpec(),
+            captured.persistence == SessionPersistence.TMUX, evidence.target.name, network?.routeSpec())
+        return when (submit(edit).status) {
+            StoreStatus.SAVED, StoreStatus.UNCHANGED, StoreStatus.CONFLICT, StoreStatus.MISSING -> null
+            StoreStatus.UNREADABLE -> TmuxRememberFailure.UNREADABLE
+            StoreStatus.ENCRYPTION -> TmuxRememberFailure.ENCRYPTION
+            StoreStatus.INVALID -> TmuxRememberFailure.INVALID
+            else -> TmuxRememberFailure.IO
+        }
+    }
+
     suspend fun saveSync(settings: SyncSettings) =
         submit(StoreEdit.SyncPut(settings.configJson().encodeToByteArray())).status.saved
 
@@ -114,6 +148,7 @@ internal class KernelStores(
 private val StoreStatus.saved get() = this == StoreStatus.SAVED || this == StoreStatus.UNCHANGED
 
 internal interface RecordUpdates {
+    suspend fun updateHosts(transform: (List<Host>) -> List<Host>?): Boolean
     suspend fun updateKeys(transform: (List<KeyEntry>) -> List<KeyEntry>?): Boolean
     suspend fun updateNetworks(transform: (List<NetworkEntry>) -> List<NetworkEntry>?): Boolean
 }

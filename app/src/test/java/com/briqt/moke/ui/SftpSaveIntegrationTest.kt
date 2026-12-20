@@ -42,7 +42,7 @@ class SftpSaveIntegrationTest {
             username = checkNotNull(System.getenv("MOKE_SSH_IT_USER")),
             password = checkNotNull(System.getenv("MOKE_SSH_IT_PASS")),
         )
-        assertTrue(app.hostStore.save(listOf(host)))
+        assertTrue(app.kernelStores.updateHosts { listOf(host) })
         val files = FilesController(app, this)
         val trust = HostKeyPrompt.autoTrust
         HostKeyPrompt.autoTrust = true

@@ -168,8 +168,12 @@ internal class KernelTmuxBackend(
                 is TmuxEffect.RememberPrepare -> {
                     if (!claim()) return
                     val evidence = effect.evidence
-                    val failure = memory.remember(evidence, links[evidence.step.scope]?.session?.host,
-                        authorization::commitRemember)
+                    val session = links[evidence.step.scope]?.session
+                    val failure = session?.let {
+                        storeMutex.withLock {
+                            (context.applicationContext as MokeApplication).kernelStores.remember(evidence, it.host, it.network)
+                        }
+                    }
                     finish(TmuxAnswer.Stored(failure))
                 }
                 is TmuxEffect.Reuse -> storeMutex.withLock {

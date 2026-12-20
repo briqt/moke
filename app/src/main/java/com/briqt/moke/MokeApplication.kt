@@ -1,5 +1,6 @@
 package com.briqt.moke
 
+import com.briqt.moke.data.ListState
 import android.app.Application
 import android.os.StrictMode
 import android.util.Log
@@ -140,12 +141,17 @@ class MokeApplication : Application() {
         appScope.launch(Dispatchers.IO) { settingsStore.repairUnavailableFontSelections() }
         appScope.launch(Dispatchers.IO) {
             storeMutex.withLock {
-                hostStore.updateAll { current ->
+                val saved = hostStore.state.first() as? ListState.Ready ?: return@withLock
+                if (saved.items.isEmpty()) {
+                    if (!settingsStore.danglingJumpsCleared.first()) settingsStore.setDanglingJumpsCleared()
+                    return@withLock
+                }
+                kernelStores.updateHosts { current ->
                     current.map { host ->
                         if (Tmux.isLegacyInjectedLoginCommand(host.loginCommand)) host.copy(loginCommand = "") else host
                     }.takeIf { it != current }
                 }
-                if (!settingsStore.danglingJumpsCleared.first() && hostStore.updateAll(::clearDanglingJumps)) {
+                if (!settingsStore.danglingJumpsCleared.first() && kernelStores.updateHosts(::clearDanglingJumps)) {
                     settingsStore.setDanglingJumpsCleared()
                 }
             }

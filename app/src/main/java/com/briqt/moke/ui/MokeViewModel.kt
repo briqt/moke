@@ -433,7 +433,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     fun clearImportSuccess() { _importSuccess.value = null }
 
     suspend fun saveHost(host: Host, editing: Boolean, original: Host? = null): StoreResult<Host> = storeMutex.withLock {
-        val committed = store.commit(host, editing, original)
+        val committed = writes.putHost(host, editing, original)
         if (committed is StoreResult.Saved && (committed.value.privateKeyPem.isNotEmpty() || committed.value.passphrase.isNotEmpty())) {
             migrateInlineKeysLocked(store, keyStore, writes)
             val migrated = (store.state.first() as? ListState.Ready)?.items?.firstOrNull { it.id == committed.value.id }
@@ -449,7 +449,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     fun delete(host: HostSummary) = viewModelScope.launch {
         val removed = storeMutex.withLock {
-            val res = store.remove(host.id)
+            val res = writes.removeHost(host.id)
             if (res is StoreResult.Saved && !host.isTelnet) {
                 // 同时忘记指纹：否则服务器换密钥后"删除重建连接"依然连不上（指纹按 host:port 存，与条目无关）。
                 val remaining = (store.summaries.first() as? ListState.Ready)?.items ?: hosts.value
@@ -624,7 +624,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
                 is StoreResult.Failed -> return@withLock advanced
                 is StoreResult.Saved -> advanced.value.summary()
             }
-            when (val cleared = store.clearTmuxMemoryForNetwork(entry.id)) {
+            when (val cleared = writes.forgetNetwork(entry.id)) {
                 is StoreResult.Failed -> cleared
                 is StoreResult.Saved -> StoreResult.Saved(updated)
             }
@@ -822,7 +822,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
                 tmuxSessionName = "",
                 tmuxTargetStamp = "",
             )
-            val committed = store.commit(copy, editing = false)
+            val committed = writes.putHost(copy, editing = false)
             if (committed is StoreResult.Saved && (committed.value.privateKeyPem.isNotEmpty() || committed.value.passphrase.isNotEmpty())) {
                 migrateInlineKeysLocked(store, keyStore, writes)
             }
@@ -854,7 +854,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 手动拖动重排：持久化新的连接顺序（组内拖动 / 无分组平铺拖动均走此处）。 */
     fun reorderHosts(newOrder: List<HostSummary>) = viewModelScope.launch {
-        if (!runCatching { storeMutex.withLock { store.reorder(newOrder.map { it.id }) } }.getOrDefault(false)) {
+        if (!runCatching { storeMutex.withLock { writes.reorderHosts(newOrder.map { it.id }) } }.getOrDefault(false)) {
             _networkNotice.value = str(R.string.store_failure_io)
         }
     }
@@ -937,7 +937,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Only update the timestamp, never overwrite an edited profile with a terminal's old snapshot. */
     fun touchHost(host: HostSummary) = viewModelScope.launch {
-        store.update(host.id) { it.copy(lastConnectedAt = System.currentTimeMillis()) }
+        writes.touchHost(host.id, System.currentTimeMillis())
     }
 
     suspend fun openSession(host: HostSummary): String {

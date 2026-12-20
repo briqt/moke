@@ -26,11 +26,13 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = MokeApplication::class, shadows = [PreviewTestStorage::class])
 class HostAttemptTest {
+    @org.junit.After fun closeKernel() = com.briqt.moke.ui.finishTerminalApplication()
+
     @Test(timeout = 60_000)
     fun aLateEndOfOneDialLeavesThePromptOfTheNextDial(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         val host = Host(host = "approval.example", username = "u", authType = AuthType.TAILSCALE_SSH)
-        assertTrue(app.hostStore.save(listOf(host)))
+        assertTrue(app.kernelStores.updateHosts { listOf(host) })
         val access = app.connectionAccess
         val cancelled = AtomicInteger()
         val attempt = HostAttempt(app, access, access.bind(Route.Ok(host.summary(), null, null))) { cancelled.incrementAndGet() }

@@ -107,7 +107,7 @@ class TerminalPreviewTest {
     @Test fun filesRetryRechecksTheStoredRouteAndReopensOnlyTheFailedFile(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         val host = Host()
-        assertTrue(app.hostStore.save(listOf(host)))
+        assertTrue(app.kernelStores.updateHosts { listOf(host) })
         val vm = MokeViewModel(app)
         val ops = PreviewTestSftp.operations
         ops.clear()
@@ -125,7 +125,7 @@ class TerminalPreviewTest {
             vm.retryFileViewer(host.id)
             awaitState { vm.fileViewerState.value.content != null }
             assertEquals(listOf("/retry", "/retry"), ops.toList())
-            assertTrue(app.hostStore.save(emptyList()))
+            assertTrue(app.kernelStores.updateHosts { emptyList() })
             vm.retryFileViewer(host.id)
             assertEquals(app.localized(R.string.route_missing_host), vm.fileViewerState.value.error)
             assertEquals(listOf("/retry", "/retry"), ops.toList())
@@ -140,7 +140,7 @@ class TerminalPreviewTest {
         val network = NetworkEntry(id = "proxy", proxyHost = "proxy.example")
         val host = Host(id = "target", host = "target.example", useMosh = true, networkId = network.id)
         assertTrue(app.kernelStores.updateNetworks { listOf(network) })
-        assertTrue(app.hostStore.save(listOf(host)))
+        assertTrue(app.kernelStores.updateHosts { listOf(host) })
         val route = vm.sessions.storedRouteOf(host.id) as Route.Ok
         val ts = vm.sessions.open(route.host, route.jump, route.network, sshInsteadOfMosh = true, ephemeral = true)
         val ops = PreviewTestSftp.operations
@@ -210,10 +210,10 @@ class TerminalPreviewTest {
             val before = ops.toList()
             assertEquals(listOf("/directory", "/private", "/restricted"), before.takeLast(3))
 
-            assertTrue(app.hostStore.save(listOf(host.copy(port = 2222))))
+            assertTrue(app.kernelStores.updateHosts { listOf(host.copy(port = 2222)) })
             assertFalse(vm.openTerminalPreview(ts, "/restricted", retry = true) { true })
             assertFalse(vm.openTerminalPreview(ts, "/work/a") { true })
-            assertTrue(app.hostStore.save(listOf(host)))
+            assertTrue(app.kernelStores.updateHosts { listOf(host) })
             vm.sessions.invalidateTmuxNetwork(network.id)
             assertSame(ts, vm.sessions.get(ts.id))
             assertFalse(vm.openTerminalPreview(ts, "/work/a") { true })
@@ -229,7 +229,7 @@ class TerminalPreviewTest {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         val vm = MokeViewModel(app)
         val host = Host(id = "rel-target", host = "target.example")
-        assertTrue(app.hostStore.save(listOf(host)))
+        assertTrue(app.kernelStores.updateHosts { listOf(host) })
         val route = vm.sessions.storedRouteOf(host.id) as Route.Ok
         val ts = vm.sessions.open(route.host, route.jump, route.network, ephemeral = true)
         val ops = PreviewTestSftp.operations
@@ -267,7 +267,7 @@ class TerminalPreviewTest {
             awaitState { vm.terminalDirectory(ts)?.path == "/other" }
 
             // Once the session route changes, confirmTerminalDirectory rejects the captured evidence.
-            assertTrue(app.hostStore.save(listOf(host.copy(port = 2222))))
+            assertTrue(app.kernelStores.updateHosts { listOf(host.copy(port = 2222)) })
             awaitState { !vm.canPreviewPath(ts) }
             assertFalse(vm.confirmTerminalDirectory(ts, capturedEvidence))
         } finally {

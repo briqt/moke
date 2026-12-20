@@ -43,7 +43,7 @@ class KernelTerminalTest {
     fun failedAdmissionAndRemovedHostLeaveNoOwner(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         val host = Host(host = "missing.invalid").summary()
-        assertTrue(app.hostStore.save(emptyList()))
+        assertTrue(app.kernelStores.updateHosts { emptyList() })
         val access = app.connectionAccess
         val attempt = HostAttempt(app, access, access.bind(Route.Ok(host, null, null))) {}
         val failure = IllegalStateException("admission")
@@ -85,7 +85,7 @@ class KernelTerminalTest {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         val host = Host(host = server!!.substringBeforeLast(':'), port = server.substringAfterLast(':').toInt(),
             username = checkNotNull(System.getenv("MOKE_SSH_IT_USER")), password = checkNotNull(System.getenv("MOKE_SSH_IT_PASS")))
-        assertTrue(app.hostStore.save(listOf(host)))
+        assertTrue(app.kernelStores.updateHosts { listOf(host) })
         val old = HostKeyPrompt.autoTrust
         val joined = AtomicBoolean()
         HostKeyPrompt.autoTrust = false

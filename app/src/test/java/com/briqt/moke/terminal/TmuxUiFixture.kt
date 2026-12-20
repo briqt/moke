@@ -94,6 +94,11 @@ internal class TmuxUiFixture(scope: TmuxScope, private val host: String? = null,
             TmuxAnswer.Stored(memory.remember(evidence, host, auth::commitRemember))
         }
 
+    suspend fun remember(save: suspend (TmuxRemember) -> TmuxRememberFailure?) =
+        request(TmuxAction.Track(false)) {
+            TmuxAnswer.Stored(save((it as TmuxEffect.RememberPrepare).evidence))
+        }
+
     fun route(matches: Boolean) = fact(TmuxInput.RouteChanged(key, key.targetStamp.takeIf { matches }, key.networkEpoch))
     fun end() = fact(TmuxInput.Eof(key))
     override fun close() {

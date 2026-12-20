@@ -148,8 +148,8 @@ internal suspend fun migrateInlineKeysLocked(
     val durableKeys = (keyStore.state.first() as? ListState.Ready)?.items ?: return false
     val durable = durableKeys.associateBy { it.id }
 
-    return hostStore.updateAll { currentHosts ->
-        val plan = planInlineKeyMigration(currentHosts, durableKeys, now) ?: return@updateAll null
+    return updates.updateHosts { currentHosts ->
+        val plan = planInlineKeyMigration(currentHosts, durableKeys, now) ?: return@updateHosts null
         val next = currentHosts.zip(plan.hosts) { old, proposed ->
             val pem = normalizeKeyPem(old.privateKeyPem)
             when {
