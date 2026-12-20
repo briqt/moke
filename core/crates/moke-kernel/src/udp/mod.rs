@@ -7,9 +7,11 @@
 mod controls;
 mod cpu;
 mod path;
+mod relay;
 
 pub use controls::{Client, Control, Event, Offer, Reader, Refresh, Write, Writer};
 pub use path::Request;
+pub use relay::LocalAuth;
 
 use crate::{
     clock::Clock,
@@ -17,6 +19,7 @@ use crate::{
 };
 use controls::{Entry, Facts, Flight, Ports};
 use cpu::{Job, Output, Task};
+use moke_domain::local_relay;
 use moke_mosh::{
     Assembly, Error, Grid, Input, Peer, Pending, Phase, Receipt, SendResult, Time, Transport,
     Visibility,
@@ -35,14 +38,27 @@ fn sample(clock: &dyn Clock) -> Time {
     }
 }
 
+/// Where the datagrams go.
+pub enum Route {
+    /// Straight to the server. The driver changes local ports itself.
+    Direct(SocketAddr),
+    /// Through the local relay of a lease listening on loopback `port`.
+    /// Each datagram is wrapped for it under `auth`, from the sending
+    /// socket's own port; replies arrive unwrapped. The relay's network
+    /// side is refreshed by the lease owner on requests sent to `refresh`.
+    Relay {
+        port: u16,
+        auth: LocalAuth,
+        refresh: mpsc::Sender<Refresh>,
+    },
+}
+
 pub struct Config {
-    pub target: SocketAddr,
+    pub route: Route,
     pub key: Zeroizing<Vec<u8>>,
     pub layout: Layout,
     pub clock: Arc<dyn Clock>,
     pub budget: Budget,
-    /// Inject a backend owner for paths that require an external refresh.
-    pub refresh: Option<mpsc::Sender<Refresh>>,
 }
 
 struct Batch {
@@ -72,6 +88,8 @@ pub struct Driver {
     peer: Peer,
     sockets: Option<Sockets>,
     backend: Option<Backend>,
+    /// The relay lease's key, when datagrams go through a local relay.
+    seal: Option<LocalAuth>,
     view: Display,
     write: Option<Entry>,
     batch: Option<Batch>,
@@ -105,7 +123,15 @@ impl Driver {
             },
             now,
         )?;
-        let sockets = Sockets::new(config.target, now.elapsed).map_err(|_| Error::Closed)?;
+        let (sockets, seal, refresh) = match config.route {
+            Route::Direct(target) => (Sockets::new(target, now.elapsed), None, None),
+            Route::Relay {
+                port,
+                auth,
+                refresh,
+            } => (Sockets::relay(port, now.elapsed), Some(auth), Some(refresh)),
+        };
+        let sockets = sockets.map_err(|_| Error::Closed)?;
         let (ports, client) = Ports::new(layout);
         Ok((
             Self {
@@ -113,13 +139,14 @@ impl Driver {
                 clock: config.clock,
                 peer,
                 sockets: Some(sockets),
-                backend: config.refresh.map(|requests| Backend {
+                backend: refresh.map(|requests| Backend {
                     requests,
                     schedule: Default::default(),
                     blocked: false,
                     pending: None,
                     completed: None,
                 }),
+                seal,
                 view: Display {
                     surface: Some(surface),
                     receipt: None,
@@ -287,8 +314,17 @@ impl Driver {
                 return Ok(());
             }
             let bytes = batch.packets.front().unwrap();
-            let result = match sockets.current.try_send_to(bytes, sockets.target) {
-                Ok(n) if n == bytes.len() => {
+            let framed;
+            let wire = match &self.seal {
+                Some(auth) => {
+                    let (from, to) = (sockets.port, sockets.target.port());
+                    framed = local_relay::seal(auth.expose(), from, to, bytes);
+                    &framed
+                }
+                None => bytes,
+            };
+            let result = match sockets.current.try_send_to(wire, sockets.target) {
+                Ok(n) if n == wire.len() => {
                     batch.packets.pop_front();
                     if !batch.packets.is_empty() {
                         continue;

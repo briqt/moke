@@ -75,23 +75,46 @@ impl Refresh {
 
 pub(super) struct Sockets {
     pub current: UdpSocket,
+    /// The local port of `current`.
+    pub port: u16,
     pub old: Option<(UdpSocket, u64)>,
     pub target: SocketAddr,
+    local: IpAddr,
     pub changed: u64,
     pub generation: u64,
 }
 
 impl Sockets {
+    // Keep the destination fixed but let routing recover from a temporarily
+    // unavailable network: bind the wildcard address of the target's family.
     pub fn new(mut target: SocketAddr, now: u64) -> io::Result<Self> {
         if let SocketAddr::V6(addr) = target
             && let Some(ip) = addr.ip().to_ipv4_mapped()
         {
             target = (ip, target.port()).into();
         }
+        let local = if target.is_ipv4() {
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        } else {
+            IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+        };
+        Self::bound(local, target, now)
+    }
+
+    /// The loopback end of a relay listening on loopback `port`.
+    pub fn relay(port: u16, now: u64) -> io::Result<Self> {
+        let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        Self::bound(loopback, (loopback, port).into(), now)
+    }
+
+    fn bound(local: IpAddr, target: SocketAddr, now: u64) -> io::Result<Self> {
+        let (current, port) = bind(local)?;
         Ok(Self {
-            current: bind(target)?,
+            current,
+            port,
             old: None,
             target,
+            local,
             changed: now,
             generation: 0,
         })
@@ -99,7 +122,8 @@ impl Sockets {
 
     pub fn switch(&mut self, now: u64) -> io::Result<()> {
         self.old = None;
-        let next = bind(self.target)?;
+        let (next, port) = bind(self.local)?;
+        self.port = port;
         let old = std::mem::replace(&mut self.current, next);
         self.old = Some((old, now.saturating_add(INTERVAL)));
         self.changed = now;
@@ -114,15 +138,11 @@ impl Sockets {
     }
 }
 
-// Keep the destination fixed but let routing recover from a temporarily
-// unavailable network. Receive only from this exact peer, including scope.
-fn bind(target: SocketAddr) -> io::Result<UdpSocket> {
-    let any = if target.is_ipv4() {
-        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
-    } else {
-        IpAddr::V6(Ipv6Addr::UNSPECIFIED)
-    };
-    let socket = std::net::UdpSocket::bind((any, 0))?;
+// A fresh port on `local`. The driver receives only from the exact target,
+// including scope.
+fn bind(local: IpAddr) -> io::Result<(UdpSocket, u16)> {
+    let socket = std::net::UdpSocket::bind((local, 0))?;
     socket.set_nonblocking(true)?;
-    UdpSocket::from_std(socket)
+    let port = socket.local_addr()?.port();
+    Ok((UdpSocket::from_std(socket)?, port))
 }

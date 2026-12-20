@@ -42,20 +42,32 @@ async fn bounded<F: Future>(future: F) -> F::Output {
     }
 }
 
+const LEASE: [u8; 32] = [0x5a; 32];
+
+/// Without `refresh` the socket is the server; with it, the socket is the
+/// local relay of a lease.
 async fn setup(
     refresh: Option<mpsc::Sender<Refresh>>,
 ) -> (Pools, UdpSocket, Driver, Client, Budget) {
     let pools = Pools::new(Handle::current(), 1, 1, 1);
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let budget = Budget::default();
+    let target = socket.local_addr().unwrap();
+    let route = match refresh {
+        None => Route::Direct(target),
+        Some(refresh) => Route::Relay {
+            port: target.port(),
+            auth: LocalAuth::fixed(LEASE),
+            refresh,
+        },
+    };
     let (driver, client) = Driver::open(
         Config {
-            target: socket.local_addr().unwrap(),
+            route,
             key: Zeroizing::new(vec![b'A'; 22]),
             layout: GRID,
             clock: Arc::new(TestClock(Instant::now())),
             budget: budget.clone(),
-            refresh,
         },
         &pools,
     )
@@ -64,11 +76,32 @@ async fn setup(
     (pools, socket, driver, client, budget)
 }
 
+fn datagram(bytes: &[u8], expected: u64) {
+    assert!((39..=1200).contains(&bytes.len()));
+    assert_eq!(u64::from_be_bytes(bytes[..8].try_into().unwrap()), expected);
+}
+
 async fn packet(socket: &UdpSocket, expected: u64) -> SocketAddr {
     let mut buf = [0; 2049];
     let (len, addr) = socket.recv_from(&mut buf).await.unwrap();
-    assert!((39..=1200).contains(&len));
-    assert_eq!(u64::from_be_bytes(buf[..8].try_into().unwrap()), expected);
+    datagram(&buf[..len], expected);
+    addr
+}
+
+/// A datagram as the relay receives it: wrapped for the lease, from the
+/// port it actually came from, to this relay's port, over loopback.
+async fn relayed(socket: &UdpSocket, expected: u64) -> SocketAddr {
+    let mut buf = [0; 2049];
+    let (len, addr) = socket.recv_from(&mut buf).await.unwrap();
+    let relay = socket.local_addr().unwrap().port();
+    assert!(addr.ip().is_loopback());
+    let open = |key: &[u8; 32], source| local_relay::open(key, source, relay, &buf[..len]);
+    assert_eq!(open(&LEASE, addr.port().wrapping_add(1)), None);
+    assert_eq!(open(&[0xa5; 32], addr.port()), None);
+    datagram(
+        open(&LEASE, addr.port()).expect("unwrapped datagram"),
+        expected,
+    );
     addr
 }
 
@@ -111,6 +144,8 @@ async fn a_refresh_and_resume_in_either_order_send_one_immediate_probe() {
         bounded(async {
             let (tx, mut rx) = mpsc::channel(1);
             let (pools, socket, mut driver, client, _) = setup(Some(tx)).await;
+            let local = driver.sockets.as_ref().unwrap().current.local_addr();
+            assert!(local.unwrap().ip().is_loopback());
             driver
                 .sockets
                 .as_ref()
@@ -121,13 +156,13 @@ async fn a_refresh_and_resume_in_either_order_send_one_immediate_probe() {
                 .unwrap();
             let facts = *driver.ports.facts.borrow_and_update();
             driver.transmit(Time::default(), facts).unwrap();
-            let addr = packet(&socket, 0).await;
+            let addr = relayed(&socket, 0).await;
             advance(Duration::from_secs(10)).await;
             let now = sample(&*driver.clock);
             driver.route(now, facts).unwrap();
             let refresh = rx.try_recv().unwrap();
             driver.transmit(now, facts).unwrap();
-            assert_eq!(packet(&socket, 1).await, addr);
+            assert_eq!(relayed(&socket, 1).await, addr);
             assert_ne!(driver.peer.delay_ms(now), Some(0));
 
             // Dispatch the two ready branches explicitly, without relying
@@ -159,7 +194,7 @@ async fn a_refresh_and_resume_in_either_order_send_one_immediate_probe() {
             assert!(!driver.blocked(), "successful refresh still blocked");
             assert_eq!(driver.peer.delay_ms(now), Some(0));
             driver.transmit(now, resumed).unwrap();
-            assert_eq!(packet(&socket, 2).await, addr);
+            assert_eq!(relayed(&socket, 2).await, addr);
             driver.route(now, resumed).unwrap();
             assert_ne!(driver.peer.delay_ms(now), Some(0));
             assert_eq!(
@@ -288,7 +323,7 @@ async fn wake_waits_for_the_current_refresh_and_probes_once() {
         let (tx, mut rx) = mpsc::channel(1);
         let (pools, socket, driver, mut client, budget) = setup(Some(tx)).await;
         let scenario = async {
-            let addr = packet(&socket, 0).await;
+            let addr = relayed(&socket, 0).await;
             for bytes in [P1_0, P1_1] {
                 socket.send_to(bytes, addr).await.unwrap();
             }
@@ -312,7 +347,7 @@ async fn wake_waits_for_the_current_refresh_and_probes_once() {
                 io::ErrorKind::WouldBlock
             );
             current.finish(true);
-            assert_eq!(packet(&socket, 1).await, addr);
+            assert_eq!(relayed(&socket, 1).await, addr);
             client.control.close();
             client.control.revoke();
             assert!(matches!(client.reader.next().await, Event::Draining));
@@ -357,7 +392,7 @@ async fn a_failed_silent_refresh_blocks_resume_until_the_next_success() {
         let (tx, mut rx) = mpsc::channel(1);
         let (pools, socket, driver, mut client, budget) = setup(Some(tx)).await;
         let scenario = async {
-            let addr = packet(&socket, 0).await;
+            let addr = relayed(&socket, 0).await;
             for bytes in [P1_0, P1_1] {
                 socket.send_to(bytes, addr).await.unwrap();
             }
@@ -366,7 +401,7 @@ async fn a_failed_silent_refresh_blocks_resume_until_the_next_success() {
             };
             advance(Duration::from_secs(10)).await;
             let first = rx.recv().await.unwrap();
-            assert_eq!(packet(&socket, 1).await, addr);
+            assert_eq!(relayed(&socket, 1).await, addr);
             first.finish(false);
             advance(Duration::from_secs(1)).await;
             client.control.suspend();
@@ -388,7 +423,7 @@ async fn a_failed_silent_refresh_blocks_resume_until_the_next_success() {
                 io::ErrorKind::WouldBlock
             );
             second.finish(true);
-            assert_eq!(packet(&socket, 2).await, addr);
+            assert_eq!(relayed(&socket, 2).await, addr);
             assert_eq!(
                 socket.try_recv(&mut [0; 2049]).unwrap_err().kind(),
                 io::ErrorKind::WouldBlock
@@ -509,6 +544,17 @@ async fn explicit_close_wakes_backpressure_and_expires_without_confirmation() {
         assert_eq!(budget.used(), 0);
     })
     .await;
+}
+
+#[test]
+fn lease_keys_are_drawn_per_lease_and_never_printed() {
+    let (a, b) = (
+        LocalAuth::generate().unwrap(),
+        LocalAuth::generate().unwrap(),
+    );
+    assert_ne!(a.expose(), b.expose());
+    assert_ne!(a.expose(), &[0; 32]);
+    assert_eq!(format!("{a:?}"), "LocalAuth(..)");
 }
 
 #[test]
