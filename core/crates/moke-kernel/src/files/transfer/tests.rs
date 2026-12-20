@@ -150,6 +150,28 @@ impl Fixture {
         self.fs.file("/item", b"aaaa");
     }
 
+    async fn reject_create_then_lose_new_source_reply(&self) {
+        fs::write(&self.path, b"aaaa").unwrap();
+        self.files
+            .enqueue(1, vec![(self.task(true), None)], None)
+            .unwrap();
+        self.fs.fail("open", SshError::Sftp { status: 4 });
+        let rejected = self.upload_once(Change::None).await;
+        assert_eq!(rejected.state, moke_domain::CheckpointState::Failed);
+        assert_eq!(self.fs.node("/item"), None);
+        assert_eq!(self.fs.calls("write"), 0);
+
+        fs::write(&self.path, b"bbbb").unwrap();
+        self.files.retry(1, "id", None, None);
+        self.fs.fail("write", reset());
+        let failed = self.upload_once(Change::NewSource).await;
+        assert_eq!(failed.state, moke_domain::CheckpointState::Failed);
+        assert_eq!(failed.done, 0);
+        assert_eq!(self.fs.calls("write"), 1);
+        // The server applied B's first batch but its acknowledgement was lost.
+        self.fs.file("/item", b"bbbb");
+    }
+
     async fn approve_new_source(&self) {
         self.lose_first_reply().await;
         fs::write(&self.path, b"bbbb").unwrap();
@@ -486,6 +508,43 @@ async fn a_timed_out_successor_does_not_release_the_original_writer() {
         f.attempt(&job, &owner).claim(key).await.unwrap();
     })
     .await
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_rejected_create_the_new_source_can_replay() {
+    bounded(async {
+        let f = Fixture::new();
+        f.reject_create_then_lose_new_source_reply().await;
+        f.files.retry(1, "id", None, None);
+        let result = f.upload_once(Change::NewSource).await;
+        assert_eq!(result.state, moke_domain::CheckpointState::Done);
+        assert_eq!(result.done, 4);
+        assert_eq!(f.fs.calls("write"), 2);
+        assert!(matches!(f.fs.node("/item"), Some(Node::File { bytes, .. }) if bytes == b"bbbb"));
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_rejected_create_restoring_the_old_source_requires_confirmation() {
+    bounded(async {
+        let f = Fixture::new();
+        f.reject_create_then_lose_new_source_reply().await;
+        fs::write(&f.path, b"aaaa").unwrap();
+        f.files.retry(1, "id", None, None);
+        let result = f.upload_once(Change::None).await;
+        assert_eq!(
+            (f.fs.calls("set_len"), f.fs.calls("write"), result.state),
+            (0, 1, moke_domain::CheckpointState::Failed)
+        );
+        assert_eq!(
+            result.error,
+            Some(Failure::Result(ResultKind::NeedsConfirmation))
+        );
+        assert!(result.restart.is_some());
+        assert!(matches!(f.fs.node("/item"), Some(Node::File { bytes, .. }) if bytes == b"bbbb"));
+    })
+    .await;
 }
 
 #[tokio::test(start_paused = true)]

@@ -910,8 +910,10 @@ impl Attempt<'_> {
         };
         self.update(|e| {
             e.row.total = plan.total;
-            if e.saved.is_none() && row.done == 0 {
-                e.saved = Some(source.clone())
+            // A rejected create can leave a snapshot without any retained
+            // writes. A new write must bind its own source before the first batch.
+            if purpose != Purpose::Resume {
+                e.saved = Some(source.clone());
             }
         })?;
         let input = self
