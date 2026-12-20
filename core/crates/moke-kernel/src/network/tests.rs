@@ -594,10 +594,10 @@ impl Rig {
         self.lineage.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Lets every task run until all wait for something.
+    /// Each executor has processed the operations queued before the probe.
     async fn settle(&self) {
-        for _ in 0..50 {
-            tokio::task::yield_now().await;
+        for actor in self.net.runtime().unwrap().actors() {
+            probe(&actor).await;
         }
     }
 
@@ -631,6 +631,15 @@ impl Rig {
         let id = id.to_owned();
         tokio::spawn(async move { net.retire(&id, config, 2, local_only).await })
     }
+}
+
+async fn probe(actor: &super::actor::ActorRef) -> usize {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    within(actor.ops.send(super::actor::Op::Probe(tx)))
+        .await
+        .ok()
+        .unwrap();
+    within(rx).await.unwrap()
 }
 
 /// Every wait in these tests has an upper bound.
@@ -778,7 +787,7 @@ async fn e3_retiring_returns_a_ticket_in_flight_once() {
     let dialing = rig.spawn_dial("p", 10);
     let open = rig.next(is("OpenDial")).await;
     let retiring = rig.spawn_retire("p", true);
-    rig.settle().await;
+    rig.seen(1, is("Evicted")).await;
     // The holder was asked to finish.
     assert_eq!(rig.revoked.lock().unwrap().len(), 1);
     assert_eq!(within(rig.dial("p", 11)).await.unwrap_err(), NetCode::Busy);
@@ -828,14 +837,14 @@ async fn e9_relays_close_once_and_only_after_opening() {
     rig.bridge.reply(open, NetReply::Port(40001));
     let lease = within(opening).await.unwrap().unwrap();
     assert_eq!(lease.port, 40001);
-    let started = rig.net.start_relay(&lease, 60001, Secret::new("key")).await;
+    let started = within(rig.net.start_relay(&lease, 60001, Secret::new("key"))).await;
     assert_eq!(started, Ok(()));
     rig.set_policy(|c| match c {
         NetCall::CloseRelay { .. } => None,
         c => manual_open(c),
     });
     let retiring = rig.spawn_retire("p", true);
-    rig.settle().await;
+    rig.seen(1, is("Evicted")).await;
     assert!(rig.revoked.lock().unwrap().iter().any(|r| r.serial == 11));
     assert_eq!(rig.count(is("CloseRelay")), 1);
     drop(lease);
@@ -1076,12 +1085,15 @@ async fn e5_a_resume_samples_once_per_round_and_settles_after_checking() {
     // and gets the full idle time before it stops, once.
     assert_eq!(rig.count(is("Stop")), 0);
     rig.set_policy(manual_open);
-    tokio::time::sleep(Duration::from_secs(45)).await;
+    tokio::time::advance(Duration::from_secs(45)).await;
+    rig.seen(status_before + 2, is("Status")).await;
     assert_eq!(
         rig.count(|c| matches!(c, NetCall::Stop { instance } if instance == "a")),
         0
     );
-    tokio::time::sleep(Duration::from_secs(30)).await;
+    tokio::time::advance(Duration::from_secs(30)).await;
+    rig.seen(1, |c| matches!(c, NetCall::Stop{instance} if instance=="a"))
+        .await;
     assert_eq!(
         rig.count(|c| matches!(c, NetCall::Stop { instance } if instance == "a")),
         1
@@ -1275,7 +1287,7 @@ async fn e8_a_route_changed_during_readiness_opens_nothing() {
 async fn e8_a_held_fence_keeps_a_retired_network_from_restarting() {
     let rig = Rig::with(manual_open).await;
     let lease = running_tailnet(&rig).await;
-    lease.complete(true);
+    let _connection = lease.complete(true);
     let fence = rig.net.fence("t");
     let retired = within(rig.spawn_retire("t", true)).await.unwrap();
     assert_eq!(retired, Retired::Cleared { logged_out: true });
@@ -1319,7 +1331,18 @@ async fn a_key_switch_stops_the_old_node_in_one_step() {
     let switching =
         tokio::spawn(async move { net.login_begin("t", 2, prepared, Secret::new("key")).await });
     let stop = rig.next(is("Stop")).await;
-    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert_eq!(within(rig.dial("t", 77)).await.unwrap_err(), NetCode::Busy);
+    tokio::time::advance(Duration::from_secs(120)).await;
+    rig.net
+        .runtime()
+        .unwrap()
+        .actor("t")
+        .unwrap()
+        .now
+        .send(super::actor::Now::Tick)
+        .ok()
+        .unwrap();
+    rig.settle().await;
     assert_eq!(rig.count(is("Stop")), 1);
     assert_eq!(steps(&rig), ["StartNode", "Stop"]);
     rig.bridge.reply(stop, NetReply::Done);
@@ -1545,10 +1568,17 @@ async fn e6_held_resources_take_no_slot_and_returns_have_their_own() {
         rig.settle().await;
         assert_eq!(used(&rig), 0);
     }
-    let started = rig
-        .net
-        .start_relay(&relays[8], 60001, Secret::new("k"))
-        .await;
+    let started = within(rig.net.start_relay(&relays[8], 60001, Secret::new("k"))).await;
+    rig.put(tailnet("other"));
+    assert_eq!(
+        within(
+            rig.net
+                .login_begin("other", 1, tailnet("other").prepared(), Secret::default())
+        )
+        .await,
+        Ok(String::new())
+    );
+    rig.seen(1, is("Status")).await;
     assert_eq!(started, Ok(()));
     // Every normal slot taken by tickets being opened.
     let lease = {
@@ -1561,13 +1591,14 @@ async fn e6_held_resources_take_no_slot_and_returns_have_their_own() {
     for n in 0..8 {
         pending.push(rig.spawn_dial("p", 300 + n));
     }
-    rig.settle().await;
+    rig.seen(9, is("OpenDial")).await;
     assert_eq!(used(&rig), 8);
     assert_eq!(rig.count(is("OpenDial")), 9);
     // A return goes out regardless; a ninth opening waits for a slot.
     drop(lease);
     rig.seen(1, is("CancelDial")).await;
-    let waiting = rig.spawn_dial("p", 400);
+    let mut waiting = Box::pin(rig.dial("p", 400));
+    races::pending(waiting.as_mut());
     rig.settle().await;
     assert_eq!(rig.count(is("OpenDial")), 9);
     let first = rig.next(is("OpenDial")).await;
@@ -1575,7 +1606,7 @@ async fn e6_held_resources_take_no_slot_and_returns_have_their_own() {
     let tenth = rig.seen(10, is("OpenDial")).await;
     assert_ne!(first, tenth);
     rig.bridge.reply(tenth, dial("tenth"));
-    within(waiting).await.unwrap().unwrap();
+    within(waiting).await.unwrap();
     for dialing in pending {
         dialing.abort();
     }
@@ -1647,6 +1678,10 @@ impl LedgerRig {
 
     /// The next network request delivered, and its call if still readable.
     async fn request(&self) -> (RequestId, Option<NetCall>) {
+        within(self.next_request()).await
+    }
+
+    async fn next_request(&self) -> (RequestId, Option<NetCall>) {
         loop {
             let next = self.queued.lock().unwrap().pop_front();
             let id = match next {
@@ -1674,15 +1709,18 @@ impl LedgerRig {
     /// The next request whose call matches `pick`; others are answered with
     /// the routine answer.
     async fn expect(&self, pick: impl Fn(&NetCall) -> bool) -> (RequestId, NetCall) {
-        loop {
-            let (id, call) = self.request().await;
-            let call = call.expect("closed before it was read");
-            if pick(&call) {
-                return (id, call);
+        within(async {
+            loop {
+                let (id, call) = self.request().await;
+                let call = call.expect("closed before it was read");
+                if pick(&call) {
+                    return (id, call);
+                }
+                let reply = routine(&call).unwrap_or(NetReply::Done);
+                self.answer(id, reply).await;
             }
-            let reply = routine(&call).unwrap_or(NetReply::Done);
-            self.answer(id, reply).await;
-        }
+        })
+        .await
     }
 
     async fn answer(&self, id: RequestId, reply: NetReply) {
@@ -1700,6 +1738,10 @@ impl LedgerRig {
 
     /// Disposes every reclaimed request; the ledger's slots in use.
     async fn slots(&self) -> usize {
+        within(self.dispose_slots()).await
+    }
+
+    async fn dispose_slots(&self) -> usize {
         while self.port.dispatch(|l, _| l.has_delivery()).await.unwrap() {
             let pulled = self.pull().await;
             self.queued.lock().unwrap().extend(pulled);
@@ -1711,23 +1753,15 @@ impl LedgerRig {
         self.port.dispatch(|l, _| l.len()).await.unwrap()
     }
 
-    /// Lets the executor send what it has to.
-    async fn settle_actor(&self) {
-        for _ in 0..50 {
-            tokio::task::yield_now().await;
-        }
+    async fn records(&self, id: &str) -> usize {
+        probe(&self.net.runtime().unwrap().actor(id).unwrap()).await
     }
 
-    async fn records(&self, id: &str) -> usize {
-        let rt = self.net.runtime().unwrap();
-        let actor = rt.actor(id).unwrap();
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        actor
-            .now
-            .send(super::actor::Now::Probe { reply: tx })
-            .ok()
-            .unwrap();
-        within(rx).await.unwrap()
+    /// An actor barrier, then a writer barrier, then consumption of its receipt.
+    async fn settle_actor(&self) {
+        self.records("p").await;
+        within(self.port.dispatch(|_, _| ())).await.unwrap();
+        self.records("p").await;
     }
 
     fn spawn_dial(
@@ -1776,7 +1810,15 @@ async fn e4_a_start_past_its_deadline_settles_as_it_really_ended() {
 
     // Before the host took it: certainly not executed.
     let dialing = rig.spawn_dial("p", 10);
-    tokio::task::yield_now().await;
+    // Observe issuance without pulling the control batch.
+    within(async {
+        while !rig.port.dispatch(|l, _| l.has_delivery()).await.unwrap() {
+            if dialing.is_finished() {
+                panic!("start ended before delivery");
+            }
+        }
+    })
+    .await;
     rig.settle_actor().await;
     rig.expire(Duration::from_secs(121)).await;
     assert_eq!(within(dialing).await.unwrap().unwrap_err(), NetCode::Busy);
@@ -1852,9 +1894,7 @@ async fn e4_an_answer_next_to_the_deadline_counts_either_way() {
             rig.answer(id, NetReply::Done).await;
         }
         let first = within(dialing).await.unwrap();
-        if let Ok(lease) = first {
-            lease.complete(true);
-        }
+        assert_eq!(first.unwrap_err(), NetCode::Busy);
         rig.lease("p", 11).await.complete(true);
         let starts = rig
             .seen
@@ -1904,7 +1944,7 @@ async fn e6_returns_are_sent_again_until_one_succeeds() {
     rig.expire(Duration::from_secs(31)).await;
     let (fifth, _) = rig.expect(cancel).await;
     assert_eq!(within(retiring).await.unwrap(), Retired::Unfinished);
-    // Closed before delivery: sent again.
+    // Delivered again, then overdue before the host could finish.
     rig.expire(Duration::from_secs(31)).await;
     let (sixth, _) = rig.expect(cancel).await;
     assert!(rig.port.host_request(fifth).await.unwrap().is_none());
@@ -1949,10 +1989,10 @@ async fn retiring_revokes_the_holders_connected_through_it() {
         serial,
     };
     // 10 stays on p; 11 moved from p to q; 12 finished on p.
-    within(rig.dial("p", 10)).await.unwrap().complete(true);
+    let _p = within(rig.dial("p", 10)).await.unwrap().complete(true);
     within(rig.dial("p", 11)).await.unwrap().complete(true);
-    within(rig.dial("q", 11)).await.unwrap().complete(true);
-    within(rig.dial("p", 12)).await.unwrap().complete(true);
+    let _q = within(rig.dial("q", 11)).await.unwrap().complete(true);
+    let _sealed = within(rig.dial("p", 12)).await.unwrap().complete(true);
     rig.net.seal_holder(root(12));
     let retired = within(rig.spawn_retire("p", true)).await.unwrap();
     assert_eq!(retired, Retired::Cleared { logged_out: true });
@@ -1962,3 +2002,5 @@ async fn retiring_revokes_the_holders_connected_through_it() {
     assert_eq!(retired, Retired::Absent);
     assert_eq!(rig.revoked.lock().unwrap().len(), 1);
 }
+
+mod races;

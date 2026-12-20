@@ -125,6 +125,63 @@ pub enum NetCall {
     },
 }
 
+/// Successful payload expected for one submission. Keep no copy of the call.
+#[derive(Clone, Copy)]
+pub(crate) enum Expected {
+    Done,
+    Json,
+    Text,
+    Count,
+    Exists,
+    Dial,
+    Port,
+    Ids,
+}
+
+impl Expected {
+    pub(crate) fn for_call(call: &NetCall) -> Self {
+        use NetCall::*;
+        match call {
+            Status { .. } | Peers { .. } => Self::Json,
+            LoginUrl { .. } | Resolve { .. } | DialError { .. } => Self::Text,
+            Leases { .. } => Self::Count,
+            OpenDial { .. } => Self::Dial,
+            OpenRelay { .. } => Self::Port,
+            MarkerRead { .. } | StateExists { .. } => Self::Exists,
+            RetireList => Self::Ids,
+            StartNode { .. }
+            | StartProxy { .. }
+            | Stop { .. }
+            | Logout { .. }
+            | SweepTickets
+            | StartRelay { .. }
+            | CancelDial { .. }
+            | CloseRelay { .. }
+            | MarkerWrite { .. }
+            | MarkerClear { .. }
+            | StateDelete { .. }
+            | RetireWrite { .. }
+            | RetireClear { .. }
+            | Evicted { .. } => Self::Done,
+        }
+    }
+
+    pub(crate) fn accepts(self, reply: &NetReply) -> bool {
+        matches!(
+            (self, reply),
+            (_, NetReply::Error { .. } | NetReply::NotExecuted)
+                | (Self::Done, NetReply::Done)
+                | (Self::Json, NetReply::Json(_))
+                | (Self::Text, NetReply::Text(_))
+                | (Self::Count, NetReply::Count(_))
+                | (Self::Exists, NetReply::Exists(_))
+                | (Self::Dial, NetReply::Dial { .. })
+                | (Self::Port, NetReply::Port(_))
+                | (Self::Ids, NetReply::Ids(_))
+        )
+    }
+}
+
 impl NetCall {
     /// Returns never wait behind other calls; file actions have their own lane.
     pub fn channel(&self) -> Channel {

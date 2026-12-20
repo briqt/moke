@@ -49,6 +49,7 @@ enum Waiter {
 
 /// The bridge behind the line protocol program.
 struct LineBridge {
+    stopped: tokio::sync::watch::Receiver<bool>,
     stdin: Mutex<ChildStdin>,
     child: Mutex<Child>,
     next: AtomicU64,
@@ -71,7 +72,9 @@ impl LineBridge {
             .expect("cannot start the line program");
         let stdout = child.stdout.take().unwrap();
         let waiting: Arc<Mutex<HashMap<u64, Waiter>>> = Arc::default();
+        let (stopped, observed) = tokio::sync::watch::channel(false);
         let bridge = Arc::new(Self {
+            stopped: observed,
             stdin: Mutex::new(child.stdin.take().unwrap()),
             child: Mutex::new(child),
             next: AtomicU64::new(1),
@@ -88,6 +91,9 @@ impl LineBridge {
                 match waiting.lock().unwrap().remove(&id) {
                     Some(Waiter::Kernel { due, settle, call }) => {
                         let reply = reply_of(call, &answer);
+                        if call == "Stop" && reply == NetReply::Done {
+                            stopped.send_replace(true);
+                        }
                         let _ = settle.send(Settled {
                             due,
                             serial: id,
@@ -123,7 +129,9 @@ impl LineBridge {
 
 impl Drop for LineBridge {
     fn drop(&mut self) {
-        let _ = self.child.lock().unwrap().kill();
+        let child = self.child.get_mut().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
@@ -386,10 +394,13 @@ async fn a_lease_taken_after_sampling_turns_the_stop_busy() {
     let leases = bridge.direct(json!({"call": "Leases", "instance": instance}));
     assert_eq!(leases["count"], 1);
     bridge.direct(json!({"call": "CancelDial", "username": sneaked}));
-    assert_eq!(
-        retire_until_cleared(&net).await,
-        Retired::Cleared { logged_out: true }
-    );
+    // No second retirement request: the background tick must retry the stop.
+    let mut stopped = bridge.stopped.clone();
+    tokio::time::timeout(LIMIT, stopped.wait_for(|ok| *ok))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(tokio::time::timeout(LIMIT, net.finish(ROOT)).await.unwrap());
 }
 
 /// L1: a connection dials through a real lease and ends with its network.
@@ -424,7 +435,9 @@ async fn a_connection_dials_through_a_real_lease_and_ends_with_its_network() {
         lease.password.expose().to_owned(),
     );
     let connected = tokio::task::spawn_blocking(move || {
-        let mut s = TcpStream::connect((host.as_str(), port)).unwrap();
+        let address = std::net::SocketAddr::new(host.parse().unwrap(), port);
+        let mut s = TcpStream::connect_timeout(&address, LIMIT).unwrap();
+        s.set_write_timeout(Some(LIMIT)).unwrap();
         s.set_read_timeout(Some(LIMIT)).unwrap();
         socks5(&mut s, &user, &pass, &target);
         let mut banner = [0u8; 8];
@@ -436,7 +449,7 @@ async fn a_connection_dials_through_a_real_lease_and_ends_with_its_network() {
     assert_eq!(&connected.1, b"SSH-2.0-");
     *stream.lock().unwrap() = Some(connected.0);
     // The handshake succeeded through this ticket: the bridge counts it.
-    lease.complete(true);
+    let _connection = lease.complete(true);
     assert_eq!(
         retire_until_cleared(&net).await,
         Retired::Cleared { logged_out: true }

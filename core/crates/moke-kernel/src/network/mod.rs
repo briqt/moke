@@ -18,7 +18,7 @@ mod reap;
 mod retire;
 pub mod scope;
 
-pub use due::{Holder, HolderKind, Lease, RelayLease};
+pub use due::{Connection, Holder, HolderKind, Lease, RelayLease};
 
 use crate::clock::Clock;
 use crate::control::{Admission, OperationId};
@@ -383,7 +383,6 @@ impl Network {
         true
     }
 
-    /// The network paths changed.
     /// Waits until what an earlier process left behind was listed, so
     /// starts are no longer held for it; false when nothing is bound.
     pub async fn listed(&self) -> bool {
@@ -394,6 +393,7 @@ impl Network {
         listed.wait_for(|l| *l).await.is_ok()
     }
 
+    /// The network paths changed.
     pub fn path_changed(&self) {
         if let Some(rt) = self.runtime() {
             rt.path_changed();
@@ -524,6 +524,7 @@ impl Network {
         key: Secret,
     ) -> Result<(), NetCode> {
         let (tx, rx) = oneshot::channel();
+        let _slot = relay.slots.try_acquire().map_err(|_| NetCode::Busy)?;
         relay
             .ops
             .try_send(Op::StartRelay {
@@ -568,6 +569,7 @@ impl Network {
         let rt = self.runtime()?;
         let actor = rt.actor(&lease.network).ok()?;
         let (tx, rx) = oneshot::channel();
+        let _slot = actor.slots.try_acquire().ok()?;
         actor
             .ops
             .try_send(Op::DialError {
@@ -606,7 +608,11 @@ impl Network {
                 }
             }
         };
-        tokio::time::timeout(limit, wait).await.is_ok()
+        let bounded = {
+            let _guard = rt.handle.enter();
+            tokio::time::timeout(limit, wait)
+        };
+        bounded.await.is_ok()
     }
 }
 
@@ -628,9 +634,9 @@ pub(crate) struct Runtime {
     pub(crate) listed: watch::Sender<bool>,
     sealed: AtomicBool,
     closing: AtomicBool,
+    stopping: AtomicBool,
     pub(crate) paths: watch::Sender<u64>,
     pub(crate) rounds: Mutex<reap::Rounds>,
-    pub(crate) round_done: watch::Sender<u64>,
     pub(crate) hub: mpsc::UnboundedSender<reap::HubMsg>,
     scope: Mutex<Option<ScopeHold>>,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
@@ -657,9 +663,9 @@ impl Runtime {
             listed: watch::Sender::new(false),
             sealed: AtomicBool::new(false),
             closing: AtomicBool::new(false),
+            stopping: AtomicBool::new(false),
             paths: watch::Sender::new(0),
             rounds: Mutex::default(),
-            round_done: watch::Sender::new(0),
             hub,
             scope: Mutex::new(Some(hold)),
             tasks: Mutex::new(Vec::new()),
@@ -698,9 +704,7 @@ impl Runtime {
     }
 
     fn release(&self) {
-        for task in self.tasks.lock().unwrap().drain(..) {
-            task.abort();
-        }
+        self.tasks.lock().unwrap().clear();
         if let Some(hold) = self.scope.lock().unwrap().take() {
             hold.release();
         }
@@ -725,6 +729,9 @@ impl Runtime {
             return Err(NetCode::InvalidArgument);
         }
         let mut actors = self.actors.lock().unwrap();
+        if self.closing() {
+            return Err(NetCode::Busy);
+        }
         if let Some(actor) = actors.get(id) {
             return Ok(actor.clone());
         }
@@ -743,37 +750,47 @@ impl Runtime {
 
     async fn finish(self: &Arc<Self>) -> bool {
         self.closing.store(true, Ordering::SeqCst);
+        self.rounds.lock().unwrap().close();
         let deadline = tokio::time::Instant::now() + FINISH_BUDGET;
         let mut pause = Duration::from_millis(50);
         loop {
             let mut done = self.table.lock().unwrap().idle();
             for actor in self.actors() {
+                if self.stopping.load(Ordering::SeqCst) {
+                    break;
+                }
                 let (tx, rx) = oneshot::channel();
                 let _ = actor.now.send(Now::Finish { reply: tx });
                 done &= rx.await.unwrap_or(false);
             }
-            if done {
-                return true;
+            if done && self.table.lock().unwrap().idle() {
+                // Keep the handles across cancellation of the caller. A later
+                // finish can resume waiting for the same tasks to exit.
+                self.stopping.store(true, Ordering::SeqCst);
+            }
+            if self.stopping.load(Ordering::SeqCst) {
+                let tasks = self.tasks.lock().unwrap();
+                for task in tasks.iter() {
+                    task.abort();
+                }
+                if tasks.iter().all(tokio::task::JoinHandle::is_finished) {
+                    return true;
+                }
             }
             if tokio::time::Instant::now() + pause > deadline {
                 return false;
             }
-            tokio::time::sleep(pause).await;
+            let timer = {
+                let _guard = self.handle.enter();
+                tokio::time::sleep(pause)
+            };
+            timer.await;
             pause = (pause * 2).min(Duration::from_millis(500));
         }
     }
 
     async fn resumed(self: &Arc<Self>, ids: Vec<String>) -> Vec<bool> {
-        let round = reap::begin_round(self);
-        let mut done = self.round_done.subscribe();
-        loop {
-            if let Some(results) = reap::round_results(self, round, &ids) {
-                return results;
-            }
-            if done.changed().await.is_err() {
-                return vec![false; ids.len()];
-            }
-        }
+        reap::resumed(self, ids).await
     }
 
     async fn live(self: &Arc<Self>, ids: Vec<String>, refresh: bool) -> Vec<Live> {
@@ -800,6 +817,10 @@ impl Runtime {
                 }
             };
             let (tx, rx) = oneshot::channel();
+            if self.closing() {
+                out.push(actor.live.borrow().clone());
+                continue;
+            }
             let _ = actor.now.send(Now::Refresh { config, reply: tx });
             out.push(rx.await.unwrap_or_else(|_| actor.live.borrow().clone()));
         }
@@ -835,6 +856,10 @@ impl Runtime {
         let (config, lineage) = self.catalog.read(id).await.ok_or(NetCode::RouteChanged)?;
         moke_domain::network::machine::check_prepared(&prepared, &config.prepared())?;
         let actor = self.actor(id)?;
+        if !self.admitting() {
+            return Err(NetCode::Busy);
+        }
+        let _slot = actor.slots.try_acquire().map_err(|_| NetCode::Busy)?;
         let (tx, mut rx) = mpsc::unbounded_channel();
         actor
             .ops
@@ -850,6 +875,13 @@ impl Runtime {
         let mut reviews = 0;
         while let Some(reply) = rx.recv().await {
             match reply {
+                login::LoginReply::Reclaim => {
+                    reap::reclaim(self, id).await;
+                    let _ = actor.now.send(Now::LoginReviewed {
+                        attempt,
+                        fresh: Ok(lineage),
+                    });
+                }
                 login::LoginReply::Review => {
                     reviews += 1;
                     let fresh = match self.catalog.read(id).await {
@@ -907,6 +939,7 @@ impl Runtime {
             return Err(NetCode::Busy);
         }
         let actor = self.actor(&grant.network)?;
+        let _slot = actor.slots.try_acquire().map_err(|_| NetCode::Busy)?;
         let op = self.op.fetch_add(1, Ordering::Relaxed);
         let _leave = Leave {
             to: actor.now.clone(),
@@ -934,6 +967,9 @@ impl Runtime {
             if lineage != grant.lineage || !config.grants(&grant) {
                 stale(&mut grant, review, &mut reviews).await?;
                 continue;
+            }
+            if !self.admitting() {
+                return Err(NetCode::Busy);
             }
             let (tx, mut rx) = mpsc::unbounded_channel();
             actor

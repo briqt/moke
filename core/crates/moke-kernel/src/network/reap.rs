@@ -8,9 +8,10 @@
 use super::Runtime;
 use super::actor::Now;
 use super::bridge::{NetCall, NetReply, Settle, Settled};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::watch;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, MissedTickBehavior};
 
@@ -22,65 +23,68 @@ pub(crate) enum HubMsg {
     Resume,
 }
 
-/// The current recovery round and what each network reported for it.
+/// A receiver retains exactly the round it joined, even after the next begins.
+type Results = HashMap<String, Option<bool>>;
 #[derive(Default)]
 pub(crate) struct Rounds {
     current: u64,
-    expected: HashSet<String>,
-    results: HashMap<String, bool>,
+    reports: Option<watch::Sender<Results>>,
 }
 
 impl Rounds {
-    fn done(&self) -> bool {
-        self.expected.iter().all(|id| self.results.contains_key(id))
+    pub(super) fn close(&mut self) {
+        self.reports.take();
     }
 }
 
-/// Starts a recovery round, or joins the one in progress.
-pub(crate) fn begin_round(rt: &Arc<Runtime>) -> u64 {
+pub(crate) fn begin_round(rt: &Arc<Runtime>) -> watch::Receiver<Results> {
     let actors = rt.actors_by_id();
     let mut rounds = rt.rounds.lock().unwrap();
-    if rounds.current > 0 && !rounds.done() {
-        return rounds.current;
+    if let Some(reports) = &rounds.reports
+        && reports.borrow().values().any(Option::is_none)
+    {
+        return reports.subscribe();
+    }
+    let (tx, rx) = watch::channel(actors.iter().map(|(id, _)| (id.clone(), None)).collect());
+    if rt.closing() {
+        return rx;
     }
     rounds.current += 1;
-    rounds.results.clear();
-    rounds.expected = actors.iter().map(|(id, _)| id.clone()).collect();
     let round = rounds.current;
+    rounds.reports = Some(tx);
     drop(rounds);
-    for (_, actor) in actors {
-        let _ = actor.now.send(Now::Resume { round });
+    for (id, actor) in actors {
+        if actor.now.send(Now::Resume { round }).is_err() {
+            report(rt, round, &id, false);
+        }
     }
     let _ = rt.hub.send(HubMsg::Resume);
-    round
+    rx
 }
 
-/// Network `id` checked its instances in `round`.
 pub(crate) fn report(rt: &Runtime, round: u64, id: &str, ok: bool) {
-    let mut rounds = rt.rounds.lock().unwrap();
-    if rounds.current == round {
-        rounds.results.insert(id.into(), ok);
+    let rounds = rt.rounds.lock().unwrap();
+    if rounds.current == round
+        && let Some(tx) = &rounds.reports
+    {
+        tx.send_modify(|results| {
+            results.insert(id.into(), Some(ok));
+        });
     }
-    drop(rounds);
-    rt.round_done.send_modify(|v| *v += 1);
 }
 
-/// The results of `round` for `ids` once all of them reported; a network
-/// the round did not include counts as checked.
-pub(crate) fn round_results(rt: &Runtime, round: u64, ids: &[String]) -> Option<Vec<bool>> {
-    let rounds = rt.rounds.lock().unwrap();
-    if rounds.current != round {
-        return Some(vec![false; ids.len()]);
+pub(crate) async fn resumed(rt: &Arc<Runtime>, ids: Vec<String>) -> Vec<bool> {
+    let mut results = begin_round(rt);
+    let checked = results
+        .wait_for(|map| ids.iter().all(|id| !matches!(map.get(id), Some(None))))
+        .await;
+    match checked {
+        Ok(map) => ids
+            .iter()
+            .map(|id| map.get(id).copied().unwrap_or(Some(true)).unwrap_or(false))
+            .collect(),
+        Err(_) => vec![false; ids.len()],
     }
-    ids.iter()
-        .map(|id| {
-            if rounds.expected.contains(id) {
-                rounds.results.get(id).copied()
-            } else {
-                Some(true)
-            }
-        })
-        .collect()
 }
 
 /// Asks every other network to stop an instance that is certainly idle,
@@ -119,8 +123,8 @@ pub(crate) async fn hub(rt: Arc<Runtime>, mut rx: mpsc::UnboundedReceiver<HubMsg
         };
         tokio::select! {
             biased;
-            Some(msg) = settle.recv() => {
-                rt.table.lock().unwrap().account(&*rt.bridge, &msg);
+            Some(mut msg) = settle.recv() => {
+                rt.table.lock().unwrap().account(&*rt.bridge, &mut msg);
                 if !msg.settle.final_for_request() {
                     continue;
                 }
@@ -128,7 +132,7 @@ pub(crate) async fn hub(rt: Arc<Runtime>, mut rx: mpsc::UnboundedReceiver<HubMsg
                     list = None;
                     match msg.settle {
                         Settle::Answer(super::bridge::NetAnswer::Reply(NetReply::Ids(ids))) => {
-                            startup(&rt, ids);
+                            startup(&rt, ids).await;
                         }
                         // A directory that cannot be listed is not empty.
                         _ => {
@@ -164,10 +168,10 @@ pub(crate) async fn hub(rt: Arc<Runtime>, mut rx: mpsc::UnboundedReceiver<HubMsg
 
 fn send(rt: &Runtime, call: NetCall, settle: &mpsc::UnboundedSender<Settled>) -> u64 {
     let due = rt.next_due();
-    rt.table
-        .lock()
-        .unwrap()
-        .send(&*rt.bridge, due, call, settle);
+    let mut table = rt.table.lock().unwrap();
+    if !rt.closing() {
+        table.send(&*rt.bridge, due, call, settle);
+    }
     due
 }
 
@@ -177,10 +181,22 @@ fn running(rt: &Runtime) -> bool {
 
 /// Each listed network cleans up before it may start again; every other
 /// network may start once the listing is in.
-fn startup(rt: &Arc<Runtime>, ids: Vec<String>) {
+async fn startup(rt: &Arc<Runtime>, ids: Vec<String>) {
+    let mut pending = Vec::new();
     for id in ids {
         if let Ok(actor) = rt.actor(&id) {
-            let _ = actor.now.send(Now::Startup);
+            let (tx, rx) = oneshot::channel();
+            if actor.now.send(Now::Startup(tx)).is_ok() {
+                pending.push(rx);
+            } else {
+                return;
+            }
+        }
+    }
+    // Only wait for installation of the barriers, never for file I/O.
+    for ready in pending {
+        if ready.await.is_err() {
+            return;
         }
     }
     rt.listed.send_replace(true);

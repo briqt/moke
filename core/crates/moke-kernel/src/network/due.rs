@@ -9,11 +9,13 @@
 //! synchronously, before anything else can happen.
 
 use super::actor::Now;
+use super::bridge::{Expected, NetAnswer};
 use super::bridge::{NetBridge, NetCall, Secret, Settle, Settled};
 use crate::control::OperationId;
 use moke_domain::network::due::{Channel, Quota};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
+use std::sync::Weak;
 use tokio::sync::{mpsc::UnboundedSender, watch};
 
 /// What a holder of tickets or relays is.
@@ -41,15 +43,20 @@ pub struct Holder {
     pub revoke: Arc<dyn Fn() + Send + Sync>,
 }
 
+#[derive(Default)]
 struct Held {
-    kind: HolderKind,
     sealed: bool,
-    revoke: Arc<dyn Fn() + Send + Sync>,
     outstanding: usize,
-    /// Networks it used: a consumed ticket's connection still runs through
-    /// them, so retiring one of them revokes the holder.
-    networks: HashSet<String>,
+    links: HashMap<u64, Association>,
 }
+
+struct Association {
+    network: String,
+    holder: Holder,
+    connected: bool,
+}
+
+type Submission = (Channel, Expected);
 
 struct Queued {
     due: u64,
@@ -64,9 +71,9 @@ pub(crate) struct Table {
     queue: [VecDeque<Queued>; 3],
     /// Channels of submissions not yet admitted or refused, per record, in
     /// submission order.
-    admitting: HashMap<u64, VecDeque<Channel>>,
+    admitting: HashMap<u64, VecDeque<Submission>>,
     /// The channel of each admitted request until its final message.
-    inflight: HashMap<u64, Channel>,
+    inflight: HashMap<u64, Submission>,
     holders: HashMap<OperationId, Held>,
     changed: watch::Sender<u64>,
 }
@@ -106,6 +113,21 @@ impl Table {
         }
     }
 
+    /// A call waiting for a slot has not entered the ledger.
+    pub(crate) fn cancel_queued(&mut self, due: u64) {
+        for queue in &mut self.queue {
+            if let Some(pos) = queue.iter().position(|q| q.due == due) {
+                let q = queue.remove(pos).unwrap();
+                let _ = q.settle.send(Settled {
+                    due,
+                    serial: 0,
+                    settle: Settle::Refused,
+                });
+                break;
+            }
+        }
+    }
+
     fn submit(
         &mut self,
         bridge: &dyn NetBridge,
@@ -114,7 +136,10 @@ impl Table {
         settle: UnboundedSender<Settled>,
         channel: Channel,
     ) {
-        self.admitting.entry(due).or_default().push_back(channel);
+        self.admitting
+            .entry(due)
+            .or_default()
+            .push_back((channel, Expected::for_call(&call)));
         if bridge.submit(due, call, settle.clone()).is_err() {
             let _ = settle.send(Settled {
                 due,
@@ -127,7 +152,7 @@ impl Table {
     /// Frees the slot of a request at its final message and sends the next
     /// call waiting for that channel. A superseded request frees only its
     /// own slot.
-    pub(crate) fn account(&mut self, bridge: &dyn NetBridge, msg: &Settled) {
+    pub(crate) fn account(&mut self, bridge: &dyn NetBridge, msg: &mut Settled) {
         let channel = match msg.settle {
             Settle::Admitted => {
                 if let Some(channel) = self.pop_admitting(msg.due) {
@@ -139,7 +164,14 @@ impl Table {
             Settle::Refused => self.pop_admitting(msg.due),
             Settle::Undelivered | Settle::Answer(_) => self.inflight.remove(&msg.serial),
         };
-        let Some(channel) = channel else { return };
+        let Some((channel, expected)) = channel else {
+            return;
+        };
+        if let Settle::Answer(NetAnswer::Reply(reply)) = &msg.settle
+            && !expected.accepts(reply)
+        {
+            msg.settle = Settle::Answer(NetAnswer::Failed);
+        }
         self.quota.give(channel);
         while !self.queue[channel as usize].is_empty() && self.quota.take(channel) {
             let q = self.queue[channel as usize].pop_front().unwrap();
@@ -147,7 +179,7 @@ impl Table {
         }
     }
 
-    fn pop_admitting(&mut self, due: u64) -> Option<Channel> {
+    fn pop_admitting(&mut self, due: u64) -> Option<Submission> {
         let waiting = self.admitting.get_mut(&due)?;
         let channel = waiting.pop_front();
         if waiting.is_empty() {
@@ -170,47 +202,69 @@ impl Table {
 
     /// Registers `holder` for a new record through `network`. `false` once
     /// it is sealed.
-    pub(crate) fn hold(&mut self, holder: &Holder, network: &str) -> bool {
-        let held = self.holders.entry(holder.root).or_insert_with(|| Held {
-            kind: holder.kind,
-            sealed: false,
-            revoke: holder.revoke.clone(),
-            outstanding: 0,
-            networks: HashSet::new(),
-        });
+    pub(crate) fn hold(&mut self, holder: &Holder, network: &str, due: u64) -> bool {
+        let held = self.holders.entry(holder.root).or_default();
         if held.sealed {
             return false;
         }
-        held.kind = holder.kind;
-        // A holder with nothing outstanding starts a new connection; the
-        // networks of its earlier one are no longer its own.
-        if held.outstanding == 0 {
-            held.networks.clear();
-        }
         held.outstanding += 1;
-        held.networks.insert(network.into());
+        held.links.insert(
+            due,
+            Association {
+                network: network.to_owned(),
+                holder: holder.clone(),
+                connected: false,
+            },
+        );
         true
     }
 
-    /// A record of `root` settled.
-    pub(crate) fn release(&mut self, root: OperationId) {
-        if let Some(held) = self.holders.get_mut(&root) {
-            held.outstanding = held.outstanding.saturating_sub(1);
+    pub(crate) fn sealed(&self, root: OperationId) -> bool {
+        self.holders.get(&root).is_some_and(|h| h.sealed)
+    }
+
+    fn connected(&mut self, root: OperationId, due: u64) {
+        if let Some(link) = self
+            .holders
+            .get_mut(&root)
+            .and_then(|h| h.links.get_mut(&due))
+        {
+            link.connected = true;
         }
+    }
+
+    fn disconnected(&mut self, root: OperationId, due: u64) {
+        if let Some(h) = self.holders.get_mut(&root) {
+            h.links.remove(&due);
+        }
+        self.prune(root);
+    }
+
+    fn prune(&mut self, root: OperationId) {
+        if self
+            .holders
+            .get(&root)
+            .is_some_and(|h| !h.sealed && h.links.is_empty() && h.outstanding == 0)
+        {
+            self.holders.remove(&root);
+        }
+    }
+
+    pub(crate) fn release(&mut self, root: OperationId, due: u64) {
+        if let Some(held) = self.holders.get_mut(&root) {
+            held.outstanding -= 1;
+            if held.links.get(&due).is_some_and(|l| !l.connected) {
+                held.links.remove(&due);
+            }
+        }
+        self.prune(root);
         self.changed.send_modify(|v| *v += 1);
     }
 
-    /// No record of `root` may be registered from now on.
     pub(crate) fn seal(&mut self, root: OperationId) {
-        let held = self.holders.entry(root).or_insert_with(|| Held {
-            kind: HolderKind::Session,
-            sealed: true,
-            revoke: Arc::new(|| {}),
-            outstanding: 0,
-            networks: HashSet::new(),
-        });
+        let held = self.holders.entry(root).or_default();
         held.sealed = true;
-        held.networks.clear();
+        held.links.clear();
         self.changed.send_modify(|v| *v += 1);
     }
 
@@ -231,10 +285,14 @@ impl Table {
     ) -> Vec<(HolderKind, Arc<dyn Fn() + Send + Sync>)> {
         let mut revoke = Vec::new();
         self.holders.retain(|_, h| {
-            if h.networks.remove(network) && !h.sealed {
-                revoke.push((h.kind, h.revoke.clone()));
-            }
-            h.sealed || h.outstanding > 0 || !h.networks.is_empty()
+            h.links.retain(|_, link| {
+                if link.network != network {
+                    return true;
+                }
+                revoke.push((link.holder.kind, link.holder.revoke.clone()));
+                false
+            });
+            h.sealed || h.outstanding > 0 || !h.links.is_empty()
         });
         revoke
     }
@@ -264,6 +322,22 @@ impl Drop for Link {
     }
 }
 
+/// Keep this registration with the socket until it closes. Each connection
+/// has its own cancellation handle, including concurrent uses of one root.
+pub struct Connection {
+    runtime: Weak<super::Runtime>,
+    root: OperationId,
+    due: u64,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if let Some(rt) = self.runtime.upgrade() {
+            rt.table.lock().unwrap().disconnected(self.root, self.due);
+        }
+    }
+}
+
 /// A delivered dial ticket. Completing it hands the connection to the
 /// bridge's own count; dropping it, or completing it unused, returns the
 /// ticket. Either is reported before this returns.
@@ -274,6 +348,7 @@ pub struct Lease {
     pub password: Secret,
     pub(crate) network: String,
     pub(crate) generation: u64,
+    owner: (Weak<super::Runtime>, OperationId),
     link: Link,
 }
 
@@ -283,6 +358,7 @@ impl Lease {
         to: UnboundedSender<Now>,
         network: String,
         generation: u64,
+        owner: (Weak<super::Runtime>, OperationId),
         dial: (String, u16, String, Secret),
     ) -> Self {
         let (host, port, username, password) = dial;
@@ -293,6 +369,7 @@ impl Lease {
             password,
             network,
             generation,
+            owner,
             link: Link {
                 due,
                 to,
@@ -303,8 +380,18 @@ impl Lease {
 
     /// The dial ended: `true` once the loopback handshake succeeded through
     /// this ticket, `false` to return it.
-    pub fn complete(mut self, used: bool) {
+    /// On success retain the returned guard for the lifetime of the connection.
+    pub fn complete(mut self, used: bool) -> Option<Connection> {
+        let connection = used.then(|| {
+            let (runtime, root) = self.owner;
+            let due = self.link.due;
+            if let Some(rt) = runtime.upgrade() {
+                rt.table.lock().unwrap().connected(root, due);
+            }
+            Connection { runtime, root, due }
+        });
         self.link.finish(used);
+        connection
     }
 
     pub fn network(&self) -> &str {
@@ -327,6 +414,7 @@ pub struct RelayLease {
     pub port: u16,
     pub(crate) due: u64,
     pub(crate) network: String,
+    pub(crate) slots: Arc<tokio::sync::Semaphore>,
     pub(crate) ops: tokio::sync::mpsc::Sender<super::actor::Op>,
     _link: Link,
 }
@@ -336,6 +424,7 @@ impl RelayLease {
         due: u64,
         to: UnboundedSender<Now>,
         ops: tokio::sync::mpsc::Sender<super::actor::Op>,
+        slots: Arc<tokio::sync::Semaphore>,
         network: String,
         relay: String,
         port: u16,
@@ -346,6 +435,7 @@ impl RelayLease {
             due,
             network,
             ops,
+            slots,
             _link: Link {
                 due,
                 to,

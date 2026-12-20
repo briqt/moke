@@ -46,7 +46,8 @@ struct Probe {
 
 #[derive(Default)]
 pub(super) struct RetireRun {
-    pub(super) waiters: Vec<Waiter>,
+    pub(super) waiters: Vec<(Waiter, Option<Duration>)>,
+    overdue: Option<u64>,
     inflight: Option<u64>,
     /// R3: whether node state exists on disk.
     state: Option<bool>,
@@ -61,6 +62,10 @@ pub(super) struct RetireRun {
 }
 
 impl Actor {
+    pub(super) fn retire_pending(&self) -> bool {
+        self.retire.probe.is_some() || self.retire.inflight.is_some()
+    }
+
     pub(super) fn begin_retire(
         &mut self,
         config: Option<Config>,
@@ -68,9 +73,12 @@ impl Actor {
         local_only: bool,
         reply: oneshot::Sender<Retired>,
     ) {
-        self.retire.waiters.push(Waiter::Caller(reply));
-        // Each call waits in the foreground for its own budget.
-        self.retire.drain_until = Some(self.runnable() + DRAIN_BUDGET);
+        if !self.rt.listed() || self.rt.closing() {
+            let _ = reply.send(Retired::Unfinished);
+            return;
+        }
+        self.retire.waiters.push((Waiter::Caller(reply), None));
+        self.retire_budget();
         if let Some(config) = config {
             if self.m.kind != config.kind()
                 && self.m.instances.is_empty()
@@ -149,9 +157,8 @@ impl Actor {
         for (_, revoke) in revokers {
             revoke();
         }
-        self.evict = Some((epoch, 0));
+        self.evict = Some((self.evict.map_or(epoch, |(prior, _)| prior.max(epoch)), 0));
         self.send_evicted();
-        self.retire.drain_until = Some(self.runnable() + DRAIN_BUDGET);
         self.retire.pause = Duration::from_millis(50);
         self.drive_retire();
     }
@@ -161,17 +168,61 @@ impl Actor {
         self.retire.drain_until = Some(self.runnable() + DRAIN_BUDGET);
     }
 
+    /// A shared drain must never lend one caller another caller's budget.
+    pub(super) fn expire_drains(&mut self) {
+        if !self.m.retire.is_some_and(|r| r.stage == RStage::Drain) {
+            return;
+        }
+        let now = self.runnable();
+        let mut login = false;
+        let mut next = None;
+        for (waiter, deadline) in std::mem::take(&mut self.retire.waiters) {
+            let until = deadline.unwrap_or(now + DRAIN_BUDGET);
+            if now >= until {
+                match waiter {
+                    Waiter::Caller(tx) => {
+                        let _ = tx.send(Retired::Unfinished);
+                    }
+                    Waiter::Login => login = true,
+                }
+            } else {
+                next = Some(next.map_or(until, |d: Duration| d.min(until)));
+                self.retire.waiters.push((waiter, Some(until)));
+            }
+        }
+        if let Some(until) = next {
+            self.after(until - now, Timer::DrainDeadline);
+        }
+        if login {
+            self.login_retire_done(Retired::Unfinished);
+        }
+    }
+
+    /// Do not reissue a lifecycle or file mutation while its receipt is owed.
+    pub(super) fn retire_late(&mut self, due: u64, how: Settlement) {
+        if how == Settlement::Overdue {
+            self.retire.overdue = Some(due);
+            self.stall();
+        } else if self.retire.overdue == Some(due) {
+            self.retire.overdue = None;
+        }
+    }
+
     pub(super) fn send_evicted(&mut self) {
         if let Some((epoch, _)) = self.evict {
             let network = self.id.clone();
-            self.call(Purpose::Evicted, NetCall::Evicted { network, epoch });
+            self.call(Purpose::Evicted(epoch), NetCall::Evicted { network, epoch });
         }
     }
 
     /// A startup marker named this network: only the file steps remain.
     pub(super) fn startup(&mut self) {
         if self.m.retire.is_none() && self.m.instances.is_empty() {
-            self.m = moke_domain::network::machine::Machine::startup();
+            self.m.kind = NetKind::Tailnet;
+            self.m.retire = Some(moke_domain::network::retire::Retire::startup());
+            self.m.marker = Marker::Absent;
+            self.m.expired = false;
+            self.m.hold = None;
             self.drive_retire();
         }
     }
@@ -185,6 +236,9 @@ impl Actor {
     /// Plans and sends the next retirement call, moving through every stage
     /// whose condition already holds.
     pub(super) fn drive_retire(&mut self) {
+        if self.retire.overdue.is_some() {
+            return self.stall();
+        }
         if self.retire.probe.is_some() || self.retire.inflight.is_some() || self.m.retire.is_none()
         {
             return;
@@ -213,11 +267,10 @@ impl Actor {
                     self.retire.inflight = Some(due);
                 }
                 Step::Drain => {
+                    self.expire_drains();
                     // Records settle on their own and drive again; the
                     // leases are sampled once none is left.
-                    if self.outstanding(retired) {
-                        self.drain_budget();
-                    } else if !self.retire.draining {
+                    if !self.outstanding(retired) && !self.retire.draining {
                         self.drain();
                     }
                 }
@@ -229,6 +282,9 @@ impl Actor {
                     self.retire.inflight = Some(due);
                 }
                 Step::TempStart => {
+                    if !self.rt.listed() {
+                        return self.stall();
+                    }
                     let config = self
                         .retire
                         .config
@@ -310,6 +366,11 @@ impl Actor {
                 }
                 Step::Cleared { logged_out } => {
                     self.retire.state = None;
+                    self.m.marker = Marker::Absent;
+                    self.m.expired = false;
+                    self.state = None;
+                    self.retire.zero = false;
+                    self.retire.draining = false;
                     self.retire.drain_until = None;
                     self.retire.settle_until = None;
                     self.retire_reply(Retired::Cleared { logged_out });
@@ -351,8 +412,10 @@ impl Actor {
         if set.is_empty() {
             self.retire.zero = true;
             self.retire.draining = false;
+            return self.drive_retire();
         }
         if !asked {
+            self.retire.draining = false;
             self.drain_wait();
         }
     }
@@ -384,16 +447,7 @@ impl Actor {
         self.drain_wait();
     }
 
-    /// Wakes at the end of the foreground budget to tell waiting callers.
-    fn drain_budget(&mut self) {
-        let now = self.runnable();
-        match self.retire.drain_until {
-            Some(until) if now < until => self.after(until - now, Timer::Retire),
-            _ => self.stall(),
-        }
-    }
-
-    fn drain_wait(&mut self) {
+    pub(super) fn drain_wait(&mut self) {
         let now = self.runnable();
         match self.retire.drain_until {
             Some(until) if now < until => {
@@ -410,7 +464,7 @@ impl Actor {
     pub(super) fn stall(&mut self) {
         let waiters = std::mem::take(&mut self.retire.waiters);
         let mut login = false;
-        for waiter in waiters {
+        for (waiter, _) in waiters {
             match waiter {
                 Waiter::Caller(tx) => {
                     let _ = tx.send(Retired::Unfinished);
@@ -426,7 +480,7 @@ impl Actor {
     fn retire_reply(&mut self, result: Retired) {
         let waiters = std::mem::take(&mut self.retire.waiters);
         let mut login = false;
-        for waiter in waiters {
+        for (waiter, _) in waiters {
             match waiter {
                 Waiter::Caller(tx) => {
                     let _ = tx.send(result);
@@ -474,6 +528,10 @@ impl Actor {
             return self.revoke(probe.local_only, probe.epoch);
         }
         if self.retire.inflight != Some(due) {
+            return;
+        }
+        self.retire_late(due, how);
+        if how == Settlement::Overdue {
             return;
         }
         self.retire.inflight = None;
