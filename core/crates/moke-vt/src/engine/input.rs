@@ -71,7 +71,7 @@ pub fn consume_modifiers(modifiers: u8) -> u8 {
     let locks = modifiers & 0xe0;
     locks | (locks >> 4) | (modifiers & NUM)
 }
-pub(super) fn mouse(state: u32) -> u16 {
+pub(crate) fn mouse(state: u32) -> u16 {
     match state >> 12 & 7 {
         1 => 9,
         2 => 1000,
@@ -80,7 +80,7 @@ pub(super) fn mouse(state: u32) -> u16 {
         _ => 0,
     }
 }
-pub(super) fn format_id(state: u32) -> u16 {
+pub(crate) fn format_id(state: u32) -> u16 {
     match state >> 16 & 7 {
         1 => 1005,
         2 => 1006,

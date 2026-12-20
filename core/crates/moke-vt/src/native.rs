@@ -52,6 +52,10 @@ unsafe extern "C" {
     fn vt_new(cols: u16, rows: u16, history: usize, emit: Emit) -> Handle;
     fn vt_limit(v: Handle, history: usize) -> bool;
     fn vt_free(v: Handle);
+    fn vt_ground(v: Handle) -> bool;
+    fn vt_checkpoint(v: Handle, buf: *mut u8, len: usize, written: *mut usize) -> bool;
+    fn vt_restore(buf: *const u8, len: usize, emit: Emit) -> Handle;
+    fn vt_pen(v: Handle, out: *mut RawCell) -> bool;
     fn vt_resize(v: Handle, sink: Handle, cols: u16, rows: u16, w: u32, h: u32) -> bool;
     fn vt_screen(v: Handle, history: *mut usize, alternate: *mut bool) -> bool;
     fn vt_view(v: Handle, out: *mut View) -> bool;
@@ -208,6 +212,47 @@ impl Links {
 }
 
 impl Native {
+    pub fn ground(&self) -> bool {
+        unsafe { vt_ground(self.handle.as_ptr()) }
+    }
+    pub fn checkpoint(&mut self, limit: usize) -> Result<Box<[u8]>> {
+        let mut len = 0;
+        let v = self.handle.as_ptr();
+        // Encoding is synchronous and the terminal is exclusively borrowed.
+        check(unsafe { vt_checkpoint(v, std::ptr::null_mut(), 0, &mut len) })?;
+        if len == 0 || len > limit {
+            return Err(Error::Limit);
+        }
+        let mut out = vec![0; len].into_boxed_slice();
+        check(
+            unsafe { vt_checkpoint(v, out.as_mut_ptr(), out.len(), &mut len) } && len == out.len(),
+        )?;
+        Ok(out)
+    }
+
+    pub fn restore(bytes: &[u8]) -> Result<Self> {
+        // Only a private, immutable snapshot is accepted. The decoder
+        // releases the borrowed slice before returning a new owned handle.
+        let raw = unsafe { vt_restore(bytes.as_ptr(), bytes.len(), emit) };
+        Ok(Self {
+            handle: NonNull::new(raw).ok_or(Error::Native)?,
+            dcs: reply::Dcs::default(),
+            anchors: [None, None],
+        })
+    }
+
+    pub fn pen(&self) -> Result<Style> {
+        let mut raw = RawCell::default();
+        check(unsafe { vt_pen(self.handle.as_ptr(), &mut raw) })?;
+        Ok(Style {
+            fg: raw.fg,
+            bg: raw.bg,
+            underline: raw.underline,
+            flags: raw.flags,
+            protected: false,
+        })
+    }
+
     pub fn new(size: Size, history: usize) -> Result<Self> {
         let ptr = unsafe { vt_new(size.cols, size.rows, history, emit) };
         let mut engine = Self {

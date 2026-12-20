@@ -120,29 +120,84 @@ void vt_free(Vt *v) {
 #define SET(k, val) ghostty_terminal_set(v->term, GHOSTTY_TERMINAL_OPT_##k, val)
 #define GET(k, ptr) ghostty_terminal_get(v->term, GHOSTTY_TERMINAL_DATA_##k, ptr)
 
-Vt *vt_new(uint16_t cols, uint16_t rows, size_t history, Emit emit) {
+// Both new and restored terminals need fresh render handles and callbacks.
+// Nothing borrowed from a previous owner may be retained by a decoded grid.
+static Vt *attach(GhosttyTerminal term, size_t history, Emit emit) {
     Vt *v = calloc(1, sizeof(*v));
-    if (!v) return NULL;
+    if (!v) {
+        ghostty_terminal_free(term);
+        return NULL;
+    }
+    v->term = term;
     v->emit = emit;
     size_t prefix_cap = QUERY_PREFIX_CAP;
     size_t bytes = history ? SIZE_MAX : 0;
-    GhosttyTerminalModeConfig cluster = {GHOSTTY_MODE_GRAPHEME_CLUSTER, false};
-    GhosttyTerminalModeConfig scroll = {GHOSTTY_MODE_MOUSE_ALTERNATE_SCROLL, false};
-    GhosttyColorRgb light = {255,255,255}, dark = {0,0,0};
-    if (ghostty_terminal_new(NULL, &v->term, cols, rows) ||
-        ghostty_render_state_new(NULL, &v->render) ||
+    if (ghostty_render_state_new(NULL, &v->render) ||
         ghostty_render_state_row_iterator_new(NULL, &v->iterator) ||
         SET(CONTINUATION_MAX_BYTES, &prefix_cap) ||
         SET(USERDATA, v) || SET(WRITE_PTY, reply) || SET(BELL, bell) ||
         SET(TITLE_CHANGED, title) || SET(RESET, reset) || SET(SIZE, size_report) ||
-        SET(SCROLLBACK_MAX_LINES, &history) || SET(SCROLLBACK_MAX_BYTES, &bytes) ||
-        SET(COLOR_FOREGROUND, &light) || SET(COLOR_BACKGROUND, &dark) ||
+        SET(SCROLLBACK_MAX_LINES, &history) || SET(SCROLLBACK_MAX_BYTES, &bytes)) {
+        vt_free(v);
+        return NULL;
+    }
+    return v;
+}
+
+static void observe(Vt *v) {
+    v->observed = moke_vt_input_snapshot(v->term);
+    moke_vt_set_observer(v->term, v, frame_change);
+}
+
+Vt *vt_new(uint16_t cols, uint16_t rows, size_t history, Emit emit) {
+    GhosttyTerminal term = NULL;
+    if (ghostty_terminal_new(NULL, &term, cols, rows)) return NULL;
+    Vt *v = attach(term, history, emit);
+    if (!v) return NULL;
+    GhosttyTerminalModeConfig cluster = {GHOSTTY_MODE_GRAPHEME_CLUSTER, false};
+    GhosttyTerminalModeConfig scroll = {GHOSTTY_MODE_MOUSE_ALTERNATE_SCROLL, false};
+    GhosttyColorRgb light = {255,255,255}, dark = {0,0,0};
+    if (SET(COLOR_FOREGROUND, &light) || SET(COLOR_BACKGROUND, &dark) ||
         SET(COLOR_CURSOR, &light) || SET(MODE_DEFAULT, &scroll) || SET(MODE_DEFAULT, &cluster)) {
         vt_free(v);
         return NULL;
     }
-    v->observed = moke_vt_input_snapshot(v->term);
-    moke_vt_set_observer(v->term, v, frame_change);
+    observe(v);
+    return v;
+}
+
+bool vt_ground(Vt *v) {
+    bool ground;
+    size_t pending;
+    return !GET(VT_GROUND, &ground) && ground &&
+           !ghostty_terminal_continuation_buf(v->term, NULL, 0, &pending) && !pending;
+}
+
+bool vt_checkpoint(Vt *v, uint8_t *buf, size_t len, size_t *written) {
+    if (!vt_ground(v)) return false;
+    GhosttyResult result = ghostty_snapshot_encode_buf(v->term, buf, len, written);
+    return result == (buf ? GHOSTTY_SUCCESS : GHOSTTY_OUT_OF_SPACE);
+}
+
+Vt *vt_restore(const uint8_t *buf, size_t len, Emit emit) {
+    GhosttySnapshotDecoder decoder = NULL;
+    GhosttyTerminal term = NULL;
+    size_t none = 0;
+    if (ghostty_snapshot_decoder_new_buf(NULL, &decoder, buf, len)) return NULL;
+    bool failed = ghostty_snapshot_decoder_set(decoder,
+        GHOSTTY_SNAPSHOT_DECODER_OPT_MAX_CONTINUATION_BYTES, &none) ||
+        ghostty_snapshot_decoder_decode(decoder, &term);
+    ghostty_snapshot_decoder_free(decoder);
+    if (failed) return NULL;
+    Vt *v = attach(term, 0, emit);
+    if (!v) return NULL;
+    if (GET(COLS, &v->size.columns) || GET(ROWS, &v->size.rows)) {
+        vt_free(v);
+        return NULL;
+    }
+    v->size.cell_width = v->size.cell_height = 1;
+    v->primary_only = true;
+    observe(v);
     return v;
 }
 
@@ -443,6 +498,16 @@ typedef struct {
     uint8_t wide, wrap, protected_cell;
     size_t chars, uri;
 } Cell;
+
+bool vt_pen(Vt *v, Cell *out) {
+    GhosttyStyle style;
+    if (GET(CURSOR_SGR_STYLE, &style)) return false;
+    out->fg = color(style.fg_color);
+    out->bg = color(style.bg_color);
+    out->underline = color(style.underline_color);
+    out->flags = style.flags;
+    return true;
+}
 
 // No grid reference survives the call. An insufficient buffer returns its
 // required length without exposing a partial cluster or truncated URI.

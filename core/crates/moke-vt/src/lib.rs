@@ -8,6 +8,7 @@ mod native;
 mod osc;
 pub use osc::MAX_CLIPBOARD;
 mod packed;
+pub mod replica;
 mod reply;
 mod text;
 use engine::{Lifecycle, Signal};
@@ -103,7 +104,7 @@ pub struct Style {
     pub flags: u16,
     pub protected: bool,
 }
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Cell {
     pub col: u16,
     pub text: String,
@@ -112,7 +113,7 @@ pub struct Cell {
     /// Index into the owning frame link table.
     pub link_index: Option<usize>,
 }
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Row {
     pub wrapped: bool,
     pub cells: Vec<Cell>,
@@ -193,7 +194,10 @@ impl Terminal {
         if total > 50_000 || total < usize::from(size.rows) {
             return Err(Error::Bounds);
         }
-        let mut engine = Native::new(size, native_limit(size, total))?;
+        Self::from_native(size, total, Native::new(size, native_limit(size, total))?)
+    }
+
+    fn from_native(size: Size, total: usize, mut engine: Native) -> Result<Self> {
         Ok(Self {
             screen: engine.screen()?,
             colors: engine.view()?.colors,

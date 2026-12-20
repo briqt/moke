@@ -42,7 +42,7 @@ mod anchor;
 pub use anchor::{Basis, FrameCell, GridAnchor, Held, Kind, Origin, Outcome, Probe, Reject};
 mod events;
 pub use events::*;
-mod input;
+pub(crate) mod input;
 pub use input::*;
 mod overlay;
 mod paint;
