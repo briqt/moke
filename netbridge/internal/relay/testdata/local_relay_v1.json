@@ -1,0 +1,80 @@
+{
+  "label": "moke-relay-v1",
+  "comment": "Synthetic key and datagrams. Frames are version 1, the datagram, then HMAC-SHA256 over the label, the source and relay ports (big-endian u16) and the datagram.",
+  "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "cases": [
+    {
+      "name": "first",
+      "source": 40000,
+      "relay": 32000,
+      "frame": "010000000000000000a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7167d32bad8378b81e43dbc152c11bd4792f8448f567fdbf12930ebce43db3167",
+      "accept": true,
+      "datagram": "0000000000000000a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7"
+    },
+    {
+      "name": "other-source-port",
+      "source": 40002,
+      "relay": 32000,
+      "frame": "010000000000000000a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7167d32bad8378b81e43dbc152c11bd4792f8448f567fdbf12930ebce43db3167",
+      "accept": false
+    },
+    {
+      "name": "next",
+      "source": 40000,
+      "relay": 32000,
+      "frame": "010000000000000001a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7513532d3ce9909f96ce2a0dd2a0c3d71c900edb6aceba87978040c7047fade3b",
+      "accept": true,
+      "datagram": "0000000000000001a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7"
+    },
+    {
+      "name": "other-relay-port",
+      "source": 40000,
+      "relay": 32000,
+      "frame": "010000000000000003a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b79cc5e5c2c8f7eab946a4350a392c027000b8220b98349426834e8fd8888b2278",
+      "accept": false
+    },
+    {
+      "name": "other-key",
+      "source": 40000,
+      "relay": 32000,
+      "frame": "010000000000000003a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b76590e9018b9e936155be597c7eded28399b9eac5af2fad0dd62f52c88bab9b9a",
+      "accept": false
+    },
+    {
+      "name": "changed-datagram",
+      "source": 40000,
+      "relay": 32000,
+      "frame": "010000000000000003a0a1a2a2a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b720e84e463a843ddb9af709caf7ed088760cc3cfa2b0668fed3b3802d1d581a95",
+      "accept": false
+    },
+    {
+      "name": "changed-tag",
+      "source": 40000,
+      "relay": 32000,
+      "frame": "010000000000000003a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b720e84e463a843ddb9af709caf7ed088760cc3cfa2b0668fed3b3802d1d581a94",
+      "accept": false
+    },
+    {
+      "name": "version-2",
+      "source": 40000,
+      "relay": 32000,
+      "frame": "020000000000000000a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7167d32bad8378b81e43dbc152c11bd4792f8448f567fdbf12930ebce43db3167",
+      "accept": false
+    },
+    {
+      "name": "truncated",
+      "source": 40000,
+      "relay": 32000,
+      "frame": "010000000000000000a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6",
+      "accept": false
+    },
+    {
+      "name": "new-source-port",
+      "source": 40001,
+      "relay": 32000,
+      "frame": "010000000000000002a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7162a6a023aea68aa068d759e67b641f9459aad0dcd082036bd84045f3f9f26d4",
+      "accept": true,
+      "datagram": "0000000000000002a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7"
+    }
+  ]
+}
