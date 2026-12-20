@@ -1,6 +1,7 @@
 package com.briqt.moke.terminal.sftp
 
 import android.content.ContentResolver
+import android.content.res.AssetFileDescriptor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
@@ -107,13 +108,14 @@ internal class DownloadFiles(
     private val resolver: ContentResolver,
     private val copies: CopyResults,
     private val root: ULong,
+    private val openAsset: (Uri, String) -> AssetFileDescriptor? = resolver::openAssetFileDescriptor,
 ) {
     fun length(uri: Uri) = resolver.openFileDescriptor(uri, "r")?.use { it.statSize.knownLength() }
 
     fun output(
         target: Uri, id: ULong, append: Boolean, actualTree: String? = null, hand: (AutoCloseable) -> Unit,
     ): HostAnswer {
-        val asset = resolver.openAssetFileDescriptor(target, if (append) "rw" else "w")
+        val asset = openAsset(target, if (append) "rw" else "w")
             ?: return HostAnswer.Refused(LocalRefusal.UNREADABLE)
         var transferred = false
         try {

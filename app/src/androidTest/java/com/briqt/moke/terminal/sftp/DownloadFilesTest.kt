@@ -1,12 +1,17 @@
 package com.briqt.moke.terminal.sftp
 
+import android.content.res.AssetFileDescriptor
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.briqt.moke.core.uniffi.HostAnswer
+import com.briqt.moke.core.uniffi.LocalRefusal
+import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -40,17 +45,26 @@ class DownloadFilesTest {
     @Test(timeout = 30_000)
     fun reopensPartialDownloadForSamplingAndAppending(): Unit = runBlocking {
         val copies = CopyResults()
-        val root = 1uL
-        val files = DownloadFiles(resolver, copies, root)
         val prefix = ByteArray(4096) { (it % 251).toByte() }
         val tail = byteArrayOf(9, 8, 7)
         download("download-${UUID.randomUUID()}.log") { uri ->
-            copies.register(root, setOf(uri.toString()))
-            try {
-                suspend fun write(id: ULong, append: Boolean, bytes: ByteArray): Boolean {
+            suspend fun write(root: ULong, append: Boolean, bytes: ByteArray) {
+                var monitored = false
+                val files = DownloadFiles(resolver, copies, root) { target, mode ->
+                    resolver.openAssetFileDescriptor(target, mode)?.also {
+                        monitored = it.parcelFileDescriptor.canDetectErrors()
+                    }
+                }
+                val id = 1uL
+                copies.register(root, setOf(uri.toString()))
+                try {
+                    if (append) assertEquals(prefix.size.toLong(), files.length(uri))
                     val answer = files.output(uri, id, append) {}
                     check(answer is HostAnswer.File) { "Open refused (append=$append) $answer" }
                     ParcelFileDescriptor.adoptFd(answer.fd).use { descriptor ->
+                        assertTrue(answer.seekable)
+                        assertTrue(answer.syncable)
+                        if (monitored) assertTrue(answer.adapted)
                         val fd = descriptor.fileDescriptor
                         if (append) {
                             assertEquals(prefix.size.toLong(), descriptor.statSize)
@@ -60,28 +74,59 @@ class DownloadFilesTest {
                             assertEquals(prefix.size.toLong(), Os.lseek(fd, prefix.size.toLong(), OsConstants.SEEK_SET))
                         }
                         assertEquals(bytes.size, Os.write(fd, bytes, 0, bytes.size))
-                        if (answer.syncable) Os.fsync(fd)
+                        Os.fsync(fd)
+                        if (!append) withTimeout(5_000) { copies.drain(root, pipesOnly = true) }
                     }
-                    // An interrupted attempt drains without receiving a normal finish request.
-                    if (!append && answer.seekable) withTimeout(5_000) { copies.drain(root) }
-                    if (answer.adapted) withTimeout(5_000) {
-                        assertEquals(HostAnswer.Done, copies.finish(root, id, false))
-                        assertEquals(HostAnswer.Done, copies.finish(root, id, true))
+                    withTimeout(5_000) {
+                        if (!append) copies.drain(root)
+                        if (answer.adapted) {
+                            assertEquals(HostAnswer.Done, copies.finish(root, id, false))
+                            assertEquals(HostAnswer.Done, copies.finish(root, id, true))
+                        }
                     }
-                    return answer.seekable
+                    val expected = if (append) prefix.size + tail.size else prefix.size
+                    assertEquals(expected.toLong(), files.length(uri))
+                } finally {
+                    copies.forget(root).forEach { it.close() }
                 }
-                val seekable = write(1u, false, prefix)
-                assertEquals(prefix.size.toLong(), files.length(uri))
-                if (!seekable) {
-                    resolver.openAssetFileDescriptor(uri, "rw")!!.use {
-                        val fd = it.parcelFileDescriptor
-                        fail("Not seekable. Regular=${OsConstants.S_ISREG(Os.fstat(fd.fileDescriptor).st_mode)}, " +
-                            "offset=${it.startOffset}, length=${it.declaredLength}, errors=${fd.canDetectErrors()}")
+            }
+            write(1u, false, prefix)
+            write(2u, true, tail)
+            assertArrayEquals(prefix + tail, resolver.openInputStream(uri)!!.use { it.readBytes() })
+        }
+    }
+
+    @Test(timeout = 15_000)
+    fun aMonitoredDownloadReportsProviderCloseFailure(): Unit = runBlocking {
+        val root = 1uL
+        val copies = CopyResults()
+        download("download-${UUID.randomUUID()}.log") { uri ->
+            val files = DownloadFiles(resolver, copies, root) { target, mode ->
+                val asset = checkNotNull(resolver.openAssetFileDescriptor(target, mode))
+                // Exercise the error path even on systems that omit close notifications.
+                val descriptor = asset.parcelFileDescriptor
+                val monitored = if (descriptor.canDetectErrors()) descriptor else
+                    ParcelFileDescriptor.wrap(descriptor, Handler(Looper.getMainLooper())) {}
+                object : AssetFileDescriptor(monitored, asset.startOffset, asset.declaredLength) {
+                    override fun close() {
+                        super.close()
+                        throw IOException("Close failed")
                     }
                 }
-                assertTrue(write(2u, true, tail))
-                assertEquals((prefix.size + tail.size).toLong(), files.length(uri))
-                assertArrayEquals(prefix + tail, resolver.openInputStream(uri)!!.use { it.readBytes() })
+            }
+            copies.register(root, setOf(uri.toString()))
+            try {
+                val answer = files.output(uri, 1u, append = false) {}
+                check(answer is HostAnswer.File)
+                ParcelFileDescriptor.adoptFd(answer.fd).use {
+                    assertTrue(answer.seekable)
+                    assertTrue(answer.syncable)
+                    assertTrue(answer.adapted)
+                }
+                withTimeout(5_000) {
+                    assertEquals(HostAnswer.Refused(LocalRefusal.UNREADABLE), copies.finish(root, 1u, false))
+                    assertEquals(HostAnswer.Done, copies.finish(root, 1u, true))
+                }
             } finally {
                 copies.forget(root).forEach { it.close() }
             }
