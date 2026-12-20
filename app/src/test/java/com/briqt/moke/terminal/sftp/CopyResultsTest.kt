@@ -14,6 +14,24 @@ import org.junit.Test
 
 class CopyResultsTest {
     @Test(timeout = 20_000)
+    fun aDeclaredLengthRequiresExactlyThatManyBytes(): Unit = runBlocking {
+        withTimeout(10_000) {
+            val copies = CopyResults()
+            copies.register(1u, setOf("item"))
+            suspend fun copy(length: Long): HostAnswer {
+                assertTrue(copies.start(1u, 1u, "abc".byteInputStream(), ByteArrayOutputStream(), length))
+                val result = copies.finish(1u, 1u, false)
+                assertEquals(HostAnswer.Done, copies.finish(1u, 1u, true))
+                return result
+            }
+            assertEquals(HostAnswer.Done, copy(3))
+            assertEquals(HostAnswer.Done, copy(-1))
+            assertEquals(HostAnswer.Refused(LocalRefusal.UNREADABLE), copy(8))
+            assertEquals(HostAnswer.Refused(LocalRefusal.UNREADABLE), copy(0))
+        }
+    }
+
+    @Test(timeout = 20_000)
     fun aCopyMustFinishSuccessfullyAndItsReceiptSurvivesUntilAcknowledged(): Unit = runBlocking {
         withTimeout(10_000) {
             val copies = CopyResults()

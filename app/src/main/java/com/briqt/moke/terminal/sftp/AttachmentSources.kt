@@ -53,7 +53,7 @@ internal class AttachmentSources(private val context: Context, private val scope
                     val output = ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])
                     try {
                         val input = asset.createInputStream()
-                        val accepted = copies.start(root, id, input, output) {
+                        val accepted = copies.start(root, id, input, output, asset.declaredLength) {
                             if (descriptor.canDetectErrors()) descriptor.checkError()
                         }
                         if (!accepted) return HostAnswer.Refused(LocalRefusal.BUSY)
@@ -97,7 +97,8 @@ internal class CopyResults {
     @Synchronized fun allowed(root: ULong, uri: String) = roots[root]?.allowed?.contains(uri) == true
 
     @Synchronized fun start(
-        root: ULong, id: ULong, input: InputStream, output: OutputStream, checkSource: () -> Unit = {},
+        root: ULong, id: ULong, input: InputStream, output: OutputStream,
+        declaredLength: Long = -1L, checkSource: () -> Unit = {},
     ): Boolean {
         val batch = roots[root] ?: return false
         if (batch.pending.size >= 16 || id in batch.pending || !slots.tryAcquire()) return false
@@ -106,7 +107,13 @@ internal class CopyResults {
         try {
             workers.execute {
                 val answer = try {
-                    output.use { sink -> input.use { it.copyTo(sink); checkSource() } }
+                    output.use { sink ->
+                        input.use {
+                            val copied = it.copyTo(sink)
+                            checkSource()
+                            check(declaredLength < 0 || copied == declaredLength)
+                        }
+                    }
                     HostAnswer.Done
                 } catch (_: SecurityException) {
                     HostAnswer.Refused(LocalRefusal.DENIED)
