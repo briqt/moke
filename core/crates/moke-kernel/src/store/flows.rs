@@ -386,7 +386,8 @@ impl<B: Blobs> Flow<B> {
     }
 
     async fn network(&self, expected: RouteNetwork, intent: Intent) -> Result<StoreResult> {
-        self.network_with_cleanup(expected, intent, |_| {}).await
+        self.network_with_cleanup(expected, intent, |_| {}, &mut Vec::new())
+            .await
     }
 
     pub(super) async fn network_with_cleanup(
@@ -394,6 +395,7 @@ impl<B: Blobs> Flow<B> {
         expected: RouteNetwork,
         intent: Intent,
         on_cleared: impl FnOnce(&str),
+        fences: &mut Vec<crate::network::Fence>,
     ) -> Result<StoreResult> {
         let id = expected.id.as_str();
         if id.is_empty() {
@@ -443,6 +445,11 @@ impl<B: Blobs> Flow<B> {
         } else {
             row.record.revision
         };
+        // No dial using the new epoch may reach the old instance. The
+        // caller keeps all restore fences until the list write resolves.
+        if !matches!(intent, Intent::Prepare) {
+            fences.push(self.port.network.fence(id));
+        }
         // The epoch is taken from this command, never from a later observer.
         let advanced = self
             .step(
@@ -497,16 +504,11 @@ impl<B: Blobs> Flow<B> {
         if matches!(intent, Intent::Prepare) {
             return Ok(result);
         }
-        let HostAnswer::NetworkCleaned { result: reply } = self
-            .ask(HostRequest::NetworkCleanup {
-                prepared,
-                device_name: row.record.device_name.clone(),
-                deleting: matches!(intent, Intent::Delete | Intent::RestoreRemoval(_)),
-                operation: self.operation,
-            })
-            .await?
-        else {
-            return Err(StoreStatus::Io);
+        let config = catalog::config(&row.record, epoch);
+        let reply = tokio::select! {
+            biased;
+            _ = self.stopped() => return Err(StoreStatus::Cancelled),
+            answer = self.backend.retire(config, invalid_control) => answer,
         };
         let cleared = matches!(
             reply,

@@ -275,16 +275,6 @@ impl Port {
     pub async fn host_answer(&self, id: RequestId, value: HostAnswer) -> Result<Decision, Closed> {
         self.dispatch(move |l, _| l.answer(id, value)).await
     }
-    pub(crate) async fn finish_ticket(
-        &self,
-        op: OperationId,
-        consumed: bool,
-    ) -> Result<(), Closed> {
-        self.dispatch(move |l, _| {
-            l.finish_ticket(op, consumed);
-        })
-        .await
-    }
     /// Adopts the descriptor of `handoff`. The ledger action that converts
     /// the offer naming its resource also takes ownership, so a waiter that
     /// is gone by then leaves the close to the dropped descriptor, which keeps
@@ -609,6 +599,7 @@ mod bridge_tests {
             epoch: crate::identity::SessionNetworkEpoch(0),
             notices,
             approval: dial.clone(),
+            dial: crate::platform::NetworkDial::session(&port, root, root),
         };
         let asking = tokio::spawn(async move {
             platform

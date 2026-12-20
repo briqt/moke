@@ -95,7 +95,7 @@ async fn connect(
         }
     };
     let login = Login::new(login, options.suppress_login);
-    Ok(start(transport, options.coding, settings, login).await?)
+    Ok(start(transport, options.coding, settings, login, Some(platform.dial.clone())).await?)
 }
 
 /// Sends the greeting before the terminal is ready and hands over the link.
@@ -105,6 +105,7 @@ async fn start(
     coding: TelnetCoding,
     settings: watch::Receiver<Option<Setting>>,
     login: Login,
+    dial: Option<Arc<crate::platform::NetworkDial>>,
 ) -> Result<Live, SshError> {
     let mut inbound = Inbound::new(coding.charset, "xterm-256color");
     let greeting = inbound.build_initial_greeting();
@@ -112,6 +113,7 @@ async fn start(
     tokio::time::timeout(GREETING, transport.send(&greeting)).await??;
     Ok(Live {
         link: Arc::new(Telnet {
+            _dial: dial,
             transport,
             reader: tokio::sync::Mutex::new(Reader {
                 inbound,
@@ -257,6 +259,7 @@ struct Writer {
 /// Each side owns its protocol state behind an async lock that only its
 /// single pending read or write takes.
 struct Telnet {
+    _dial: Option<Arc<crate::platform::NetworkDial>>,
     transport: Transport,
     reader: tokio::sync::Mutex<Reader>,
     writer: tokio::sync::Mutex<Writer>,
@@ -364,7 +367,7 @@ mod tests {
                 let _ = release.await;
                 let (read, write) = split(client);
                 let transport = Transport::stream(read, write);
-                Ok(start(transport, coding, opening.settings, Login::default()).await?)
+                Ok(start(transport, coding, opening.settings, Login::default(), None).await?)
             })
         });
         (connector, Peer { read, write })

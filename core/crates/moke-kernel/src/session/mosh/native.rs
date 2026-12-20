@@ -20,7 +20,7 @@ use crate::{
 use moke_domain::{RouteNetworkConfig, network::codes::NetCode};
 use moke_ssh::Pty;
 use std::{
-    sync::{Arc, atomic::Ordering},
+    sync::Arc,
     time::Duration,
 };
 use tokio::sync::{Mutex, mpsc, oneshot};
@@ -72,18 +72,20 @@ impl Session {
     }
 }
 
+#[cfg(test)]
+use std::sync::atomic::Ordering;
+
 struct Route(Arc<Platform>);
 
 impl Review for Route {
     fn review(&mut self) -> Boxed<'_, Result<Grant, NetCode>> {
         Box::pin(async move {
             let p = &self.0;
-            let lineage = p.port.lineage.load(Ordering::SeqCst);
             let request = HostRequest::Route {
                 jump: false,
                 approval: None,
             };
-            let Ok((HostAnswer::Route { target, epoch }, _)) = p.exchange(request).await else {
+            let Ok((HostAnswer::Route { target, epoch, lineage }, _)) = p.exchange(request).await else {
                 return Err(NetCode::RouteChanged);
             };
             if !current_route(&p.target, p.epoch, &target, SessionNetworkEpoch(epoch)) {

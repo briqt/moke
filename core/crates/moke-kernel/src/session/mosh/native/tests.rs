@@ -16,6 +16,9 @@ use crate::{
 
 struct Proxy;
 impl network::Catalog for Proxy {
+    fn tailnets(&self) -> network::Boxed<'_, network::NetworkList> {
+        Box::pin(async { network::NetworkList::Values(Default::default()) })
+    }
     fn read(&self, id: &str) -> Boxed<'_, Option<(network::Config, u64)>> {
         let config = network::Config {
             network: id.into(),
@@ -154,7 +157,7 @@ async fn exercise(case: Scenario) {
                                         _ => panic!("fence already gone"),
                                     }
                                 }
-                                port.host_answer(id,HostAnswer::Route{target:target.clone(),epoch:1}).await.unwrap();
+                                port.host_answer(id,HostAnswer::Route{target:target.clone(),epoch:1,lineage:port.lineage.load(Ordering::SeqCst)}).await.unwrap();
                             }
                         }
                         port.ack(batch.instance,batch.sequence).await.unwrap();
@@ -186,12 +189,12 @@ async fn exercise(case: Scenario) {
                 epoch: SessionNetworkEpoch(1),
                 notices: mpsc::channel(1).0,
                 approval: DialApproval::new(&port),
+                dial: crate::platform::NetworkDial::session(&port, op, op),
             });
             let mut setup = Setup::new(platform, Arc::default()).await.unwrap();
             let cell = Cell {
                 guard: Default::default(),
                 work: mpsc::unbounded_channel().0,
-                relay: Default::default(),
                 local_relay: Default::default(),
                 guard_root: guard,
                 budget: Default::default(),

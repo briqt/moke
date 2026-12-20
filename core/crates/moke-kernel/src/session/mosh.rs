@@ -17,7 +17,7 @@ mod slot;
 mod tests;
 
 use super::*;
-use crate::platform::{Child, DialApproval, Progress};
+use crate::platform::{DialApproval, Progress};
 use client::{ClientEvent, Launch, Launcher, Lifecycle, Reclaim};
 use guard::{Effect, Event, Guard};
 use moke_domain::{RouteNetworkConfig, tmux_capability, tmux_machine::TmuxReady, tmux_plan};
@@ -118,7 +118,6 @@ enum LocalRelay {
 struct Cell {
     guard: Mutex<Guard>,
     work: mpsc::UnboundedSender<Effect>,
-    relay: Mutex<Option<Child>>,
     local_relay: Mutex<LocalRelay>,
     guard_root: OperationId,
     #[cfg(test)]
@@ -167,6 +166,7 @@ impl Drop for Attempt {
 /// progress, its own approval and its own cancellation.
 #[derive(Clone)]
 struct Dialer {
+    session: OperationId,
     port: Port,
     root: OperationId,
     target: Arc<EffectiveTarget>,
@@ -220,6 +220,7 @@ impl Dialer {
             epoch: SessionNetworkEpoch(self.epoch),
             notices,
             approval: DialApproval::new(&self.port),
+            dial: crate::platform::NetworkDial::session(&self.port, self.root, self.session),
         });
         let withdraw = Withdraw {
             platform: platform.clone(),
@@ -294,7 +295,6 @@ impl Port {
         let cell = Arc::new(Cell {
             guard: Mutex::default(),
             work,
-            relay: Mutex::new(None),
             local_relay: Mutex::default(),
             guard_root: guard,
             #[cfg(test)]
@@ -302,6 +302,7 @@ impl Port {
             budget: Mutex::new(None),
         });
         let dialer = |root| Dialer {
+            session: op,
             port: self.clone(),
             root,
             target: Arc::new(seed.target.clone()),
@@ -396,8 +397,6 @@ async fn settle(
         }
     }
     slot.close();
-    // The relay request keeps its own slot until the host confirms closing it.
-    drop(cell.relay.lock().unwrap().take());
     finish_guard(&port, op, &cell).await;
 }
 
@@ -579,25 +578,15 @@ impl Start {
                 if matches!(network.config, RouteNetworkConfig::Tailscale { .. }) {
                     // The server binds to the address the bootstrap reached, so
                     // the relay and every later connection use the same one.
-                    let HostAnswer::Resolved { address: literal } =
-                        platform.ask(HostRequest::Resolve).await?
-                    else {
-                        return Err(SshError::Callback.into());
-                    };
+                    let literal = platform.resolve(&address.host, address.port).await?;
                     address.host = literal.clone();
                     destination = literal.clone();
                     *self.dial.lock().unwrap() = Some(literal);
                 }
-                let (answer, child) = platform
-                    .exchange(HostRequest::RelayOpen {
-                        target: destination,
-                    })
-                    .await?;
-                let HostAnswer::Relay { resource, port } = answer else {
-                    return Err(SshError::Callback.into());
-                };
-                *self.cell.relay.lock().unwrap() = Some(child);
-                relay = Some((resource, port));
+                *self.cell.local_relay.lock().unwrap() = LocalRelay::Opening;
+                let lease = Arc::new(platform.relay(self.cell.guard_root, destination).await?);
+                *self.cell.local_relay.lock().unwrap() = LocalRelay::Held(lease.clone());
+                relay = Some(lease);
             }
         }
         notice(text.bootstrapping.clone()).await?;
@@ -615,8 +604,8 @@ impl Start {
         // The client takes only a numeric address. Directly, it is the one
         // this connection reached, which the server binds to; through a jump
         // host, the target as this device resolves it, before anything runs.
-        let datagrams = if let Some((_, port)) = relay {
-            SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port))
+        let datagrams = if let Some(lease) = &relay {
+            SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, lease.port))
         } else if let Some(port) = setup.as_ref().and_then(native::Setup::port) {
             SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port))
         } else if let Some(peer) = route.direct_peer() {
@@ -731,14 +720,8 @@ impl Start {
         };
         if let Some(setup) = &mut setup {
             setup.start(server.port).await?;
-        } else if let Some((resource, _)) = relay {
-            platform
-                .ask(HostRequest::RelayStart {
-                    resource,
-                    port: server.port,
-                    key: server.key.expose().into(),
-                })
-                .await?;
+        } else if let Some(lease) = &relay {
+            platform.start_relay(lease, server.port, server.key.expose()).await?;
         }
         notice(
             text.client_starting
@@ -749,6 +732,7 @@ impl Start {
         if relay.is_none() && setup.as_ref().and_then(native::Setup::port).is_none() {
             endpoint.set_port(server.port);
         }
+        drop(relay);
         self.cell.report(Event::Launching);
         let launch = Launch {
             endpoint,

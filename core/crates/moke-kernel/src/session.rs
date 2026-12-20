@@ -539,6 +539,7 @@ async fn establish(
         epoch: SessionNetworkEpoch(seed.epoch),
         notices,
         approval: DialApproval::new(port),
+            dial: crate::platform::NetworkDial::session(port, op, op),
     });
     let mut opening = connector(Opening {
         platform,

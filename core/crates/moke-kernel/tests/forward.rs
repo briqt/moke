@@ -58,6 +58,7 @@ fn answer(port: Port) -> tokio::sync::watch::Receiver<Vec<OperationId>> {
                                 trust_wait: false,
                             },
                             HostRequest::Route { .. } => HostAnswer::Route {
+                                lineage: 0,
                                 target: target(),
                                 epoch: 0,
                             },

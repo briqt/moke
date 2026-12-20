@@ -68,7 +68,11 @@ impl Driver {
             });
         }
     }
-    pub(crate) fn lifecycle(&mut self, op: OperationId, ready: Option<(TmuxReady, Option<String>)>) {
+    pub(crate) fn lifecycle(
+        &mut self,
+        op: OperationId,
+        ready: Option<(TmuxReady, Option<String>)>,
+    ) {
         let Some(native) = self
             .links
             .values_mut()
@@ -146,6 +150,7 @@ impl Native {
         &self,
         root: OperationId,
         script: String,
+        cancel: watch::Sender<bool>,
         mut cancelled: watch::Receiver<bool>,
     ) -> Option<String> {
         let (notices, mut progress) = mpsc::channel(4);
@@ -156,6 +161,13 @@ impl Native {
             epoch: SessionNetworkEpoch(self.scope.network_epoch as u64),
             notices,
             approval: DialApproval::new(&self.port),
+            dial: crate::platform::NetworkDial::new(crate::network::Holder {
+                root,
+                kind: crate::network::HolderKind::TmuxWrite,
+                revoke: Arc::new(move || {
+                    cancel.send_replace(true);
+                }),
+            }),
         });
         let dial = async {
             let HostAnswer::Commands { trust_wait, .. } =
@@ -188,6 +200,7 @@ impl Native {
         tokio::pin!(dial);
         let route = loop {
             tokio::select! {
+                biased;
                 _=cancelled.wait_for(|v|*v)=>return None,
                 result=&mut dial=>break result?,
                 Some(_)=progress.recv()=>{},
@@ -257,9 +270,9 @@ impl Port {
             let (cancel, rx) = watch::channel(false);
             t.pending.get_mut(&id.serial).unwrap().write = Some(OwnedWrite {
                 root,
-                approval: cancel,
+                approval: cancel.clone(),
             });
-            let task = handle.spawn(async move { native.owned(root, script, rx).await });
+            let task = handle.spawn(async move { native.owned(root, script, cancel, rx).await });
             handle.spawn(async move {
                 let text = task.await.ok().flatten();
                 let _ = port

@@ -89,6 +89,7 @@ fn borrowed_observation_and_independent_mutations() {
                                     trust_wait: false,
                                 },
                                 HostRequest::Route { jump: false, .. } => HostAnswer::Route {
+                                    lineage: 0,
                                     target: target(),
                                     epoch: 0,
                                 },

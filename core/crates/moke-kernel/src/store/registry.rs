@@ -50,6 +50,9 @@ impl Storage {
         })
     }
 
+    pub(super) fn active_root(&self) -> Option<OperationId> {
+        self.0.lock().unwrap().binding.as_ref().map(|b| b.root)
+    }
     pub fn open(&self, port: &Port, root: OperationId) -> Admission {
         self.bind(
             port,

@@ -1391,6 +1391,7 @@ mod approval {
             epoch: SessionNetworkEpoch(0),
             notices: notices.clone(),
             approval: DialApproval::new(port),
+            dial: crate::platform::NetworkDial::session(port, op(1), op(1)),
         })
     }
 

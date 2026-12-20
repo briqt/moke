@@ -108,6 +108,7 @@ async fn host(kernel: &'static Kernel, dir: PathBuf, copies: Copies) {
                             jump: false,
                             approval: None,
                         } => HostAnswer::Route {
+                            lineage: 0,
                             target: target(),
                             epoch: 0,
                         },

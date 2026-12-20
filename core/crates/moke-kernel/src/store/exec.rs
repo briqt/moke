@@ -617,6 +617,7 @@ impl<B: Blobs> Executor<B> {
         if name.route() {
             self.advance()
         }
+        let mut membership = Vec::new();
         if name == Block::Networks {
             let before = edit::networks(self.cache.raw(name), &self.port);
             let after = edit::networks(
@@ -634,6 +635,7 @@ impl<B: Blobs> Executor<B> {
             };
             let (before, after) = (ids(before), ids(after));
             for id in before.symmetric_difference(&after) {
+                membership.push((id.clone(), after.contains(id)));
                 if before.contains(id) || self.cache.epochs.contains_key(id) {
                     let next = self.cache.epochs.get(id).copied().unwrap_or(0) + 1;
                     self.cache.epochs.insert(id.clone(), next);
@@ -656,6 +658,9 @@ impl<B: Blobs> Executor<B> {
         let status = match reply {
             Ok(StoreReply::Durable { version }) => {
                 self.cache.set(name, version, change.bytes);
+                for (id, present) in membership {
+                    self.port.network.membership(&id, present);
+                }
                 return change.result;
             }
             Err(StoreStatus::Busy) => return StoreStatus::Busy.into(),

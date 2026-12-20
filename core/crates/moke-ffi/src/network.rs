@@ -158,8 +158,7 @@ use crate::Kernel;
 use moke_domain::network::devices::Device;
 use moke_domain::network::machine::{Completion, Marker, NodeState, Prepared};
 use moke_kernel::control::{Admission, OperationId};
-use moke_kernel::network::{Live, NoCatalog};
-use std::sync::Arc;
+use moke_kernel::network::Live;
 
 /// Facts about this device that network identities use.
 #[derive(uniffi::Record)]
@@ -237,7 +236,13 @@ pub struct NetworkSnapshot {
     pub marker: LoginMarker,
     pub expired: bool,
     pub leases: u32,
+    pub proxies: std::collections::HashMap<i32, u32>,
     pub state: Option<NodeStateKind>,
+    pub control: Option<String>,
+    pub ips: Vec<String>,
+    pub login_name: String,
+    pub tailnet: String,
+    pub ever_logged_in: bool,
     pub fault: bool,
     pub retiring: bool,
     pub completed: Option<NetworkCompletion>,
@@ -255,6 +260,12 @@ impl From<Live> for NetworkSnapshot {
             },
             expired: l.expired,
             leases: l.leases,
+            proxies: l.proxies,
+            control: l.control,
+            ips: l.details.ips,
+            login_name: l.details.login_name,
+            tailnet: l.details.tailnet,
+            ever_logged_in: l.details.ever_logged_in,
             state: l.state.map(|s| match s {
                 NodeState::NoState => NodeStateKind::NoState,
                 NodeState::Starting => NodeStateKind::Starting,
@@ -335,7 +346,10 @@ impl Kernel {
     /// Binds the network runtime to `root`. Returns at once; call it after
     /// the control reader started.
     pub async fn network_open(&self, root: OperationId, facts: NetworkFacts) -> Admission {
-        network().open_on(&self.0, root, facts.model, Arc::new(NoCatalog))
+        let Some(catalog) = crate::runtime::kernel().store.network_catalog(&self.0) else {
+            return Admission::Invalid;
+        };
+        network().open_on(&self.0, root, facts.model, catalog)
     }
     /// Stops admissions from outside; retirements go on.
     pub async fn network_seal(&self, root: OperationId) -> bool {

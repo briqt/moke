@@ -22,6 +22,7 @@ use tokio::sync::{OwnedSemaphorePermit, mpsc::UnboundedSender, watch};
 #[derive(Default)]
 pub(super) struct Gates {
     pub fences: AtomicU32,
+    pub removed: AtomicBool,
     pub ended: AtomicU64,
 }
 
@@ -307,6 +308,13 @@ impl Table {
     /// Whether `root` has no record still outstanding.
     pub(crate) fn settled(&self, root: OperationId) -> bool {
         self.holders.get(&root).is_none_or(|h| h.outstanding == 0)
+    }
+
+    // Registry removal proves that every producer of this root has exited.
+    pub(super) fn forget(&mut self, root: OperationId) {
+        if self.settled(root) && self.sealed(root) {
+            self.holders.remove(&root);
+        }
     }
 
     pub(crate) fn watch(&self) -> watch::Receiver<u64> {

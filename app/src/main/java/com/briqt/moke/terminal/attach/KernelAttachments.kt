@@ -102,7 +102,7 @@ internal suspend fun uploadAttachments(
             // Cleanup cannot turn a committed insertion into a retryable upload failure.
             withContext(NonCancellable) {
                 try {
-                    host.closeOwned(id, owner)
+                    host.closeOwned(id, owner, detached = true)
                 } catch (_: Exception) {
                     android.util.Log.w("moke", "Attachment cleanup did not finish")
                 }

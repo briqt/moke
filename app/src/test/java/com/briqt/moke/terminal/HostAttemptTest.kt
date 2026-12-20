@@ -11,7 +11,6 @@ import com.briqt.moke.data.Host
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.Route
 import com.briqt.moke.data.summary
-import com.briqt.moke.net.UdpRelay
 import com.briqt.moke.ui.PreviewTestStorage
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -30,18 +29,13 @@ import org.robolectric.annotation.Config
 class HostAttemptTest {
     @org.junit.After fun closeKernel() = com.briqt.moke.ui.finishTerminalApplication()
 
-    private val relays = object : RelayBook {
-        override fun keep(relay: UdpRelay) = error("no relay")
-        override fun find(resource: ULong): UdpRelay? = null
-    }
-
     @Test(timeout = 20_000)
     fun interruptedReadsEndBeforeTheStoreRecovers(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         val network = NetworkEntry(id = "n", name = "network")
         val host = Host(id = "h", networkId = network.id)
         val route = Route.Ok(host.summary(), null, network.summary())
-        for (kind in listOf("interrupt", "gateway", "deadline", "resume")) {
+        for (kind in listOf("interrupt", "deadline", "resume")) {
             val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
             val recover = kotlinx.coroutines.CompletableDeferred<Unit>()
             val access = com.briqt.moke.data.ConnectionAccess {
@@ -54,10 +48,10 @@ class HostAttemptTest {
             val work = async(Dispatchers.IO) {
                 runCatching {
                     if (kind == "resume") attempt.revalidate() else {
-                        val request = if (kind == "gateway") HostRequest.Gateway(false) else HostRequest.Prepare
+                        val request = HostRequest.Prepare
                         val deadline = if (kind == "deadline") android.os.SystemClock.elapsedRealtime().toULong() + 500u
                             else ULong.MAX_VALUE
-                        attempt.answer(HostWork(request, deadline), waiter, 1u, { fail("late ticket") }, relays)
+                        attempt.answer(HostWork(request, deadline), waiter, 1u)
                     }
                 }
             }
@@ -100,7 +94,7 @@ class HostAttemptTest {
             return withTrustedHostKey(KnownHosts.idOf(host.host, host.port)) {
                 withTrustedHostKey(KnownHosts.idOf(host.host, host.port, network.id)) {
                     val request = HostRequest.Verify(viaJump, "ssh-ed25519", key, null)
-                    attempt.answer(HostWork(request, ULong.MAX_VALUE), TailscaleSshAuth.Owner(), serial, {}, relays)
+                    attempt.answer(HostWork(request, ULong.MAX_VALUE), TailscaleSshAuth.Owner(), serial)
                 }
             }
         }
@@ -136,7 +130,7 @@ class HostAttemptTest {
         val attempt = HostAttempt(app, access, access.bind(Route.Ok(host.summary(), null, null))) { cancelled.incrementAndGet() }
         val dismissed = AtomicInteger()
         suspend fun ask(request: HostRequest, serial: ULong) = attempt.answer(
-            HostWork(request, ULong.MAX_VALUE), TailscaleSshAuth.Owner(), serial, {}, relays) { dismissed.incrementAndGet() }
+            HostWork(request, ULong.MAX_VALUE), TailscaleSshAuth.Owner(), serial) { dismissed.incrementAndGet() }
         suspend fun prompt(serial: ULong, url: String): TailscaleSshAuth.Request {
             assertEquals(HostAnswer.Approval, ask(HostRequest.Authenticate(false), serial))
             assertEquals(HostAnswer.Done, ask(HostRequest.Banner(false, "Approve $url", serial), serial + 1u))
@@ -161,7 +155,7 @@ class HostAttemptTest {
         val (endingPaused, resumeEnd) = pausing(12u)
         val leaving = TailscaleSshAuth.Owner()
         val lateEnd = async(Dispatchers.IO) {
-            attempt.answer(HostWork(HostRequest.Authenticated(10u), ULong.MAX_VALUE), leaving, 12u, {}, relays)
+            attempt.answer(HostWork(HostRequest.Authenticated(10u), ULong.MAX_VALUE), leaving, 12u)
         }
         val next = try {
             assertTrue(endingPaused.await(5, TimeUnit.SECONDS))
@@ -201,7 +195,7 @@ class HostAttemptTest {
         // A dial passes its checks and stops just before its prompt is shown. It is abandoned, and the next dial
         // shows its prompt first; the late one may not replace it, and the kernel then refuses the late answer.
         fun authenticate(serial: ULong, waiter: TailscaleSshAuth.Owner) = async(Dispatchers.IO) {
-            attempt.answer(HostWork(HostRequest.Authenticate(false), ULong.MAX_VALUE), waiter, serial, {}, relays) {}
+            attempt.answer(HostWork(HostRequest.Authenticate(false), ULong.MAX_VALUE), waiter, serial) {}
         }
         val (paused, resume) = pausing(50u)
         val stale = TailscaleSshAuth.Owner()

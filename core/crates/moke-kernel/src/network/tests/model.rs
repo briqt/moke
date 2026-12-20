@@ -62,6 +62,8 @@ impl Lab {
         let bridge = Arc::new(FakeBridge::new());
         let lineage = Arc::new(AtomicU64::new(1));
         let catalog = Arc::new(TestCatalog {
+            lists: Default::default(),
+            reads: Default::default(),
             records: Mutex::new(HashMap::from([
                 ("t".into(), tailnet("t")),
                 ("q".into(), proxy("q", 1)),

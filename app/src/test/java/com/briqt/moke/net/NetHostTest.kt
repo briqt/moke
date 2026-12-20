@@ -37,12 +37,17 @@ class NetHostTest {
             val answers = AtomicInteger()
         }
         val entries = ConcurrentHashMap<OperationId, Entry>()
+        val listed = CompletableDeferred<Unit>()
+        private val listing = ConcurrentHashMap.newKeySet<OperationId>()
         private fun OperationId.flip(): OperationId {
             val other = copy(serial = serial xor (1uL shl 63))
             return if (entries.containsKey(this) || entries.containsKey(other)) other else this
         }
         private fun RequestId.flip() = copy(owner = owner.flip())
 
+        override suspend fun networkOpen(root: OperationId, facts: NetworkFacts) = real.networkOpen(root, facts)
+        override suspend fun networkSeal(root: OperationId) = real.networkSeal(root)
+        override suspend fun networkFinish(root: OperationId) = real.networkFinish(root)
         override suspend fun instance() = real.instance()
         override suspend fun storeOpen(root: OperationId, defaultControl: String) =
             real.storeOpen(root, defaultControl)
@@ -62,12 +67,18 @@ class NetHostTest {
         override suspend fun ack(instance: ULong, sequence: ULong) = real.ack(instance, sequence)
         override suspend fun dispose(op: OperationId) = real.dispose(op.flip())
         override suspend fun hostWork(id: RequestId): HostWork? {
-            val entry = entries[id.owner.flip()] ?: return real.hostWork(id)
+            val entry = entries[id.owner.flip()] ?: return real.hostWork(id)?.also {
+                if ((it.request as? HostRequest.Net)?.call == NetCall.IdentityList) listing.add(id.owner)
+            }
             return entry.call?.let { HostWork(HostRequest.Net(it), entry.deadline) }
         }
 
         override suspend fun answerHost(id: RequestId, value: HostAnswer): Decision {
-            val entry = entries[id.owner.flip()] ?: return real.answerHost(id, value)
+            val entry = entries[id.owner.flip()] ?: return real.answerHost(id, value).also {
+                if (listing.remove(id.owner) && (value as? HostAnswer.Net)?.reply is NetReply.Ids) {
+                    listed.complete(Unit)
+                }
+            }
             entry.answers.incrementAndGet()
             val decision = real.reply(id.flip(), PlatformReply.Permission(true))
             entry.answer.complete(value)
@@ -75,7 +86,7 @@ class NetHostTest {
         }
     }
 
-    private class Bridge : NetworkBridge {
+    internal open class Bridge : NetworkBridge {
         val calls = ConcurrentHashMap<String, String>()
         val setups = AtomicInteger()
         val watchers = AtomicInteger()
@@ -143,6 +154,7 @@ class NetHostTest {
 
     private fun withReader(
         snapshot: (Int) -> String = { "interfaces-$it" },
+        networks: String? = null,
         test: suspend Reader.() -> Unit,
     ) {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
@@ -159,6 +171,12 @@ class NetHostTest {
                 applicationKernel().use { real ->
                     val port = Port(real)
                     val host = KernelHost(app, scope) { port }
+                    if (networks != null) host.storeRequests = object : KernelHost.StoreRequests {
+                        override suspend fun answer(request: StoreCall, authorize: () -> Boolean): StoreReply =
+                            if (request is StoreCall.Read && request.name == Block.NETWORKS) {
+                                StoreReply.Present(1uL, networks.encodeToByteArray())
+                            } else app.legacyBlobs.answer(request, authorize)
+                    }
                     host.netRequests = NetHost(
                         app, scope,
                         pathChanged = { bridge.notified.complete(bridge.calls["interfaces"].orEmpty()) },
@@ -171,9 +189,10 @@ class NetHostTest {
                         evicted = { id, epoch -> id == "node" && epoch == 3uL },
                     )
                     try {
-                        val source = host.admission { _, op -> op }
+                        host.start()
+                        val source = checkNotNull(host.networkSource)
+                        port.listed.await()
                         while (!host.idle) yield()
-                        host.networkSource = source
                         Reader(host, port, bridge, source).test()
                     } finally {
                         bridge.unblock.countDown()
@@ -371,6 +390,36 @@ class NetHostTest {
             assertTrue(ask(NetCall.StartNode("node", id, "control", "device", "")) is NetReply.Error)
         }
         assertEquals(0, bridge.setups.get())
+    }
+
+    @Test(timeout = 65_000)
+    fun startupCleansOnlyUnownedAndRetiringFiles() {
+        val login = temporary.newFolder("tailnet-login")
+        val state = temporary.newFolder("tailnet-state")
+        val legacy = temporary.newFolder("tailnet")
+        val retiring = temporary.newFolder("tailnet-retire")
+        val names = listOf("registered", "waiting", "retiring", "deleted", "state")
+        for (name in names) {
+            state.resolve(name).apply { mkdir() }.resolve("value").writeText(name)
+        }
+        for (name in listOf("registered", "retiring", "deleted")) login.resolve(name).writeText("1")
+        retiring.resolve("retiring").writeText("1")
+        legacy.resolve("working").mkdir()
+        val records = """[{"id":"registered","kind":"TAILSCALE","name":"A"},
+            {"id":"waiting","kind":"TAILSCALE","name":"B"},
+            {"id":"retiring","kind":"TAILSCALE","name":"C"},
+            {"id":"state","kind":"PROXY","name":"D"}]"""
+        withReader(networks = records) {
+            while (state.resolve("deleted").exists() || state.resolve("state").exists() ||
+                state.resolve("retiring").exists() || legacy.resolve("working").exists() ||
+                retiring.listFiles()!!.isNotEmpty()) yield()
+            assertEquals(NetReply.Ids(listOf("registered", "waiting")), ask(NetCall.IdentityList))
+            assertEquals(listOf("registered"), login.list()!!.toList())
+            for (id in listOf("registered", "waiting")) {
+                assertEquals(id, state.resolve(id).resolve("value").readText())
+            }
+            assertEquals(0, bridge.setups.get())
+        }
     }
 
     @Test(timeout = 65_000)

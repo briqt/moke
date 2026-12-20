@@ -6,9 +6,8 @@ import android.os.SystemClock
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.*
 import com.briqt.moke.data.*
-import com.briqt.moke.net.DialTicket
+import com.briqt.moke.net.NetworkException
 import com.briqt.moke.net.NetHost
-import com.briqt.moke.net.NetworkManager
 import com.briqt.moke.net.connectFailureText
 import com.briqt.moke.net.networkException
 import com.briqt.moke.net.routeUnavailable
@@ -16,7 +15,6 @@ import com.briqt.moke.terminal.attach.AttachmentBarrier
 import com.briqt.moke.terminal.sftp.TransferFiles
 import com.briqt.moke.terminal.sftp.TransferHost
 import com.briqt.moke.terminal.sftp.TransferOwner
-import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.*
@@ -50,13 +48,13 @@ internal class KernelHost(
     @Volatile var storeRequests: StoreRequests? = null
     @Volatile var syncRequests: com.briqt.moke.sync.SyncRequests? = null
     private val syncPermits = kotlinx.coroutines.sync.Semaphore(2)
-    internal val networkActions = com.briqt.moke.data.kernel.NetworkActions(app)
+    internal val networkActions = com.briqt.moke.data.kernel.NetworkActions()
     private val permits = kotlinx.coroutines.sync.Semaphore(2)
     private val records = Dispatchers.IO.limitedParallelism(2)
     private val resolution = Dispatchers.IO.limitedParallelism(1)
     internal lateinit var storeRoot: OperationId
         private set
-    private enum class Shutdown { OPEN, DRAINING, UNBOUND, DELIVERED }
+    private enum class Shutdown { OPEN, DRAINING, NETWORK, UNBOUND, DELIVERED }
     @Volatile private var shutdown = Shutdown.OPEN
     private val startup = Mutex()
     private val producer = Mutex()
@@ -64,7 +62,6 @@ internal class KernelHost(
     private var reader: Job? = null
     @Volatile private var running: Kernel? = null
     private val owners = ConcurrentHashMap<ULong, KernelOwner>()
-    private val network = Dispatchers.IO.limitedParallelism(4)
     internal val storage = Dispatchers.IO.limitedParallelism(4)
     private val cleanup = Dispatchers.IO.limitedParallelism(2)
     private val local = Dispatchers.IO.limitedParallelism(4)
@@ -120,7 +117,35 @@ internal class KernelHost(
                 Handler(Looper.getMainLooper()).post { throw fatal }
             }
         }
+        // Publish the source before the runtime can send its first directory read.
+        val source = OperationId(kernel.instance(), ++serial)
+        networkSource = source
+        if (kernel.networkOpen(source, NetworkFacts(android.os.Build.MODEL.orEmpty())) != Admission.ACCEPTED) {
+            networkSource = null
+        }
         kernel
+    }
+
+    internal suspend fun networkBinding(): Pair<Kernel, OperationId> {
+        val (kernel, root) = storeBinding()
+        val source = networkSource
+        check(source != null && boundTo(kernel, root))
+        return kernel to source
+    }
+
+    internal fun endLogin(id: String, attempt: Long) {
+        val kernel = running ?: return
+        val source = networkSource ?: return
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            if (running === kernel && networkSource == source) kernel.networkLoginEnd(id, attempt.toULong())
+        }
+    }
+
+    internal suspend fun evicted(id: String, epoch: ULong): Boolean = withContext(Dispatchers.Main.immediate) {
+        app.sessions.sessions.value.filter {
+            it.network?.id == id && it.scopeKey.networkEpoch.toULong() < epoch
+        }.forEach { app.sessions.close(it.id) }
+        true
     }
 
     /** A failed drain keeps its reader and completed phases for the next attempt. */
@@ -136,7 +161,12 @@ internal class KernelHost(
             val kernel = running ?: return@close
             if (shutdown == Shutdown.OPEN) shutdown = Shutdown.DRAINING
             if (shutdown == Shutdown.DRAINING) {
+                networkSource?.let { check(kernel.networkSeal(it)) }
                 check(withTimeout(65_000) { kernel.storeFinish(storeRoot) })
+                shutdown = Shutdown.NETWORK
+            }
+            if (shutdown == Shutdown.NETWORK) {
+                networkSource?.let { check(withTimeout(10_000) { kernel.networkFinish(it) }) }
                 app.sessions.bindEpochs(null)
                 shutdown = Shutdown.UNBOUND
             }
@@ -187,16 +217,19 @@ internal class KernelHost(
         val epoch = resumes.incrementAndGet().toULong()
         scope.launch {
             kernel.reportResume()
-            for ((serial, owner) in owners) if (owner is HostAttempt) launch {
+            val active = owners.entries.mapNotNull { (serial, owner) ->
+                (owner as? HostAttempt)?.let { serial to it }
+            }
+            val ids = active.mapNotNull { it.second.binding.route.network?.id }.distinct()
+            val checked = async { ids.zip(kernel.networkResumed(ids)).toMap() }
+            for ((serial, owner) in active) launch {
                 val op = OperationId(kernel.instance(), serial)
                 kernel.terminal(op)?.use { terminal ->
                     terminal.beginResume(epoch)
                     val valid = runCatching {
                         withContext(storage) { owner.revalidate() }
                         owner.binding.route.network?.let { entry ->
-                            withContext(network) {
-                                if (!owner.owner.isCancelled) app.networks.refreshLeases(entry)
-                            }
+                            check(checked.await()[entry.id] == true)
                         }
                         !owner.owner.isCancelled
                     }.getOrDefault(false)
@@ -276,13 +309,10 @@ internal class KernelHost(
                 block(kernel, op)
             } catch (failure: Throwable) {
                 withContext(NonCancellable) {
-                    try {
-                        if (kernel.filesLookup(op) != null) {
-                            kernel.filesCancel(op)
-                            kernel.filesDrain(op)
-                        }
-                    } finally {
+                    if (kernel.filesCancel(op) == null || kernel.filesDrain(op)) {
                         forget(op)
+                    } else {
+                        drainDetached(kernel, op, owner)
                     }
                 }
                 throw failure
@@ -290,14 +320,30 @@ internal class KernelHost(
         }
     }
 
+    // Failed admissions and finished uploads have no page that can retry.
+    // Keep their owner until the original network return has settled.
+    private fun drainDetached(kernel: Kernel, root: OperationId, owner: HostAttempt) {
+        scope.launch {
+            while (owners[root.serial] === owner && running === kernel) {
+                if (kernel.filesDrain(root) || kernel.filesLookup(root) == null) {
+                    forget(root)
+                    return@launch
+                }
+            }
+        }
+    }
+
     /** A retry may find the root already drained. It still waits for the original attempt's work.
      * After this point no request can open another dial for the root. */
-    suspend fun closeOwned(root: OperationId, owner: HostAttempt) {
+    suspend fun closeOwned(root: OperationId, owner: HostAttempt, detached: Boolean = false) {
         // The admitted owner pins its kernel until the page has drained. A retry
         // after that point only waits for the original attempt's remaining work.
         if (owners[root.serial] === owner) {
             val kernel = checkNotNull(running)
-            if (kernel.filesCancel(root) != null) check(kernel.filesDrain(root))
+            if (kernel.filesCancel(root) != null && !kernel.filesDrain(root)) {
+                if (detached) drainDetached(kernel, root, owner)
+                error("File dial cleanup pending")
+            }
             forget(root)
         }
         withTimeout(FILE_RETIREMENT_MILLIS) {
@@ -327,20 +373,16 @@ internal class KernelHost(
 
     internal class Work(val owner: KernelOwner?) {
         val waiter = TailscaleSshAuth.Owner()
-        @Volatile var ticket: DialTicket? = null
-        @Volatile var relay: com.briqt.moke.net.UdpRelay? = null
         /** A local descriptor an answer handed over, until the kernel takes it. */
         @Volatile var handed: AutoCloseable? = null
 
         suspend fun respond(response: HostAnswer, release: () -> Job?, send: suspend () -> Decision): Decision {
             // A cancellation batch may already be disposing this request.
             // Withhold abandonment until the unoffered resource is closed.
-            val abandoned = ticket != null && response !is HostAnswer.Ticket ||
-                relay != null && response !is HostAnswer.Relay ||
-                handed != null && response !is HostAnswer.File && response !is HostAnswer.Attempt
+            val abandoned = handed != null && response !is HostAnswer.File && response !is HostAnswer.Attempt
             if (abandoned) release()?.join()
             val decision = send()
-            if (!abandoned && decision == Decision.INVALID && (handed != null || ticket != null || relay != null)) {
+            if (!abandoned && decision == Decision.INVALID && handed != null) {
                 release()
             }
             return decision
@@ -403,21 +445,6 @@ internal class KernelHost(
             item.handed = null
             withContext(cleanup) { handed.close() }
         }
-        item.relay?.let { relay ->
-            item.relay = null
-            withContext(cleanup) { app.networks.closeRelay(relay) }
-        }
-        val ticket = item.ticket ?: return
-        withContext(cleanup) {
-            try {
-                app.networks.cancelDial(ticket).getOrThrow()
-            } catch (_: IOException) {
-                // Only retry transient cleanup, never replay an entire batch.
-                delay(250)
-                app.networks.cancelDial(ticket).getOrThrow()
-            }
-        }
-        item.ticket = null
     }
 
     // Delivery commits us to one answer, even if the body is gone or the
@@ -470,7 +497,7 @@ internal class KernelHost(
                 } else if (job.request is HostRequest.NetworkCancelLogin) {
                     networkActions.cancel(job.request as HostRequest.NetworkCancelLogin)
                 } else if (job.request is HostRequest.NetworkCleanup) {
-                    networkActions.cleanup(job.request as HostRequest.NetworkCleanup)
+                    HostAnswer.Failed
                 } else if (revoked != null) {
                     app.sessions.applyNetworkEpoch(OperationId(op.instance, item.source), revoked.network, revoked.epoch.toLong())
                     HostAnswer.Done
@@ -499,16 +526,10 @@ internal class KernelHost(
                 } else {
                     val pool = when (job.request) {
                         is HostRequest.Verify -> Dispatchers.IO
-                        is HostRequest.Gateway, HostRequest.Diagnostic, HostRequest.Resolve,
-                        is HostRequest.RelayOpen, is HostRequest.RelayStart -> network
                         else -> storage
                     }
                     withContext(pool) {
-                        val relays = object : RelayBook {
-                            override fun keep(relay: com.briqt.moke.net.UdpRelay) { task.relay = relay }
-                            override fun find(resource: ULong) = work[OperationId(op.instance, resource)]?.relay
-                        }
-                        checkNotNull(owner).answer(job, task.waiter, op.serial, { task.ticket = it }, relays) {
+                        checkNotNull(owner).answer(job, task.waiter, op.serial) {
                             scope.launch { runCatching { kernel.dismissApproval(op) } }
                         }
                     }
@@ -684,17 +705,6 @@ internal interface FileRequests {
     suspend fun answer(source: ULong, resource: ULong, job: HostWork, hand: (AutoCloseable) -> Unit): HostAnswer
 }
 
-internal fun <T> registerOffer(value: T, offer: (T) -> Unit, live: () -> Boolean) {
-    offer(value)
-    check(live())
-}
-
-/** Relays held by the requests that opened them. */
-internal interface RelayBook {
-    fun keep(relay: com.briqt.moke.net.UdpRelay)
-    fun find(resource: ULong): com.briqt.moke.net.UdpRelay?
-}
-
 /** What the host keeps for one admitted root until the kernel reports its end. */
 internal open class KernelOwner {
     val terminalAck = CompletableDeferred<Unit>()
@@ -748,7 +758,6 @@ internal class HostAttempt(
     /** The highest request that showed a prompt. Taking a prompt down does not lower it. */
     private var newest = 0uL
     private var ended = false
-    @Volatile private var ticket: DialTicket? = null
     /** Runs just before an authentication request shows or withdraws a prompt. */
     @Volatile internal var beforePromptChangeForTest: ((ULong) -> Unit)? = null
 
@@ -856,15 +865,11 @@ internal class HostAttempt(
      * [resource] is this request's serial, which names what its answer hands over, a prompt included. [dismissed] tells
      * the kernel which request's approval prompt the user dismissed.
      */
-    suspend fun answer(job: HostWork, waiter: TailscaleSshAuth.Owner, resource: ULong, offer: (DialTicket) -> Unit,
-               relays: RelayBook, dismissed: () -> Unit = {}): HostAnswer {
+    suspend fun answer(job: HostWork, waiter: TailscaleSshAuth.Owner, resource: ULong, dismissed: () -> Unit = {}): HostAnswer {
         val release = owner.onCancel(waiter::cancel)
         val worker = currentCoroutineContext().job
         fun live() = worker.isActive && !owner.isCancelled && !waiter.isCancelled &&
             SystemClock.elapsedRealtime().toULong() < job.deadlineMs
-        fun authorization() = NetworkManager.Authorization(::live) {
-            read(waiter, job.deadlineMs) { access.network(binding) }
-        }
         try {
             // Each preparation starts the record of a new dial, which keeps even its own failure.
             if (job.request is HostRequest.Prepare) dials.open(resource)
@@ -898,23 +903,19 @@ internal class HostAttempt(
                 is HostRequest.Route -> {
                     // A later hop ends the prompt of an earlier hop of the same dial.
                     withdraw(request.approval)
-                    read(waiter, job.deadlineMs) { access.check(binding) }
+                    val current = read(waiter, job.deadlineMs) { app.sessions.storedRouteOf(route.host.id, wait = true) }
+                    val verified = current.route as? Route.Ok ?: throw RouteUnavailable(route.host.id, current.route)
+                    fun Route.Ok.target() = EffectiveTarget(host.routeSpec(), jump?.routeSpec(), network?.routeSpec())
+                    if (current.epoch != binding.networkEpoch || !sameConnectionTarget(route.target(), verified.target())) {
+                        throw RouteUnavailable(route.host.id)
+                    }
                     check(live())
-                    HostAnswer.Route(EffectiveTarget(route.host.routeSpec(), route.jump?.routeSpec(), route.network?.routeSpec()),
-                        binding.networkEpoch.toULong())
+                    HostAnswer.Route(verified.target(), current.epoch.toULong(), current.lineage)
                 }
-                is HostRequest.Gateway -> {
-                    val opened = app.networks.openDial(requireNotNull(route.network), authorization(), fileRoot)
-                    registerOffer(opened, offer, ::live)
-                    ticket = opened
-                    HostAnswer.Ticket(resource, opened.host, opened.port.toUShort(), opened.username, opened.password)
-                }
-                HostRequest.Diagnostic -> {
-                    val reason = app.networks.dialError(requireNotNull(ticket), requireNotNull(route.network))
-                    if (reason == null) HostAnswer.Diagnostic(null) else failed(reason, resource)
-                }
+                is HostRequest.Diagnostic -> failed(
+                    NetworkException(request.code, requireNotNull(route.network), request.detail), resource,
+                )
                 is HostRequest.Verify -> {
-                    ticket = null
                     val h = host(request.jump)
                     var notice: String? = null
                     val network = route.network.takeIf { request.jump || route.jump == null }
@@ -959,7 +960,7 @@ internal class HostAttempt(
                     withdraw(request.approval)
                     HostAnswer.Done
                 }
-                HostRequest.Resolve, is HostRequest.RelayOpen, is HostRequest.RelayStart -> answerMosh(request, resource, relays, authorization())
+                is HostRequest.Gateway, HostRequest.Resolve, is HostRequest.RelayOpen, is HostRequest.RelayStart -> HostAnswer.Failed
                 is HostRequest.Transfer -> HostAnswer.Failed
                 HostRequest.AttachSettle -> HostAnswer.Settled(false)
                 // The file owner's host answers these.
@@ -990,30 +991,4 @@ internal class DialRecords {
 
     /** What was recorded for the dial whose preparation was request [prepare]; nothing for any other dial. */
     @Synchronized operator fun get(prepare: ULong): Throwable? = dials[prepare]
-}
-
-/** Platform answers for a datagram link through a network. */
-private suspend fun HostAttempt.answerMosh(
-    request: HostRequest, resource: ULong, relays: RelayBook, auth: NetworkManager.Authorization,
-): HostAnswer {
-    val network = requireNotNull(binding.route.network)
-    return when (request) {
-        HostRequest.Resolve -> {
-            check(network.kind == NetworkKind.TAILSCALE)
-            val target = binding.route.host
-            HostAnswer.Resolved(app.networks.resolveTarget(network, auth, target.host, target.port))
-        }
-        is HostRequest.RelayOpen -> {
-            val relay = app.networks.openRelay(network, auth, request.target)
-            registerOffer(relay, relays::keep, auth.live)
-            HostAnswer.Relay(resource, relay.localPort.toUShort())
-        }
-        is HostRequest.RelayStart -> {
-            val relay = checkNotNull(relays.find(request.resource))
-            check(auth.live())
-            app.networks.startRelay(relay, network, request.port.toInt(), request.key)
-            HostAnswer.Done
-        }
-        else -> HostAnswer.Failed
-    }
 }

@@ -171,19 +171,30 @@ async fn a_lost_adoption_receipt_ends_the_flow_and_never_recreates_a_deleted_key
     .unwrap()
 }
 
-type Request = (
-    HostRequest,
-    oneshot::Sender<Result<HostAnswer, StoreStatus>>,
-);
+enum Request {
+    Cancel(
+        HostRequest,
+        oneshot::Sender<Result<HostAnswer, StoreStatus>>,
+    ),
+    Retire(
+        crate::network::Config,
+        oneshot::Sender<NetworkCleanupResult>,
+    ),
+}
 struct NetworkBackend(Fake, mpsc::UnboundedSender<Request>);
 impl host::Blobs for NetworkBackend {
+    async fn retire(&self, config: crate::network::Config, _: bool) -> NetworkCleanupResult {
+        let (tx, rx) = oneshot::channel();
+        self.1.send(Request::Retire(config, tx)).unwrap();
+        rx.await.unwrap_or(NetworkCleanupResult::Failed)
+    }
     async fn revoked(&self, _: String, _: u64) {}
     async fn request(&self, call: StoreCall) -> Result<StoreReply, StoreStatus> {
         self.0.request(call).await
     }
     async fn network(&self, request: HostRequest) -> Result<HostAnswer, StoreStatus> {
         let (tx, rx) = oneshot::channel();
-        self.1.send((request, tx)).unwrap();
+        self.1.send(Request::Cancel(request, tx)).unwrap();
         rx.await.unwrap_or(Err(StoreStatus::Unknown))
     }
 }
@@ -264,18 +275,15 @@ async fn intents() {
                 }
             },
         );
-        let (req, tx) = host.recv().await.unwrap();
+        let Request::Cancel(req, tx) = host.recv().await.unwrap() else {
+            panic!("expected cancellation")
+        };
         assert!(matches!(req,HostRequest::NetworkCancelLogin{operation,..} if operation==serial));
         assert!(tx.send(Ok(HostAnswer::Done)).is_ok());
         commit(&mut rx, serial).await;
-        let (req, tx) = host.recv().await.unwrap();
-        let HostRequest::NetworkCleanup {
-            prepared, deleting, ..
-        } = req
-        else {
+        let Request::Retire(prepared, tx) = host.recv().await.unwrap() else {
             panic!("missing cleanup")
         };
-        assert_eq!(deleting, serial != 3);
         assert_eq!(prepared.epoch + 1, prepared.revision as u64);
         if serial == 4 {
             submit(
@@ -307,10 +315,7 @@ async fn intents() {
                 7 => NetworkCleanupResult::Unfinished,
                 _ => NetworkCleanupResult::Cleared { logged_out: true },
             };
-            assert!(
-                tx.send(Ok(HostAnswer::NetworkCleaned { result: reply }))
-                    .is_ok()
-            );
+            tx.send(reply).unwrap();
             let result = if serial == 8 {
                 let (call, write) = next(&mut rx).await;
                 assert!(matches!(
@@ -438,7 +443,9 @@ async fn intents() {
             preview: None,
         },
     );
-    let (call, blocked) = host.recv().await.unwrap();
+    let Request::Cancel(call, blocked) = host.recv().await.unwrap() else {
+        panic!("expected cancellation")
+    };
     assert!(matches!(call, HostRequest::NetworkCancelLogin { .. }));
     submit(
         13,
@@ -479,7 +486,9 @@ async fn intents() {
         _ = host.recv() => panic!("cancelled login on a different record"),
     }
     logout(15, rows[0].value().to_string().into_bytes());
-    let (req, cancel) = host.recv().await.unwrap();
+    let Request::Cancel(req, cancel) = host.recv().await.unwrap() else {
+        panic!("expected cancellation")
+    };
     assert!(matches!(req, HostRequest::NetworkCancelLogin { .. }));
     submit(
         16,

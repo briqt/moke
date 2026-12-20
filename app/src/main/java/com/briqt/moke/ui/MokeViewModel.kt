@@ -480,14 +480,13 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     private val networkLogins by lazy {
         NetworkLoginController(viewModelScope, ::saveNetwork, object : NetworkLoginBackend {
-            override suspend fun prepare(entry: NetworkSummary): StoreResult<NetworkSummary> = prepareTmuxNetworkIdentity(entry)
-            override fun hold(entry: NetworkSummary, attempt: Long) = networkManager.holdLogin(entry, attempt)
-            override fun begin(entry: NetworkSummary, authKey: String, attempt: Long): String = networkManager.beginLogin(entry, authKey, attempt)
-            override fun end(entry: NetworkSummary, attempt: Long) = networkManager.endLogin(entry, attempt)
+            override suspend fun prepare(entry: NetworkSummary) = writes.prepareNetwork(entry)
+            override suspend fun begin(entry: NetworkSummary, prepared: com.briqt.moke.core.uniffi.NetworkPrepared,
+                authKey: String, attempt: Long) = networkManager.beginLogin(entry, prepared, authKey, attempt)
+            override fun end(entry: NetworkSummary, attempt: Long) = networkManager.endLogin(entry.id, attempt)
         }) { t -> when (t) {
-            is com.briqt.moke.net.NetworkRuntime.Failure -> str(R.string.network_login_paused)
             is NetworkLoginPreparationException -> str(storeFailureMessage(t.reason))
-            is NetworkException -> t.describe(getApplication())
+            is NetworkException -> if (t.code == "BUSY") str(R.string.network_login_paused) else t.describe(getApplication())
             else -> str(R.string.store_failure_io)
         } }.also { controller ->
             application.kernelHost.networkActions.register(viewModelScope, offline = { id ->
@@ -557,23 +556,18 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         ) }
         // Each entry publishes independently: one slow node must not delay another entry's local marker.
         for (entry in list) launch(Dispatchers.IO) {
-            val nm = networkManager
-            val loggedIn = if (entry.kind == NetworkKind.TAILSCALE) runCatching { nm.hasLoggedIn(entry) }.getOrNull() else null
-            val status = if (nm.isRunning(entry)) runCatching { nm.status(entry) }.getOrNull() else null
-            val leases = if (nm.isRunning(entry)) runCatching { nm.refreshLeases(entry) }.getOrDefault(0) else 0
+            val snapshot = networkManager.live(entry, refresh = true)
             if ((networksState.value as? ListState.Ready)?.items?.firstOrNull { it.id == entry.id } != entry) return@launch
-            val currentMarker = nm.loggedInSnapshot(entry) ?: loggedIn
-            val currentStatus = status?.takeUnless { it.state == "Running" && currentMarker == false }
+            val currentMarker = snapshot.loggedIn
+            val currentStatus = snapshot.status
+            val leases = snapshot.leases
             _networkLive.update { live -> live.copy(
                 loggedIn = if (currentMarker == null) live.loggedIn - entry.id else live.loggedIn + (entry.id to currentMarker),
                 status = if (currentStatus == null) live.status - entry.id else live.status + (entry.id to currentStatus),
                 leases = live.leases + (entry.id to leases),
-                expired = if (nm.isKnownExpired(entry)) live.expired + entry.id else live.expired - entry.id,
+                expired = if (snapshot.expired) live.expired + entry.id else live.expired - entry.id,
             ) }
-            val flow = loginFlows.value[entry.id]
-            if (flow != null && currentStatus?.let { it.state == "Running" && !it.expired } == true) {
-                networkLogins.complete(entry, flow.attempt)
-            }
+            snapshot.completed?.let(networkLogins::complete)
         }
     }
 
@@ -585,10 +579,11 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         val old = networks.value.firstOrNull { it.id == entry.id }
         val result = writes.putNetwork(entry, editing)
         if (result is StoreResult.Saved) {
-            if (old != null && result.value.revision != old.revision && networkManager.leases(old) > 0) {
+            val previous = old?.let { networkManager.live(it) }
+            if (old != null && result.value.revision != old.revision && previous != null && previous.leases > 0) {
                 _networkNotice.value = str(R.string.network_saved_sessions_unaffected)
             }
-            if (old != null && old.kind == NetworkKind.TAILSCALE && old.deviceName != entry.deviceName && networkManager.isRunning(old)) {
+            if (old != null && old.kind == NetworkKind.TAILSCALE && old.deviceName != entry.deviceName && previous?.running == true) {
                 _networkNotice.value = str(R.string.network_saved_device_name_next_start)
             }
             refreshNetworksOnce()
@@ -602,12 +597,6 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     fun reopenLoginUrl(id: String) = networkLogins.reopen(id)
     fun cancelLogin(entry: NetworkEntry) = networkLogins.cancel(entry.summary())
-
-    private suspend fun prepareTmuxNetworkIdentity(entry: NetworkSummary): StoreResult<NetworkSummary> =
-        when (val result = writes.prepareNetwork(entry)) {
-            is StoreResult.Failed -> result
-            is StoreResult.Saved -> StoreResult.Saved(entry.copy(revision = result.value.revision))
-        }
 
     private suspend fun retireNetwork(
         entry: NetworkEntry, delete: Boolean,
@@ -724,15 +713,16 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         data class Refused(val reason: String, val recovery: NetworkRecovery? = null) : Preflight
     }
 
-    fun preflight(host: HostSummary): Preflight {
+    suspend fun preflight(host: HostSummary): Preflight {
         val route = routeOf(host.id)
         if (route !is Route.Ok) return Preflight.Refused(route.refusalText(getApplication()).orEmpty(), route.recovery)
         val net = route.network ?: return Preflight.Ok
         if (net.kind == NetworkKind.TAILSCALE) {
-            val expired = networkManager.isKnownExpired(net)
+            val snapshot = networkManager.live(net)
+            val expired = snapshot.expired
             if (expired) return Preflight.NeedsLogin(net, expired = true)
-            if (!networkManager.isRunning(net)) {
-                when (networkManager.loggedInSnapshot(net)) {
+            if (!snapshot.running) {
+                when (snapshot.loggedIn) {
                     false -> return Preflight.NeedsLogin(net, expired = false)
                     null -> {
                         refreshNetworksOnce()

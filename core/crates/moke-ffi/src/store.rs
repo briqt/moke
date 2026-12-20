@@ -297,6 +297,7 @@ pub enum SyncCall {
     DeviceInfo,
     NetworkRemovalsFinished {
         operation: u64,
+        offline: Vec<String>,
     },
     NetworkLoggedIn {
         entry: StoreBytes,

@@ -257,6 +257,11 @@ impl<H: Handshake> Dialer<H> {
             epoch: SessionNetworkEpoch(self.epoch),
             notices,
             approval: approval.clone(),
+            dial: crate::platform::NetworkDial::new(crate::network::Holder {
+                root: self.root,
+                kind: crate::network::HolderKind::Files,
+                revoke: Arc::new(|| {}),
+            }),
         });
         let mut dismissed = approval.dismissed();
         let (halt, halting) = watch::channel(false);

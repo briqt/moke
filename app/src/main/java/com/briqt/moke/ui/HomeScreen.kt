@@ -91,6 +91,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -186,7 +188,7 @@ fun HomeScreen(
     onOpenSync: () -> Unit = {},
     syncSubtitle: String = "",
     /** 点主机连接前的本地检查（已删除的网络/跳板机、从没登录的 tailnet），见 [MokeViewModel.preflight]。 */
-    preflight: (HostSummary) -> MokeViewModel.Preflight = { MokeViewModel.Preflight.Ok },
+    preflight: suspend (HostSummary) -> MokeViewModel.Preflight = { MokeViewModel.Preflight.Ok },
     onLoginNetwork: (NetworkSummary) -> Unit = {},
     hostsState: ListState<HostSummary> = if (credentialsUnreadable) ListState.Unreadable else ListState.Ready(hosts),
     networkState: ListState<NetworkSummary> = ListState.Ready(networks),
@@ -203,10 +205,13 @@ fun HomeScreen(
     },
 ) {
     var pendingPreflight by remember { mutableStateOf<Pair<HostSummary, MokeViewModel.Preflight>?>(null) }
+    val preflightScope = rememberCoroutineScope()
     val connect: (HostSummary) -> Unit = { host ->
-        when (val p = preflight(host)) {
-            MokeViewModel.Preflight.Ok -> onConnectHost(host)
-            else -> pendingPreflight = host to p
+        preflightScope.launch {
+            when (val p = preflight(host)) {
+                MokeViewModel.Preflight.Ok -> onConnectHost(host)
+                else -> pendingPreflight = host to p
+            }
         }
     }
     // Capture the actual current client/session at the request, not a later title or selection.

@@ -302,8 +302,11 @@ pub(crate) enum Now {
     Finish {
         reply: oneshot::Sender<bool>,
     },
-    /// An earlier process left a retirement marker for this network.
-    Startup(oneshot::Sender<()>),
+    /// An unfinished retirement or an identity with no stored owner.
+    Startup {
+        marked: bool,
+        ready: oneshot::Sender<()>,
+    },
 }
 
 #[derive(Clone)]
@@ -569,6 +572,7 @@ pub(crate) struct Actor {
     refreshes: Vec<oneshot::Sender<Live>>,
     refresh_calls: HashSet<Claim>,
     pub(super) state: Option<NodeState>,
+    pub(super) details: super::NodeDetails,
     pub(super) evict: Option<(u64, u32)>,
 }
 
@@ -624,6 +628,7 @@ pub(super) fn build(rt: Arc<Runtime>, id: String) -> (Actor, ActorRef, Inbox) {
         refreshes: Vec::new(),
         refresh_calls: HashSet::new(),
         state: None,
+        details: Default::default(),
         evict: None,
     };
     (
@@ -649,6 +654,32 @@ impl Actor {
         } = inbox;
         loop {
             self.publish();
+            if self.gates.removed.load(Ordering::SeqCst)
+                && self.empty()
+                && self.evict.is_none()
+                && self.uses.is_empty()
+                && self.pending.is_empty()
+                && self.login.is_none()
+                && self.parked.is_none()
+                && self.round.is_none()
+                && self.refreshes.is_empty()
+                && self.reclaims.is_empty()
+                && !self.retire_pending()
+            {
+                // The directory lock excludes new references. Only this task
+                // and its directory entry may own gates at the removal point:
+                // no sender can be between lookup and posting, or hold a fence.
+                let mut actors = self.rt.actors.lock().unwrap();
+                if self.gates.removed.load(Ordering::SeqCst)
+                    && Arc::strong_count(&self.gates) == 2
+                    && self.to_self.strong_count() == 2
+                    && now.is_empty()
+                    && settle.is_empty()
+                {
+                    actors.remove(&self.id);
+                    return;
+                }
+            }
             let next = self.timers.iter().map(|(t, _)| *t).min();
             let now_at = self.runnable();
             let timer = async move {
@@ -720,7 +751,16 @@ impl Actor {
             marker: self.m.marker,
             expired: self.m.expired,
             leases,
+            proxies: self
+                .m
+                .instances
+                .iter()
+                .filter(|i| self.m.kind == NetKind::Proxy && i.phase == Phase::Running)
+                .map(|i| (i.revision, i.leases.unwrap_or_default()))
+                .collect(),
             state: self.state,
+            control: self.m.control.clone(),
+            details: self.details.clone(),
             fault: self.m.fault,
             retiring: self.m.retire.is_some(),
             completed: self.m.completed.clone(),
@@ -1880,7 +1920,7 @@ impl Actor {
             Some(h) if matches!(p.what, Use::Dial { .. } | Use::Relay { .. }) => {
                 let held = {
                     let mut table = self.rt.table.lock().unwrap();
-                    table.hold(h, &self.id, due)
+                    !p.work.cancelled.load(Ordering::SeqCst) && table.hold(h, &self.id, due)
                 };
                 if !held {
                     return self.finish_use(op, UseReply::Failed(NetCode::Cancelled));
@@ -2136,6 +2176,7 @@ impl Actor {
         }
         if result == Stop::Stopped && self.m.kind == NetKind::Tailnet {
             self.state = None;
+            self.details = Default::default();
         }
         match result {
             Stop::Rejected | Stop::Kept => self.stall(),
@@ -2285,11 +2326,16 @@ impl Actor {
             return;
         }
         let mut status = None;
+        let mut details = None;
         let leases = match (how, reply) {
             (Settlement::Done(_), Some(NetReply::Json(json)))
                 if self.m.kind == NetKind::Tailnet =>
             {
                 machine::parse_status(&json).map(|s| {
+                    details = Some(super::NodeDetails::from_sample(
+                        &json,
+                        s.status.ever_logged_in,
+                    ));
                     status = Some(s.status);
                     s.leases
                 })
@@ -2312,6 +2358,7 @@ impl Actor {
             }
             if generation == self.m.generation {
                 self.state = Some(s.state);
+                self.details = details.unwrap_or_default();
             }
             if self.m.fence == 0 && self.rt.admitting() {
                 self.observe_login(ticket, s, unix);
@@ -2761,13 +2808,14 @@ impl Actor {
             );
             self.refresh_calls.insert(Claim { birth: 0, due });
         }
-        if self.m.kind == NetKind::Tailnet
-            && self
-                .m
-                .instance(&self.id)
-                .is_some_and(|i| i.phase == Phase::Running)
-        {
-            let id = self.id.clone();
+        let running: Vec<_> = self
+            .m
+            .instances
+            .iter()
+            .filter(|i| i.phase == Phase::Running)
+            .map(|i| i.id.clone())
+            .collect();
+        for id in running {
             self.sample(&id);
             if let Some(due) = self.sampling.get(&id) {
                 self.refresh_calls.insert(*due);
@@ -2933,9 +2981,9 @@ impl Actor {
                 }
             }
             Now::Finish { reply } => self.finish(reply),
-            Now::Startup(ready) => {
+            Now::Startup { marked, ready } => {
                 if !self.rt.closing() {
-                    self.startup();
+                    self.startup(marked);
                 }
                 let _ = ready.send(());
             }

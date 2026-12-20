@@ -323,9 +323,13 @@ impl Registry {
     }
     /// Revokes `root`. Its workers keep their quota until they exit.
     pub fn cancel(&self, root: OperationId) -> Option<Phase> {
+        self.cancel_after(root, || {})
+    }
+    pub(crate) fn cancel_after(&self, root: OperationId, seal: impl FnOnce()) -> Option<Phase> {
         let book = self.book.lock().unwrap();
         let roots = &book.roots;
         let entry = roots.get(&root)?;
+        seal();
         entry.revoke();
         Some(entry.owner.phase())
     }

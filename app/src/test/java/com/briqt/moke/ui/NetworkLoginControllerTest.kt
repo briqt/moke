@@ -1,5 +1,8 @@
 package com.briqt.moke.ui
 
+import com.briqt.moke.core.uniffi.Prepared
+import com.briqt.moke.core.uniffi.NetworkCompletion
+import com.briqt.moke.core.uniffi.NetworkPrepared
 import com.briqt.moke.data.summary
 import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.NetworkEntry
@@ -21,6 +24,9 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 
+private fun NetworkSummary.proof(epoch: ULong = 1uL) =
+    Prepared(id, revision, epoch, kind == NetworkKind.TAILSCALE, controlUrl, invalidControl)
+
 class NetworkLoginControllerTest {
     private val entry = NetworkEntry(id = "network", name = "Network", kind = NetworkKind.TAILSCALE)
 
@@ -32,12 +38,13 @@ class NetworkLoginControllerTest {
         val keys = ConcurrentHashMap<Long, String>()
         @Volatile var finishing = false
         var paused = false
+        override suspend fun prepare(entry: NetworkSummary) = StoreResult.Saved(entry.proof())
         override fun hold(entry: NetworkSummary, attempt: Long) {
-            if (paused) throw com.briqt.moke.net.NetworkRuntime.Failure("BUSY", "paused")
             holds[entry.id] = attempt
         }
         override fun end(entry: NetworkSummary, attempt: Long) { holds.remove(entry.id, attempt) }
-        override fun begin(entry: NetworkSummary, authKey: String, attempt: Long): String {
+        override suspend fun begin(entry: NetworkSummary, prepared: NetworkPrepared, authKey: String, attempt: Long): String {
+            if (paused) throw com.briqt.moke.net.NetworkException("BUSY", entry, "")
             val gate = gates.computeIfAbsent(attempt) { Gate() }
             keys[attempt] = authKey
             entered.put(attempt)
@@ -66,13 +73,14 @@ class NetworkLoginControllerTest {
         data class Owner(val entry: NetworkSummary, val attempt: Long)
         class Gate(val owner: Owner) {
             val release = CountDownLatch(1)
-            var result: StoreResult<NetworkSummary> = StoreResult.Saved(owner.entry)
+            var result: StoreResult<Prepared> = StoreResult.Saved(owner.entry.proof())
             var failure: Exception? = null
         }
         val preparing = LinkedBlockingQueue<Gate>()
         val gates = ConcurrentHashMap<Long, Gate>()
         val holds = ConcurrentHashMap<String, Owner>()
         val began = LinkedBlockingQueue<Owner>()
+        var currentEpoch: ULong? = null
         val ended = LinkedBlockingQueue<Owner>()
         @Volatile var finishing = false
 
@@ -81,7 +89,7 @@ class NetworkLoginControllerTest {
             ended.put(Owner(entry, attempt))
             holds.computeIfPresent(entry.id) { _, current -> current.takeUnless { it.attempt == attempt } }
         }
-        override suspend fun prepare(entry: NetworkSummary): StoreResult<NetworkSummary> {
+        override suspend fun prepare(entry: NetworkSummary): StoreResult<Prepared> {
             val owner = holds.getValue(entry.id)
             val gate = Gate(owner)
             gates[owner.attempt] = gate
@@ -92,7 +100,10 @@ class NetworkLoginControllerTest {
             gate.failure?.let { throw it }
             return gate.result
         }
-        override fun begin(entry: NetworkSummary, authKey: String, attempt: Long): String {
+        override suspend fun begin(entry: NetworkSummary, prepared: NetworkPrepared, authKey: String, attempt: Long): String {
+            if (currentEpoch != null && prepared.epoch != currentEpoch) {
+                throw com.briqt.moke.net.NetworkException("ROUTE_CHANGED", entry, "")
+            }
             began.put(Owner(entry, attempt))
             return "https://login.example/$attempt"
         }
@@ -114,13 +125,12 @@ class NetworkLoginControllerTest {
         fun close() { backend.finish(); scope.cancel() }
     }
 
-    @Test fun pausedLoginKeepsTheSuccessfulSaveWithoutStartingAWorker() = runBlocking {
+    @Test fun pausedLoginKeepsTheSuccessfulSaveWithoutStartingANode() = runBlocking {
         val saved = entry.copy(name = "renamed", revision = 2)
         val f = Fixture { _, _ -> StoreResult.Saved(saved) }
         try {
             f.backend.paused = true
             assertEquals(StoreResult.Saved(saved), f.controller.login(entry, "key", true))
-            f.backend.paused = false
             f.settle()
             val flow = f.controller.flows.value.getValue(entry.id)
             assertFalse(flow.busy)
@@ -194,7 +204,7 @@ class NetworkLoginControllerTest {
             val first = f.backend.next()
             f.controller.login(entry, "", true)
             val second = f.backend.next()
-            f.controller.complete(entry.summary(), first)
+            f.controller.complete(NetworkCompletion(first.toULong(), entry.summary().proof().networkPrepared()))
             assertEquals(second, f.controller.flows.value.getValue(entry.id).attempt)
             assertEquals(second, f.backend.holds[entry.id])
             f.backend.release(first)
@@ -228,7 +238,7 @@ class NetworkLoginControllerTest {
             assertNull(f.controller.consume(request))
             f.controller.reopen(entry.id)
             assertEquals(request.url, f.controller.url.value?.url)
-            f.controller.complete(entry.summary(), request.attempt)
+            f.controller.complete(NetworkCompletion(request.attempt.toULong(), entry.summary().proof().networkPrepared()))
             assertTrue(f.controller.flows.value.isEmpty())
             assertTrue(f.backend.holds.isEmpty())
         } finally { f.close() }
@@ -331,7 +341,7 @@ class NetworkLoginControllerTest {
             assertEquals(second.owner, f.backend.holds[entry.id])
             assertEquals(second.owner.attempt, f.controller.flows.value.getValue(entry.id).attempt)
             assertTrue(f.failures.isEmpty())
-            second.result = StoreResult.Saved(entry.copy(revision = 9).summary())
+            second.result = StoreResult.Saved(entry.copy(revision = 9).summary().proof())
             second.release.countDown()
             f.settle()
             assertEquals(listOf(PreparingBackend.Owner(entry.copy(revision = 9).summary(), second.owner.attempt)), f.backend.began.toList())
@@ -406,7 +416,7 @@ class NetworkLoginControllerTest {
         try {
             assertEquals(StoreResult.Saved(entry), f.controller.login(entry, "", false))
             val gate = f.backend.next()
-            gate.result = StoreResult.Saved(change(entry.copy(revision = 9)).summary())
+            gate.result = StoreResult.Saved(change(entry.copy(revision = 9)).summary().proof())
             gate.release.countDown()
             f.settle()
             assertEquals(StoreFailure.CONFLICT, (f.failures.single() as NetworkLoginPreparationException).reason)
@@ -429,12 +439,12 @@ class NetworkLoginControllerTest {
         try {
             assertEquals(StoreResult.Saved(saved), f.controller.login(entry, "", false))
             val gate = f.backend.next()
-            gate.result = StoreResult.Saved(prepared.summary())
+            gate.result = StoreResult.Saved(prepared.summary().proof())
             gate.release.countDown()
             f.settle()
             assertEquals(listOf(PreparingBackend.Owner(prepared.summary(), gate.owner.attempt)), f.backend.began.toList())
             assertEquals(gate.owner.attempt, f.controller.url.value?.attempt)
-            f.controller.complete(entry.summary(), gate.owner.attempt)
+            f.controller.complete(NetworkCompletion(gate.owner.attempt.toULong(), prepared.summary().proof().networkPrepared()))
             assertTrue(f.backend.holds.isEmpty())
             assertTrue(f.controller.flows.value.isEmpty())
             assertNull(f.controller.url.value)
@@ -448,7 +458,7 @@ class NetworkLoginControllerTest {
         try {
             f.controller.login(entry, "", false)
             val gate = f.backend.next()
-            gate.result = StoreResult.Saved(prepared.summary())
+            gate.result = StoreResult.Saved(prepared.summary().proof())
             gate.release.countDown()
             f.settle()
             f.controller.cancel(entry.summary())
@@ -465,7 +475,7 @@ class NetworkLoginControllerTest {
         try {
             f.controller.login(entry, "", false)
             val gate = f.backend.next()
-            gate.result = StoreResult.Saved(prepared.summary())
+            gate.result = StoreResult.Saved(prepared.summary().proof())
             gate.release.countDown()
             f.settle()
             f.scope.cancel()
@@ -486,6 +496,43 @@ class NetworkLoginControllerTest {
             assertEquals("key-value", f.backend.keys[attempt])
             f.backend.release(attempt)
             f.settle()
+        } finally { f.close() }
+    }
+
+    @Test fun aLateSampleMustMatchBothAttemptAndPreparation() = runBlocking {
+        val f = Fixture { e, _ -> StoreResult.Saved(e) }
+        try {
+            f.controller.login(entry, "", false)
+            val old = f.backend.next()
+            f.backend.release(old)
+            f.settle()
+            f.controller.login(entry, "", true)
+            val current = f.backend.next()
+            val proof = entry.summary().proof().networkPrepared()
+            f.controller.complete(NetworkCompletion(old.toULong(), proof))
+            f.controller.complete(NetworkCompletion(current.toULong(), proof.copy(epoch = 2uL)))
+            assertEquals(current, f.controller.flows.value.getValue(entry.id).attempt)
+            f.backend.release(current)
+            f.settle()
+            f.controller.complete(NetworkCompletion(current.toULong(), proof))
+            assertTrue(f.controller.flows.value.isEmpty())
+            assertNull(f.controller.url.value)
+        } finally { f.close() }
+    }
+
+    @Test fun delayedBeginKeepsTheEpochFromPreparationAfterRecreation() = runBlocking {
+        val f = PreparationFixture(entry)
+        try {
+            f.controller.login(entry, "", true)
+            val gate = f.backend.next()
+            gate.result = StoreResult.Saved(entry.summary().proof(epoch = 7uL))
+            f.backend.currentEpoch = 9uL
+            gate.release.countDown()
+            f.settle()
+            assertTrue(f.backend.began.isEmpty())
+            assertEquals("ROUTE_CHANGED", (f.failures.single() as com.briqt.moke.net.NetworkException).code)
+            assertFalse(f.controller.flows.value.getValue(entry.id).busy)
+            assertNull(f.controller.url.value)
         } finally { f.close() }
     }
 }

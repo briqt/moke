@@ -48,7 +48,7 @@ class MokeApplication : Application() {
     internal val kernelHost by lazy {
         KernelHost(this, appScope).also { host ->
             host.syncRequests = com.briqt.moke.sync.SyncHost(this)
-            host.netRequests = NetHost(this, appScope, host::networkPathChanged)
+            host.netRequests = NetHost(this, appScope, host::networkPathChanged, evicted = host::evicted)
             host.fileRequests = FileHost(viewerFiles, sources = attachmentSources, live = { source ->
                 val kernel = host.start()
                 kernel.filesLookup(OperationId(kernel.instance(), source)) == Phase.OPEN

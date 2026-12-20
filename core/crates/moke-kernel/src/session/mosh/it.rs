@@ -144,6 +144,7 @@ impl Host {
                                         trust_wait: false,
                                     },
                                     HostRequest::Route { .. } => HostAnswer::Route {
+                                        lineage: 0,
                                         target: route.unwrap_or_else(target),
                                         epoch: 0,
                                     },
@@ -160,7 +161,7 @@ impl Host {
                                     }
                                     HostRequest::Banner { .. }
                                     | HostRequest::Authenticated { .. } => HostAnswer::Done,
-                                    HostRequest::Diagnostic => {
+                                    HostRequest::Diagnostic { .. } => {
                                         HostAnswer::Diagnostic { code: None }
                                     }
                                     _ => HostAnswer::Failed,
@@ -305,6 +306,7 @@ async fn gone(dialer: &Dialer, instance: &str) {
 
 fn inspector(port: &Port, executor: &SshExecutor) -> Dialer {
     Dialer {
+        session: OperationId { instance:port.instance(), serial:1000 },
         port: port.clone(),
         root: OperationId {
             instance: port.instance(),

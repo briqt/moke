@@ -86,6 +86,7 @@ pub enum SyncCall {
     DeviceInfo,
     NetworkRemovalsFinished {
         operation: u64,
+        offline: Vec<String>,
     },
     NetworkLoggedIn {
         entry: StoreBytes,
@@ -639,6 +640,13 @@ fn trust(s: &RestoreSnapshot) -> HashMap<String, String> {
         .collect()
 }
 
+#[derive(Default)]
+struct Removals {
+    fences: Vec<crate::network::Fence>,
+    notify: bool,
+    offline: Vec<String>,
+}
+
 impl<B: Blobs> Flow<B> {
     async fn restore(&self, file: &Bundle, plan: &Preview, gates: Serial) -> Result<StoreResult> {
         let mut progress = RestoreProgress {
@@ -659,12 +667,18 @@ impl<B: Blobs> Flow<B> {
                 .into_iter()
                 .filter(|n| n.kind == RestoreNetworkKind::Tailscale)
             {
-                let reply = self
-                    .sync_call(SyncCall::NetworkLoggedIn {
-                        entry: bytes(json!(fields_of(&n))),
-                    })
-                    .await;
-                if !matches!(reply, Ok(SyncReply::LoggedIn { value: true })) {
+                let snapshot = tokio::select! {
+                    biased;
+                    _ = self.stopped() => return Err(StoreStatus::Cancelled),
+                    live = self.port.network.live(vec![n.id.clone()], true) => live,
+                };
+                if !snapshot.first().is_some_and(|s| {
+                    s.marker == moke_domain::network::machine::Marker::Present
+                        && !s.retiring
+                        && s.control
+                            .as_ref()
+                            .is_none_or(|control| *control == n.control_url)
+                }) {
                     needs_login.push(n.id)
                 }
             }
@@ -694,7 +708,10 @@ impl<B: Blobs> Flow<B> {
             let outcome = if stale {
                 skip()
             } else {
-                let mut pending = !p.removed.is_empty();
+                let mut pending = Removals {
+                    notify: !p.removed.is_empty(),
+                    ..Default::default()
+                };
                 let result = self
                     .restore_networks(
                         plan,
@@ -765,13 +782,15 @@ impl<B: Blobs> Flow<B> {
     }
 
     // An acknowledgement can be lost. Only repeat the idempotent release, never the cleanup.
-    async fn finish_removals(&self, pending: &mut bool) -> Result<()> {
-        while *pending {
+    async fn finish_removals(&self, pending: &mut Removals) -> Result<()> {
+        pending.fences.clear();
+        while pending.notify {
             let call = SyncCall::NetworkRemovalsFinished {
+                offline: pending.offline.clone(),
                 operation: self.operation,
             };
             match self.sync_call(call).await {
-                Ok(SyncReply::Done) => *pending = false,
+                Ok(SyncReply::Done) => pending.notify = false,
                 Err(StoreStatus::Cancelled) => return Err(StoreStatus::Cancelled),
                 _ => tokio::select! {
                     _ = self.stopped() => return Err(StoreStatus::Cancelled),
@@ -789,7 +808,7 @@ impl<B: Blobs> Flow<B> {
         v: &StoreView,
         name: Block,
         next: Value,
-        network: Option<(Vec<Prepared>, &mut bool)>,
+        network: Option<(Vec<Prepared>, &mut Removals)>,
     ) -> Result<bool> {
         let (expected, mut change) = self.prepare_restore(v, name, next)?;
         let pending = network.map(|(proofs, pending)| {
@@ -832,7 +851,7 @@ impl<B: Blobs> Flow<B> {
         p: &RestoreNetworkPlan,
         gates: Serial,
         cleared: &mut Vec<String>,
-        pending: &mut bool,
+        pending: &mut Removals,
     ) -> Result<Outcome> {
         let removed = p.removed.iter().map(|n| n.id.clone()).collect::<Vec<_>>();
         let mut proofs = HashMap::new();
@@ -850,11 +869,16 @@ impl<B: Blobs> Flow<B> {
                         Intent::Logout(Some(bytes(json!(fields_of(n)))))
                     },
                     |id| cleared.push(id.to_owned()),
+                    &mut pending.fences,
                 )
                 .await
             };
             match result {
                 Ok(r) => {
+                    if r.cleanup == Some(NetworkCleanupResult::Cleared { logged_out: false }) {
+                        pending.offline.push(n.id.clone());
+                        pending.notify = true;
+                    }
                     if r.status != StoreStatus::Saved {
                         failed.push(n.id.clone());
                     }
@@ -903,6 +927,26 @@ impl<B: Blobs> Flow<B> {
             .any(|n| !plan.local.networks.iter().any(|x| x.id == n.id))
         {
             return stale(cleared);
+        }
+        // A restored ID can name files left by a previous installation.
+        // Only add it after local cleanup, without starting the old node.
+        for n in p
+            .added
+            .iter()
+            .filter(|n| n.kind == RestoreNetworkKind::Tailscale)
+        {
+            let config = catalog::config(n, v.epoch(&n.id));
+            let retired = tokio::select! {
+                biased;
+                _ = self.stopped() => return Err(StoreStatus::Cancelled),
+                reply = self.backend.retire(config, true) => reply,
+            };
+            if !matches!(
+                retired,
+                NetworkCleanupResult::Absent | NetworkCleanupResult::Cleared { .. }
+            ) {
+                failed.push(n.id.clone());
+            }
         }
         let next = reconcile_networks(&current, &p.result, &removed, &failed, &failed)
             .ok_or(StoreStatus::Conflict)?;

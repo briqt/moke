@@ -186,7 +186,7 @@ impl NetBridge for LineBridge {
             Ok(())
         };
         let (name, request) = match &call {
-            NetCall::RetireList => return local(NetReply::Ids(vec![])),
+            NetCall::RetireList | NetCall::IdentityList => return local(NetReply::Ids(vec![])),
             NetCall::Evicted { .. } => return local(NetReply::Done),
             NetCall::StartProxy {
                 instance,
@@ -263,6 +263,10 @@ impl Clock for Wall {
 struct Stored(Config);
 
 impl Catalog for Stored {
+    fn tailnets(&self) -> Boxed<'_, moke_kernel::network::NetworkList> {
+        Box::pin(async { moke_kernel::network::NetworkList::Values(Default::default()) })
+    }
+
     fn read(&self, network: &str) -> Boxed<'_, Option<(Config, u64)>> {
         let found = (network == self.0.network).then(|| (self.0.clone(), 1));
         Box::pin(async move { found })

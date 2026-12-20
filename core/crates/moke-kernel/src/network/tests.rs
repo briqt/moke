@@ -314,11 +314,30 @@ impl crate::clock::Clock for TestClock {
 
 #[derive(Default)]
 pub(super) struct TestCatalog {
+    lists: Mutex<std::collections::VecDeque<super::NetworkList>>,
+    reads: AtomicUsize,
     records: Mutex<HashMap<String, Config>>,
     lineage: Arc<AtomicU64>,
 }
 
 impl Catalog for TestCatalog {
+    fn tailnets(&self) -> super::Boxed<'_, super::NetworkList> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            self.lists.lock().unwrap().pop_front().unwrap_or_else(|| {
+                super::NetworkList::Values(
+                    self.records
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .filter(|r| matches!(r.setup, Setup::Tailnet { .. }))
+                        .map(|r| r.network.clone())
+                        .collect(),
+                )
+            })
+        })
+    }
+
     fn read(&self, network: &str) -> super::Boxed<'_, Option<(Config, u64)>> {
         let found = self.records.lock().unwrap().get(network).cloned();
         let lineage = self.lineage.load(Ordering::SeqCst);
@@ -451,6 +470,8 @@ impl Rig {
         let bridge = Arc::new(FakeBridge::new());
         let lineage = Arc::new(AtomicU64::new(1));
         let catalog = Arc::new(TestCatalog {
+            lists: Mutex::default(),
+            reads: AtomicUsize::default(),
             records: Mutex::default(),
             lineage: lineage.clone(),
         });
@@ -697,7 +718,13 @@ fn trail(rig: &Rig, skip: &[&str]) -> Vec<&'static str> {
         .collect()
 }
 
-const NOISE: [&str; 4] = ["RetireList", "SweepTickets", "Evicted", "MarkerWrite"];
+const NOISE: [&str; 5] = [
+    "RetireList",
+    "IdentityList",
+    "SweepTickets",
+    "Evicted",
+    "MarkerWrite",
+];
 
 /// Routine answers, but tickets and relays stay pending for the test.
 fn manual_open(call: &NetCall) -> Option<NetReply> {
@@ -1028,8 +1055,12 @@ async fn e2_a_temporary_start_logs_out_once_and_stops_before_deleting() {
 
 /// Nothing to retire: no instance, no record, nothing on disk.
 #[tokio::test(start_paused = true)]
-async fn a_network_with_nothing_left_is_absent() {
-    let rig = Rig::new().await;
+async fn e15g_absent_networks_still_evict_old_tabs() {
+    let rig = Rig::with(|c| match c {
+        NetCall::Evicted { .. } => None,
+        _ => routine(c),
+    })
+    .await;
     rig.put(tailnet("t"));
     rig.put(proxy("p", 1));
     assert_eq!(
@@ -1040,6 +1071,16 @@ async fn a_network_with_nothing_left_is_absent() {
         within(rig.spawn_retire("p", false)).await.unwrap(),
         Retired::Absent
     );
+    for id in ["p", "t"] {
+        let sent = |call: &NetCall| matches!(call, NetCall::Evicted { network, epoch: 2 } if network == id);
+        let first = rig.next(sent).await;
+        assert_eq!(rig.count(sent), 1);
+        assert!(rig.bridge.reply(first, NetReply::NotExecuted));
+        let second = rig.next(sent).await;
+        assert!(rig.bridge.reply(second, NetReply::Done));
+        rig.settle().await;
+        assert_eq!(rig.count(sent), 2);
+    }
     assert_eq!(steps(&rig), ["StateExists"]);
 }
 
@@ -1637,6 +1678,8 @@ impl LedgerRig {
         let clock = Arc::new(TestClock::new());
         let port = Port::start(&tokio::runtime::Handle::current(), 30, clock.clone());
         let catalog = Arc::new(TestCatalog {
+            lists: Mutex::default(),
+            reads: AtomicUsize::default(),
             records: Mutex::default(),
             lineage: port.lineage.clone(),
         });
@@ -1655,6 +1698,10 @@ impl LedgerRig {
         let (list, call) = rig.request().await;
         assert_eq!(call, Some(NetCall::RetireList));
         rig.answer(list, NetReply::Ids(vec![])).await;
+        let (list, call) = rig.request().await;
+        assert_eq!(call, Some(NetCall::IdentityList));
+        rig.answer(list, NetReply::Ids(vec![])).await;
+        assert!(within(rig.net.listed()).await);
         rig
     }
 
@@ -2119,6 +2166,7 @@ async fn local_relay_control_stays_with_the_live_lease() {
     // A view that never catches up exhausts the budget before any dispatch.
     let mut stale = rig.route("p");
     stale.catalog = Arc::new(TestCatalog {
+        lists: Default::default(), reads: Default::default(),
         records: Mutex::new(HashMap::from([("p".into(), proxy("p", 1))])),
         lineage: Arc::new(AtomicU64::new(1)),
     });
@@ -2240,4 +2288,418 @@ async fn relay_checks_resume_before_submission_after_quota_and_at_claim() {
     for task in dials {
         task.abort();
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn e13_file_drain_retries_the_original_unsettled_ticket() {
+    use crate::files::{Registry, registry::Kind};
+    within(async {
+        let rig = Rig::with(manual_open).await;
+        rig.put(proxy("p", 1));
+        let files = Registry::default();
+        let holder = rig.holder(42, HolderKind::Files);
+        let root = holder.root;
+        let owner = files.admit(root, Kind::Page, None).unwrap();
+        let worker = owner.enter().unwrap();
+        let net = rig.net.clone();
+        let grant = rig.grant("p");
+        let mut route = rig.route("p");
+        let dial_task = tokio::spawn(async move {
+            let _worker = worker;
+            net.open_dial(holder, grant, Some(root.serial), &mut route)
+                .await
+        });
+        let pending = rig.next(is("OpenDial")).await;
+        rig.net.cancel_files(&files, root).unwrap();
+        dial_task.abort();
+        let _ = dial_task.await;
+        assert!(!rig.net.drain_files(&files, root).await);
+        assert!(files.lookup(root).is_some());
+        let drain = rig.net.drain_files(&files, root);
+        tokio::pin!(drain);
+        tokio::select! {
+            biased;
+            _=&mut drain=>panic!("forgot a pending ticket"),
+            _=std::future::ready(())=>{}
+        }
+        assert_eq!(rig.count(is("OpenDial")), 1);
+        rig.bridge.reply(pending, dial("pending"));
+        assert!(drain.await);
+        assert_eq!(rig.count(is("CancelDial")), 1);
+        assert!(files.lookup(root).is_none());
+        assert!(rig.net.cancel_files(&files, root).is_none());
+        assert!(
+            !rig.net
+                .runtime()
+                .unwrap()
+                .table
+                .lock()
+                .unwrap()
+                .sealed(root)
+        );
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn refresh_tracks_each_live_proxy_revision() {
+    let rig = Rig::with(|c| match c {
+        NetCall::OpenDial { .. } => Some(dial("test")),
+        NetCall::Leases { .. } => Some(NetReply::Count(1)),
+        _ => routine(c),
+    })
+    .await;
+    let mut connections = Vec::new();
+    for revision in [1, 2] {
+        rig.put(proxy("p", revision));
+        rig.bump_lineage();
+        connections.push(
+            within(rig.dial("p", revision as u64))
+                .await
+                .unwrap()
+                .complete(true)
+                .unwrap(),
+        );
+    }
+    let snapshot = within(rig.net.live(vec!["p".into()], true)).await.remove(0);
+    assert_eq!(snapshot.proxies, HashMap::from([(1, 1), (2, 1)]));
+    assert_eq!(snapshot.leases, 2);
+    drop(connections);
+}
+
+#[tokio::test(start_paused = true)]
+async fn removed_network_waits_for_eviction_and_fence_before_collection() {
+    within(async {
+        let rig = Rig::with(|c| match c {
+            NetCall::Evicted { .. } => None,
+            _ => routine(c),
+        })
+        .await;
+        rig.put(proxy("p", 1));
+        let fence = rig.net.fence("p");
+        assert_eq!(rig.spawn_retire("p", false).await.unwrap(), Retired::Absent);
+        let event = rig.next(is("Evicted")).await;
+        let rt = rig.net.runtime().unwrap();
+        rig.net.membership("p", false);
+        rig.settle().await;
+        assert_eq!(rt.actors().len(), 1);
+        rig.bridge.reply(event, NetReply::Done);
+        rig.settle().await;
+        assert_eq!(rt.actors().len(), 1);
+        drop(fence);
+        let mut live = rt.actors.lock().unwrap()["p"].live.clone();
+        while live.changed().await.is_ok() {}
+        assert!(rt.actors().is_empty());
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_keeps_the_binding_until_returns_and_stops_are_confirmed() {
+    within(async {
+        let rig = Rig::with(|call| match call {
+            NetCall::OpenDial { .. } => Some(dial("pending")),
+            NetCall::CancelDial { .. } | NetCall::Stop { .. } => None,
+            call => routine(call),
+        })
+        .await;
+        rig.put(proxy("p", 1));
+        let pending = rig.dial("p", 7).await.unwrap();
+        assert!(rig.net.seal(NET_ROOT));
+        assert_eq!(rig.dial("p", 8).await.unwrap_err(), NetCode::Busy);
+        drop(pending);
+        let cancel = rig.next(is("CancelDial")).await;
+        assert!(!rig.net.finish(NET_ROOT).await);
+        assert!(rig.net.bound_to(NET_ROOT));
+        assert_eq!(rig.count(is("Stop")), 0);
+        rig.bridge.reply(cancel, NetReply::Done);
+        assert!(!rig.net.finish(NET_ROOT).await);
+        let stop = rig.next(is("Stop")).await;
+        assert!(rig.net.bound_to(NET_ROOT));
+        rig.bridge.reply(stop, NetReply::Done);
+        assert!(rig.net.finish(NET_ROOT).await);
+        assert!(!rig.net.bound_to(NET_ROOT));
+        assert_eq!(rig.count(is("CancelDial")), 1);
+        assert_eq!(rig.count(is("Stop")), 1);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn e15a_unowned_identities_are_marked_before_any_file_is_removed() {
+    within(async {
+        let rig = Rig::with(|c| match c {
+            NetCall::RetireList | NetCall::RetireClear { .. } => None,
+            NetCall::IdentityList => Some(NetReply::Ids(vec![
+                "state".into(),
+                "both".into(),
+                "dir".into(),
+            ])),
+            _ => routine(c),
+        })
+        .await;
+        // A proxy with the same ID does not own the old node files.
+        rig.put(proxy("state", 1));
+        rig.bridge
+            .reply(rig.next(is("RetireList")).await, NetReply::Ids(vec![]));
+        rig.listed().await;
+        for id in ["state", "both", "dir"] {
+            let clear = rig
+                .next(|c| matches!(c, NetCall::RetireClear {network} if network==id))
+                .await;
+            let trace: Vec<_> = rig
+                .bridge
+                .calls()
+                .iter()
+                .filter_map(|(_, c)| match c {
+                    NetCall::RetireWrite { network }
+                    | NetCall::MarkerClear { network }
+                    | NetCall::StateDelete { network }
+                    | NetCall::RetireClear { network }
+                        if network == id =>
+                    {
+                        Some(call_name(c))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                trace,
+                ["RetireWrite", "MarkerClear", "StateDelete", "RetireClear"]
+            );
+            rig.put(tailnet(id));
+            assert_eq!(rig.dial(id, 3).await.unwrap_err(), NetCode::Busy);
+            assert_eq!(
+                rig.net
+                    .login_begin(id, 1, tailnet(id).prepared(), Secret::default())
+                    .await,
+                Err(NetCode::Busy)
+            );
+            rig.bridge.reply(clear, NetReply::Done);
+        }
+        for c in ["StartNode", "Logout", "Stop"] {
+            assert_eq!(rig.count(is(c)), 0);
+        }
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn e15b_an_existing_login_keeps_its_identity_at_startup() {
+    within(async {
+        let rig = Rig::with(|call| match call {
+            NetCall::RetireList => None,
+            NetCall::IdentityList => Some(NetReply::Ids(vec!["t".into()])),
+            NetCall::MarkerRead { .. } => Some(NetReply::Exists(true)),
+            NetCall::OpenDial { .. } => Some(dial("old")),
+            _ => routine(call),
+        })
+        .await;
+        rig.put(tailnet("t"));
+        rig.bridge
+            .reply(rig.next(is("RetireList")).await, NetReply::Ids(vec![]));
+        rig.listed().await;
+        let live = rig.net.live(vec!["t".into()], true).await.remove(0);
+        assert_eq!(live.marker, super::Marker::Present);
+        assert!(!live.running);
+        assert_eq!(rig.catalog.reads.load(Ordering::SeqCst), 1);
+        assert!(steps(&rig).is_empty());
+        drop(rig.dial("t", 1).await.unwrap());
+        assert_eq!(steps(&rig), ["StartNode"]);
+        assert_eq!(rig.count(is("MarkerWrite")), 0);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn e15c_an_unmarked_stored_node_is_kept_unless_login_replaces_it() {
+    within(async {
+        for key in ["", "fresh"] {
+            let rig = Rig::with(|call| match call {
+                NetCall::RetireList => None,
+                NetCall::IdentityList => Some(NetReply::Ids(vec!["t".into()])),
+                _ => routine(call),
+            })
+            .await;
+            rig.put(tailnet("t"));
+            rig.bridge
+                .reply(rig.next(is("RetireList")).await, NetReply::Ids(vec![]));
+            rig.listed().await;
+            let live = rig.net.live(vec!["t".into()], true).await.remove(0);
+            assert_eq!(live.marker, super::Marker::Absent);
+            assert!(!live.running);
+            assert!(steps(&rig).is_empty());
+            let prepared = tailnet("t").prepared();
+            assert_eq!(
+                rig.net
+                    .login_begin("t", 17, prepared.clone(), Secret::new(key))
+                    .await,
+                Ok(String::new())
+            );
+            rig.seen(1, is("MarkerWrite")).await;
+            let live = rig.net.live(vec!["t".into()], false).await.remove(0);
+            assert_eq!(
+                live.completed,
+                Some(super::Completion {
+                    attempt: 17,
+                    prepared
+                })
+            );
+            assert_eq!(live.marker, super::Marker::Present);
+            if key.is_empty() {
+                assert_eq!(steps(&rig), ["StartNode"]);
+            } else {
+                assert_eq!(
+                    steps(&rig),
+                    [
+                        "RetireWrite",
+                        "MarkerClear",
+                        "StateDelete",
+                        "RetireClear",
+                        "StartNode"
+                    ]
+                );
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn e15d_indeterminate_lists_never_authorize_cleanup() {
+    use super::NetworkList;
+    within(async {
+        for missing in [false, true] {
+            let rig = Rig::with(|call| match call {
+                NetCall::RetireList => None,
+                NetCall::IdentityList => Some(NetReply::Ids(vec!["t".into(), "old".into()])),
+                _ => routine(call),
+            })
+            .await;
+            if missing {
+                rig.catalog
+                    .lists
+                    .lock()
+                    .unwrap()
+                    .push_back(NetworkList::Missing);
+            } else {
+                rig.put(tailnet("t"));
+                rig.catalog
+                    .lists
+                    .lock()
+                    .unwrap()
+                    .extend([NetworkList::Unavailable, NetworkList::Unavailable]);
+            }
+            rig.bridge.reply(
+                rig.next(is("RetireList")).await,
+                NetReply::Ids(vec!["old".into()]),
+            );
+            rig.seen(
+                1,
+                |c| matches!(c,NetCall::RetireClear {network} if network=="old"),
+            )
+            .await;
+            if !missing {
+                for reads in [1, 2] {
+                    assert!(
+                        tokio::time::timeout(Duration::from_millis(100), rig.net.listed())
+                            .await
+                            .is_err()
+                    );
+                    assert_eq!(rig.catalog.reads.load(Ordering::SeqCst), reads);
+                    assert_eq!(rig.dial("t", 1).await.unwrap_err(), NetCode::Busy);
+                    assert_eq!(
+                        rig.spawn_retire("t", false).await.unwrap(),
+                        Retired::Unfinished
+                    );
+                    assert_eq!(rig.count(is("RetireWrite")), 0);
+                    tokio::time::advance(Duration::from_millis(500)).await;
+                }
+            }
+            rig.listed().await;
+            assert_eq!(
+                rig.catalog.reads.load(Ordering::SeqCst),
+                if missing { 1 } else { 3 }
+            );
+            assert_eq!(steps(&rig), ["MarkerClear", "StateDelete", "RetireClear"]);
+        }
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn e15e_an_identity_listing_error_retries_before_opening_admission() {
+    within(async {
+        let rig = Rig::with(|call| match call {
+            NetCall::RetireList | NetCall::IdentityList => None,
+            _ => routine(call),
+        })
+        .await;
+        rig.bridge
+            .reply(rig.next(is("RetireList")).await, NetReply::Ids(vec![]));
+        let list = rig.next(is("IdentityList")).await;
+        let start = tokio::time::Instant::now();
+        rig.bridge.error(list, "INTERNAL");
+        let retry = rig.next(is("IdentityList")).await;
+        assert!(start.elapsed() >= Duration::from_millis(500));
+        assert!(!rig.net.runtime().unwrap().listed());
+        rig.bridge.reply(retry, NetReply::Ids(vec![]));
+        rig.listed().await;
+        assert_eq!(rig.catalog.reads.load(Ordering::SeqCst), 0);
+        assert_eq!(rig.count(is("RetireList")), 1);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn e15f_after_restart_marked_identities_retry_deletion_before_any_start() {
+    within(async {
+        for stored in [true, false] {
+            let rig = Rig::with(|call| match call {
+                NetCall::RetireList | NetCall::StateDelete { .. } | NetCall::RetireClear { .. } => {
+                    None
+                }
+                NetCall::IdentityList => Some(NetReply::Ids(vec!["x".into()])),
+                NetCall::OpenDial { .. } => Some(dial("new")),
+                _ => routine(call),
+            })
+            .await;
+            if stored {
+                rig.put(tailnet("x"));
+            }
+            rig.bridge.reply(
+                rig.next(is("RetireList")).await,
+                NetReply::Ids(vec!["x".into()]),
+            );
+            rig.listed().await;
+            assert_eq!(rig.catalog.reads.load(Ordering::SeqCst), 0);
+            // A record that becomes visible later must obey the same barrier.
+            rig.put(tailnet("x"));
+            for _ in 0..2 {
+                let delete = rig.next(is("StateDelete")).await;
+                rig.bridge.error(delete, "INTERNAL");
+                assert_eq!(rig.dial("x", 1).await.unwrap_err(), NetCode::Busy);
+                assert_eq!(rig.count(is("RetireClear")), 0);
+            }
+            rig.bridge
+                .reply(rig.next(is("StateDelete")).await, NetReply::Done);
+            let clear = rig.next(is("RetireClear")).await;
+            assert_eq!(rig.dial("x", 2).await.unwrap_err(), NetCode::Busy);
+            rig.bridge.reply(clear, NetReply::Done);
+            rig.settle().await;
+            drop(rig.dial("x", 3).await.unwrap());
+            assert_eq!(
+                steps(&rig),
+                [
+                    "MarkerClear",
+                    "StateDelete",
+                    "StateDelete",
+                    "StateDelete",
+                    "RetireClear",
+                    "StartNode"
+                ]
+            );
+        }
+    })
+    .await;
 }

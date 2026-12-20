@@ -120,6 +120,7 @@ impl Actor {
         if fresh && self.m.kind == NetKind::Proxy {
             self.revoke_local(local_only);
             self.m.retire = None;
+            self.evict_tabs(epoch);
             return self.retire_reply(Retired::Absent);
         }
         if fresh && self.m.marker != Marker::Present {
@@ -157,7 +158,8 @@ impl Actor {
     /// holder holds, and tell the host which sessions to put away.
     fn revoke_local(&mut self, local_only: bool) -> u64 {
         let retired = self.m.generation;
-        self.m.revoke(local_only);
+        self.m
+            .revoke(local_only || self.m.retire.is_some_and(|r| r.startup));
         self.recheck_waiting();
         self.login_revoked();
         self.recheck_pending();
@@ -189,8 +191,7 @@ impl Actor {
         for (_, revoke) in revokers {
             revoke();
         }
-        self.evict = Some((self.evict.map_or(epoch, |(prior, _)| prior.max(epoch)), 0));
-        self.send_evicted();
+        self.evict_tabs(epoch);
         self.retire.pause = Duration::from_millis(50);
         self.drive_retire();
     }
@@ -231,6 +232,12 @@ impl Actor {
         }
     }
 
+    // A disconnected tab can outlive both the instance and its identity.
+    fn evict_tabs(&mut self, epoch: u64) {
+        self.evict = Some((self.evict.map_or(epoch, |(prior, _)| prior.max(epoch)), 0));
+        self.send_evicted();
+    }
+
     pub(super) fn send_evicted(&mut self) {
         if let Some((epoch, _)) = self.evict {
             let network = self.id.clone();
@@ -238,11 +245,20 @@ impl Actor {
         }
     }
 
-    /// A startup marker named this network: only the file steps remain.
-    pub(super) fn startup(&mut self) {
+    /// Never log out or start an identity discovered on disk. An unmarked
+    /// identity must first acquire a durable marker, even after a crash.
+    pub(super) fn startup(&mut self, marked: bool) {
+        use moke_domain::network::retire::Retire;
         if self.m.retire.is_none() && self.m.instances.is_empty() {
             self.m.kind = NetKind::Tailnet;
-            self.m.retire = Some(moke_domain::network::retire::Retire::startup());
+            self.m.retire = Some(if marked {
+                Retire::startup()
+            } else {
+                Retire {
+                    startup: true,
+                    ..Retire::new(NetKind::Tailnet, 0, true)
+                }
+            });
             self.m.marker = Marker::Absent;
             self.m.expired = false;
             self.m.hold = None;
@@ -390,6 +406,7 @@ impl Actor {
                     self.m.marker = Marker::Absent;
                     self.m.expired = false;
                     self.state = None;
+                    self.details = Default::default();
                     self.retire.zero = false;
                     self.retire.draining = false;
                     self.retire.settle_until = None;
@@ -533,6 +550,7 @@ impl Actor {
             let mut record = self.m.retire.take().expect("probe owns retirement");
             if !probe.failed && !self.writing_marker() && self.m.absent(probe.state, probe.marker) {
                 self.m.control = None;
+                self.evict_tabs(probe.epoch);
                 return self.retire_reply(Retired::Absent);
             }
             record.merge(self.m.kind, probe.local_only);

@@ -15,6 +15,9 @@ use tokio::{
 type Job = (StoreCall, oneshot::Sender<Result<StoreReply, StoreStatus>>);
 struct Fake(mpsc::UnboundedSender<Job>);
 impl host::Blobs for Fake {
+    async fn retire(&self, _: crate::network::Config, _: bool) -> NetworkCleanupResult {
+        panic!("unexpected cleanup")
+    }
     async fn network(
         &self,
         _: crate::platform::HostRequest,
@@ -35,11 +38,13 @@ pub(super) fn id(serial: u64) -> OperationId {
     }
 }
 pub(super) fn port() -> Port {
-    Port::start(
+    let mut port = Port::start(
         &Handle::current(),
         7,
         Arc::new(SystemClock(tokio::time::Instant::now())),
-    )
+    );
+    port.network = crate::network::Network::with_scope(crate::network::scope::GoScope::new());
+    port
 }
 fn put_key() -> StoreEdit {
     StoreEdit::KeyPut {

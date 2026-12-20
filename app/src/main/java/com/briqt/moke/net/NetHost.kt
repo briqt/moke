@@ -37,6 +37,9 @@ class LocalRelayMaterial internal constructor(internal val bytes: ByteArray) {
     internal fun clear() = bytes.fill(0)
 }
 
+/** Includes connections that already consumed their ticket. */
+internal fun fileDialsDrained(root: String): Boolean = Netbridge.fileDialsDrained(root)
+
 /** Blocking bridge operations. Configuration and result decoding stay on the host. */
 internal interface NetworkBridge {
     fun initialize(snapshot: String)

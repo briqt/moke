@@ -5,7 +5,9 @@ import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.summary
 import com.briqt.moke.data.StoreFailure
 import com.briqt.moke.data.StoreResult
-import com.briqt.moke.net.NetworkRuntime
+import com.briqt.moke.core.uniffi.NetworkCompletion
+import com.briqt.moke.core.uniffi.NetworkPrepared
+import com.briqt.moke.core.uniffi.Prepared
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -25,9 +27,9 @@ import kotlinx.coroutines.withContext
 internal class NetworkLoginPreparationException(val reason: StoreFailure) : Exception("Network login preparation failed: $reason")
 
 internal interface NetworkLoginBackend {
-    suspend fun prepare(entry: NetworkSummary): StoreResult<NetworkSummary> = StoreResult.Saved(entry)
-    fun hold(entry: NetworkSummary, attempt: Long)
-    fun begin(entry: NetworkSummary, authKey: String, attempt: Long): String
+    suspend fun prepare(entry: NetworkSummary): StoreResult<Prepared>
+    fun hold(entry: NetworkSummary, attempt: Long) {}
+    suspend fun begin(entry: NetworkSummary, prepared: NetworkPrepared, authKey: String, attempt: Long): String
     fun end(entry: NetworkSummary, attempt: Long)
 }
 
@@ -45,6 +47,7 @@ internal class NetworkLoginController(
     private val lock = Any()
     private val attempts = HashMap<String, Long>()
     private val entries = HashMap<String, NetworkSummary>()
+    private val preparations = HashMap<String, NetworkPrepared>()
     private val jobs = HashMap<String, Job>()
     private val _flows = MutableStateFlow<Map<String, MokeViewModel.LoginFlow>>(emptyMap())
     val flows: StateFlow<Map<String, MokeViewModel.LoginFlow>> = _flows.asStateFlow()
@@ -71,18 +74,7 @@ internal class NetworkLoginController(
             val saved = result.value.summary()
             val job = synchronized(lock) {
                 if (!scope.isActive || attempts[entry.id] != attempt) throw CancellationException("login superseded")
-                // Install the hold, flow and worker together; preparation cannot run before cancel owns its job.
-                try {
-                    backend.hold(saved, attempt)
-                } catch (e: NetworkRuntime.Failure) {
-                    if (e.code != "BUSY") throw e
-                    // The save has committed. No hold, worker or deferred sign-in owns the key.
-                    entries[saved.id] = saved
-                    val failure = MokeViewModel.LoginFlow(error = describe(e), busy = false, attempt = attempt)
-                    _flows.update { it + (saved.id to failure) }
-                    published = true
-                    return result
-                }
+                backend.hold(saved, attempt)
                 heldEntry = saved
                 entries[saved.id] = saved
                 _flows.update { it + (saved.id to MokeViewModel.LoginFlow(attempt = attempt)) }
@@ -120,17 +112,19 @@ internal class NetworkLoginController(
                     is StoreResult.Failed -> throw NetworkLoginPreparationException(result.reason)
                 }
                 currentCoroutineContext().ensureActive()
-                if (prepared.id != saved.id || prepared.kind != saved.kind || prepared.controlUrl != saved.controlUrl) {
+                if (prepared.id != saved.id || !prepared.tailnet || prepared.invalidControl || prepared.controlUrl != saved.controlUrl) {
                     throw NetworkLoginPreparationException(StoreFailure.CONFLICT)
                 }
+                val proof = prepared.networkPrepared()
                 synchronized(lock) {
                     if (!scope.isActive || attempts[saved.id] != attempt) throw CancellationException("login superseded")
-                    owner = prepared
-                    entries[saved.id] = prepared
+                    owner = saved.copy(revision = prepared.revision)
+                    entries[saved.id] = owner
+                    preparations[saved.id] = proof
                 }
                 currentCoroutineContext().ensureActive()
                 if (!current(saved.id, attempt)) throw CancellationException("login superseded")
-                backend.begin(prepared, authKey.trim(), attempt)
+                backend.begin(owner, proof, authKey.trim(), attempt)
             }
             synchronized(lock) {
                 if (attempts[saved.id] == attempt) {
@@ -145,6 +139,7 @@ internal class NetworkLoginController(
             val text = describe(t)
             synchronized(lock) {
                 if (attempts[saved.id] == attempt) {
+                    preparations.remove(saved.id)
                     _flows.update { it + (saved.id to MokeViewModel.LoginFlow(error = text, busy = false, attempt = attempt)) }
                 }
             }
@@ -158,6 +153,7 @@ internal class NetworkLoginController(
 
     fun cancel(id: String, fallback: NetworkSummary? = null) {
         val (attempt, job, owner) = synchronized(lock) {
+            preparations.remove(id)
             val owned = Triple(attempts.remove(id), jobs.remove(id), entries.remove(id) ?: fallback)
             _flows.update { it - id }
             _url.update { if (it?.networkId == id) null else it }
@@ -167,10 +163,20 @@ internal class NetworkLoginController(
         if (attempt != null && owner != null) backend.end(owner, attempt)
     }
 
-    fun complete(entry: NetworkSummary, attempt: Long) {
+    fun complete(event: NetworkCompletion) {
+        val prepared = event.prepared
+        val entry = synchronized(lock) {
+            if (preparations[prepared.network] != prepared) return
+            entries[prepared.network] ?: return
+        }
+        complete(entry, event.attempt.toLong())
+    }
+
+    private fun complete(entry: NetworkSummary, attempt: Long) {
         val (job, owner) = synchronized(lock) {
             if (attempts[entry.id] != attempt) return
             attempts.remove(entry.id)
+            preparations.remove(entry.id)
             val owned = entries.remove(entry.id) ?: entry
             _flows.update { if (it[entry.id]?.attempt == attempt) it - entry.id else it }
             _url.update { if (it?.networkId == entry.id && it.attempt == attempt) null else it }
@@ -191,3 +197,5 @@ internal class NetworkLoginController(
         if (!_url.compareAndSet(request, null)) null else request.url.takeIf { attempts[request.networkId] == request.attempt }
     }
 }
+
+internal fun Prepared.networkPrepared() = NetworkPrepared(id, revision, epoch, tailnet, controlUrl, invalidControl)

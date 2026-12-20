@@ -12,8 +12,6 @@ import com.briqt.moke.core.uniffi.ReplyKind
 import com.briqt.moke.core.uniffi.RequestId
 import com.briqt.moke.core.uniffi.applicationKernel
 import com.briqt.moke.kernel.checkSharedKernel
-import com.briqt.moke.net.DialTicket
-import com.briqt.moke.net.UdpRelay
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.AbstractCoroutineContextElement
@@ -93,23 +91,18 @@ class ReclaimsTest {
     @Test(timeout = 15_000)
     fun cancelledOffersCloseBeforeAbandonmentCanDisposeThem() = withKernel {
         withTimeout(10_000) {
-            for (relay in listOf(false, true)) {
+            coroutineScope {
                 val op = submit(ReplyKind.HANDLE)
                 val id = request(op)
                 val work = KernelHost.Work(null)
                 val leases = AtomicInteger(1)
                 val closes = AtomicInteger()
                 val finish = CompletableDeferred<Unit>()
-                val live = { !work.waiter.isCancelled }
-                val book = object : RelayBook {
-                    override fun find(resource: ULong): UdpRelay? = null
-                    override fun keep(relay: UdpRelay) { work.relay = relay; work.waiter.cancel() }
+                work.handed = AutoCloseable {
+                    closes.incrementAndGet()
+                    leases.decrementAndGet()
                 }
-                val offer = { ticket: DialTicket -> work.ticket = ticket; work.waiter.cancel() }
-                assertThrows(IllegalStateException::class.java) {
-                    if (relay) registerOffer(UdpRelay("test", 1), book::keep, live)
-                    else registerOffer(DialTicket("example", 1, "", ""), offer, live)
-                }
+                work.waiter.cancel()
                 val response = HostAnswer.Failed
                 val reached = CompletableDeferred<Unit>()
                 val dispose = CompletableDeferred<Unit>()
@@ -118,10 +111,7 @@ class ReclaimsTest {
                 fun release(): Job? =
                     reclaims.close(op) {
                         finish.await()
-                        assertEquals(relay, work.relay != null)
-                        assertEquals(!relay, work.ticket != null)
-                        closes.incrementAndGet()
-                        leases.decrementAndGet()
+                        checkNotNull(work.handed).close()
                     }
                 val sending = CompletableDeferred<Unit>()
                 val answer = try {

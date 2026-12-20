@@ -485,10 +485,12 @@ async fn acquire(kernel: &'static Kernel, source: OperationId, job: Job) {
         }
     };
     settle(registry, t, result, observed);
-    owner.revoke();
+    kernel.files_cancel(root);
     drop(worker);
     drain_attempt(&owner, |call| drain_host(&kernel.port, root, call)).await;
-    registry.drain(root).await;
+    while !kernel.files_drain(root).await && registry.lookup(root).is_some() {
+        tokio::time::sleep(crate::platform::RETRY).await;
+    }
     registry.book.lock().unwrap().targets.exit(t);
     registry.notify();
     drop(child);

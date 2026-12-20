@@ -16,6 +16,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 type Pending<T, R> = (T, oneshot::Sender<R>);
 #[derive(Default)]
 struct Disk {
+    runtime: Option<Arc<host::Host>>,
     docs: HashMap<Block, Value>,
     writes: Vec<Block>,
     unreadable: bool,
@@ -109,24 +110,27 @@ impl Blobs for Backend {
             _ => panic!(),
         })
     }
+    async fn retire(
+        &self,
+        config: crate::network::Config,
+        local_only: bool,
+    ) -> NetworkCleanupResult {
+        let runtime = self.disk.lock().unwrap().runtime.clone();
+        if let Some(runtime) = runtime {
+            return runtime.retire(config, local_only).await;
+        }
+        let (tx, rx) = oneshot::channel();
+        self.cleanup.send((config.network, tx)).unwrap();
+        rx.await.unwrap()
+    }
     async fn network(&self, request: HostRequest) -> Result<HostAnswer> {
         match request {
             HostRequest::NetworkCancelLogin { .. } => Ok(HostAnswer::Done),
-            HostRequest::NetworkCleanup {
-                prepared, deleting, ..
-            } => {
-                assert!(deleting, "removed networks must remain paused");
-                let (tx, rx) = oneshot::channel();
-                self.cleanup.send((prepared.id, tx)).unwrap();
-                Ok(HostAnswer::NetworkCleaned {
-                    result: rx.await.unwrap(),
-                })
-            }
             _ => panic!(),
         }
     }
     async fn sync(&self, call: SyncCall) -> Result<SyncReply> {
-        if let SyncCall::NetworkRemovalsFinished { operation } = call {
+        if let SyncCall::NetworkRemovalsFinished { operation, .. } = call {
             let mut disk = self.disk.lock().unwrap();
             disk.released.push(operation);
             if std::mem::take(&mut disk.lose_release) {
@@ -1223,6 +1227,18 @@ async fn restore_releases_removals_at_the_network_decision() {
             f.preview().await;
             let disk=f.flow.backend.disk.clone();
             let store=&f.flow.store;
+            let port=&f.flow.port;
+            let net=&port.network;
+            assert_eq!(net.open(crate::network::Bind {
+                root: id(99),
+                bridge: Arc::new(crate::network::fake::FakeBridge::new()),
+                catalog: Arc::new(crate::network::NoCatalog),
+                clock: port.clock.clone(),
+                lineage: port.lineage.clone(),
+                handle: port.handle.clone(),
+                model: String::new(),
+                instance: port.instance(),
+            }), Admission::Accepted);
             let (result,())=tokio::join!(
                 f.flow.backup(apply(), &mut f.session, Serial::default()),
                 async {
@@ -1231,6 +1247,7 @@ async fn restore_releases_removals_at_the_network_decision() {
                     tx.send(NetworkCleanupResult::Absent).unwrap();
                     let (b,tx)=f.cleanup.recv().await.unwrap();
                     assert_eq!(b,"b");
+                    assert!(net.fenced("a") && net.fenced("b"));
                     assert!(disk.lock().unwrap().released.is_empty());
                     if abandon {
                         let rename=StoreEdit::NetworkPut {
@@ -1253,11 +1270,13 @@ async fn restore_releases_removals_at_the_network_decision() {
                         // Neither a lost acknowledgement nor a parked host step can retain A.
                         tokio::time::timeout(Duration::from_secs(3),released).await.expect("still paused behind layout").unwrap();
                         assert_eq!(disk.lock().unwrap().released,[2,2]);
+                        assert!(!net.fenced("a") && !net.fenced("b"));
                         resume.send(()).unwrap();
                     } else {
                         disk.lock().unwrap().lose_network=true;
                         tx.send(NetworkCleanupResult::Absent).unwrap();
                         let physical=f.resolve.recv().await.unwrap();
+                        assert!(net.fenced("a") && net.fenced("b"));
                         assert!(disk.lock().unwrap().released.is_empty());
                         physical.send(()).unwrap();
                     }
@@ -1266,7 +1285,148 @@ async fn restore_releases_removals_at_the_network_decision() {
             let steps=steps(result);
             assert_eq!(steps["networks"]["step"],if abandon {"Partial"} else {"Committed"});
             if !abandon {assert_eq!(disk.lock().unwrap().released,[2]);}
+            assert!(!net.fenced("a") && !net.fenced("b"));
             f.finish().await;
         }
     }).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn e15h_restoring_new_identities_requires_local_cleanup() {
+    tokio::time::timeout(Duration::from_secs(60), restore_new_identities())
+        .await
+        .unwrap();
+}
+
+async fn restore_new_identities() {
+    use crate::network::{
+        Bind,
+        bridge::{NetCall::*, NetReply},
+        fake::FakeBridge,
+    };
+
+    for problem in ["write", "delete", "listing"] {
+        let mut f = Fixture::new(
+            [],
+            json!({"networks":[
+                {"id":"x","name":"X","kind":"TAILSCALE"},
+                {"id":"y","name":"Y","kind":"TAILSCALE"}
+            ]}),
+        );
+        let port = f.flow.port.clone();
+        let disk = f.flow.backend.disk.clone();
+        disk.lock().unwrap().runtime = Some(Arc::new(host::Host {
+            port: port.clone(),
+            root: id(1),
+        }));
+        let bridge = Arc::new(FakeBridge::new());
+        let root = id(99);
+        assert_eq!(
+            port.network.open(Bind {
+                root,
+                bridge: bridge.clone(),
+                catalog: f.flow.store.network_catalog(&port).unwrap(),
+                clock: port.clock.clone(),
+                lineage: port.lineage.clone(),
+                handle: port.handle.clone(),
+                model: String::new(),
+                instance: port.instance(),
+            }),
+            Admission::Accepted
+        );
+        let list = bridge
+            .wait(1, Duration::from_secs(2), |c| matches!(c, RetireList))
+            .await
+            .unwrap()[0];
+        if problem == "listing" {
+            f.preview().await;
+            let result = f
+                .flow
+                .backup(apply(), &mut f.session, Serial::default())
+                .await;
+            assert_eq!(steps(result)["networks"]["reason"], "Cleanup");
+            assert!(!disk.lock().unwrap().docs.contains_key(&Block::Networks));
+        }
+        bridge.reply(list, NetReply::Ids(vec![]));
+        let identities = bridge
+            .wait(1, Duration::from_secs(2), |c| matches!(c, IdentityList))
+            .await
+            .unwrap()[0];
+        bridge.reply(identities, NetReply::Ids(vec!["x".into()]));
+        assert!(port.network.listed().await);
+        let mut sent = bridge.subscribe();
+        let mut seen = 2;
+        let mut state = true;
+        let mut marker = false;
+        for failing in [true, false] {
+            if problem == "listing" && failing {
+                continue;
+            }
+            // The original preview may no longer describe the networks
+            // committed by the first, partial restore.
+            f.preview().await;
+            let r = f.flow.backup(apply(), &mut f.session, Serial::default());
+            tokio::pin!(r);
+            let result = loop {
+                tokio::select! {
+                    r=&mut r => break r.unwrap(),
+                    changed = sent.changed() => changed.unwrap(),
+                }
+                for (serial, call) in bridge.calls().into_iter().skip(seen) {
+                    seen += 1;
+                    let answer = match call {
+                        StateExists { network } => NetReply::Exists(network == "x" && state),
+                        MarkerRead { .. } => NetReply::Exists(false),
+                        Evicted { .. } => NetReply::Done,
+                        RetireWrite { network } if network == "x" => {
+                            if failing && problem == "write" {
+                                bridge.error(serial, "INTERNAL");
+                                continue;
+                            }
+                            marker = true;
+                            NetReply::Done
+                        }
+                        MarkerClear { network } if network == "x" && marker => NetReply::Done,
+                        StateDelete { network } if network == "x" && marker => {
+                            if failing && problem == "delete" {
+                                bridge.error(serial, "INTERNAL");
+                                continue;
+                            }
+                            state = false;
+                            NetReply::Done
+                        }
+                        RetireClear { network } if network == "x" && !state => {
+                            marker = false;
+                            NetReply::Done
+                        }
+                        _ => panic!("unexpected network operation"),
+                    };
+                    bridge.reply(serial, answer);
+                }
+            };
+            let output = json_value(&result.value.unwrap()).unwrap();
+            assert_eq!(output["steps"]["networks"]["reason"] == "Cleanup", failing);
+            let mut ids = output["needsLogin"].as_array().unwrap().clone();
+            ids.sort_by_key(|id| id.to_string());
+            assert_eq!(
+                json!(ids),
+                if failing {
+                    json!(["y"])
+                } else {
+                    json!(["x", "y"])
+                }
+            );
+            let networks = disk.lock().unwrap().docs[&Block::Networks].clone();
+            assert_eq!(networks.as_array().unwrap().len(), ids.len());
+            assert_eq!(state, failing);
+            assert_eq!(marker, failing && problem == "delete");
+        }
+        assert!(
+            bridge
+                .find(|call| matches!(call, StartNode { .. } | Logout { .. }))
+                .is_empty()
+        );
+        assert!(port.network.finish(root).await);
+        f.finish().await;
+    }
 }

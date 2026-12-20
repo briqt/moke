@@ -17,6 +17,11 @@ pub(super) trait Blobs: Send + Sync + 'static {
         &self,
         request: HostRequest,
     ) -> impl Future<Output = Result<HostAnswer, StoreStatus>> + Send;
+    fn retire(
+        &self,
+        config: crate::network::Config,
+        local_only: bool,
+    ) -> impl Future<Output = NetworkCleanupResult> + Send;
     fn revoked(&self, network: String, epoch: u64) -> impl Future<Output = ()> + Send;
     fn request(
         &self,
@@ -45,6 +50,27 @@ impl Blobs for Host {
                 Unanswered::Refused => StoreStatus::Busy,
                 _ => StoreStatus::Unknown,
             })
+    }
+
+    async fn retire(
+        &self,
+        config: crate::network::Config,
+        local_only: bool,
+    ) -> NetworkCleanupResult {
+        use crate::network::Retired;
+        let id = config.network.clone();
+        let epoch = config.epoch;
+        match self
+            .port
+            .network
+            .retire(&id, Some(config), epoch, local_only)
+            .await
+        {
+            Retired::Cleared { logged_out } => NetworkCleanupResult::Cleared { logged_out },
+            Retired::Absent => NetworkCleanupResult::Absent,
+            Retired::Unfinished => NetworkCleanupResult::Unfinished,
+            Retired::Failed => NetworkCleanupResult::Failed,
+        }
     }
 
     async fn revoked(&self, network: String, epoch: u64) {

@@ -169,8 +169,18 @@ impl Config {
     }
 }
 
+/// Only a complete list can prove an identity has no owner. A missing
+/// document has no such authority, even if it stays missing on retry.
+pub enum NetworkList {
+    Values(std::collections::HashSet<String>),
+    Missing,
+    Unavailable,
+}
+
 /// Reads stored network records.
 pub trait Catalog: Send + Sync + 'static {
+    fn tailnets(&self) -> Boxed<'_, NetworkList>;
+
     /// The record of `network` and the lineage of the view it was read from;
     /// `None` when there is no such record or it cannot be read.
     fn read(&self, network: &str) -> Boxed<'_, Option<(Config, u64)>>;
@@ -180,6 +190,10 @@ pub trait Catalog: Send + Sync + 'static {
 pub struct NoCatalog;
 
 impl Catalog for NoCatalog {
+    fn tailnets(&self) -> Boxed<'_, NetworkList> {
+        Box::pin(async { NetworkList::Unavailable })
+    }
+
     fn read(&self, _: &str) -> Boxed<'_, Option<(Config, u64)>> {
         Box::pin(async { None })
     }
@@ -225,6 +239,49 @@ pub enum Retired {
     Absent,
 }
 
+/// Display fields of the same accepted sample as the node state.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct NodeDetails {
+    pub ips: Vec<String>,
+    pub login_name: String,
+    pub tailnet: String,
+    pub ever_logged_in: bool,
+}
+
+impl std::fmt::Debug for NodeDetails {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NodeDetails(..)")
+    }
+}
+
+impl NodeDetails {
+    fn from_sample(raw: &str, ever_logged_in: bool) -> Self {
+        use moke_domain::store::{Value, parse};
+        let Ok(Value::Object(map)) = parse(raw.as_bytes()) else {
+            return Self::default();
+        };
+        let text = |name: &str| {
+            map.get(name)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        Self {
+            ips: map
+                .get("ips")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+            login_name: text("loginName"),
+            tailnet: text("tailnet"),
+            ever_logged_in,
+        }
+    }
+}
+
 /// What a network looks like now, without waiting for the bridge.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Live {
@@ -233,7 +290,11 @@ pub struct Live {
     pub marker: Marker,
     pub expired: bool,
     pub leases: u32,
+    /// Running proxies, including revisions that still carry older sockets.
+    pub proxies: HashMap<i32, u32>,
     pub state: Option<NodeState>,
+    pub details: NodeDetails,
+    pub control: Option<String>,
     pub fault: bool,
     pub retiring: bool,
     pub completed: Option<Completion>,
@@ -247,7 +308,10 @@ impl Live {
             marker: Marker::Unread,
             expired: false,
             leases: 0,
+            proxies: HashMap::new(),
             state: None,
+            details: NodeDetails::default(),
+            control: None,
             fault: false,
             retiring: false,
             completed: None,
@@ -472,6 +536,19 @@ impl Network {
         rt.retire(id, config, epoch, local_only).await
     }
 
+    /// A committed membership change. The executor keeps outstanding
+    /// settlements and eviction notices even after its record is removed.
+    pub(crate) fn membership(&self, id: &str, present: bool) {
+        if let Some(rt) = self.runtime()
+            && let Some(actor) = rt.actors.lock().unwrap().get(id)
+        {
+            actor.gates.removed.store(!present, Ordering::SeqCst);
+            if !present {
+                let _ = actor.now.send(Now::Fence);
+            }
+        }
+    }
+
     /// Stops admissions to `id` until the returned fence drops.
     pub fn fence(&self, id: &str) -> Fence {
         let gates = self.runtime().and_then(|rt| {
@@ -481,6 +558,18 @@ impl Network {
             Some(actor.gates)
         });
         Fence { gates }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fenced(&self, id: &str) -> bool {
+        self.runtime()
+            .unwrap()
+            .actor(id)
+            .unwrap()
+            .gates
+            .fences
+            .load(Ordering::SeqCst)
+            > 0
     }
 
     /// A dial ticket through the network of `grant` for `holder`.
@@ -602,6 +691,31 @@ impl Network {
                 let _ = actor.now.send(Now::Seal { root });
             }
         }
+    }
+
+    pub(crate) fn cancel_files(
+        &self,
+        files: &crate::files::Registry,
+        root: OperationId,
+    ) -> Option<crate::executor::Phase> {
+        files.cancel_after(root, || self.seal_holder(root))
+    }
+
+    pub(crate) async fn drain_files(
+        &self,
+        files: &crate::files::Registry,
+        root: OperationId,
+    ) -> bool {
+        if self.cancel_files(files, root).is_none()
+            || !self.settled(root, Duration::from_secs(30)).await
+            || !files.drain(root).await
+        {
+            return false;
+        }
+        if let Some(rt) = self.runtime() {
+            rt.table.lock().unwrap().forget(root);
+        }
+        true
     }
 
     /// Waits up to `limit` for `root` to have no record outstanding.
@@ -763,7 +877,9 @@ impl Runtime {
             return Ok(actor.clone());
         }
         let (actor, task) = actor::spawn(self.clone(), id.into());
-        self.tasks.lock().unwrap().push(task);
+        let mut tasks = self.tasks.lock().unwrap();
+        tasks.retain(|t| !t.is_finished());
+        tasks.push(task);
         actors.insert(id.into(), actor.clone());
         Ok(actor)
     }

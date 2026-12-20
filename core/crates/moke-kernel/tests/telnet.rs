@@ -100,7 +100,7 @@ fn host_plane(
                             HostRequest::Prepare => "prepare".to_string(),
                             HostRequest::Route { jump, .. } => format!("route {jump}"),
                             HostRequest::Gateway { jump } => format!("gateway {jump}"),
-                            HostRequest::Diagnostic => "diagnostic".into(),
+                            HostRequest::Diagnostic { .. } => "diagnostic".into(),
                             HostRequest::Verify { jump, .. } => format!("verify {jump}"),
                             HostRequest::Authenticate { jump } => format!("authenticate {jump}"),
                             HostRequest::Banner { jump, .. } => format!("banner {jump}"),
@@ -135,6 +135,7 @@ fn host_plane(
 
 fn route(target: &EffectiveTarget) -> HostAnswer {
     HostAnswer::Route {
+        lineage: 0,
         target: target.clone(),
         epoch: 0,
     }

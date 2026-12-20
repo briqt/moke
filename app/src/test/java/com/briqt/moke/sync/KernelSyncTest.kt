@@ -164,14 +164,6 @@ class KernelSyncTest {
         val adapter = checkNotNull(host.storeRequests)
         val syncHost = checkNotNull(host.syncRequests)
         val first = NetworkEntry(id = retired.first(), name = "renamed")
-        fun canStart(): Boolean = try {
-            app.networks.holdLogin(first.summary(), 1L)
-            app.networks.endLogin(first.summary(), 1L)
-            true
-        } catch (e: com.briqt.moke.net.NetworkRuntime.Failure) {
-            if (e.code != "BUSY") throw e
-            false
-        }
         suspend fun until(ready: () -> Boolean) = withTimeout(5000) {
             while (!ready()) {
                 shadowOf(app.mainLooper).idle()
@@ -222,7 +214,6 @@ class KernelSyncTest {
             val applying = async { sync.apply(plan) }
             try {
                 until { second.isCompleted }
-                assertFalse(canStart())
                 if (abandon) {
                     assertTrue(app.kernelStores.putNetwork(first, true) is EditResult.Saved)
                     assertFalse(app.kernelStores.setLayout(null, listOf("group")))
@@ -232,22 +223,15 @@ class KernelSyncTest {
                 if (abandon) {
                     until { released.isCompleted }
                     assertFalse(applying.isCompleted)
-                    assertTrue("paused behind layout reload", canStart())
                 } else {
                     until { blocked.isCompleted }
                     assertFalse(released.isCompleted)
-                    assertFalse(canStart())
                 }
                 resume.complete(Unit)
                 until { applying.isCompleted }
                 val outcome = applying.await().outcomes[RestoreCategory.NETWORKS]
                 assertEquals(if (abandon) StepOutcome.Partial(StepReason.STALE) else StepOutcome.Committed, outcome)
                 assertEquals(retired, cancelled.toList())
-                assertTrue(canStart())
-                for (id in retired) {
-                    app.networks.pauseForRemoval(id, 0u)
-                    app.networks.resumeAfterRemoval(id, 0u)
-                }
             } finally {
                 proceed.complete(Unit)
                 resume.complete(Unit)

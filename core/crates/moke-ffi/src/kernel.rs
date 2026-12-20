@@ -38,7 +38,7 @@ pub enum HostRequest {
     Gateway {
         jump: bool,
     },
-    Diagnostic,
+    Diagnostic { code: String, detail: String },
     Verify {
         jump: bool,
         algorithm: String,
@@ -131,6 +131,7 @@ pub enum HostAnswer {
     Route {
         target: EffectiveTarget,
         epoch: u64,
+        lineage: u64,
     },
     Ticket {
         resource: u64,
@@ -219,7 +220,7 @@ impl HostAnswer {
                 login,
                 trust_wait,
             },
-            Self::Route { target, epoch } => K::Route { target, epoch },
+            Self::Route { target, epoch, lineage } => K::Route { target, epoch, lineage },
             Self::Ticket {
                 resource,
                 host,
@@ -563,11 +564,11 @@ impl Kernel {
     }
     /// Revokes the file owner of `root`.
     pub async fn files_cancel(&self, root: OperationId) -> Option<Phase> {
-        crate::runtime::kernel().files.cancel(root)
+        crate::runtime::kernel().files_cancel(root)
     }
     /// Waits until the file owner of `root` reclaimed everything, then
     /// forgets it. False when no owner was admitted under `root`.
     pub async fn files_drain(&self, root: OperationId) -> bool {
-        crate::runtime::kernel().files.drain(root).await
+        crate::runtime::kernel().files_drain(root).await
     }
 }

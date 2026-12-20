@@ -110,9 +110,6 @@ class StoreMaintenanceTest {
                 } finally {
                     attempt.cancel()
                 }
-                // A different operation can now claim this identity.
-                app.networks.pauseForRemoval(network.id, 0uL)
-                app.networks.resumeAfterRemoval(network.id, 0uL)
                 val pending = checkNotNull(stores.view(Block.NETWORKS)).blocks.single()
                 assertEquals(ReadState.PENDING, pending.state)
                 assertNull(pending.bytes)

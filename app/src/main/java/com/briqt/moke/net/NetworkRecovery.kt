@@ -25,7 +25,7 @@ val NetworkException.recovery: NetworkRecovery?
         "NEEDS_MACHINE_AUTH" -> NetworkRecovery(RecoveryKind.VIEW_NETWORK, network)
         "PROXY_AUTH", "PROXY_TLS", "PROXY_NO_UDP", "PROXY_REFUSED", "INVALID_ARGUMENT", "CONTROL_CHANGED" ->
             NetworkRecovery(RecoveryKind.EDIT_NETWORK, network)
-        "NOT_IN_TAILNET", "NAME_NOT_FOUND" -> NetworkRecovery(RecoveryKind.EDIT_HOST)
+        "NOT_IN_TAILNET", "NAME_NOT_FOUND", "ROUTE_CHANGED" -> NetworkRecovery(RecoveryKind.EDIT_HOST)
         "CANCELLED" -> null
         else -> NetworkRecovery(RecoveryKind.RETRY, network)
     }

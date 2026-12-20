@@ -52,6 +52,7 @@ pub fn check<T>(
     Ok(())
 }
 
+mod catalog;
 mod edit;
 mod exec;
 mod host;

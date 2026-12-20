@@ -6,9 +6,7 @@ import com.briqt.moke.LanguageWrite
 import com.briqt.moke.LocaleManager
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.*
-import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.SettingsStore
-import com.briqt.moke.data.summary
 import com.briqt.moke.terminal.TailscaleSshAuth
 import java.time.OffsetDateTime
 import kotlinx.coroutines.CancellationException
@@ -40,13 +38,10 @@ internal class SyncHost(
                     SyncReply.Device(version, BackupName.PLATFORM_ANDROID, device, OffsetDateTime.now().toString())
                 }
                 is SyncCall.NetworkRemovalsFinished -> {
-                    app.kernelHost.networkActions.end(call.operation)
+                    app.kernelHost.networkActions.end(call.operation, call.offline)
                     SyncReply.Done
                 }
-                is SyncCall.NetworkLoggedIn -> {
-                    val entry = NetworkEntry.fromJson(call.entry.obj())
-                    SyncReply.LoggedIn(app.networks.hasLoggedIn(entry.summary()))
-                }
+                is SyncCall.NetworkLoggedIn -> SyncReply.LoggedIn(false)
                 SyncCall.PrefsExport -> SyncReply.Exported(
                     encodePrefs(settings.exportChecked()).toString().encodeToByteArray(), LocaleManager.currentTag(app),
                 )

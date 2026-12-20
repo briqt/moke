@@ -66,6 +66,12 @@ impl Kernel {
             lane,
         }
     }
+    pub fn files_cancel(&self, root: control::OperationId) -> Option<executor::Phase> {
+        self.network.cancel_files(&self.files, root)
+    }
+    pub async fn files_drain(&self, root: control::OperationId) -> bool {
+        self.network.drain_files(&self.files, root).await
+    }
     pub fn handle(&self) -> &tokio::runtime::Handle {
         self.runtime.handle()
     }

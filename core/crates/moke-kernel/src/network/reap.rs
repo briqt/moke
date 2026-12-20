@@ -5,10 +5,10 @@
 //! tick, recovery rounds after a resume, and reclaiming room when the
 //! bridge has no more for a start.
 
-use super::Runtime;
 use super::actor::Now;
 use super::bridge::{NetCall, NetReply, Settle, Settled};
-use std::collections::HashMap;
+use super::{NetworkList, Runtime};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
@@ -115,22 +115,16 @@ pub(crate) async fn reclaim(rt: &Arc<Runtime>, except: &str) {
     }
 }
 
-/// Lists retirement markers until that succeeds, then ticks.
+/// Directory and catalog I/O run alongside ticks and settlement processing.
 pub(crate) async fn hub(rt: Arc<Runtime>, mut rx: mpsc::UnboundedReceiver<HubMsg>) {
+    let startup = startup(&rt);
+    tokio::pin!(startup);
+    let mut started = false;
     let (settle_tx, mut settle) = mpsc::unbounded_channel::<Settled>();
-    let mut list = Some(send(&rt, NetCall::RetireList, &settle_tx));
-    let mut list_retry: Option<Instant> = None;
-    let mut list_failures = 0u32;
     let mut sweep: Option<u64> = None;
     let mut ticker = tokio::time::interval_at(Instant::now() + TICK, TICK);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-        let retry = async move {
-            match list_retry {
-                Some(at) => tokio::time::sleep_until(at).await,
-                None => std::future::pending().await,
-            }
-        };
         tokio::select! {
             biased;
             Some(mut msg) = settle.recv() => {
@@ -138,20 +132,7 @@ pub(crate) async fn hub(rt: Arc<Runtime>, mut rx: mpsc::UnboundedReceiver<HubMsg
                 if !msg.settle.final_for_request() {
                     continue;
                 }
-                if Some(msg.due) == list {
-                    list = None;
-                    match msg.settle {
-                        Settle::Answer(super::bridge::NetAnswer::Reply(NetReply::Ids(ids))) => {
-                            startup(&rt, ids).await;
-                        }
-                        // A directory that cannot be listed is not empty.
-                        _ => {
-                            list_failures += 1;
-                            let delay = moke_domain::network::due::return_delay(list_failures);
-                            list_retry = Some(Instant::now() + delay);
-                        }
-                    }
-                } else if Some(msg.due) == sweep {
+                if Some(msg.due) == sweep {
                     sweep = None;
                 }
             }
@@ -160,10 +141,7 @@ pub(crate) async fn hub(rt: Arc<Runtime>, mut rx: mpsc::UnboundedReceiver<HubMsg
                     sweep = Some(send(&rt, NetCall::SweepTickets, &settle_tx));
                 }
             }
-            _ = retry => {
-                list_retry = None;
-                list = Some(send(&rt, NetCall::RetireList, &settle_tx));
-            }
+            _ = &mut startup, if !started => started = true,
             _ = ticker.tick() => {
                 if sweep.is_none() && running(&rt) {
                     sweep = Some(send(&rt, NetCall::SweepTickets, &settle_tx));
@@ -204,24 +182,65 @@ fn running(rt: &Runtime) -> bool {
     rt.actors().iter().any(|a| a.live.borrow().running)
 }
 
-/// Each listed network cleans up before it may start again; every other
-/// network may start once the listing is in.
-async fn startup(rt: &Arc<Runtime>, ids: Vec<String>) {
+async fn backoff(failures: &mut u32) {
+    *failures = failures.saturating_add(1);
+    tokio::time::sleep(moke_domain::network::due::return_delay(*failures)).await;
+}
+
+async fn list(rt: &Runtime, call: NetCall) -> Option<HashSet<String>> {
+    let (tx, mut receipts) = mpsc::unbounded_channel();
+    let mut failures = 0;
+    while !rt.closing() {
+        let due = send(rt, call.clone(), &tx);
+        loop {
+            let mut msg = receipts.recv().await?;
+            rt.table.lock().unwrap().account(&mut msg);
+            if msg.due != due || !msg.settle.final_for_request() {
+                continue;
+            }
+            if let Settle::Answer(super::bridge::NetAnswer::Reply(NetReply::Ids(ids))) = msg.settle
+            {
+                return Some(ids.into_iter().filter(|id| super::valid_id(id)).collect());
+            }
+            break;
+        }
+        backoff(&mut failures).await;
+    }
+    None
+}
+
+/// Only wait for installation of the barriers, never for their file I/O.
+async fn install(rt: &Arc<Runtime>, ids: &HashSet<String>, marked: bool) -> Option<()> {
     let mut pending = Vec::new();
     for id in ids {
-        if let Ok(actor) = rt.actor(&id) {
-            let (tx, rx) = oneshot::channel();
-            if actor.now.send(Now::Startup(tx)).is_ok() {
-                pending.push(rx);
-            } else {
-                return;
-            }
-        }
+        let actor = rt.actor(id).ok()?;
+        let (tx, rx) = oneshot::channel();
+        actor.now.send(Now::Startup { marked, ready: tx }).ok()?;
+        pending.push(rx);
     }
-    // Only wait for installation of the barriers, never for file I/O.
     for ready in pending {
-        if ready.await.is_err() {
-            return;
+        ready.await.ok()?;
+    }
+    Some(())
+}
+
+async fn startup(rt: &Arc<Runtime>) -> Option<()> {
+    let marked = list(rt, NetCall::RetireList).await?;
+    install(rt, &marked, true).await?;
+    let mut candidates = list(rt, NetCall::IdentityList).await?;
+    candidates.retain(|id| !marked.contains(id));
+    if !candidates.is_empty() {
+        let mut failures = 0;
+        while !rt.closing() {
+            match rt.catalog.tailnets().await {
+                NetworkList::Values(stored) => {
+                    candidates.retain(|id| !stored.contains(id));
+                    install(rt, &candidates, false).await?;
+                    break;
+                }
+                NetworkList::Missing => break,
+                NetworkList::Unavailable => backoff(&mut failures).await,
+            }
         }
     }
     rt.listed.send_if_modified(|state| {
@@ -231,4 +250,5 @@ async fn startup(rt: &Arc<Runtime>, ids: Vec<String>) {
         *state = super::Listing::Ready;
         true
     });
+    Some(())
 }

@@ -13,8 +13,9 @@ use crate::{
     identity::{SessionNetworkEpoch, current_route},
     port::{Port, Unanswered},
 };
-use moke_domain::EffectiveTarget;
 use crate::files::transfer::TransferCall;
+use crate::network::{Binding, Connection, Grant, Holder, HolderKind, Lease, Review};
+use moke_domain::{EffectiveTarget, RouteNetworkConfig, network::codes::NetCode};
 use moke_ssh::{
     Credential, DialTicket, Hop, HostKeyInfo, HostKeyVerdict, SshError,
     hooks::{AsyncHooks, GatewayLease, Hook},
@@ -54,7 +55,7 @@ pub enum HostRequest {
     Gateway {
         jump: bool,
     },
-    Diagnostic,
+    Diagnostic { code: String, detail: String },
     Verify {
         jump: bool,
         algorithm: String,
@@ -136,6 +137,7 @@ pub enum HostAnswer {
     Route {
         target: EffectiveTarget,
         epoch: u64,
+        lineage: u64,
     },
     Ticket {
         resource: u64,
@@ -230,7 +232,7 @@ impl HostRequest {
                 | (Self::Prepare, A::Commands { .. })
                 | (Self::Route { .. }, A::Route { .. })
                 | (Self::Gateway { .. }, A::Ticket { .. })
-                | (Self::Diagnostic, A::Diagnostic { .. })
+                | (Self::Diagnostic { .. }, A::Diagnostic { .. })
                 | (Self::Verify { .. }, A::Verified { .. })
                 | (
                     Self::Authenticate { .. },
@@ -413,6 +415,7 @@ pub struct Platform {
     /// Routes a dismissed approval prompt to this dial alone and names the
     /// prompt its authentication ends.
     pub approval: Arc<DialApproval>,
+    pub(crate) dial: Arc<NetworkDial>,
 }
 impl Platform {
     /// The request whose answer showed the prompt on show for this dial.
@@ -517,26 +520,192 @@ impl Platform {
         Ok((answer, child))
     }
 }
+/// One first-hop socket. SSH retains its hooks in the transport handler;
+/// a plain terminal stream keeps this registration with its link.
+pub(crate) struct NetworkDial {
+    holder: Holder,
+    grant: Mutex<Option<Grant>>,
+    ticket: Mutex<Weak<Lease>>,
+    connection: Mutex<Option<Connection>>,
+}
+
+impl NetworkDial {
+    pub(crate) fn new(holder: Holder) -> Arc<Self> {
+        Arc::new(Self {
+            holder,
+            grant: Mutex::default(),
+            ticket: Mutex::default(),
+            connection: Mutex::default(),
+        })
+    }
+
+    #[cfg(any(feature = "vt", test))]
+    pub(crate) fn session(port: &Port, root: OperationId, session: OperationId) -> Arc<Self> {
+        let port = port.clone();
+        Self::new(Holder {
+            root,
+            kind: if root == session {
+                HolderKind::Session
+            } else {
+                HolderKind::Guard
+            },
+            revoke: Arc::new(move || {
+                let handle = port.handle.clone();
+                let port = port.clone();
+                handle.spawn(async move {
+                    let _ = port.cancel(session).await;
+                });
+            }),
+        })
+    }
+}
+
+struct RouteReview<'a>(&'a Platform, Hop);
+impl Review for RouteReview<'_> {
+    fn review(&mut self) -> crate::network::Boxed<'_, Result<Grant, NetCode>> {
+        Box::pin(async move {
+            self.0
+                .checked(self.1)
+                .await
+                .map_err(|error| match error {
+                    SshError::Cancelled => NetCode::Cancelled,
+                    _ => NetCode::RouteChanged,
+                })?
+                .ok_or(NetCode::RouteChanged)
+        })
+    }
+}
+
+impl Platform {
+    async fn checked(&self, hop: Hop) -> Result<Option<Grant>, SshError> {
+        let HostAnswer::Route {
+            target,
+            epoch,
+            lineage,
+        } = self
+            .ask(HostRequest::Route {
+                jump: hop == Hop::Jump,
+                approval: self.shown(),
+            })
+            .await?
+        else {
+            return Err(SshError::Callback);
+        };
+        if !current_route(
+            &self.target,
+            self.epoch,
+            &target,
+            SessionNetworkEpoch(epoch),
+        ) {
+            return Err(SshError::Callback);
+        }
+        let Some(n) = &self.target.network else {
+            return Ok(None);
+        };
+        let binding = match &n.config {
+            RouteNetworkConfig::Tailscale { control_url } => Binding::Tailnet {
+                control: control_url.clone(),
+            },
+            RouteNetworkConfig::Proxy {
+                proxy_type,
+                host,
+                port,
+            } => Binding::Proxy {
+                kind: match proxy_type.as_str() {
+                    "SOCKS5" => "socks5",
+                    "SOCKS4" => "socks4a",
+                    "HTTP" => "http",
+                    "HTTPS" => "https",
+                    _ => return Err(SshError::Callback),
+                }
+                .into(),
+                host: host.clone(),
+                port: u16::try_from(*port).map_err(|_| SshError::Callback)?,
+            },
+            RouteNetworkConfig::InvalidControl => return Err(SshError::Callback),
+        };
+        Ok(Some(Grant {
+            network: n.id.clone(),
+            revision: n.revision,
+            binding,
+            epoch,
+            lineage,
+        }))
+    }
+
+    async fn diagnosed<T>(&self, result: Result<T, NetCode>) -> Result<T, SshError> {
+        match result {
+            Ok(v) => Ok(v),
+            Err(NetCode::Cancelled) => Err(SshError::Cancelled),
+            Err(code) => {
+                let code = code.as_str().to_owned();
+                self.ask(HostRequest::Diagnostic {
+                    code: code.clone(),
+                    detail: String::new(),
+                })
+                .await?;
+                Err(SshError::Dial { code })
+            }
+        }
+    }
+
+    #[cfg(feature = "vt")]
+    pub(crate) async fn resolve(&self, host: &str, port: u16) -> Result<String, SshError> {
+        let grant = self.checked(Hop::Target).await?.ok_or(SshError::Callback)?;
+        self.diagnosed(
+            self.port
+                .network
+                .resolve(grant, host, port, &mut RouteReview(self, Hop::Target))
+                .await,
+        )
+        .await
+    }
+
+    #[cfg(feature = "vt")]
+    pub(crate) async fn relay(
+        &self,
+        guard: OperationId,
+        target: String,
+    ) -> Result<crate::network::RelayLease, SshError> {
+        let grant = self.checked(Hop::Target).await?.ok_or(SshError::Callback)?;
+        let holder = Holder {
+            root: guard,
+            kind: HolderKind::Guard,
+            revoke: self.dial.holder.revoke.clone(),
+        };
+        self.diagnosed(
+            self.port
+                .network
+                .open_relay(holder, grant, target, &mut RouteReview(self, Hop::Target))
+                .await,
+        )
+        .await
+    }
+
+    #[cfg(feature = "vt")]
+    pub(crate) async fn start_relay(
+        &self,
+        relay: &crate::network::RelayLease,
+        port: u16,
+        key: &str,
+    ) -> Result<(), SshError> {
+        self.diagnosed(
+            self.port
+                .network
+                .start_relay(relay, port, crate::network::bridge::Secret::new(key))
+                .await,
+        )
+        .await
+    }
+}
+
 impl AsyncHooks for Platform {
     fn before_dial(&self, hop: Hop) -> Hook<()> {
         let this = self.clone();
         Box::pin(async move {
-            if let HostAnswer::Route { target, epoch } = this
-                .ask(HostRequest::Route {
-                    jump: hop == Hop::Jump,
-                    approval: this.shown(),
-                })
-                .await?
-                && current_route(
-                    &this.target,
-                    this.epoch,
-                    &target,
-                    SessionNetworkEpoch(epoch),
-                )
-            {
-                return Ok(());
-            }
-            Err(SshError::Callback)
+            let grant = this.checked(hop).await?;
+            *this.dial.grant.lock().unwrap() = grant;
+            Ok(())
         })
     }
     fn open_dial(&self, hop: Hop) -> Hook<Option<GatewayLease>> {
@@ -545,50 +714,68 @@ impl AsyncHooks for Platform {
             if this.target.network.is_none() {
                 return Ok(None);
             }
-            let (response, mut owner) = this
-                .exchange(HostRequest::Gateway {
-                    jump: hop == Hop::Jump,
-                })
-                .await?;
-            let HostAnswer::Ticket {
-                host,
-                port,
-                username,
-                password,
-                ..
-            } = response
-            else {
-                return Err(SshError::Callback);
-            };
+            let grant = this
+                .dial
+                .grant
+                .lock()
+                .unwrap()
+                .take()
+                .ok_or(SshError::Callback)?;
+            let holder = this.dial.holder.clone();
+            let files = (holder.kind == HolderKind::Files).then_some(holder.root.serial);
+            let lease = Arc::new(
+                this.diagnosed(
+                    this.port
+                        .network
+                        .open_dial(holder, grant, files, &mut RouteReview(&this, hop))
+                        .await,
+                )
+                .await?,
+            );
+            *this.dial.ticket.lock().unwrap() = Arc::downgrade(&lease);
             Ok(Some(GatewayLease::new(
                 DialTicket {
-                    host,
-                    port,
-                    username,
-                    password,
+                    host: lease.host.clone(),
+                    port: lease.port,
+                    username: lease.username.clone(),
+                    password: lease.password.expose().to_owned(),
                 },
                 Box::new(move |_, consumed| {
-                    let op = owner.op;
-                    let port = owner.port.clone();
-                    let finish = owner.handle.spawn(async move {
-                        port.finish_ticket(op, consumed)
-                            .await
-                            .map_err(|_| SshError::Callback)
-                    });
-                    owner.armed = false;
-                    drop(owner);
-                    Box::pin(async move { finish.await.map_err(|_| SshError::Callback)? })
+                    // Diagnostics borrow the ticket only on failure. Dropping the
+                    // last reference to an unused lease schedules its return.
+                    if consumed {
+                        let Ok(ticket) = Arc::try_unwrap(lease) else {
+                            return Box::pin(async { Err(SshError::Callback) });
+                        };
+                        let connection = ticket.complete(true);
+                        *this.dial.connection.lock().unwrap() = connection;
+                    }
+                    Box::pin(async { Ok(()) })
                 }),
             )))
         })
     }
-    fn dial_error(&self, _: Arc<DialTicket>) -> Hook<Option<String>> {
+    fn dial_error(&self, ticket: Arc<DialTicket>) -> Hook<Option<String>> {
         let this = self.clone();
         Box::pin(async move {
-            match this.ask(HostRequest::Diagnostic).await? {
-                HostAnswer::Diagnostic { code } => Ok(code),
-                _ => Err(SshError::Callback),
-            }
+            let lease = this
+                .dial
+                .ticket
+                .lock()
+                .unwrap()
+                .upgrade()
+                .filter(|l| l.username == ticket.username)
+                .ok_or(SshError::Callback)?;
+            let Some(error) = this.port.network.dial_error(&lease).await else {
+                return Ok(None);
+            };
+            let code = error.code.as_str().to_owned();
+            this.ask(HostRequest::Diagnostic {
+                code: code.clone(),
+                detail: error.detail,
+            })
+            .await?;
+            Ok(Some(code))
         })
     }
     fn verify_host_key(&self, hop: Hop, key: HostKeyInfo) -> Hook<HostKeyVerdict> {
