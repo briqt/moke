@@ -17,11 +17,20 @@ pub enum LocalRefusal {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileError {
-    /// The connection could not be established. The host renders the last
-    /// dial's own failure when it recorded one, otherwise this error.
-    Connect { error: SshError },
-    Operation { error: SshError },
-    Local { kind: LocalRefusal },
+    /// The connection could not be established. The host renders the
+    /// failure it recorded for `dial`, the request number of that dial's
+    /// preparation, when it has one, otherwise this error. `None` when the
+    /// host never received that preparation.
+    Connect {
+        error: SshError,
+        dial: Option<u64>,
+    },
+    Operation {
+        error: SshError,
+    },
+    Local {
+        kind: LocalRefusal,
+    },
     /// A directory where a file was expected.
     Directory,
     /// The owner reached a quota or its retained results are full.
@@ -31,12 +40,14 @@ pub enum FileError {
     Cancelled,
 }
 
-/// One failed dial: its error and whether the host reported its own failure
-/// during that dial.
+/// One failed dial: its error, whether the host reported its own failure
+/// during that dial, and the request number of its preparation once the host
+/// could receive it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dialed {
     pub error: SshError,
     pub host: bool,
+    pub dial: Option<u64>,
 }
 
 const NO_CONNECTION: u32 = 6;
@@ -65,7 +76,7 @@ impl FileError {
     /// See [browse_retry]. A local failure inside a pass restarts that pass.
     pub fn browse_retry(&self, host_reported: bool) -> bool {
         match self {
-            Self::Connect { error } => browse_retry(error, host_reported),
+            Self::Connect { error, .. } => browse_retry(error, host_reported),
             Self::Operation { error } => browse_retry(error, false),
             Self::Local { .. } => true,
             Self::Directory | Self::Busy | Self::Gone | Self::Cancelled => false,
@@ -141,6 +152,7 @@ mod tests {
             let failure = match row["stage"].as_str().unwrap() {
                 "connect" => FileError::Connect {
                     error: error(&row["error"]),
+                    dial: None,
                 },
                 "operation" => FileError::operation(error(&row["error"])),
                 "directory" => FileError::Directory,

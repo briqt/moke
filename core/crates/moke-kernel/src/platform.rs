@@ -407,7 +407,17 @@ impl Platform {
         &self,
         request: HostRequest,
     ) -> Result<(HostAnswer, Child), SshError> {
-        let (answer, child) = self.port.ask(self.root, request).await?;
+        self.exchange_noting(request, |_| {}).await
+    }
+
+    /// As [Self::exchange]; `admitted` learns the request's operation once
+    /// the ledger admitted it.
+    pub(crate) async fn exchange_noting(
+        &self,
+        request: HostRequest,
+        admitted: impl FnOnce(OperationId),
+    ) -> Result<(HostAnswer, Child), SshError> {
+        let (answer, child) = self.port.ask_noting(self.root, request, admitted).await?;
         if let HostAnswer::Failure { message, code } = answer {
             self.notices
                 .send(Progress::Failure(message))

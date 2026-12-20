@@ -24,10 +24,13 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Debug, uniffi::Error)]
 pub enum FileError {
-    /// The connection could not be established. The host renders the last
-    /// dial's own failure when it recorded one, otherwise this error.
+    /// The connection could not be established. The host renders the
+    /// failure it recorded for `dial`, the request number of that dial's
+    /// preparation, otherwise this error; `None` when no preparation reached
+    /// the host.
     Connect {
         error: SshError,
+        dial: Option<u64>,
     },
     Operation {
         error: SshError,
@@ -50,8 +53,9 @@ impl From<files::FileError> for FileError {
     fn from(error: files::FileError) -> Self {
         use files::FileError as E;
         match error {
-            E::Connect { error } => Self::Connect {
+            E::Connect { error, dial } => Self::Connect {
                 error: error.into(),
+                dial,
             },
             E::Operation { error } => Self::Operation {
                 error: error.into(),

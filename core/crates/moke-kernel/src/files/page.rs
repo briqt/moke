@@ -507,9 +507,9 @@ impl<C: Connector, L: Local> Actor<C, L> {
                 *self.link.lock().unwrap() = Some(connection);
                 Ok(remote)
             }
-            Err(Dialed { error, host }) => {
+            Err(Dialed { error, host, dial }) => {
                 self.dial_host.store(host, Ordering::Release);
-                Err(FileError::Connect { error })
+                Err(FileError::Connect { error, dial })
             }
         }
     }
@@ -1454,16 +1454,21 @@ mod tests {
         fs.fail_dial(Dialed {
             error: timeout(),
             host: false,
+            dial: Some(5),
         });
         assert_eq!(
             page.connect().await,
-            Err(FileError::Connect { error: timeout() })
+            Err(FileError::Connect {
+                error: timeout(),
+                dial: Some(5)
+            })
         );
         assert_eq!(fs.calls("connect"), 1);
         // A browse does not redial a refusal the host reported...
         fs.fail_dial(Dialed {
             error: SshError::Callback,
             host: true,
+            dial: None,
         });
         assert!(page.home().await.is_err());
         assert_eq!(fs.calls("connect"), 2);
@@ -1471,6 +1476,7 @@ mod tests {
         fs.fail_dial(Dialed {
             error: timeout(),
             host: false,
+            dial: None,
         });
         assert_eq!(page.home().await.unwrap(), HOME);
         assert_eq!((fs.calls("connect"), fs.connections()), (4, 1));

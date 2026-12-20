@@ -76,7 +76,7 @@ class FileFailureMappingTest {
             val row = rows.getJSONObject(i)
             val error = row.optJSONObject("error")
             val failure = when (val stage = row.getString("stage")) {
-                "connect" -> FileException.Connect(ssh(checkNotNull(error)))
+                "connect" -> FileException.Connect(ssh(checkNotNull(error)), null)
                 "operation" -> ssh(checkNotNull(error)).let {
                     if (it is SshException.Cancelled) FileException.Cancelled() else FileException.Operation(it)
                 }

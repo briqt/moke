@@ -161,11 +161,24 @@ impl Port {
         root: OperationId,
         request: HostRequest,
     ) -> Result<(HostAnswer, Child), moke_ssh::SshError> {
+        self.ask_noting(root, request, |_| {}).await
+    }
+    /// As [Self::ask]; `admitted` learns the request's operation as soon as
+    /// the ledger admitted it, before any answer.
+    pub(crate) async fn ask_noting(
+        &self,
+        root: OperationId,
+        request: HostRequest,
+        admitted: impl FnOnce(OperationId),
+    ) -> Result<(HostAnswer, Child), moke_ssh::SshError> {
         use moke_ssh::SshError;
-        let (answer, owner) = self.try_ask(root, request).await.map_err(|e| match e {
-            Unanswered::Refused => SshError::Callback,
-            Unanswered::Dropped | Unanswered::Closed => SshError::Cancelled,
-        })?;
+        let (answer, owner) = self
+            .try_ask_noting(root, request, admitted)
+            .await
+            .map_err(|e| match e {
+                Unanswered::Refused => SshError::Callback,
+                Unanswered::Dropped | Unanswered::Closed => SshError::Cancelled,
+            })?;
         if matches!(answer, HostAnswer::Failed) {
             return Err(SshError::Callback);
         }
@@ -176,6 +189,16 @@ impl Port {
         &self,
         root: OperationId,
         request: HostRequest,
+    ) -> Result<(HostAnswer, Child), Unanswered> {
+        self.try_ask_noting(root, request, |_| {}).await
+    }
+    /// As [Self::try_ask]; `admitted` learns the request's operation as soon
+    /// as the ledger admitted it, before any answer.
+    pub(crate) async fn try_ask_noting(
+        &self,
+        root: OperationId,
+        request: HostRequest,
+        admitted: impl FnOnce(OperationId),
     ) -> Result<(HostAnswer, Child), Unanswered> {
         let (sink, rx) = oneshot::channel();
         let port = self.clone();
@@ -199,6 +222,7 @@ impl Port {
             .await
             .map_err(|_| Unanswered::Closed)?
             .ok_or(Unanswered::Refused)?;
+        admitted(owner.op);
         let answer = rx.await.map_err(|_| Unanswered::Dropped)?;
         Ok((answer, owner))
     }

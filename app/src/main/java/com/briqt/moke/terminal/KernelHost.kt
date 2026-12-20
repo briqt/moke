@@ -520,8 +520,8 @@ internal class HostAttempt(
 
     private val dials = DialRecords()
 
-    /** The failure the host recorded for the latest dial, if any. */
-    val lastDial: Throwable? get() = dials.last
+    /** The failure the host recorded for the dial whose preparation was request [dial], if any. */
+    fun dialRecord(dial: ULong): Throwable? = dials[dial]
 
     private fun note(request: ULong?, cause: Throwable) {
         failure = cause
@@ -551,6 +551,8 @@ internal class HostAttempt(
         val release = owner.onCancel(waiter::cancel)
         fun live() = !waiter.isCancelled && SystemClock.elapsedRealtime().toULong() < job.deadlineMs
         try {
+            // Each preparation starts the record of a new dial, which keeps even its own failure.
+            if (job.request is HostRequest.Prepare) dials.open(resource)
             check(live())
             val request = job.request
             // On a Telnet route the jump host is the only secure shell hop.
@@ -559,8 +561,6 @@ internal class HostAttempt(
                 is HostRequest.Authenticate -> request.jump
                 else -> true
             })
-            // Each preparation starts the record of a new dial.
-            if (request is HostRequest.Prepare) dials.open(resource)
             return when (request) {
                 HostRequest.Prepare -> if (route.host.isTelnet) {
                     val jump = route.jump
@@ -664,7 +664,8 @@ internal class DialRecords {
         if (dials[dial] == null) dials[dial] = cause
     }
 
-    val last: Throwable? @Synchronized get() = dials.lastEntry()?.value
+    /** What was recorded for the dial whose preparation was request [prepare]; nothing for any other dial. */
+    @Synchronized operator fun get(prepare: ULong): Throwable? = dials[prepare]
 }
 
 /** Platform answers for a datagram link through a network. */

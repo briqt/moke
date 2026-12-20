@@ -151,6 +151,7 @@ pub async fn connect_owned<C: Connector>(
     let cancelled = || Dialed {
         error: SshError::Cancelled,
         host: false,
+        dial: None,
     };
     let Some(_worker) = owner.enter() else {
         return Err(cancelled());
@@ -211,8 +212,10 @@ impl<H: Handshake> Dialer<H> {
         });
         let mut dismissed = approval.dismissed();
         let (halt, halting) = watch::channel(false);
+        let prepared = std::sync::Mutex::new(None);
         let work = {
             let platform = platform.clone();
+            let prepared = &prepared;
             async move {
                 // A question to the host holds nothing: halting drops it.
                 let ask = |request| {
@@ -225,8 +228,16 @@ impl<H: Handshake> Dialer<H> {
                         }
                     }
                 };
-                let HostAnswer::Commands { trust_wait, .. } = ask(HostRequest::Prepare).await?
-                else {
+                // The host keeps what it records for this dial by the number of
+                // this request.
+                let prepare = platform.exchange_noting(HostRequest::Prepare, |op| {
+                    *prepared.lock().unwrap() = Some(op.serial);
+                });
+                let commands = tokio::select! {
+                    answer = prepare => answer?.0,
+                    _ = halted(halting.clone()) => return Err(SshError::Cancelled),
+                };
+                let HostAnswer::Commands { trust_wait, .. } = commands else {
                     return Err(SshError::Callback);
                 };
                 let route = self
@@ -282,6 +293,7 @@ impl<H: Handshake> Dialer<H> {
                 error => error,
             },
             host,
+            dial: *prepared.lock().unwrap(),
         })
     }
 }
@@ -538,6 +550,7 @@ mod tests {
     struct Host {
         asked: Vec<&'static str>,
         prompts: Vec<RequestId>,
+        prepares: Vec<u64>,
     }
 
     /// Answers every platform request; a failing preparation carries a reason.
@@ -552,6 +565,9 @@ mod tests {
                 let Some((request, _)) = port.host_request(id).await.unwrap() else {
                     continue;
                 };
+                if matches!(request, HostRequest::Prepare) {
+                    host.lock().unwrap().prepares.push(id.owner.serial);
+                }
                 let (name, answer) = match request {
                     HostRequest::Prepare if fail_prepare => (
                         "prepare",
@@ -636,7 +652,8 @@ mod tests {
             failed,
             Dialed {
                 error: SshError::AuthFailed,
-                host: false
+                host: false,
+                dial: Some(host.lock().unwrap().prepares[0]),
             }
         );
         assert_eq!(
@@ -713,10 +730,55 @@ mod tests {
             refused,
             Dialed {
                 error: SshError::Callback,
-                host: true
+                host: true,
+                dial: Some(host.lock().unwrap().prepares[0]),
             }
         );
         assert_eq!(host.lock().unwrap().asked, ["prepare"]);
         server.abort();
+
+        // A preparation the ledger had no room for never reached the host:
+        // the failure names no dial, so no earlier dial's record applies.
+        let root = OperationId {
+            instance: 11,
+            serial: 2,
+        };
+        let mut waiting = Vec::new();
+        loop {
+            let (admitted, admission) = tokio::sync::oneshot::channel();
+            let mut asking = tokio::spawn({
+                let port = port.clone();
+                async move {
+                    port.ask_noting(root, HostRequest::Resolve, |_| {
+                        let _ = admitted.send(());
+                    })
+                    .await
+                    .map(|_| ())
+                }
+            });
+            tokio::select! {
+                Ok(()) = admission => waiting.push(asking),
+                refused = &mut asking => {
+                    assert_eq!(refused.unwrap(), Err(SshError::Callback));
+                    break;
+                }
+            }
+        }
+        let refused = dialer(false)
+            .connect(Owner::default(), Stop::default())
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(
+            refused,
+            Dialed {
+                error: SshError::Callback,
+                host: false,
+                dial: None,
+            }
+        );
+        for task in waiting {
+            task.abort();
+        }
     }
 }

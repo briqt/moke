@@ -79,10 +79,12 @@ internal class KernelFiles(
         throw translate(failure)
     }
 
-    private fun translate(failure: FileException): Throwable =
-        fileFailure(failure, attempt.lastDial, app.localized(R.string.sftp_operation_failed)) {
+    private fun translate(failure: FileException): Throwable {
+        val recorded = (failure as? FileException.Connect)?.dial?.let { attempt.dialRecord(it) }
+        return fileFailure(failure, recorded, app.localized(R.string.sftp_operation_failed)) {
             RustSshHooks(app, access, binding, app.knownHosts) {}.translate(it)
         }
+    }
 
     /** A notice a dial left, such as a newly trusted host key; taken once. */
     @Volatile private var notice: String? = null
