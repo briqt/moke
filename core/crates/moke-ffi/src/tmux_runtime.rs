@@ -32,6 +32,9 @@ pub struct TmuxTask {
 }
 #[uniffi::remote(Enum)]
 pub enum TmuxResource {
+    Retired {
+        id: OperationId,
+    },
     CheckRoute {
         scope: TmuxScope,
     },

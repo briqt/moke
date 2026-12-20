@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.data.kernel.StoredRoute
 import android.content.Context
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.*
@@ -8,7 +9,7 @@ import com.briqt.moke.data.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.ConcurrentHashMap
 
 /** The application owns deliveries even when there are no visible terminals. */
 internal class KernelTmuxBackend(
@@ -19,12 +20,14 @@ internal class KernelTmuxBackend(
     keys: KeyStore,
     settings: SettingsStore,
     storeMutex: Mutex,
+    private val routeRead: suspend (String, Boolean) -> StoredRoute = sessions::storedRouteOf,
 ) : TmuxBackend(sessions, context, hosts, networks, keys, settings, storeMutex), KernelHost.TmuxDeliveries {
     private val host get() = (context.applicationContext as MokeApplication).kernelHost
     private val ingress = Mutex()
-    private val workers = AtomicInteger()
+    private val workers = ConcurrentHashMap<OperationId, Job>()
     private lateinit var authorization: TmuxAuthorization
-    override val busy get() = workers.get() != 0 || ingress.isLocked || links.isNotEmpty()
+    internal val hasWorkers get() = workers.isNotEmpty()
+    override val busy get() = hasWorkers || ingress.isLocked || links.isNotEmpty()
 
     private suspend fun start(): Kernel {
         val kernel = host.start()
@@ -119,6 +122,7 @@ internal class KernelTmuxBackend(
                         scope.launch(parent) { updateRoute(link) }
                     }
                 }
+                is TmuxResource.Retired -> workers[resource.id]?.cancel()
                 is TmuxResource.Finished -> host.forget(resource.root)
                 is TmuxResource.Release -> dispose(resource.scope)
                 is TmuxResource.Handoff -> if (!resource.accepted) dispose(resource.scope) else {
@@ -132,10 +136,11 @@ internal class KernelTmuxBackend(
             }
         }
         for (task in packet.tasks) item {
-            workers.incrementAndGet()
-            scope.launch {
-                try { execute(kernel, task) } finally { workers.decrementAndGet() }
-            }
+            // Register before scheduling: retirement can arrive before the worker runs.
+            val worker = scope.launch(start = CoroutineStart.LAZY) { execute(kernel, task) }
+            workers[task.id] = worker
+            worker.invokeOnCompletion { workers.remove(task.id, worker) }
+            worker.start()
         }
         position = 0
     }
@@ -152,7 +157,7 @@ internal class KernelTmuxBackend(
     ) {
         val link = links[key] ?: return
         repeat(3) { index ->
-            if (withRoute(link, afterStale = index > 0, action = attempt) != true) return
+            if (withRoute(link, routeRead, afterStale = index > 0, action = attempt) != true) return
         }
     }
 

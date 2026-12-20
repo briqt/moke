@@ -74,22 +74,31 @@ internal class KernelStores(
     override suspend fun updateNetworks(transform: (List<NetworkEntry>) -> List<NetworkEntry>?) =
         replace(Block.NETWORKS, NetworkEntry::fromJson, NetworkEntry::toJson, transform)
 
-    /** Recompute only after a definite conflict. A revision is local to its binding. */
+    override suspend fun restoreHosts(transform: HostRestore) =
+        replace(Block.HOSTS, Host::fromJson, Host::toJson, dependencies = true, transform = transform)
+
     private suspend fun <T> replace(
         name: Block, decode: (JSONObject) -> T, encode: (T) -> JSONObject,
         transform: (List<T>) -> List<T>?,
+    ) = replace(name, decode, encode, dependencies = false) { current, _, _ -> transform(current) }
+
+    /** Recompute only after a definite conflict. A revision is local to its binding. */
+    private suspend fun <T> replace(
+        name: Block, decode: (JSONObject) -> T, encode: (T) -> JSONObject,
+        dependencies: Boolean, transform: (List<T>, List<NetworkEntry>, List<KeyEntry>) -> List<T>?,
     ): Boolean = withContext(Dispatchers.Default) {
         val (kernel, root) = host.storeBinding()
+        val names = if (dependencies) listOf(name, Block.NETWORKS, Block.KEYS) else listOf(name)
         repeat(3) {
-            val view = kernel.storeView(root, listOf(name), false) ?: return@withContext false
+            val view = kernel.storeView(root, names, false) ?: return@withContext false
             reflect(root, view)
-            val current = view.blocks.single()
-            val records = when (current.state) {
-                ReadState.MISSING -> emptyList()
-                ReadState.VALUES -> current.records(decode) ?: return@withContext false
-                else -> return@withContext false
-            }
-            val next = transform(records) ?: return@withContext true
+            val current = view.blocks.first()
+            val records = current.readable(decode) ?: return@withContext false
+            val networks = if (dependencies) view.blocks[1].readable(NetworkEntry::fromJson)
+                ?: return@withContext false else emptyList()
+            val keys = if (dependencies) view.blocks[2].readable(KeyEntry::fromJson)
+                ?: return@withContext false else emptyList()
+            val next = transform(records, networks, keys) ?: return@withContext true
             val doc = JSONArray(next.map(encode)).toString().encodeToByteArray()
             val status = submit(StoreEdit.Replace(name, current.revision, doc), root).status
             if (status != StoreStatus.CONFLICT) return@withContext status.saved
@@ -151,13 +160,22 @@ internal class KernelStores(
 
 private val StoreStatus.saved get() = this == StoreStatus.SAVED || this == StoreStatus.UNCHANGED
 
+internal typealias HostRestore = (List<Host>, List<NetworkEntry>, List<KeyEntry>) -> List<Host>?
+
 internal interface RecordUpdates {
+    suspend fun restoreHosts(transform: HostRestore): Boolean
     suspend fun updateHosts(transform: (List<Host>) -> List<Host>?): Boolean
     suspend fun updateKeys(transform: (List<KeyEntry>) -> List<KeyEntry>?): Boolean
     suspend fun updateNetworks(transform: (List<NetworkEntry>) -> List<NetworkEntry>?): Boolean
 }
 
 private fun JSONObject.bytes() = toString().encodeToByteArray()
+
+private fun <T> BlockView.readable(decode: (JSONObject) -> T): List<T>? = when (state) {
+    ReadState.MISSING -> emptyList()
+    ReadState.VALUES -> records(decode)
+    else -> null
+}
 
 internal fun <T> BlockView.records(decode: (JSONObject) -> T): List<T>? = runCatching {
     val list = JSONArray(checkNotNull(bytes).decodeToString(throwOnInvalidSequence = true))

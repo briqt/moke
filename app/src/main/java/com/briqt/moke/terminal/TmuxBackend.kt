@@ -26,7 +26,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -106,15 +105,15 @@ internal abstract class TmuxBackend(
         suspend fun awaitSnapshot() = coroutineScope {
             val ready = async { read(id, true) }
             select {
-                link.session.onUserClose { ready.cancel() }
-                ready.onAwait { if (it.route == Route.Loading) delay(100) }
+                link.session.onUserClose { ready.cancel(); false }
+                ready.onAwait { it.route != Route.Loading }
             }
         }
-        if (afterStale && live()) awaitSnapshot()
+        if (afterStale && live() && !awaitSnapshot()) return null
         while (live()) {
             storeMutex.withLock {
                 val saved = read(id, false)
-                if (!live()) return null
+                if (!live() || saved.route is Route.Unreadable) return null
                 if (saved.route != Route.Loading) {
                     val route = saved.route as? Route.Ok
                     val stamp = route?.let { TmuxTargetStamp.of(it.host, it.jump, it.network) }
@@ -124,7 +123,7 @@ internal abstract class TmuxBackend(
                     return action(route, TmuxClaimRoute(TmuxRoute(stamp, saved.epoch), saved.lineage))
                 }
             }
-            awaitSnapshot()
+            if (!awaitSnapshot()) return null
         }
         return null
     }

@@ -1,5 +1,14 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.core.uniffi.TmuxAction
+import com.briqt.moke.core.uniffi.StoreCall
+import com.briqt.moke.core.uniffi.StoreReply
+import com.briqt.moke.core.uniffi.Block
+import com.briqt.moke.data.AuthType
+import com.briqt.moke.data.KeyEntry
+import com.briqt.moke.data.UnreadableKind
+import com.briqt.moke.data.summary
+import com.briqt.moke.ui.MokeViewModel
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.TmuxInput
@@ -12,6 +21,7 @@ import com.briqt.moke.ui.PreviewTestStorage
 import com.briqt.moke.ui.finishTerminalApplication
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.withLock
+import org.robolectric.Shadows.shadowOf
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
@@ -84,6 +94,124 @@ class TmuxRouteTrackTest {
                 resolved.complete(Unit)
                 sessions.dispose(ts, notifyBackend = true)
             }
+        }
+    }
+
+    @Test(timeout = 15_000) fun retiringARequestReleasesItsRouteWait(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val sessions = app.sessions
+        val waiting = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val tmux = KernelTmuxBackend(sessions, app, app.hostStore, app.networkStore, app.keyStore,
+            app.settingsStore, app.storeMutex) { _, wait ->
+            if (wait) {
+                waiting.complete(Unit)
+                release.await()
+            }
+            val route = if (release.isCompleted) Route.Unreadable(UnreadableKind.HOSTS) else Route.Loading
+            StoredRoute(route, 0, 0u)
+        }
+        withTimeout(10_000) {
+            val ts = sessions.open(Host().summary(), networkEpoch = 0, ephemeral = true,
+                suppressLogin = true, observeTmux = true, temporaryObserver = true)
+            val key = ts.tmux.key
+            suspend fun until(done: () -> Boolean) {
+                while (!done()) {
+                    shadowOf(app.mainLooper).idle()
+                    yield()
+                }
+            }
+            try {
+                tmux.beforePublish(ts)
+                assertTrue(tmux.fact(TmuxInput.Eof(key)).accepted)
+                val create = async { tmux.request(key, TmuxAction.Create("new")) }
+                try {
+                    until { waiting.isCompleted }
+                    create.cancelAndJoin()
+                    assertNotNull("cancelled worker still waiting", withTimeoutOrNull(3_000) { until { !tmux.hasWorkers } })
+                    assertNotNull(tmux.snapshot(key))
+                    assertFalse(release.isCompleted)
+                } finally {
+                    release.complete(Unit)
+                    create.cancelAndJoin()
+                }
+            } finally {
+                tmux.close(ts)
+                sessions.dispose(ts)
+                until { !tmux.busy }
+            }
+        }
+    }
+
+    @Test(timeout = 15_000) fun aFailedKeyReadOnlyBlocksRoutesThatNeedAKey(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val direct = Host(id = "direct")
+        val keyed = Host(id = "keyed", authType = AuthType.KEY, keyId = "k", persistence = SessionPersistence.TMUX)
+        val sessions = app.sessions
+        var reads = 0
+        app.kernelHost.storeRequests = object : KernelHost.StoreRequests {
+            override suspend fun answer(request: StoreCall, authorize: () -> Boolean): StoreReply {
+                if (request is StoreCall.Read && request.name == Block.KEYS) {
+                    reads++
+                    return StoreReply.Io
+                }
+                return app.legacyBlobs.answer(request, authorize)
+            }
+        }
+        withTimeout(10_000) {
+            assertTrue(app.kernelStores.updateHosts { listOf(direct, keyed) })
+            assertTrue(sessions.storedRouteOf(direct.id).route is Route.Ok)
+            assertEquals(Route.Unreadable(UnreadableKind.KEYS), sessions.storedRouteOf(keyed.id).route)
+            val ts = sessions.open(keyed.summary(), networkEpoch = 0, ephemeral = true, suppressLogin = true,
+                observeTmux = true, temporaryObserver = true)
+            try {
+                sessions.tmux.beforePublish(ts)
+                ts.tmux.refusal = "unchanged"
+                assertNull(withTimeout(2_000) { sessions.tmux.updateRoute(ts.tmux) })
+                assertTrue(reads in 1..3)
+                assertEquals("unchanged", ts.tmux.refusal)
+                assertFalse(checkNotNull(sessions.tmux.snapshot(ts.tmux.key)).targetChanged)
+            } finally {
+                sessions.dispose(ts, notifyBackend = true)
+            }
+        }
+    }
+
+    @Test(timeout = 15_000) fun retryWaitsUntilTheKeyCatalogWasRefreshed(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val host = Host(id = "keyed", authType = AuthType.KEY, keyId = "k")
+        val key = KeyEntry(id = "k", name = "key", privateKeyPem = "sample")
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var first = true
+        withTimeout(10_000) {
+            assertTrue(app.kernelStores.updateHosts { listOf(host) })
+            assertTrue(app.kernelStores.updateKeys { listOf(key) })
+            app.kernelHost.storeRequests = object : KernelHost.StoreRequests {
+                override suspend fun answer(request: StoreCall, authorize: () -> Boolean): StoreReply {
+                    if (request is StoreCall.Read && request.name == Block.KEYS) {
+                        if (first) {
+                            first = false
+                            return StoreReply.Unreadable
+                        }
+                        entered.complete(Unit)
+                        withTimeout(5_000) { release.await() }
+                    }
+                    return app.legacyBlobs.answer(request, authorize)
+                }
+            }
+            app.kernelStores.refresh(Block.KEYS)
+            assertTrue(app.sessions.storedRouteOf(host.id).route is Route.Unreadable)
+            val vm = MokeViewModel(app)
+            val retry = async(start = CoroutineStart.UNDISPATCHED) { vm.refreshNetworkReads() }
+            try {
+                entered.await()
+                assertFalse(retry.isCompleted)
+            } finally {
+                release.complete(Unit)
+            }
+            retry.await()
+            assertTrue(app.sessions.storedRouteOf(host.id).route is Route.Ok)
         }
     }
 }

@@ -385,3 +385,42 @@ fn delayed_revocation_skips_connections_at_the_boundary() {
     assert!(hub.snapshot(&old.scope).unwrap().1.target_changed);
     assert!(!hub.snapshot(&current.scope).unwrap().1.target_changed);
 }
+
+#[tokio::test(start_paused = true)]
+async fn retiring_before_delivery_reclaims_only_the_cancelled_step() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for waiter_only in [false, true] {
+            let port = Port::start(
+                &tokio::runtime::Handle::current(),
+                1,
+                Arc::new(crate::port::SystemClock(tokio::time::Instant::now())),
+            );
+            port.tmux_start().await.unwrap();
+            let connection = reg("a");
+            let scope = connection.scope.clone();
+            port.tmux_fact(I::Register { connection }).await.unwrap();
+            port.tmux_fact(I::Eof {
+                scope: scope.clone(),
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                port.tmux_submit(op(1), scope, TmuxAction::Create { name: "new".into() })
+                    .await
+                    .unwrap(),
+                Admission::Accepted
+            );
+            port.tmux_retire(op(1), waiter_only).await.unwrap();
+            let counts = port
+                .dispatch(|ledger, _| {
+                    let t = ledger.tmux.as_ref().unwrap();
+                    (t.pending.len(), t.waiters.len(), t.links.len())
+                })
+                .await
+                .unwrap();
+            assert_eq!(counts, (usize::from(waiter_only), 0, 1));
+        }
+    })
+    .await
+    .unwrap();
+}

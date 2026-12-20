@@ -16,15 +16,15 @@ private fun <T> StoreView.catalog(name: Block, decode: (JSONObject) -> T): ListS
     return when (block.state) {
         ReadState.MISSING -> ListState.Ready(emptyList())
         ReadState.VALUES -> block.records(decode)?.let { ListState.Ready(it) } ?: ListState.Unreadable
-        ReadState.UNREADABLE -> ListState.Unreadable
-        ReadState.PENDING, ReadState.FAILED -> ListState.Loading
+        ReadState.UNREADABLE, ReadState.FAILED -> ListState.Unreadable
+        ReadState.PENDING -> ListState.Loading
     }
 }
 
 internal suspend fun KernelStores.routeOf(hostId: String, wait: Boolean): StoredRoute =
     withContext(Dispatchers.Default) {
         val snapshot = view(Block.HOSTS, Block.NETWORKS, Block.KEYS, wait = wait)
-        if (snapshot == null || snapshot.blocks.any { it.state == ReadState.PENDING || it.state == ReadState.FAILED }) {
+        if (snapshot == null || snapshot.blocks.any { it.state == ReadState.PENDING }) {
             return@withContext StoredRoute(Route.Loading, 0, 0u)
         }
         val route = resolveRouteSummaries(

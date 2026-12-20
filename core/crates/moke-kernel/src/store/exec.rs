@@ -224,7 +224,14 @@ impl<B: Blobs> Executor<B> {
                     if !self.cache.pending.contains(name)
                         && (refresh || !self.cache.blocks.contains_key(name))
                     {
-                        let _ = self.load(*name).await;
+                        // A transport refusal or missing answer leaves the whole
+                        // read indeterminate. A definite I/O failure is per catalog.
+                        if matches!(
+                            self.load(*name).await,
+                            Err(StoreStatus::Busy | StoreStatus::Unknown)
+                        ) {
+                            return;
+                        }
                     }
                 }
                 let _ = tx.send(StoreView {

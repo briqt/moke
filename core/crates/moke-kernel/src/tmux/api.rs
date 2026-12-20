@@ -98,11 +98,23 @@ impl Port {
                 && let Some(w) = t.waiters.remove(&id)
                 && w.result.borrow().is_none()
             {
-                t.input(I::Cancelled {
+                let cancelled = t.input(I::Cancelled {
                     scope: w.source,
                     op_id: w.job,
                     waiter_only,
                 });
+                if cancelled.accepted && !waiter_only {
+                    // Only a step still awaiting its claim belongs to this waiter.
+                    // An admitted write retains its own owner until completion.
+                    let retired: Vec<_> = t
+                        .pending
+                        .extract_if(|_, p| p.step.op_id == w.job && p.execution.is_none())
+                        .map(|(_, p)| p.task.id)
+                        .collect();
+                    for id in retired {
+                        t.resource(TmuxResource::Retired { id });
+                    }
+                }
             }
         })
         .await

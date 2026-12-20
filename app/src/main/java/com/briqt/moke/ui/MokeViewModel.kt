@@ -543,14 +543,17 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshNetworksOnce() = viewModelScope.launch(Dispatchers.IO) { refreshNetworkLive() }
 
     fun retryNetworkReads() {
-        launchStartupTask {
-            writes.refreshRoutes()
-            networkStore.refresh()
-            keyStore.refresh()
-            store.refresh()
-            migrateInlineKeysIfNeeded(store, keyStore, storeMutex, writes)
-        }
+        launchStartupTask { refreshNetworkReads() }
+    }
+
+    suspend fun refreshNetworkReads() = withContext(Dispatchers.IO) {
+        writes.refreshRoutes()
+        networkStore.refresh()
+        keyStore.refresh()
+        store.refresh()
+        migrateInlineKeysIfNeeded(store, keyStore, storeMutex, writes)
         refreshNetworksOnce()
+        Unit
     }
 
     private suspend fun refreshNetworkLive() = coroutineScope {

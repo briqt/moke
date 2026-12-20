@@ -672,7 +672,8 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                     }
                     val reconnectWith = { useSsh: Boolean ->
                         launchSessionRequest("session:${ts.id}", s) {
-                            vm.retryNetworkReads()
+                            vm.refreshNetworkReads()
+                            if (screen !== s || vm.sessions.get(ts.id) !== ts) return@launchSessionRequest null
                             val newId = vm.reconnectSession(ts, useSsh)
                             if (newId.isNotBlank() && newId != ts.id) vm.closeSession(ts.id)
                             newId
@@ -907,7 +908,10 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                             when (recovery.kind) {
                                 RecoveryKind.LOGIN_NETWORK, RecoveryKind.VIEW_NETWORK, RecoveryKind.EDIT_NETWORK -> openNetworkRecovery(recovery, s)
                                 RecoveryKind.EDIT_HOST -> filesState.host?.let { editHost(resolveRecoveryHost(it, recovery), s) }
-                                RecoveryKind.RETRY -> { vm.retryNetworkReads(); vm.filesRefresh() }
+                                RecoveryKind.RETRY -> {
+                                    vm.refreshNetworkReads()
+                                    if (screen === s) vm.filesRefresh()
+                                }
                                 RecoveryKind.USE_SSH -> Unit
                             }
                         } finally { recovering = false }
@@ -1046,7 +1050,11 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                         viewerScope.launch {
                             try {
                                 if (screen !== s) return@launch
-                                if (fileViewerState.recovery?.kind == RecoveryKind.RETRY) vm.retryNetworkReads()
+                                if (fileViewerState.recovery?.kind == RecoveryKind.RETRY) {
+                                    val before = fileViewerState
+                                    vm.refreshNetworkReads()
+                                    if (screen !== s || vm.fileViewerState.value !== before) return@launch
+                                }
                                 if (direct == null) {
                                     vm.retryFileViewer(s.hostId)
                                     return@launch

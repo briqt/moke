@@ -51,6 +51,9 @@ pub struct TmuxTask {
 }
 #[derive(Clone, Debug)]
 pub enum TmuxResource {
+    Retired {
+        id: OperationId,
+    },
     CheckRoute {
         scope: TmuxScope,
     },
