@@ -290,7 +290,7 @@ async fn intents() {
                 tx.send(Ok(HostAnswer::NetworkCleaned { result: reply }))
                     .is_ok()
             );
-            if serial == 8 {
+            let result = if serial == 8 {
                 let (call, write) = next(&mut rx).await;
                 assert!(matches!(
                     call,
@@ -327,14 +327,26 @@ async fn intents() {
                 assert_eq!(pending.blocks[0].state, ReadState::Pending);
                 answer(resolve, StoreReply::Durable { version: 9 });
                 let (_, reload) = next(&mut rx).await;
+                let result =
+                    tokio::time::timeout(Duration::from_secs(1), store.result(root, id(serial)))
+                        .await
+                        .expect("durable removal waited for reload")
+                        .unwrap();
+                let pending = store
+                    .view(root, vec![Block::Networks], false, false)
+                    .await
+                    .unwrap();
+                assert_eq!(pending.blocks[0].state, ReadState::Pending);
                 answer(reload, present(9, b"[]"));
                 for view in readers {
                     assert_eq!(view.await.unwrap().blocks[0].state, ReadState::Values);
                 }
-            }
-            let result = tokio::select! {
-                value = store.result(root, id(serial)) => value.unwrap(),
-                _ = rx.recv() => panic!("unexpected write after cleanup"),
+                result
+            } else {
+                tokio::select! {
+                    value = store.result(root, id(serial)) => value.unwrap(),
+                    _ = rx.recv() => panic!("unexpected write after cleanup"),
+                }
             };
             let expected = match serial {
                 4 => StoreStatus::Conflict,

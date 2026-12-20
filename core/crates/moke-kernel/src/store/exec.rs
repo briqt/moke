@@ -80,7 +80,7 @@ impl Cache {
 // Resolution ends the old write's claim on its route. Only a successful
 // reload makes the block itself readable again.
 enum Resolution {
-    Stopped(Block),
+    Stopped(Block, StoreStatus),
     Reloaded(Block, StoreReply),
 }
 
@@ -95,7 +95,7 @@ pub(super) struct Executor<B> {
     parked: Vec<Message>,
     // Only one write to this block can be unresolved. Its result must not
     // compete with ordinary views for admission after the host has stopped.
-    removal: Option<(String, oneshot::Sender<StoreResult>)>,
+    removal: Option<oneshot::Sender<StoreResult>>,
     tasks: JoinSet<(OperationId, StoreResult)>,
     serial: flows::Serial,
     notifications: JoinSet<(String, u64)>,
@@ -149,7 +149,12 @@ impl<B: Blobs> Executor<B> {
                 }
                 Some(done)=self.resolving.join_next(), if !self.resolving.is_empty()=>{
                     match done.expect("store resolution") {
-                        Resolution::Stopped(name) => {
+                        Resolution::Stopped(name, status) => {
+                            // Resolve returns the original write outcome or fences a write
+                            // that never ran. Neither requires a readable snapshot.
+                            if name == Block::Networks && let Some(tx) = self.removal.take() {
+                                let _ = tx.send(status.into());
+                            }
                             if name == Block::Trust {
                                 self.cache.trust_reserved = false;
                                 for message in std::mem::take(&mut self.parked) {
@@ -163,9 +168,6 @@ impl<B: Blobs> Executor<B> {
                         Resolution::Reloaded(name, reply) => {
                             self.install(name, reply);
                             self.cache.pending.remove(&name);
-                            if name == Block::Networks {
-                                self.confirm_removal();
-                            }
                             for msg in std::mem::take(&mut self.parked) {
                                 self.receive(msg).await;
                             }
@@ -218,22 +220,6 @@ impl<B: Blobs> Executor<B> {
             (network, epoch)
         });
     }
-    fn confirm_removal(&mut self) {
-        let Some((id, tx)) = self.removal.take() else {
-            return;
-        };
-        let status = if !self.cache.physical.contains_key(&Block::Networks) {
-            StoreStatus::Unreadable
-        } else {
-            match edit::networks(self.cache.raw(Block::Networks), &self.port) {
-                Ok(rows) if rows.iter().all(|row| row.record.id != id) => StoreStatus::Saved,
-                Ok(_) => StoreStatus::Io,
-                Err(_) => StoreStatus::Unreadable,
-            }
-        };
-        let _ = tx.send(status.into());
-    }
-
     async fn receive(&mut self, msg: Message) {
         match msg {
             Message::Cancelled => {}
@@ -261,16 +247,13 @@ impl<B: Blobs> Executor<B> {
                 } else if !step.matches(&self.cache) {
                     let _ = tx.send(StoreStatus::Conflict.into());
                 } else if let Some(edit) = step.edit {
-                    let removing = match &edit {
-                        StoreEdit::NetworkRemove { id, .. } => Some(id.clone()),
-                        _ => None,
-                    };
+                    let removing = matches!(edit, StoreEdit::NetworkRemove { .. });
                     let result = self.commit_edit(edit, false).await;
-                    if let Some(id) = removing
+                    if removing
                         && result.status == StoreStatus::Unknown
                         && self.cache.pending.contains(&Block::Networks)
                     {
-                        self.removal = Some((id, tx));
+                        self.removal = Some(tx);
                     } else {
                         let _ = tx.send(result);
                     }
@@ -507,15 +490,10 @@ impl<B: Blobs> Executor<B> {
                     return change.result;
                 }
                 Err(StoreStatus::Busy) => return StoreStatus::Busy.into(),
-                Ok(StoreReply::Conflict) => StoreStatus::Conflict,
-                Ok(StoreReply::Unreadable) => StoreStatus::Unreadable,
-                Ok(StoreReply::Refused) => StoreStatus::Cancelled,
-                Ok(StoreReply::SealFailed) => StoreStatus::Encryption,
-                Ok(StoreReply::TrustRolledBack) if change.waiter.is_some() => StoreStatus::NotSaved,
-                Ok(StoreReply::TrustRolledBack) => StoreStatus::Io,
-                Ok(StoreReply::TrustUnconfirmed) => StoreStatus::Unknown,
-                Ok(StoreReply::Io) => StoreStatus::Io,
-                _ => StoreStatus::Unknown,
+                Ok(reply) => {
+                    write_status(&reply, change.waiter.is_some()).unwrap_or(StoreStatus::Unknown)
+                }
+                Err(_) => StoreStatus::Unknown,
             };
             self.cache.forget(name);
             if status == StoreStatus::Unknown {
@@ -538,6 +516,20 @@ impl<B: Blobs> Executor<B> {
     }
 }
 
+fn write_status(reply: &StoreReply, claimed: bool) -> Option<StoreStatus> {
+    Some(match reply {
+        StoreReply::Durable { .. } => StoreStatus::Saved,
+        StoreReply::Conflict => StoreStatus::Conflict,
+        StoreReply::Unreadable => StoreStatus::Unreadable,
+        StoreReply::Refused => StoreStatus::Cancelled,
+        StoreReply::SealFailed => StoreStatus::Encryption,
+        StoreReply::TrustRolledBack if claimed => StoreStatus::NotSaved,
+        StoreReply::TrustRolledBack | StoreReply::Io | StoreReply::NotApplied => StoreStatus::Io,
+        StoreReply::TrustUnconfirmed => StoreStatus::Unknown,
+        _ => return None,
+    })
+}
+
 async fn resolve(
     backend: Arc<impl Blobs>,
     port: Port,
@@ -547,25 +539,16 @@ async fn resolve(
 ) -> Resolution {
     let mut delay = Duration::from_millis(500);
     loop {
-        if matches!(
-            backend
-                .request(StoreCall::Resolve {
-                    name,
-                    round,
-                    commit
-                })
-                .await,
-            Ok(StoreReply::Durable { .. }
-                | StoreReply::Conflict
-                | StoreReply::NotApplied
-                | StoreReply::Unreadable
-                | StoreReply::SealFailed
-                | StoreReply::Refused
-                | StoreReply::TrustRolledBack
-                | StoreReply::TrustUnconfirmed
-                | StoreReply::Io)
-        ) {
-            return Resolution::Stopped(name);
+        if let Ok(reply) = backend
+            .request(StoreCall::Resolve {
+                name,
+                round,
+                commit,
+            })
+            .await
+            && let Some(status) = write_status(&reply, false)
+        {
+            return Resolution::Stopped(name, status);
         }
         backoff(&port, &mut delay).await;
     }
