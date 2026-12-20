@@ -1,7 +1,7 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::executor::{Owner, Pools, Work};
+use crate::executor::{Owner, Permit, Pools, Rejection, Work};
 use moke_mosh::{Assembly, Change, Decoded, Error, Pending};
 use moke_vt::replica::{Budget, Layout, Operation, Paint, Reconstruction, Surface};
 use std::{pin::Pin, time::Duration};
@@ -47,17 +47,22 @@ impl Job {
     }
 }
 
-pub(super) type Task<'a> = Pin<Box<dyn Future<Output = Result<Output, Error>> + Send + 'a>>;
+pub(super) type Task = Pin<Box<dyn Future<Output = Result<Output, Error>> + Send>>;
 
-/// A single queued acquisition per session. Cancellation drops the waiter.
-/// Once started, the actual worker holds the permit through completion.
-pub(super) fn start<'a>(pools: &'a Pools, owner: Owner, job: Job) -> Task<'a> {
+// A stranded pool can refuse immediately. Back off without taking the
+// display from its owner. The driver bounds this wait in runnable time.
+pub(super) async fn acquire(pools: &Pools, owner: &Owner) -> Result<Permit, Error> {
+    loop {
+        match pools.acquire(Work::Cpu, owner).await {
+            Ok(permit) => return Ok(permit),
+            Err(Rejection::Closed) => return Err(Error::Closed),
+            Err(Rejection::Busy) => tokio::time::sleep(Duration::from_millis(50)).await,
+        }
+    }
+}
+
+pub(super) fn start(permit: Permit, owner: Owner, job: Job) -> Task {
     Box::pin(async move {
-        let permit =
-            tokio::time::timeout(Duration::from_secs(10), pools.acquire(Work::Cpu, &owner))
-                .await
-                .map_err(|_| Error::Limit)?
-                .map_err(|_| Error::Closed)?;
         // A detached worker's output may still own screen allocations
         // after its CPU permit is released. Count that output as well.
         let guard = owner.reserve_resource().ok_or(Error::Closed)?;

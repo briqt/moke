@@ -21,20 +21,28 @@ pub struct Request {
 pub(super) struct Refresh {
     serial: u64,
     handled: u64,
+    failed: bool,
     next: u64,
     pending: Option<Request>,
 }
 
 impl Refresh {
-    pub fn due(&self, path: u64, replied: u64) -> Option<u64> {
-        if self.pending.is_some() {
-            return None;
-        }
-        Some(if self.handled != path {
-            self.next
+    fn needed_at(&self, path: u64, replied: u64) -> u64 {
+        if self.handled != path || self.failed {
+            0
         } else {
-            self.next.max(replied.saturating_add(INTERVAL))
-        })
+            replied.saturating_add(INTERVAL)
+        }
+    }
+
+    pub fn blocks_resume(&self, now: u64, path: u64, replied: u64) -> bool {
+        self.pending.is_some() || now >= self.needed_at(path, replied)
+    }
+
+    pub fn due(&self, path: u64, replied: u64) -> Option<u64> {
+        self.pending
+            .is_none()
+            .then(|| self.next.max(self.needed_at(path, replied)))
     }
 
     pub fn start(&mut self, now: u64, path: u64, replied: u64) -> Option<Request> {
@@ -56,7 +64,8 @@ impl Refresh {
             return false;
         }
         self.pending = None;
-        if success && path == request.path {
+        self.failed = !success || path != request.path;
+        if !self.failed {
             self.handled = path;
             return true;
         }

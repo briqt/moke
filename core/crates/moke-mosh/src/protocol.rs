@@ -79,6 +79,7 @@ pub struct Pending {
     candidate: Candidate,
     fresh: bool,
     retry_tail: bool,
+    ack_due: Option<u64>,
 }
 
 impl Pending {
@@ -528,11 +529,13 @@ impl Peer {
             changes,
             visibility: r.visibility,
         };
+        let deadline = now.runnable.saturating_add(100);
         if shutdown || !msg.diff.is_empty() || !self.screens.retained.contains(&msg.old) {
-            self.schedule_ack(now.runnable.saturating_add(100));
+            self.schedule_ack(deadline);
         }
         Ok(Some(Pending {
             candidate,
+            ack_due: (!msg.diff.is_empty()).then_some(deadline),
             fresh: r.fresh,
             retry_tail: !shutdown || msg.old == FIN,
         }))
@@ -559,6 +562,10 @@ impl Peer {
             Ok(advanced) => advanced,
             Err(error) => return self.failure(now, error),
         };
+        // A send during restoration could only acknowledge the old screen.
+        if advanced && let Some(deadline) = work.ack_due {
+            self.schedule_ack(deadline);
+        }
         if advanced && work.fresh && same_path {
             self.contact = now.elapsed;
         }
@@ -575,6 +582,7 @@ impl Peer {
                 candidate: tail,
                 fresh: false,
                 retry_tail: false,
+                ack_due: None,
             }));
         }
         if self.latest() == FIN {
@@ -1014,6 +1022,28 @@ mod tests {
         }
         data.extend([10, 4, 58, 2, 64, 1].repeat(8191));
         assert!(matches!(payload::host(&data), Err(Error::Limit)));
+        // The synchronous entry point treats the 8193rd operation as
+        // capacity pressure. A subsequent screen can still make progress.
+        let mut p = peer();
+        let mut sender = peer();
+        let mut frame = packet(0, 1, 0).instruction;
+        frame.diff = data;
+        let wire = sender.transport.seal(at(1), &frame, &[]).unwrap();
+        for part in wire {
+            let part = crate::transport::tests::from_server(&sender.transport, &part);
+            p.receive(at(1), true, Visibility(None), &part, |_| {
+                panic!("oversized update")
+            })
+            .unwrap();
+        }
+        assert_eq!((p.latest(), p.screens.full_since), (0, Some(1)));
+        p.accept(at(10_000), packet(0, 2, 0), &mut |_| Receipt::Stored)
+            .unwrap();
+        p.tick(at(10_001));
+        assert_eq!(
+            (p.phase(), p.latest(), p.screens.full_since),
+            (Phase::Active, 2, None)
+        );
         assert!(matches!(
             Instruction::decode(&[8, 1, 16, 0, 24, 1, 32, 0, 40, 0]),
             Err(Error::Version)
@@ -1031,6 +1061,22 @@ mod tests {
         let mut r = packet(n - 1, n, ack);
         r.instruction.diff = vec![10, 5, 18, 3, 34, 1, b'x'];
         p.accept(at(ms), r, &mut |_| Receipt::Stored).unwrap();
+    }
+
+    #[test]
+    fn an_old_ack_cannot_settle_a_screen_still_being_restored() {
+        let mut p = peer();
+        assert_eq!(emit(&mut p, 0, SendResult::Sent).new, 1);
+        let mut r = packet(0, 1, 1);
+        r.instruction.diff = vec![10, 5, 18, 3, 34, 1, b'x'];
+        let work = p.begin(at(1), true, Decoded::new(r)).unwrap().unwrap();
+        assert_eq!(emit(&mut p, 101, SendResult::Sent).ack, 0);
+        p.finish(at(102), work, true, |_| Receipt::Stored).unwrap();
+        let ack = emit(&mut p, 102, SendResult::Sent);
+        assert_eq!(ack.ack, 1);
+        p.accept(at(103), packet(1, 2, ack.new), &mut |_| Receipt::Stored)
+            .unwrap();
+        assert!(p.poll(at(203), &[]).unwrap().is_none());
     }
 
     #[test]

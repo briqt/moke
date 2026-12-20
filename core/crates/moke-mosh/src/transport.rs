@@ -12,6 +12,10 @@ use ocb3::{KeyInit, Ocb3, aead::Aead};
 use std::{
     collections::{BTreeMap, VecDeque},
     io::Write,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 use zeroize::Zeroizing;
 
@@ -35,6 +39,20 @@ pub struct Reception {
 pub struct Assembly {
     group: Group,
     fresh: bool,
+    _charge: Compressed,
+}
+
+// The receiver is the only producer. Workers and cancelled waiters
+// release their bytes only after the compressed storage is gone.
+struct Compressed {
+    queued: Arc<AtomicUsize>,
+    bytes: usize,
+}
+
+impl Drop for Compressed {
+    fn drop(&mut self) {
+        self.queued.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
 }
 
 impl Assembly {
@@ -55,6 +73,7 @@ pub struct Transport {
     mtu: usize,
     replay: Window,
     groups: VecDeque<Group>,
+    queued: Arc<AtomicUsize>,
     timing: Timing,
 }
 
@@ -262,6 +281,7 @@ impl Transport {
             mtu: 1200,
             replay: Window::default(),
             groups: VecDeque::new(),
+            queued: Arc::default(),
             timing: Timing::new(now.runnable),
         })
     }
@@ -367,7 +387,9 @@ impl Transport {
         let id = u64::from_be_bytes(plain[4..12].try_into().unwrap());
         let part = u16::from_be_bytes([plain[12], plain[13]]);
         self.expire(now);
-        let pool = 2 * MAX_BYTES - self.groups.iter().map(|g| g.size).sum::<usize>();
+        let pool = 2 * MAX_BYTES
+            - self.queued.load(Ordering::Relaxed)
+            - self.groups.iter().map(|g| g.size).sum::<usize>();
         let mut g = if let Some(i) = self.groups.iter().position(|g| g.id == id) {
             self.groups.remove(i).unwrap()
         } else {
@@ -401,7 +423,15 @@ impl Transport {
             );
         }
         if complete {
-            return Ok(Some(Assembly { group: g, fresh }));
+            self.queued.fetch_add(g.size, Ordering::Relaxed);
+            return Ok(Some(Assembly {
+                _charge: Compressed {
+                    queued: self.queued.clone(),
+                    bytes: g.size,
+                },
+                group: g,
+                fresh,
+            }));
         }
         if self.groups.len() == 4 {
             let oldest = self
@@ -439,7 +469,7 @@ impl Transport {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn transport() -> Transport {
@@ -490,7 +520,7 @@ mod tests {
         assert_eq!(w.record(89999), Some(false));
     }
 
-    fn from_server(t: &Transport, packet: &[u8]) -> Vec<u8> {
+    pub(crate) fn from_server(t: &Transport, packet: &[u8]) -> Vec<u8> {
         let counter = u64::from_be_bytes(packet[..8].try_into().unwrap());
         let plain = t
             .cipher
@@ -613,6 +643,43 @@ mod tests {
             assert_eq!((t.rto_ms(), t.timing.echo), (50, Some((30, 20))));
         }
         assert!(t.groups.is_empty());
+    }
+
+    #[test]
+    fn queued_assemblies_share_the_fragment_budget_until_consumed_or_cancelled() {
+        let mut t = transport();
+        let mut seq = SERVER;
+        let mut fragment = |id: u64, index: u16, size: usize| {
+            let mut data = vec![0; 4];
+            data.extend(id.to_be_bytes());
+            data.extend(index.to_be_bytes());
+            data.resize(14 + size, 1);
+            let mut packet = seq.to_be_bytes().to_vec();
+            packet.extend(
+                t.cipher
+                    .encrypt(&nonce(seq).into(), data.as_slice())
+                    .unwrap(),
+            );
+            seq += 1;
+            t.collect(Time::default(), true, Visibility(None), &packet)
+        };
+        for i in 0..2047 {
+            assert!(fragment(1, i, 1024).unwrap().is_none());
+        }
+        let waiting = fragment(1, 2047 | 0x8000, 1024).unwrap().unwrap();
+        assert!(fragment(2, 0, 1024).unwrap().is_none());
+        for i in 0..2047 {
+            assert!(fragment(3, i, 1024).unwrap().is_none());
+        }
+        assert!(matches!(fragment(4, 0, 1), Err(Error::Limit)));
+        drop(waiting);
+        for i in 0..2047 {
+            assert!(fragment(4, i, 1024).unwrap().is_none());
+        }
+        let decoding = fragment(4, 2047 | 0x8000, 1024).unwrap().unwrap();
+        assert!(matches!(fragment(5, 0, 1), Err(Error::Limit)));
+        assert!(decoding.decode().is_err());
+        assert!(fragment(5, 0, 1024).unwrap().is_none());
     }
 
     #[test]

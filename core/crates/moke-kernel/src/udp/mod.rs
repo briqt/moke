@@ -18,7 +18,8 @@ use crate::{
 use controls::{Entry, Facts, Flight, Ports};
 use cpu::{Job, Output, Task};
 use moke_mosh::{
-    Assembly, Error, Grid, Input, Peer, Phase, Receipt, SendResult, Time, Transport, Visibility,
+    Assembly, Error, Grid, Input, Peer, Pending, Phase, Receipt, SendResult, Time, Transport,
+    Visibility,
 };
 use moke_vt::replica::{Budget, Layout, Surface};
 use path::{INTERVAL, Sockets};
@@ -84,8 +85,11 @@ pub struct Driver {
 impl Driver {
     pub async fn open(config: Config, pools: &Pools) -> Result<(Self, Client), Error> {
         let owner = Owner::default();
+        let permit = tokio::time::timeout(Duration::from_secs(10), cpu::acquire(pools, &owner))
+            .await
+            .map_err(|_| Error::Limit)??;
         let Output::Open(result) =
-            cpu::start(pools, owner.clone(), Job::Open(config.budget)).await?
+            cpu::start(permit, owner.clone(), Job::Open(config.budget)).await?
         else {
             unreachable!()
         };
@@ -185,7 +189,12 @@ impl Driver {
             if let Some(at) = backend.schedule.due(self.path, reply) {
                 delay = delay.min(at.saturating_sub(now.elapsed));
             }
-            if changed || resumed && backend.pending.is_some() {
+            if changed
+                || resumed
+                    && backend
+                        .schedule
+                        .blocks_resume(now.elapsed, self.path, reply)
+            {
                 backend.blocked = true;
                 sockets.generation += 1;
                 self.abandon_batch(now);
@@ -285,7 +294,7 @@ impl Driver {
         now: Time,
         output: Output,
         current: bool,
-    ) -> Result<Option<Job>, Error> {
+    ) -> Result<Option<(Pending, u64)>, Error> {
         let generation = self
             .sockets
             .as_ref()
@@ -295,11 +304,7 @@ impl Driver {
             Output::Open(_) => unreachable!(),
             Output::Decoded(result, origin) => {
                 if let Ok(Some(work)) = self.peer.begin(now, generation == Some(origin), result) {
-                    return Ok(Some(Job::Restore(
-                        self.view.surface.take().unwrap(),
-                        work,
-                        origin,
-                    )));
+                    return Ok(Some((work, origin)));
                 }
             }
             Output::Restored(mut surface, work, result, origin) => {
@@ -324,10 +329,10 @@ impl Driver {
                         }
                     });
                 self.view.dirty |= surface.latest() != latest;
-                if let Ok(Some(tail)) = tail {
-                    return Ok(Some(Job::Restore(surface, tail, origin)));
-                }
                 self.view.surface = Some(surface);
+                if let Ok(Some(tail)) = tail {
+                    return Ok(Some((tail, origin)));
+                }
             }
             Output::Drawn(surface, result, layout, last) => {
                 self.view.surface = Some(surface);
@@ -357,24 +362,13 @@ impl Driver {
         Ok(None)
     }
 
-    fn next_job(&mut self, now: Time, final_screen: bool) -> Option<Job> {
-        if !self.closing
+    fn wants_draw(&self, now: Time, final_screen: bool) -> bool {
+        !self.closing
             && self.view.receipt.is_none()
             && !self.view.final_sent
             && (self.view.dirty || final_screen)
             && self.peer.latest() != 0
             && self.view.retry.is_none_or(|(_, at)| now.runnable >= at)
-        {
-            self.view.dirty = false;
-            return Some(Job::Draw(
-                self.view.surface.take().unwrap(),
-                self.layout,
-                final_screen,
-            ));
-        }
-        self.assembly
-            .take()
-            .map(|(group, generation)| Job::Decode(group, generation))
     }
 
     // Hold the view observation only across the nonblocking read. In
@@ -431,7 +425,12 @@ impl Driver {
     }
 
     async fn drive(&mut self, pools: &Pools) -> Result<(), Error> {
-        let mut task: Option<Task<'_>> = None;
+        let mut task: Option<Task> = None;
+        let owner = self.owner.clone();
+        let mut waiting = None;
+        let mut decode = None;
+        let mut restore = None;
+        let mut deadline: Option<u64> = None;
         let mut completed = None;
         let authority = self.ports.facts.clone();
         let mut turns = 0;
@@ -463,6 +462,7 @@ impl Driver {
                 self.peer.close(now);
             }
             if facts.paused && !matches!(self.peer.phase(), Phase::Interrupted | Phase::Finished) {
+                waiting = None;
                 if self.closing || ended {
                     return Err(Error::Closed);
                 }
@@ -472,6 +472,9 @@ impl Driver {
                 }
                 continue;
             }
+            if deadline.is_some_and(|until| now.runnable >= until) {
+                self.peer.interrupt(Error::Limit);
+            }
             if completed.is_some() {
                 let live = authority.borrow();
                 if *live != facts {
@@ -479,9 +482,7 @@ impl Driver {
                 }
                 let output = completed.take().unwrap();
                 let current = self.path == facts.path && self.resume == facts.resume;
-                if let Some(job) = self.completed(now, output, current)? {
-                    task = Some(cpu::start(pools, self.owner.clone(), job));
-                }
+                restore = self.completed(now, output, current)?;
             }
             if self.peer.phase() != Phase::Active && self.ports.draining.is_some() {
                 self.abandon_batch(now);
@@ -498,6 +499,9 @@ impl Driver {
             let stopped = matches!(phase, Phase::Finished | Phase::Interrupted);
             let final_screen = stopped || phase == Phase::Linger || self.peer.latest() == u64::MAX;
             if stopped {
+                restore = None;
+                decode = None;
+                deadline = None;
                 self.sockets = None;
                 self.batch = None;
                 self.assembly = None;
@@ -553,12 +557,27 @@ impl Driver {
                     delay = delay.min(batch.until.saturating_sub(now.runnable));
                 }
             }
-            if task.is_none()
-                && let Some(job) = self.next_job(now, final_screen)
-            {
-                task = Some(cpu::start(pools, self.owner.clone(), job));
+            let draw = self.wants_draw(now, final_screen);
+            // Keep one queued decode and one receive slot. Both groups
+            // stay charged while a worker or its permit is outstanding.
+            if task.is_none() && restore.is_none() && !draw && decode.is_none() {
+                decode = self.assembly.take();
+            }
+            if task.is_none() && (restore.is_some() || draw || decode.is_some()) {
+                waiting.get_or_insert_with(|| Box::pin(cpu::acquire(pools, &owner)));
+                // Once interrupted, only the final display can still need
+                // a slot. Its receipt has no protocol timeout.
+                if !stopped {
+                    let until =
+                        *deadline.get_or_insert_with(|| now.runnable.saturating_add(INTERVAL));
+                    delay = delay.min(until - now.runnable);
+                }
+            } else {
+                waiting = None;
+                deadline = None;
             }
             if task.is_none()
+                && !draw
                 && !self.closing
                 && let Some((_, retry)) = self.view.retry
             {
@@ -578,6 +597,31 @@ impl Driver {
                 _ = async { sockets.unwrap().current.readable().await }, if read => self.read(true),
                 _ = async { sockets.unwrap().old.as_ref().unwrap().0.readable().await },
                     if read && sockets.is_some_and(|s| s.old.is_some()) => self.read(false),
+                result = async { waiting.as_mut().unwrap().await }, if waiting.is_some() => {
+                    waiting = None;
+                    let permit = match result {
+                        Ok(permit) => permit,
+                        Err(error) => {
+                            self.peer.interrupt(error);
+                            continue;
+                        }
+                    };
+                    let live = authority.borrow();
+                    if *live != facts || deadline.is_some_and(|at| sample(&*self.clock).runnable >= at) {
+                        continue;
+                    }
+                    deadline = None;
+                    let job = if let Some((work, origin)) = restore.take() {
+                        Job::Restore(self.view.surface.take().unwrap(), work, origin)
+                    } else if draw {
+                        self.view.dirty = false;
+                        Job::Draw(self.view.surface.take().unwrap(), self.layout, final_screen)
+                    } else {
+                        let (group, origin) = decode.take().unwrap();
+                        Job::Decode(group, origin)
+                    };
+                    task = Some(cpu::start(permit, owner.clone(), job));
+                }
                 result = async { task.as_mut().unwrap().await }, if task.is_some() => {
                     task = None;
                     completed = Some(result?);

@@ -231,6 +231,158 @@ async fn wake_waits_for_the_current_refresh_and_probes_once() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_reserved_write_observes_drain_before_the_reader_finishes() {
+    bounded(async {
+        let (mut ports, mut client) = Ports::new(GRID);
+        let permit = client.writer.0.reserve().await.unwrap();
+        let (accepted, prior) = oneshot::channel();
+        accepted.send(Ok(())).unwrap();
+        ports.drain();
+        assert!(matches!(client.reader.next().await, Event::Draining));
+        let (reply, done) = oneshot::channel();
+        permit.send(Entry {
+            write: Write::Resize(Grid::INITIAL),
+            reply,
+        });
+        assert_eq!(client.writer.wait(prior).await, Ok(()));
+        assert_eq!(client.writer.wait(done).await, Err(Error::Closed));
+        assert!(ports.end.is_some());
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_silent_refresh_blocks_resume_until_the_next_success() {
+    bounded(async {
+        let (tx, mut rx) = mpsc::channel(1);
+        let (pools, socket, driver, mut client, budget) = setup(Some(tx)).await;
+        let scenario = async {
+            let addr = packet(&socket, 0).await;
+            for bytes in [P1_0, P1_1] {
+                socket.send_to(bytes, addr).await.unwrap();
+            }
+            let Event::Paint(_held) = client.reader.next().await else {
+                panic!("missing paint")
+            };
+            advance(Duration::from_secs(10)).await;
+            let first = rx.recv().await.unwrap();
+            assert_eq!(packet(&socket, 1).await, addr);
+            first.finish(false);
+            advance(Duration::from_secs(1)).await;
+            client.control.suspend();
+            advance(Duration::from_secs(1)).await;
+            client.control.resume();
+            // Wait for an ordered command to cross the resume boundary.
+            client
+                .writer
+                .send(Write::Keys(Zeroizing::new(Vec::new())))
+                .await
+                .unwrap();
+            advance(Duration::from_millis(7999)).await;
+            assert!(rx.try_recv().is_err());
+            advance(Duration::from_millis(1)).await;
+            let second = rx.recv().await.unwrap();
+            assert_eq!(second.request, Request { id: 2, path: 0 });
+            assert_eq!(
+                socket.try_recv(&mut [0; 2049]).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+            second.finish(true);
+            assert_eq!(packet(&socket, 2).await, addr);
+            assert_eq!(
+                socket.try_recv(&mut [0; 2049]).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+            client.control.close();
+            client.control.revoke();
+        };
+        let (result, ()) = tokio::join!(biased; driver.run(&pools), scenario);
+        assert_eq!(result, Err(Error::Closed));
+        assert_eq!(budget.used(), 0);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn cpu_timeout_preserves_the_offer_and_requires_a_final_receipt() {
+    for abandon in [false, true] {
+        bounded(async {
+            let (pools, socket, mut driver, mut client, budget) = setup(None).await;
+            let remote = socket.local_addr().unwrap();
+            let facts = *driver.ports.facts.borrow();
+            for bytes in [P1_0, P1_1] {
+                driver.receive(Ok((bytes.len(), remote)), bytes, true, facts);
+            }
+            let first = tokio::select! {
+                event = client.reader.next() => event,
+                _ = driver.drive(&pools) => panic!("early exit"),
+            };
+            let Event::Paint(held) = first else {
+                panic!("missing paint")
+            };
+            let holder = Owner::default();
+            let permit = pools.acquire(Work::Cpu, &holder).await.unwrap();
+            if abandon {
+                // A stranded slot refuses immediately instead of queuing.
+                holder.revoke();
+            }
+            driver.receive(Ok((P2_0.len(), remote)), P2_0, true, facts);
+            assert!(driver.assembly.is_some());
+            let scenario = async {
+                advance(Duration::from_millis(9999)).await;
+                assert!(matches!(
+                    client.reader.draining.try_recv(),
+                    Err(oneshot::error::TryRecvError::Empty)
+                ));
+                advance(Duration::from_millis(2)).await;
+                assert!(matches!(client.reader.next().await, Event::Draining));
+                assert!(matches!(
+                    client.reader.end.try_recv(),
+                    Err(oneshot::error::TryRecvError::Empty)
+                ));
+                if abandon {
+                    client.control.close();
+                    assert!(matches!(
+                        client.reader.next().await,
+                        Event::Ended(Err(Error::Closed))
+                    ));
+                    assert!(
+                        held.present(GRID, None, |_| panic!("revoked paint"))
+                            .is_err()
+                    );
+                    drop(permit);
+                    return;
+                }
+                drop(permit);
+                assert!(
+                    held.present(GRID, None, |d| {
+                        assert!(d.bytes.windows(5).any(|w| w == b"first"));
+                        Ok(())
+                    })
+                    .unwrap()
+                );
+                let Event::Paint(last) = client.reader.next().await else {
+                    panic!("missing final paint")
+                };
+                assert!(matches!(
+                    client.reader.end.try_recv(),
+                    Err(oneshot::error::TryRecvError::Empty)
+                ));
+                assert!(last.present(GRID, None, |_| Ok(())).unwrap());
+                assert!(matches!(
+                    client.reader.next().await,
+                    Event::Ended(Err(Error::Limit))
+                ));
+            };
+            let (result, ()) = tokio::join!(biased; driver.run(&pools), scenario);
+            assert_eq!(result, Err(Error::Limit));
+            assert_eq!(budget.used(), 0);
+        })
+        .await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn explicit_close_wakes_backpressure_and_expires_without_confirmation() {
     bounded(async {
         let (pools, socket, driver, mut client, budget) = setup(None).await;
@@ -273,6 +425,13 @@ fn one_refresh_per_interval_only_the_current_result_can_probe() {
     let third = r.start(30002, 2, 20000).unwrap();
     assert!(r.finish(third, 2, true));
     assert_eq!(r.due(2, 39900), Some(49900));
+    let fourth = r.start(49900, 2, 39900).unwrap();
+    assert!(!r.finish(fourth, 2, false));
+    assert!(r.blocks_resume(51000, 2, 50000));
+    assert_eq!(r.due(2, 50000), Some(59900));
+    let fifth = r.start(59900, 2, 50000).unwrap();
+    assert!(r.finish(fifth, 2, true));
+    assert!(!r.blocks_resume(59901, 2, 50000));
 }
 
 // Synthetic server packets with a zero test key. Group one draws "first",

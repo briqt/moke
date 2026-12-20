@@ -28,7 +28,19 @@ impl Writer {
             .send(Entry { write, reply })
             .await
             .map_err(|_| Error::Closed)?;
-        done.await.unwrap_or(Err(Error::Closed))
+        self.wait(done).await
+    }
+
+    pub(super) async fn wait(
+        &self,
+        mut done: oneshot::Receiver<Result<(), Error>>,
+    ) -> Result<(), Error> {
+        // A sender can reserve before drain and publish after the queue
+        // was emptied. Preserve any admission completed before close.
+        tokio::select! {
+            result = &mut done => result.unwrap_or(Err(Error::Closed)),
+            _ = self.0.closed() => done.try_recv().unwrap_or(Err(Error::Closed)),
+        }
     }
 }
 
