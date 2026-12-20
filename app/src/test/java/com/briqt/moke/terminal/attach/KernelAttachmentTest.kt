@@ -27,6 +27,7 @@ import com.sun.jna.NativeLibrary
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.*
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Assume.assumeNotNull
 import org.junit.Test
@@ -39,6 +40,9 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36], application = MokeApplication::class, shadows = [PreviewTestStorage::class])
 class KernelAttachmentTest {
     private val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+
+    // Startup maintenance also opens the kernel when the server fixture is absent.
+    @After fun releaseApplication() = finishTerminalApplication()
 
     private fun host(): Host {
         val server = System.getenv("MOKE_SSH_IT")
@@ -93,7 +97,6 @@ class KernelAttachmentTest {
             file.delete()
             HostKeyPrompt.autoTrust = trust
             app.kernelHost.fileRequests = old
-            finishTerminalApplication()
         }
     }
 
@@ -228,7 +231,6 @@ class KernelAttachmentTest {
             sessions.sessions.value.forEach { sessions.close(it.id) }
             app.kernelHost.fileRequests = original
             HostKeyPrompt.autoTrust = trust
-            finishTerminalApplication()
         }
     }
 }
