@@ -6,6 +6,7 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.graphics.Rect
 import android.net.Uri
+import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
@@ -47,6 +48,8 @@ import com.termux.terminal.TerminalSession
 import com.termux.view.TerminalView
 import com.termux.view.textselection.TextSelectionCursorController
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -196,8 +199,52 @@ class TerminalOverflowPasteMenuTest {
                     }
                 }
 
+                fun setClipAndAwait(label: String, clip: ClipData) {
+                    val before = window.onActivity {
+                        val version = controller.clipboardVersion.value
+                        clipboard.setPrimaryClip(clip)
+                        version
+                    }
+                    await(label, detail = { "version=${controller.clipboardVersion.value}, before=$before" }) {
+                        controller.clipboardVersion.value > before
+                    }
+                }
+
+                fun awaitPopupFocused(label: String): View {
+                    var popup: View? = null
+                    await(
+                        label,
+                        detail = {
+                            runCatching {
+                                window.onActivity { activity ->
+                                    val decor = activity.window.decorView
+                                    val others = WindowInspector.getGlobalWindowViews()
+                                        .filter { it !== decor }
+                                        .joinToString {
+                                            "${it.javaClass.simpleName}(shown=${it.isShown},focus=${it.hasWindowFocus()})"
+                                        }
+                                    "activityFocus=${activity.hasWindowFocus()}, popups=[$others]"
+                                }
+                            }.getOrElse { "detailError=$it" }
+                        },
+                    ) {
+                        window.onActivity { activity ->
+                            val decor = activity.window.decorView
+                            val focused = WindowInspector.getGlobalWindowViews()
+                                .firstOrNull { it !== decor && it.isShown && it.hasWindowFocus() }
+                            if (focused != null && !activity.hasWindowFocus()) {
+                                popup = focused
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    }
+                    return checkNotNull(popup)
+                }
+
                 // 1. Plain text paste over real DropdownMenu PopupWindow.
-                window.onActivity { clipboard.setPrimaryClip(ClipData.newPlainText("cmd", "echo ok")) }
+                setClipAndAwait("plain text clip delivered", ClipData.newPlainText("cmd", "echo ok"))
                 clickByDescription(moreLabel)
                 clickByText(plainPasteLabel)
                 await("plain text pasted") {
@@ -208,15 +255,23 @@ class TerminalOverflowPasteMenuTest {
                 // 2. Direct one-tap upload across real Activity -> PopupWindow focus handoff:
                 // runs uploader immediately and inserts final remote path into the terminal session.
                 await("activity regains focus before second open") { window.onActivity { it.hasWindowFocus() } }
-                window.onActivity { clipboard.setPrimaryClip(fileClip(externalUri)) }
+                setClipAndAwait("file clip notification delivered before second open", fileClip(externalUri))
                 clickByDescription(moreLabel)
                 awaitNode("upload paste menu item") { it.text?.toString() == uploadPasteLabel }.recycle()
+                awaitPopupFocused("upload paste popup acquires window focus from activity")
                 assertFalse(
                     "Focusable DropdownMenu PopupWindow must hold window focus instead of Activity",
                     window.onActivity { it.hasWindowFocus() },
                 )
                 clickByText(uploadPasteLabel)
-                await("direct upload finishes and inserts path into session") {
+                await(
+                    "direct upload finishes and inserts path into session",
+                    detail = {
+                        "status=${termSession.attachments.value}, calls=${recordedCalls.toList()}, " +
+                            "runs=${uploaderRuns.get()}, inserted=${transport.inserted.map { it.first }}, " +
+                            "clipVersion=${controller.clipboardVersion.value}"
+                    },
+                ) {
                     val done = termSession.attachments.value as? AttachmentStatus.Uploaded
                     done != null && done.inserted &&
                         transport.inserted.map { it.first } == listOf("/dir/clip-note.png ")
@@ -232,35 +287,85 @@ class TerminalOverflowPasteMenuTest {
                 // revokes upload consent, enters AttachmentStatus.Confirm(1) with ZERO upload job started,
                 // and only uploads + inserts path after explicit confirm().
                 await("activity regains focus before third open") { window.onActivity { it.hasWindowFocus() } }
-                window.onActivity { clipboard.setPrimaryClip(fileClip(externalUri)) }
+                setClipAndAwait("file clip notification delivered before third open", fileClip(externalUri))
                 clickByDescription(moreLabel)
                 awaitNode("upload paste menu item before dialog") { it.text?.toString() == uploadPasteLabel }.recycle()
+                val popup = awaitPopupFocused("upload paste popup acquires window focus before dialog")
                 var dialog: AlertDialog? = null
                 window.onActivity { activity ->
                     dialog = AlertDialog.Builder(activity).setMessage("focus-interrupt").show()
                 }
-                await("dialog active window") {
-                    val root = instrumentation.uiAutomation.rootInActiveWindow
-                    if (root == null) false else try {
-                        find(root) { it.text?.toString() == "focus-interrupt" }?.also { it.recycle() } != null
-                    } finally {
-                        root.recycle()
+                var dismissed = false
+                try {
+                    await(
+                        "dialog active window steals focus from popup",
+                        detail = {
+                            runCatching {
+                                window.onActivity {
+                                    "popupFocus=${popup.hasWindowFocus()}, dialogFocus=${dialog?.window?.decorView?.hasWindowFocus()}"
+                                }
+                            }.getOrElse { "detailError=$it" }
+                        },
+                    ) {
+                        val dialogVisible = instrumentation.uiAutomation.rootInActiveWindow?.let { root ->
+                            try {
+                                find(root) { it.text?.toString() == "focus-interrupt" }?.also { it.recycle() } != null
+                            } finally {
+                                root.recycle()
+                            }
+                        } ?: false
+                        dialogVisible && window.onActivity {
+                            !popup.hasWindowFocus() && dialog?.window?.decorView?.hasWindowFocus() == true
+                        }
                     }
+                    window.onActivity { dialog?.dismiss() }
+                    dismissed = true
+                } finally {
+                    if (!dismissed) runCatching { window.onActivity { dialog?.dismiss() } }
                 }
-                window.onActivity { dialog?.dismiss() }
+                await(
+                    "popup regains focus after dialog dismiss",
+                    detail = {
+                        runCatching {
+                            window.onActivity { activity ->
+                                "activityFocus=${activity.hasWindowFocus()}, popupShown=${popup.isShown}, popupFocus=${popup.hasWindowFocus()}"
+                            }
+                        }.getOrElse { "detailError=$it" }
+                    },
+                ) {
+                    window.onActivity { popup.isShown && popup.hasWindowFocus() }
+                }
                 awaitNode("upload paste menu item after dialog dismiss") { it.text?.toString() == uploadPasteLabel }.recycle()
                 clickByText(uploadPasteLabel)
-                await("downgraded upload enters AttachmentStatus.Confirm") {
+                await(
+                    "downgraded upload enters AttachmentStatus.Confirm",
+                    detail = {
+                        "status=${termSession.attachments.value}, calls=${recordedCalls.toList()}, " +
+                            "runs=${uploaderRuns.get()}, clipVersion=${controller.clipboardVersion.value}"
+                    },
+                ) {
                     recordedCalls.size == 1 && termSession.attachments.value == AttachmentStatus.Confirm(1)
                 }
-                instrumentation.waitForIdleSync()
+                awaitMainIdle(
+                    "pre-confirm main thread drain",
+                    detail = {
+                        "status=${termSession.attachments.value}, calls=${recordedCalls.toList()}, " +
+                            "runs=${uploaderRuns.get()}, activeBatch=${attachmentUploads.hasActiveBatch(termSession.id)}"
+                    },
+                )
                 assertEquals(listOf(listOf(externalUri) to false), recordedCalls.toList())
                 assertFalse("No upload batch may start before confirm", attachmentUploads.hasActiveBatch(termSession.id))
                 assertEquals(0, uploaderRuns.get())
                 assertTrue(transport.pasted().isEmpty() && transport.inserted.isEmpty())
 
                 window.onActivity { attachmentUploads.confirm(termSession) }
-                await("confirmed upload finishes and inserts path into session") {
+                await(
+                    "confirmed upload finishes and inserts path into session",
+                    detail = {
+                        "status=${termSession.attachments.value}, calls=${recordedCalls.toList()}, " +
+                            "runs=${uploaderRuns.get()}, inserted=${transport.inserted.map { it.first }}"
+                    },
+                ) {
                     val done = termSession.attachments.value as? AttachmentStatus.Uploaded
                     done != null && done.inserted &&
                         transport.inserted.map { it.first } == listOf("/dir/clip-note.png ")
@@ -400,7 +505,7 @@ class TerminalOverflowPasteMenuTest {
                         ev.recycle()
                     }
                 }
-                instrumentation.waitForIdleSync()
+                awaitMainIdle("post-cancel main thread drain")
                 assertTrue(transport.pasted().isEmpty())
                 assertTrue(uploads.isEmpty())
             }
@@ -583,7 +688,13 @@ class TerminalOverflowPasteMenuTest {
                 await("downgraded ActionMode paste enters Confirm(1)") {
                     recordedCalls.size == 1 && termSession.attachments.value == AttachmentStatus.Confirm(1)
                 }
-                instrumentation.waitForIdleSync()
+                awaitMainIdle(
+                    "pre-confirm ActionMode main thread drain",
+                    detail = {
+                        "status=${termSession.attachments.value}, calls=${recordedCalls.toList()}, " +
+                            "runs=${uploaderRuns.get()}, activeBatch=${attachmentUploads.hasActiveBatch(termSession.id)}"
+                    },
+                )
                 assertEquals(listOf(listOf(externalUri) to false), recordedCalls.toList())
                 assertFalse(attachmentUploads.hasActiveBatch(termSession.id))
                 assertEquals(0, uploaderRuns.get())
@@ -679,15 +790,34 @@ class TerminalOverflowPasteMenuTest {
         return null
     }
 
-    /** Checks again each time the main thread has gone idle, until the deadline. */
-    private fun await(label: String, predicate: () -> Boolean) {
-        val deadline = SystemClock.uptimeMillis() + 10_000
-        do {
-            if (predicate()) return
-            instrumentation.waitForIdleSync()
-            Thread.yield()
-        } while (SystemClock.uptimeMillis() < deadline)
-        throw AssertionError("Timed out: $label")
+    private fun await(label: String, detail: () -> String? = { null }, predicate: () -> Boolean) {
+        MokeActivityFixture.await(label = label, detail = detail, predicate = predicate)
+    }
+
+    /** Waits for the main thread message queue to drain once within [timeoutMillis]. */
+    private fun awaitMainIdle(
+        label: String,
+        timeoutMillis: Long = 10_000L,
+        detail: () -> String? = { null },
+    ) {
+        check(Looper.myLooper() != Looper.getMainLooper()) { "awaitMainIdle must run on the test thread" }
+        val idle = CountDownLatch(1)
+        val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+        instrumentation.waitForIdle { idle.countDown() }
+        while (true) {
+            if (idle.count == 0L) return
+            val remainingNanos = deadlineNanos - System.nanoTime()
+            if (remainingNanos <= 0L) {
+                val extra = detail()?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                throw AssertionError("Timed out waiting for main thread idle: $label$extra")
+            }
+            try {
+                if (idle.await(remainingNanos, TimeUnit.NANOSECONDS)) return
+            } catch (error: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw AssertionError("Interrupted while waiting for main thread idle: $label", error)
+            }
+        }
     }
 
     /** The fixture closed its activity and the preview session; the kernel host reclaims it. */
