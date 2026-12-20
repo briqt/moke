@@ -112,12 +112,4 @@ class ConnectionAccessTest {
         assertNull((resolve(target.id) as Route.Ok).network)
         assertTrue(reads.isEmpty())
     }
-
-    @Test fun editingPreservesConcurrentRotationsAndRejectsConflictingChanges() {
-        val base = jump
-        val rotated = base.copy(password = "rotated")
-        assertEquals(rotated.copy(label = "New"), reconcileHostCredentials(base, base.copy(label = "New"), rotated))
-        assertNull(reconcileHostCredentials(base, base.copy(password = "edited"), rotated))
-        assertEquals("", reconcileHostCredentials(base, base.copy(password = ""), base)?.password)
-    }
 }

@@ -7,7 +7,6 @@ use moke_kernel::{
     control::{Admission, OperationId},
     tmux::*,
 };
-use std::sync::{Arc, Mutex, Weak};
 #[uniffi::remote(Record)]
 pub struct TmuxClaimRoute {
     pub target: TmuxRoute,
@@ -83,25 +82,11 @@ pub enum TmuxAnswer {
     Failed,
 }
 
-#[derive(uniffi::Object)]
-/// Storage can authorize a pending edit, never prolong the driver's lifetime.
-pub struct TmuxAuthorization(Weak<Mutex<TmuxHub>>);
-
-#[uniffi::export]
-impl TmuxAuthorization {
-    pub fn commit_remember(&self, check: TmuxRememberCheck) -> bool {
-        self.0
-            .upgrade()
-            .is_some_and(|hub| hub.lock().is_ok_and(|mut h| h.commit_remember(check)))
-    }
-}
-
 #[uniffi::export]
 impl Kernel {
-    pub async fn tmux_start(&self) -> Result<Arc<TmuxAuthorization>, KernelError> {
-        Ok(Arc::new(TmuxAuthorization(Arc::downgrade(
-            &self.0.tmux_start().await?,
-        ))))
+    pub async fn tmux_start(&self) -> Result<(), KernelError> {
+        self.0.tmux_start().await?;
+        Ok(())
     }
     pub async fn tmux_fact(&self, input: TmuxInput) -> Result<TmuxReceipt, KernelError> {
         Ok(self.0.tmux_fact(input).await?)

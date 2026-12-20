@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -32,10 +31,9 @@ data class SyncSettings(
  */
 class SyncConfigStore internal constructor(
     private val dataStore: DataStore<Preferences>,
-    private val encrypt: (String) -> String,
     private val decrypt: (String) -> String,
 ) {
-    constructor(context: Context) : this(context.syncDataStore, CredentialCrypto::encrypt, CredentialCrypto::decrypt)
+    constructor(context: Context) : this(context.syncDataStore, CredentialCrypto::decrypt)
 
     private val key = stringPreferencesKey("config")
 
@@ -43,35 +41,6 @@ class SyncConfigStore internal constructor(
         prefs[key]?.let { raw -> runCatching { parse(decrypt(raw)) }.getOrNull() }
 
     val settings: Flow<SyncSettings?> = dataStore.data.map { read(it) }.catch { emit(null) }
-
-    private fun WebDavConfig.sameDestination(other: WebDavConfig): Boolean =
-        url == other.url && username == other.username && directory == other.directory
-
-    suspend fun save(value: SyncSettings): Boolean = update { current ->
-        val previous = current?.takeIf { it.webDav.sameDestination(value.webDav) }
-        value.copy(lastBackupMillis = previous?.lastBackupMillis)
-    }
-
-    // An upload may finish after the user changed or removed the destination.
-    internal suspend fun recordBackup(destination: WebDavConfig, completedAt: Long) {
-        update { current ->
-            current?.takeIf { it.webDav.sameDestination(destination) }?.copy(lastBackupMillis = completedAt)
-        }
-    }
-
-    private suspend fun update(transform: (SyncSettings?) -> SyncSettings?): Boolean {
-        var saved = false
-        dataStore.edit { prefs ->
-            val next = transform(read(prefs)) ?: return@edit
-            prefs[key] = runCatching { encrypt(next.configJson()) }.getOrNull() ?: return@edit
-            saved = true
-        }
-        return saved
-    }
-
-    suspend fun clear() {
-        dataStore.edit { it.remove(key) }
-    }
 
     private fun parse(json: String): SyncSettings? {
         val o = JSONObject(json)

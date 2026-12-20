@@ -25,7 +25,6 @@ internal class KernelTmuxBackend(
     private val host get() = (context.applicationContext as MokeApplication).kernelHost
     private val ingress = Mutex()
     private val workers = ConcurrentHashMap<OperationId, Job>()
-    private lateinit var authorization: TmuxAuthorization
     internal val hasWorkers get() = workers.isNotEmpty()
     override val busy get() = ingress.isLocked || links.isNotEmpty() || host.deliveringTmux || hasWorkers
 
@@ -33,9 +32,7 @@ internal class KernelTmuxBackend(
         val kernel = host.start()
         if (host.multiplexer !== this) {
             check(host.multiplexer == null)
-            val current = kernel.tmuxStart()
-            if (::authorization.isInitialized) authorization.close()
-            authorization = current
+            kernel.tmuxStart()
             host.multiplexer = this
         }
         return kernel

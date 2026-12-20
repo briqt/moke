@@ -1,7 +1,12 @@
 package com.briqt.moke.data
 
+import com.briqt.moke.core.uniffi.Block
+import com.briqt.moke.data.kernel.KernelStores
+import com.briqt.moke.data.kernel.LegacyBlobs
 import com.briqt.moke.terminal.KeyGenAlgorithm
 import com.briqt.moke.terminal.SshKeys
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -13,7 +18,19 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [36], application = com.briqt.moke.MokeApplication::class)
 class KeyMigrationTest : PreferencesStoreFixture() {
+    private val app get() = androidx.test.core.app.ApplicationProvider.getApplicationContext<com.briqt.moke.MokeApplication>()
+    @org.junit.After fun finish() = com.briqt.moke.ui.finishTerminalApplication()
+
+    private suspend fun writes(hosts: DataStore<Preferences>, keys: DataStore<Preferences>, fail: Boolean = false): KernelStores {
+        finish()
+        app.kernelHost.storeRequests = LegacyBlobs(mapOf(Block.HOSTS to hosts, Block.KEYS to keys),
+            app.knownHosts, { check(!fail); encrypt(it) }, decrypt)
+        return app.kernelStores
+    }
+
 
     @Test(timeout = 10_000)
     fun rotatedKeyDoesNotReplaceInlineMaterial() = runBlocking {
@@ -28,9 +45,11 @@ class KeyMigrationTest : PreferencesStoreFixture() {
         val entries = listOf(rotated, shared)
         val expected = listOf(original, other.copy(keyId = shared.id, privateKeyPem = "", passphrase = ""))
         assertEquals(expected, planInlineKeyMigration(records, entries)!!.hosts)
-        val hosts = HostStore(preferences("hosts_json", JSONArray(records.map { it.toJson() }).toString()), encrypt, decrypt)
-        val keys = KeyStore(preferences("keys_json", JSONArray(entries.map { it.toJson() }).toString()), encrypt, decrypt)
-        assertTrue(migrateInlineKeysIfNeeded(hosts, keys, Mutex(), LocalUpdates(hosts, keys)))
+        val h = preferences("hosts_json", JSONArray(records.map { it.toJson() }).toString())
+        val hosts = HostStore(h, decrypt)
+        val k = preferences("keys_json", JSONArray(entries.map { it.toJson() }).toString())
+        val keys = KeyStore(k, decrypt)
+        assertTrue(migrateInlineKeysIfNeeded(hosts, keys, Mutex(), writes(h, k)))
         assertEquals(expected, hosts.hosts.first())
         assertEquals(entries, (keys.state.first() as ListState.Ready).items)
     }
@@ -108,10 +127,10 @@ class KeyMigrationTest : PreferencesStoreFixture() {
         // Simulate crash after KeyStore wrote `preExistingEntry` but before HostStore cleared `privateKeyPem`.
         val hostPrefs = preferences("hosts_json", encrypt(JSONArray().put(host.toJson()).toString()))
         val keyPrefs = preferences("keys_json", encrypt(JSONArray().put(preExistingEntry.toJson()).toString()))
-        val hostStore = HostStore(hostPrefs, encrypt, decrypt)
-        val keyStore = KeyStore(keyPrefs, encrypt, decrypt)
+        val hostStore = HostStore(hostPrefs, decrypt)
+        val keyStore = KeyStore(keyPrefs, decrypt)
 
-        assertTrue(migrateInlineKeysIfNeeded(hostStore, keyStore, Mutex(), LocalUpdates(hostStore, keyStore), now = 2000L))
+        assertTrue(migrateInlineKeysIfNeeded(hostStore, keyStore, Mutex(), writes(hostPrefs, keyPrefs), now = 2000L))
 
         val keysAfter = (keyStore.state.first() as ListState.Ready).items
         assertEquals(listOf(preExistingEntry), keysAfter) // No duplicate created; original createdAt kept!
@@ -130,16 +149,16 @@ class KeyMigrationTest : PreferencesStoreFixture() {
 
         val hostPrefs = preferences("hosts_json", encrypt(JSONArray().put(host.toJson()).toString()))
         val unreadableKeyPrefs = preferences("keys_json", "corrupt-cipher")
-        val hostStore = HostStore(hostPrefs, encrypt, decrypt)
-        val unreadableKeyStore = KeyStore(unreadableKeyPrefs, encrypt, { error("unreadable") })
+        val hostStore = HostStore(hostPrefs, decrypt)
+        val unreadableKeyStore = KeyStore(unreadableKeyPrefs, { error("unreadable") })
 
-        assertFalse(migrateInlineKeysIfNeeded(hostStore, unreadableKeyStore, Mutex(), LocalUpdates(hostStore, unreadableKeyStore)))
+        assertFalse(migrateInlineKeysIfNeeded(hostStore, unreadableKeyStore, Mutex(), writes(hostPrefs, unreadableKeyPrefs)))
         assertEquals(gen.privateKeyPem, (hostStore.state.first() as ListState.Ready).items.single().privateKeyPem)
 
         // Also test KeyStore encryption failure during migration.
         val emptyKeyPrefs = preferences("keys_json", encrypt("[]"))
-        val failingKeyStore = KeyStore(emptyKeyPrefs, { error("encrypt failed") }, decrypt)
-        assertFalse(migrateInlineKeysIfNeeded(hostStore, failingKeyStore, Mutex(), LocalUpdates(hostStore, failingKeyStore)))
+        val failingKeyStore = KeyStore(emptyKeyPrefs, decrypt)
+        assertFalse(migrateInlineKeysIfNeeded(hostStore, failingKeyStore, Mutex(), writes(hostPrefs, emptyKeyPrefs, true)))
         assertEquals(gen.privateKeyPem, (hostStore.state.first() as ListState.Ready).items.single().privateKeyPem)
     }
 
@@ -156,7 +175,7 @@ class KeyMigrationTest : PreferencesStoreFixture() {
         assertEquals(plan.hosts[0].keyId, plan.hosts[1].keyId)
 
         // Turkish dotted capital 'İ' equals 'i' under Kotlin/JVM equals(ignoreCase = true),
-        // matching prepareKeyEdit and FormValidation.duplicateKeyName.
+        // matching the editor name check.
         val existing = listOf(KeyEntry(id = "k1", name = "İstanbul"))
         assertEquals("istanbul (2)", uniqueKeyName("istanbul", existing))
     }

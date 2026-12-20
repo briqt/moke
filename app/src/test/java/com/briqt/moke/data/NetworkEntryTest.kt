@@ -3,8 +3,6 @@ package com.briqt.moke.data
 import com.briqt.moke.terminal.KnownHosts
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NetworkEntryTest {
@@ -26,16 +24,6 @@ class NetworkEntryTest {
 
     @Test fun `only socks5 carries udp`() {
         assertEquals(listOf(ProxyType.SOCKS5), ProxyType.entries.filter { it.carriesUdp })
-    }
-
-    @Test fun `encode never falls back to plaintext and decode keeps unreadable apart`() {
-        val list = listOf(NetworkEntry(id = "n1", password = "secret"))
-        assertNull(encodeNetworks(list) { throw IllegalStateException("keystore gone") })
-        val enc = encodeNetworks(list) { "ENC:" + it.reversed() }!!
-        assertTrue(!enc.contains("secret"))
-        val back = decodeHosts(enc) { it.removePrefix("ENC:").reversed() }
-        assertEquals(list, parseNetworks(back.json))
-        assertTrue(decodeHosts(enc) { throw IllegalStateException() }.unreadable)
     }
 
     @Test fun `host network id survives json and old records default to direct`() {

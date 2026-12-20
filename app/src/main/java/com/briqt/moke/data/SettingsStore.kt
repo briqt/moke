@@ -278,10 +278,6 @@ class SettingsStore internal constructor(
         prefs[danglingJumpsClearedKey] ?: false
     }
 
-    suspend fun setDanglingJumpsCleared() {
-        preferencesStore.edit { it[danglingJumpsClearedKey] = true }
-    }
-
     val filesSort: Flow<FilesSort> = safeData.map { prefs ->
         runCatching { FilesSort.valueOf(prefs[filesSortKey] ?: FilesSort.NAME.name) }
             .getOrDefault(FilesSort.NAME)
@@ -358,19 +354,6 @@ class SettingsStore internal constructor(
         preferencesStore.edit { it[cursorBlinkKey] = blink }
     }
 
-    suspend fun setHostGroupOrder(order: List<String>) {
-        preferencesStore.edit { it[hostGroupOrderKey] = encodeStringList(order) }
-    }
-    internal suspend fun mergeHostGroupOrder(incoming: List<String>) {
-        preferencesStore.edit { prefs ->
-            val current = decodeStringList(prefs[hostGroupOrderKey])
-            prefs[hostGroupOrderKey] = encodeStringList(current + incoming.filterNot { it in current })
-        }
-    }
-
-    suspend fun setHostCollapsedGroups(collapsed: Set<String>) {
-        preferencesStore.edit { it[hostCollapsedGroupsKey] = encodeStringList(collapsed.toList()) }
-    }
     suspend fun setSessionGroupBy(g: GroupBy) {
         preferencesStore.edit { it[sessionGroupByKey] = g.name }
     }
@@ -576,13 +559,7 @@ class SettingsStore internal constructor(
         return arr.toString()
     }
 
-    /** 字符串列表 JSON 编解码（分组顺序 / 折叠集合用）。 */
-    private fun encodeStringList(list: List<String>): String {
-        val arr = JSONArray()
-        list.forEach { arr.put(it) }
-        return arr.toString()
-    }
-
+    /** 字符串列表 JSON 解码（分组顺序 / 折叠集合用）。 */
     private fun decodeStringList(s: String?): List<String> {
         if (s.isNullOrBlank()) return emptyList()
         return runCatching {

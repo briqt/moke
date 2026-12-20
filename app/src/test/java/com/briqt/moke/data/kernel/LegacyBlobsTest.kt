@@ -165,7 +165,7 @@ class LegacyBlobsTest {
                     val snapshot = checkNotNull(stores.view(*Block.entries.toTypedArray()))
                     assertTrue(snapshot.blocks.all { it.state == ReadState.VALUES })
                     val data = adapter.stores
-                    val hosts = HostStore(data.getValue(Block.HOSTS), encrypt, decrypt)
+                    val hosts = HostStore(data.getValue(Block.HOSTS), decrypt)
                     assertEquals("inline", hosts.hosts.first().single().privateKeyPem)
                     val initial = snapshot.blocks.single { it.name == Block.HOSTS }
                     assertEquals(0L, hosts.hosts.first().single().lastConnectedAt)
@@ -211,9 +211,9 @@ class LegacyBlobsTest {
                     assertEquals("updated", hosts.hosts.first().single().label)
                     val doc = data.getValue(Block.HOSTS).data.first()[stringPreferencesKey("hosts_json")]!!
                     assertEquals(123, org.json.JSONArray(decrypt(doc)).getJSONObject(0).getInt("future"))
-                    assertEquals("saved", (NetworkStore(data.getValue(Block.NETWORKS), encrypt, decrypt).state.first() as ListState.Ready).items.single().name)
-                    assertEquals(2, (KeyStore(data.getValue(Block.KEYS), encrypt, decrypt).state.first() as ListState.Ready).items.size)
-                    val sync = SyncConfigStore(data.getValue(Block.SYNC), encrypt, decrypt)
+                    assertEquals("saved", (NetworkStore(data.getValue(Block.NETWORKS), decrypt).state.first() as ListState.Ready).items.single().name)
+                    assertEquals(2, (KeyStore(data.getValue(Block.KEYS), decrypt).state.first() as ListState.Ready).items.size)
+                    val sync = SyncConfigStore(data.getValue(Block.SYNC), decrypt)
                     val destination = WebDavConfig("sample", "", "changed")
                     val settingsDraft = SyncSettings(destination, "new")
                     assertTrue(stores.saveSync(settingsDraft))

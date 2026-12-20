@@ -35,7 +35,7 @@ internal class TmuxUiFixture(scope: TmuxScope, private val host: String? = null,
             bridge.start()
         }
     }
-    private val auth = turn { kernel.tmuxStart() }
+    init { turn { kernel.tmuxStart() } }
     private val key = scope.core()
     private var serial = 0uL
     lateinit var state: TmuxView
@@ -90,12 +90,6 @@ internal class TmuxUiFixture(scope: TmuxScope, private val host: String? = null,
     suspend fun refresh(reply: suspend (String) -> String? = { attachedFrame(it) }) =
         request(TmuxAction.Refresh) { TmuxAnswer.Output(reply((it as TmuxEffect.Observe).plan.requestId)) }
 
-    suspend fun remember(memory: TmuxMemory, host: com.briqt.moke.data.HostSummary) =
-        request(TmuxAction.Track(false)) {
-            val evidence = (it as TmuxEffect.RememberPrepare).evidence
-            TmuxAnswer.Stored(memory.remember(evidence, host, auth::commitRemember))
-        }
-
     suspend fun remember(save: suspend (TmuxRemember) -> TmuxRememberFailure?) =
         request(TmuxAction.Track(false)) {
             TmuxAnswer.Stored(save((it as TmuxEffect.RememberPrepare).evidence))
@@ -106,7 +100,6 @@ internal class TmuxUiFixture(scope: TmuxScope, private val host: String? = null,
     override fun close() {
         fact(TmuxInput.Close(key))
         turn { check(kernel.tmuxFinish()) }
-        auth.close()
         if (bridge == null) kernel.close() else {
             bridge.multiplexer = null
             turn { bridge.finishApplication() }

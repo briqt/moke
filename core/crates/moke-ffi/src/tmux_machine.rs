@@ -268,17 +268,6 @@ pub struct TmuxRemember {
     pub previous_name: Option<String>,
 }
 
-#[uniffi::remote(Record)]
-pub struct TmuxRememberCheck {
-    pub step: TmuxStep,
-    pub host_id: String,
-    pub route_stamp: String,
-    pub network_epoch: i64,
-    pub persistent: bool,
-    pub saved_stamp: String,
-    pub saved_name: String,
-}
-
 #[uniffi::remote(Enum)]
 pub enum TmuxOutcome {
     Refreshed { state: TmuxView },

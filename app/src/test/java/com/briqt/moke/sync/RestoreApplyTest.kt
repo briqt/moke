@@ -1,9 +1,13 @@
 package com.briqt.moke.sync
 
+import com.briqt.moke.MokeApplication
+import com.briqt.moke.core.uniffi.Block
+import com.briqt.moke.data.kernel.KernelStores
+import com.briqt.moke.data.kernel.LegacyBlobs
+import com.briqt.moke.data.kernel.RecordUpdates
+import com.briqt.moke.ui.finishTerminalApplication
 import android.app.Application
-import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
-import androidx.datastore.preferences.core.Preferences
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.core.uniffi.RestoreOverall
 import com.briqt.moke.data.Host
@@ -11,7 +15,6 @@ import com.briqt.moke.data.HostStore
 import com.briqt.moke.data.KeyEntry
 import com.briqt.moke.data.KeyStore
 import com.briqt.moke.data.ListState
-import com.briqt.moke.data.LocalUpdates
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.NetworkStore
@@ -40,13 +43,14 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], application = Application::class)
+@Config(sdk = [36], application = MokeApplication::class)
 class RestoreApplyTest {
     private val dir = Files.createTempDirectory("restore").toFile()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val calls = mutableListOf<String>()
     private var cleanupFailure = StoreFailure.IO
     private var nextPreferenceFailure: Exception? = null
+    private lateinit var writes: KernelStores
     private lateinit var networks: NetworkStore
     private lateinit var hosts: HostStore
     private lateinit var keys: KeyStore
@@ -58,16 +62,17 @@ class RestoreApplyTest {
 
     @Before
     fun setUp() {
-        val app = ApplicationProvider.getApplicationContext<Application>()
-        fun data(name: String) = PreferenceDataStoreFactory.create(scope = scope) { dir.resolve("$name.preferences_pb") }
-        networks = NetworkStore(data("networks"), { it }, { it })
-        val preferences = data("settings")
-        settings = SettingsStore(dir, object : DataStore<Preferences> by preferences {
-            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
-                nextPreferenceFailure?.let { nextPreferenceFailure = null; throw it }
-                return preferences.updateData(transform)
-            }
-        })
+        finishTerminalApplication()
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val files = listOf(Block.HOSTS, Block.NETWORKS, Block.KEYS, Block.LAYOUT).associateWith { name ->
+            PreferenceDataStoreFactory.create(scope = scope) { dir.resolve("$name.preferences_pb") }
+        }
+        app.kernelHost.storeRequests = LegacyBlobs(files, app.knownHosts, { it }, { it })
+        writes = app.kernelStores
+        networks = NetworkStore(files.getValue(Block.NETWORKS)) { it }
+        hosts = HostStore(files.getValue(Block.HOSTS)) { it }
+        keys = KeyStore(files.getValue(Block.KEYS)) { it }
+        settings = SettingsStore(dir, files.getValue(Block.LAYOUT))
         trust = KnownHosts(app)
         val ops = object : SyncController.Ops {
             override suspend fun <T> withStoreLock(block: suspend () -> T) = block()
@@ -83,15 +88,26 @@ class RestoreApplyTest {
             override fun refreshNetworks() {}
             override fun defaultDeviceName() = "device"
         }
-        hosts = HostStore(data("hosts"), { it }, { it })
-        keys = KeyStore(data("keys"), { it }, { it })
-        runBlocking { keys.update { emptyList() } }
-        val updates = LocalUpdates(hosts, keys, networks, settings)
+        val updates = object : RecordUpdates by writes {
+            private fun checkLayout() {
+                nextPreferenceFailure?.let { nextPreferenceFailure = null; throw it }
+            }
+            override suspend fun setLayout(order: List<String>?, collapsed: List<String>?, cleared: Boolean): Boolean {
+                checkLayout()
+                return writes.setLayout(order, collapsed, cleared)
+            }
+            override suspend fun mergeLayout(incoming: List<String>): Boolean {
+                checkLayout()
+                return writes.mergeLayout(incoming)
+            }
+        }
+        runBlocking { check(writes.updateKeys { emptyList() }) }
         controller = SyncController(app, SyncConfigStore(app), hosts, keys, networks, settings, trust, updates, ops)
     }
 
     @After
     fun tearDown() {
+        finishTerminalApplication()
         runBlocking { scope.coroutineContext.job.cancelAndJoin() }
         dir.deleteRecursively()
     }
@@ -106,7 +122,7 @@ class RestoreApplyTest {
         val reset = NetworkEntry(id = "reset", kind = NetworkKind.TAILSCALE, controlUrl = "old", revision = 3)
         val remove = NetworkEntry(id = "remove")
         val imported = NetworkEntry(id = "new", name = "New")
-        assertTrue(networks.update { listOf(reset, remove) })
+        assertTrue(writes.updateNetworks { listOf(reset, remove) })
         trust.store("old", "before")
         val bundle = emptyBundle.copy(networks = listOf(reset.copy(controlUrl = "new"), imported))
         val plan = preview(bundle, RestoreMode.REPLACE, RestoreCategory.NETWORKS, RestoreCategory.FINGERPRINTS)
@@ -136,12 +152,10 @@ class RestoreApplyTest {
 
     @Test
     fun `merge preserves current group order and folding while replace installs both backup fields`() = runBlocking {
-        settings.setHostGroupOrder(listOf("removed", "keep"))
-        settings.setHostCollapsedGroups(setOf("removed"))
+        assertTrue(writes.setLayout(listOf("removed", "keep"), listOf("removed")))
         val bundle = emptyBundle.copy(hostGroupOrder = listOf("backup", "keep"), hostCollapsedGroups = listOf("backup"))
         val plan = preview(bundle, RestoreMode.MERGE, RestoreCategory.HOSTS)
-        settings.setHostGroupOrder(listOf("late", "keep"))
-        settings.setHostCollapsedGroups(setOf("late"))
+        assertTrue(writes.setLayout(listOf("late", "keep"), listOf("late")))
         // The layout changed after the preview: the old plan is refused and nothing is written.
         val stale = controller.apply(plan, bundle)
         assertEquals(mapOf(RestoreCategory.HOSTS to StepOutcome.Skipped(StepReason.STALE)), stale.outcomes)
@@ -181,7 +195,7 @@ class RestoreApplyTest {
         cleanupFailure = StoreFailure.MISSING
         val reset = NetworkEntry(id = "reset", name = "tail", kind = NetworkKind.TAILSCALE, controlUrl = "old")
         val remove = NetworkEntry(id = "remove", name = "proxy")
-        networks.update { listOf(reset, remove) }
+        writes.updateNetworks { listOf(reset, remove) }
         val replacement = reset.copy(controlUrl = "new")
         val bundle = emptyBundle.copy(networks = listOf(replacement))
         val plan = preview(bundle, RestoreMode.REPLACE, RestoreCategory.NETWORKS)
@@ -194,10 +208,10 @@ class RestoreApplyTest {
     fun `a concurrent eighth tailnet is preserved and a skipped import is reported`() = runBlocking {
         fun network(i: Int) = NetworkEntry(id = "id$i", name = "network$i", kind = NetworkKind.TAILSCALE)
         val original = (1..7).map(::network)
-        networks.update { original }
+        writes.updateNetworks { original }
         val bundle = emptyBundle.copy(networks = listOf(network(9)))
         val plan = preview(bundle, RestoreMode.MERGE, RestoreCategory.NETWORKS)
-        networks.update { original + network(8) }
+        writes.updateNetworks { original + network(8) }
         assertEquals(mapOf(RestoreCategory.NETWORKS to StepOutcome.Skipped(StepReason.STALE)), controller.apply(plan, bundle).outcomes)
         assertEquals(original + network(8), savedNetworks())
     }
@@ -206,10 +220,10 @@ class RestoreApplyTest {
     fun `a key deleted after the preview does not come back`() = runBlocking {
         val kept = KeyEntry(id = "local", name = "Local", privateKeyPem = "pem-local")
         val imported = KeyEntry(id = "file", name = "File", privateKeyPem = "pem-file")
-        assertTrue(keys.update { listOf(kept) })
+        assertTrue(writes.updateKeys { listOf(kept) })
         val bundle = emptyBundle.copy(keys = listOf(imported))
         val plan = preview(bundle, RestoreMode.MERGE, RestoreCategory.KEYS)
-        assertTrue(keys.update { emptyList() })
+        assertTrue(writes.updateKeys { emptyList() })
         val result = controller.apply(plan, bundle)
         assertEquals(mapOf(RestoreCategory.KEYS to StepOutcome.Skipped(StepReason.STALE)), result.outcomes)
         assertTrue((keys.state.first() as ListState.Ready).items.isEmpty())
@@ -231,7 +245,7 @@ class RestoreApplyTest {
     @Test
     fun `a failed control plane switch holds back the hosts and fingerprints that use it`() = runBlocking {
         val old = NetworkEntry(id = "n", name = "tail", kind = NetworkKind.TAILSCALE, controlUrl = "https://old")
-        assertTrue(networks.update { listOf(old) })
+        assertTrue(writes.updateNetworks { listOf(old) })
         val behind = Host(id = "h", host = "h.example", networkId = "n")
         val free = Host(id = "free", host = "free.example")
         val bundle = emptyBundle.copy(

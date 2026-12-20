@@ -48,7 +48,7 @@ class KernelStoresTest : PreferencesStoreFixture() {
             it.removePrefix("encoded:")
         }
         val adapter = LegacyBlobs(files, app.knownHosts, seal, open)
-        val hosts = HostStore(files.getValue(Block.HOSTS), seal, open)
+        val hosts = HostStore(files.getValue(Block.HOSTS), open)
         bridge.storeRequests = object : KernelHost.StoreRequests {
             override suspend fun answer(request: StoreCall, authorize: () -> Boolean): StoreReply {
                 if (editing && request is StoreCall.Write && request.name == Block.HOSTS) writing()

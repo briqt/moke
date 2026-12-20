@@ -64,9 +64,9 @@ class HostSecretFlowTest : PreferencesStoreFixture() {
         val markers = listOf(key.privateKeyPem, key.passphrase, network.password, network.extraCaPem,
             jump.password, host.password, host.startupCommand, host.loginCommand)
         fun safe(value: Any?) { for (marker in markers) assertFalse(value.toString().contains(marker)) }
-        val hosts = HostStore(preferences("hosts_json", JSONArray().put(host.toJson()).put(jump.toJson()).toString()), encrypt, decrypt)
-        val networks = NetworkStore(preferences("networks_json", JSONArray().put(network.toJson()).toString()), encrypt, decrypt)
-        val keys = KeyStore(preferences("keys_json", JSONArray().put(key.toJson()).toString()), encrypt, decrypt)
+        val hosts = HostStore(preferences("hosts_json", JSONArray().put(host.toJson()).put(jump.toJson()).toString()), decrypt)
+        val networks = NetworkStore(preferences("networks_json", JSONArray().put(network.toJson()).toString()), decrypt)
+        val keys = KeyStore(preferences("keys_json", JSONArray().put(key.toJson()).toString()), decrypt)
         val catalog = hosts.summaries.first()
         safe(catalog)
         val route = resolveRouteSummaries(host.id, catalog, networks.summaries.first(), keys.summaries.first()) as Route.Ok

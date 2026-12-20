@@ -3,11 +3,9 @@ package com.briqt.moke.data
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import java.util.UUID
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -17,7 +15,6 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -75,10 +72,9 @@ internal val Context.keyDataStore: DataStore<Preferences> by preferencesDataStor
 @OptIn(ExperimentalCoroutinesApi::class)
 class KeyStore internal constructor(
     private val dataStore: DataStore<Preferences>,
-    private val encrypt: (String) -> String,
     private val decrypt: (String) -> String,
 ) {
-    constructor(context: Context) : this(context.keyDataStore, CredentialCrypto::encrypt, CredentialCrypto::decrypt)
+    constructor(context: Context) : this(context.keyDataStore, CredentialCrypto::decrypt)
 
     private val key = stringPreferencesKey("keys_json")
     private val reads = MutableStateFlow(0)
@@ -93,107 +89,6 @@ class KeyStore internal constructor(
 
     fun refresh() { reads.update { it + 1 } }
     private fun decode(raw: String?): DecodedHosts = decodeHosts(raw, decrypt)
-
-    suspend fun commit(entry: KeyEntry, editing: Boolean, original: KeyEntry? = null): StoreResult<KeyEntry> = withContext(Dispatchers.IO) {
-        try {
-            var result: StoreResult<KeyEntry> = StoreResult.Failed(StoreFailure.UNREADABLE)
-            dataStore.edit { prefs ->
-                val decoded = decode(prefs[key])
-                if (decoded.unreadable) return@edit
-                val records = parseKeys(decoded.json)
-                val live = records.firstOrNull { it.id == entry.id }
-                val draft = when {
-                    original == null || live == null -> entry
-                    original.id != entry.id -> {
-                        result = StoreResult.Failed(StoreFailure.CONFLICT)
-                        return@edit
-                    }
-                    entry.copy(name = original.name) == original -> live.copy(name = entry.name)
-                    live.privateKeyPem != original.privateKeyPem || live.passphrase != original.passphrase -> {
-                        result = StoreResult.Failed(StoreFailure.CONFLICT)
-                        return@edit
-                    }
-                    else -> entry
-                }
-                when (val prepared = prepareKeyEdit(records, draft, editing)) {
-                    is StoreResult.Failed -> result = prepared
-                    is StoreResult.Saved -> {
-                        val encrypted = encodeKeys(prepared.value.items, encrypt)
-                        if (encrypted == null) result = StoreResult.Failed(StoreFailure.ENCRYPTION) else {
-                            prefs[key] = encrypted
-                            result = StoreResult.Saved(prepared.value.saved)
-                        }
-                    }
-                }
-            }
-            result
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            StoreResult.Failed(StoreFailure.IO)
-        }
-    }
-
-    suspend fun remove(id: String): StoreResult<Unit> = withContext(Dispatchers.IO) {
-        try {
-            var result: StoreResult<Unit> = StoreResult.Failed(StoreFailure.UNREADABLE)
-            dataStore.edit { prefs ->
-                val decoded = decode(prefs[key])
-                if (decoded.unreadable) return@edit
-                val current = parseKeys(decoded.json)
-                if (current.none { it.id == id }) { result = StoreResult.Saved(Unit); return@edit }
-                val encrypted = encodeKeys(current.filterNot { it.id == id }, encrypt)
-                if (encrypted == null) result = StoreResult.Failed(StoreFailure.ENCRYPTION) else {
-                    prefs[key] = encrypted
-                    result = StoreResult.Saved(Unit)
-                }
-            }
-            result
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            StoreResult.Failed(StoreFailure.IO)
-        }
-    }
-
-    suspend fun save(list: List<KeyEntry>): Boolean = withContext(Dispatchers.IO) {
-        val encrypted = encodeKeys(list, encrypt) ?: return@withContext false
-        try {
-            var written = false
-            dataStore.edit { prefs ->
-                if (decode(prefs[key]).unreadable) return@edit
-                prefs[key] = encrypted
-                written = true
-            }
-            written
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    /**
-     * Read-modify-write inside a single DataStore transaction; returning null from [transform]
-     * leaves storage untouched while still reporting readable status (`true`).
-     */
-    suspend fun update(transform: (List<KeyEntry>) -> List<KeyEntry>?): Boolean = withContext(Dispatchers.IO) {
-        try {
-            var ok = false
-            dataStore.edit { prefs ->
-                val current = decode(prefs[key])
-                if (current.unreadable) return@edit
-                val next = transform(parseKeys(current.json))
-                if (next != null) prefs[key] = encodeKeys(next, encrypt) ?: return@edit
-                ok = true
-            }
-            ok
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            false
-        }
-    }
 }
 
 internal fun parseKeys(json: String): List<KeyEntry> = runCatching {
@@ -207,12 +102,5 @@ internal fun parseKeys(json: String): List<KeyEntry> = runCatching {
         .distinctBy { it.id }
 }.getOrDefault(emptyList())
 
-internal fun encodeKeys(list: List<KeyEntry>, encrypt: (String) -> String): String? {
-    val arr = JSONArray()
-    list.forEach { arr.put(it.toJson()) }
-    return runCatching { encrypt(arr.toString()) }.getOrNull()
-}
-
-/** Canonicalize line endings, leading UTF-8 BOM, and outer whitespace for SSH key material. */
 fun normalizeKeyPem(pem: String): String =
     pem.removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n').trim()
