@@ -234,6 +234,7 @@ public final class TerminalView extends View {
             @Override public boolean onFling(MotionEvent event, float vx, float vy) {
                 ScrollGesture gesture = mScrollGesture;
                 if (gesture == null || !isScrollValid(gesture) || isSelectingText() || gesture.action == MokeScroll.ACTION_NONE) return true;
+                recordUserViewportAction();
                 mMotion.start(-vy, SystemClock.uptimeMillis(), gesture.action != MokeScroll.ACTION_LOCAL, gesture.unitPixels);
                 postScrollFrame();
                 return true;
@@ -298,6 +299,7 @@ public final class TerminalView extends View {
         mInstalledFrame = null;
         mMokeSearchResult = null;
         mMokeSearchPending = null;
+        recordUserViewportAction();
         mObservedInputGeneration = -1;
         mTopRow = 0;
         mokeNotifiedTopRow = Integer.MIN_VALUE;
@@ -608,6 +610,8 @@ public final class TerminalView extends View {
     /** View translationY recorded at ACTION_DOWN so mid-gesture translation changes do not skew deltas. */
     private float mTouchTranslationY;
     public MokeSearchListener mokeSearchListener;
+    /** Monotonic counter bumped on user viewport actions, screen switches, and session switches. */
+    private long mViewportActionSerial;
     private String mMokeSearchQuery = "";
     private TerminalEngine.Search mMokeSearchResult;
     private TerminalEngine.Search mMokeSearchPending;
@@ -625,6 +629,39 @@ public final class TerminalView extends View {
         }
     };
 
+    /** Returns the focused match row if it sits completely visible below [overlayPx] within [viewHeightPx], else MIN_VALUE. */
+    private int visibleFocusedSearchRow(int viewHeightPx, int overlayPx) {
+        if (mEmulator == null || mRenderer == null || mMokeSearchQuery.isEmpty()
+            || mMokeSearchResult == null || !mMokeSearchResult.complete() || mMokeSearchResult.count() <= 0) {
+            return Integer.MIN_VALUE;
+        }
+        Object target = mMokeSearchResult.target(mMokeSearchResult.focus());
+        if (target == null || mMokeSearchResult.placement(target) != TerminalEngine.Search.PLACE) {
+            return Integer.MIN_VALUE;
+        }
+        int row = mMokeSearchResult.row(target);
+        int lineHeight = mRenderer.mFontLineSpacing;
+        int gridTop = mRenderer.mFontLineSpacingAndAscent;
+        if (lineHeight <= 0) return Integer.MIN_VALUE;
+        int height = viewHeightPx > 0 ? viewHeightPx : gridTop + mEmulator.getRows() * lineHeight;
+        float shift = SearchOverlayShift.translationY(
+            true,
+            overlayPx,
+            height,
+            lineHeight,
+            gridTop,
+            mViewport.topRow(),
+            mEmulator.getRows(),
+            (float) mViewport.fraction(),
+            mEmulator.getScreen().getActiveTranscriptRows(),
+            row
+        );
+        float rowTop = mViewport.rowTop(row, lineHeight, gridTop) + shift;
+        float rowBottom = rowTop + lineHeight;
+        int safeTop = Math.min(Math.max(gridTop, Math.max(0, overlayPx)), Math.max(gridTop, height - lineHeight));
+        return (rowTop >= safeTop - 1f && rowBottom <= height + 1f) ? row : Integer.MIN_VALUE;
+    }
+
     /** Sets the pixel height covered at the top of the view by the floating find bar (0 when closed). */
     public void setMokeSearchTopOverlayPx(int overlayPx) {
         int normalized = Math.max(0, overlayPx);
@@ -632,20 +669,10 @@ public final class TerminalView extends View {
         int oldOverlayPx = effectiveSearchOverlayPx();
         mSearchTopOverlayPx = normalized;
         int newOverlayPx = effectiveSearchOverlayPx();
-        if (mEmulator != null && mRenderer != null && newOverlayPx > oldOverlayPx
-            && !mMokeSearchQuery.isEmpty()
-            && mMokeSearchResult != null && mMokeSearchResult.complete() && mMokeSearchResult.count() > 0) {
-            Object target = mMokeSearchResult.target(mMokeSearchResult.focus());
-            if (target != null && mMokeSearchResult.placement(target) == TerminalEngine.Search.PLACE) {
-                int row = mMokeSearchResult.row(target);
-                int viewHeight = getHeight() > 0 ? getHeight()
-                    : mRenderer.mFontLineSpacingAndAscent + mEmulator.getRows() * mRenderer.mFontLineSpacing;
-                float rowTop = mViewport.rowTop(row, mRenderer.mFontLineSpacing, mRenderer.mFontLineSpacingAndAscent);
-                float rowBottom = rowTop + mRenderer.mFontLineSpacing;
-                int oldSafeTop = Math.min(oldOverlayPx, Math.max(mRenderer.mFontLineSpacingAndAscent, viewHeight - mRenderer.mFontLineSpacing));
-                if (rowTop >= oldSafeTop - 1f && rowBottom <= viewHeight + 1f) {
-                    revealMokeMatch(row);
-                }
+        if (newOverlayPx > oldOverlayPx) {
+            int focusedRow = visibleFocusedSearchRow(getHeight(), oldOverlayPx);
+            if (focusedRow != Integer.MIN_VALUE) {
+                revealMokeMatch(focusedRow);
             }
         }
         updateSearchOverlayTranslation();
@@ -731,6 +758,7 @@ public final class TerminalView extends View {
         }
         mMokeSearchResult = null;
         mMokeSearchPending = null;
+        mViewportActionSerial++;
         mSearchFollow.start();
         recomputeMokeSearch();
         updateSearchOverlayTranslation();
@@ -751,7 +779,9 @@ public final class TerminalView extends View {
 
     public void onSearchStep(TerminalEngine.Search result) {
         if (result != mMokeSearchResult || mDetached) return;
-        mSearchFollow.step(result, mSearchSink);
+        if (mSearchFollow.step(result, mSearchSink)) {
+            mViewportActionSerial++;
+        }
         updateSearchOverlayTranslation();
         invalidate();
     }
@@ -765,6 +795,7 @@ public final class TerminalView extends View {
             recomputeMokeSearch();
         }
         if (mMokeSearchResult == null || mMokeSearchResult.count() == 0) return;
+        recordUserViewportAction();
         // An engine that steps asynchronously reports through onSearchStep instead.
         if (mMokeSearchResult.step(delta > 0) < 0) return;
         mSearchFollow.step(mMokeSearchResult, mSearchSink);
@@ -901,7 +932,17 @@ public final class TerminalView extends View {
         followCurrentScreen();
     }
 
+    public long getViewportActionSerial() {
+        return mViewportActionSerial;
+    }
+
+    private void recordUserViewportAction() {
+        mViewportActionSerial++;
+        mSearchFollow.cancelReposition();
+    }
+
     private void followCurrentScreen() {
+        recordUserViewportAction();
         if (mEmulator != null) syncViewport();
         mViewport.follow();
         mTopRow = 0;
@@ -925,6 +966,7 @@ public final class TerminalView extends View {
         if (mEmulator == null) return;
         checkInputContext();
         if (control == TerminalEngine.Control.SCREEN || control == TerminalEngine.Control.RESET) {
+            recordUserViewportAction();
             forceStopTextSelection();
             updateSearchOverlayTranslation();
         }
@@ -946,6 +988,7 @@ public final class TerminalView extends View {
     private void syncViewport() {
         Screen screen = mEmulator.getScreen();
         if (mViewportBuffer != screen) {
+            if (mViewportBuffer != null) recordUserViewportAction();
             if (isSelectingText()) forceStopTextSelection();
             mViewportBuffer = screen;
             mViewport = mViewports.computeIfAbsent(screen, ignored -> new ScrollViewport());
@@ -1036,6 +1079,7 @@ public final class TerminalView extends View {
         if (!isScrollValid(gesture)) { mokeCancelScroll(); checkInputContext(); return; }
         if (pixels == 0) return;
         if (gesture.action == MokeScroll.ACTION_LOCAL) {
+            recordUserViewportAction();
             syncViewport();
             if (!mViewport.movePixels(pixels, mRenderer.mFontLineSpacing)) mMotion.cancel();
             mTopRow = mViewport.topRow();
@@ -1044,6 +1088,7 @@ public final class TerminalView extends View {
             if (!awakenScrollBars()) invalidate();
         } else if (gesture.action != MokeScroll.ACTION_NONE) {
             int units = gesture.quantizer.add(pixels, gesture.unitPixels, ScrollMotion.MAX_UNITS_PER_FRAME);
+            if (units != 0) recordUserViewportAction();
             dispatchRemoteUnits(gesture, units, gesture.x, gesture.y);
         }
     }
@@ -1078,6 +1123,7 @@ public final class TerminalView extends View {
         } else if (mScrollGesture.action != MokeScroll.ACTION_NONE) {
             int units = mPhysicalWheel.add(-axis, ScrollMotion.MAX_UNITS_PER_FRAME);
             if (units != 0) {
+                recordUserViewportAction();
                 // Each physical event targets its own cell, never the previous touch's starting pane.
                 int x = Math.max(1, Math.min(mEmulator.getColumns(), getCursorX(event.getX()) + 1));
                 int y = Math.max(1, Math.min(mEmulator.getRows(), currentScreenRow(event.getY()) + 1));
@@ -1411,6 +1457,7 @@ public final class TerminalView extends View {
                 // shift+page_up and shift+page_down should scroll scrollback history instead of
                 // scrolling command history or changing pages
                 if (shiftDown) {
+                    recordUserViewportAction();
                     mokeCancelScroll();
                     syncViewport();
                     mViewport.movePixels((keyCode == KeyEvent.KEYCODE_PAGE_UP ? -1.0 : 1.0)
@@ -1453,17 +1500,40 @@ public final class TerminalView extends View {
         return true;
     }
 
+    private int terminalColumns(int width) {
+        return Math.max(4, (int) (width / mRenderer.mFontWidth));
+    }
+
+    private int terminalRows(int height) {
+        return Math.max(4, (height - mRenderer.mFontLineSpacingAndAscent) / mRenderer.mFontLineSpacing);
+    }
+
     /**
      * This is called during layout when the size of this view has changed. If you were just added to the view
      * hierarchy, you're called with the old values of 0.
      */
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        boolean heightChanged = oldh > 0 && h > 0 && h != oldh;
+        int focusedRow = Integer.MIN_VALUE;
+        boolean keepFocusVisible = false;
+        if (heightChanged && !mMokeSearchQuery.isEmpty() && mEmulator != null && mRenderer != null) {
+            syncViewport();
+            if (mSearchFollow.waiting()) {
+                keepFocusVisible = true;
+            } else {
+                focusedRow = visibleFocusedSearchRow(oldh, effectiveSearchOverlayPx());
+                keepFocusVisible = focusedRow != Integer.MIN_VALUE;
+            }
+        }
         if (w != oldw || h != oldh) {
             mGeometryGeneration++;
             mokeCancelScroll();
         }
-        updateSize();
+        boolean gridResized = updateSize(keepFocusVisible);
+        if (keepFocusVisible && !gridResized && focusedRow != Integer.MIN_VALUE) {
+            revealMokeMatch(focusedRow);
+        }
         updateSearchOverlayTranslation();
     }
 
@@ -1475,9 +1545,13 @@ public final class TerminalView extends View {
 
     /** Check if the terminal size in rows and columns should be updated. */
     public void updateSize() {
+        updateSize(false);
+    }
+
+    private boolean updateSize(boolean repositionSearchFocus) {
         int viewWidth = getWidth();
         int viewHeight = getHeight();
-        if (viewWidth == 0 || viewHeight == 0 || mTermSession == null || mRenderer == null) return;
+        if (viewWidth == 0 || viewHeight == 0 || mTermSession == null || mRenderer == null) return false;
         boolean geometryChanged = mFontGeometryDirty || viewWidth != mGeometryWidth || viewHeight != mGeometryHeight
             || mRenderer.mFontLineSpacing != mGeometryLineHeight || mRenderer.mFontWidth != mGeometryFontWidth;
         if (geometryChanged) {
@@ -1493,13 +1567,15 @@ public final class TerminalView extends View {
         }
 
         // Set to 80 and 24 if you want to enable vttest.
-        int newColumns = Math.max(4, (int) (viewWidth / mRenderer.mFontWidth));
-        int newRows = Math.max(4, (viewHeight - mRenderer.mFontLineSpacingAndAscent) / mRenderer.mFontLineSpacing);
+        int newColumns = terminalColumns(viewWidth);
+        int newRows = terminalRows(viewHeight);
 
         if (mEmulator == null || (newColumns != mEmulator.getColumns() || newRows != mEmulator.getRows())) {
+            boolean resizingExisting = mEmulator != null;
+            long resizeBefore = resizingExisting ? mEmulator.getResizeSequence() : 0L;
             boolean following = true;
             double fraction = 0;
-            if (mEmulator != null) {
+            if (resizingExisting) {
                 syncViewport();
                 following = mViewport.isFollowing();
                 fraction = mViewport.fraction();
@@ -1509,7 +1585,12 @@ public final class TerminalView extends View {
             cancelScrollMotion();
             mTermSession.updateSize(newColumns, newRows, (int) mRenderer.getFontWidth(), mRenderer.getFontLineSpacing());
             mEmulator = mTermSession.getEmulator();
-            if (mEmulator == null) return;
+            if (mEmulator == null) return false;
+            long resizeAfter = mEmulator.getResizeSequence();
+            boolean gridResized = resizingExisting && resizeAfter != resizeBefore;
+            if (gridResized && (repositionSearchFocus || mSearchFollow.hasPendingReposition())) {
+                mSearchFollow.repositionFor(resizeAfter);
+            }
             Screen screen = mEmulator.getScreen();
             int[] anchor = mEmulator.takeResizeAnchor();
             mViewportBuffer = screen;
@@ -1532,8 +1613,11 @@ public final class TerminalView extends View {
             scrollTo(0, 0);
             if (!mMokeSearchQuery.isEmpty()) recomputeMokeSearch();
             invalidate();
+            updateSearchOverlayTranslation();
+            return gridResized;
         }
         updateSearchOverlayTranslation();
+        return false;
     }
 
     @Override
@@ -1613,7 +1697,43 @@ public final class TerminalView extends View {
     }
 
     public void setTopRow(int row) {
+        recordUserViewportAction();
         setViewportPosition(row);
+    }
+
+    /**
+     * Completes an asynchronous engine resize: ignores stale requests or requests superseded by a
+     * later user viewport action, otherwise restores the mapped anchor and confirms any search
+     * reposition bound to this request.
+     */
+    public void onEngineResizeApplied(
+        long request,
+        long actionSerial,
+        @Nullable Long appliedGeneration,
+        @Nullable Integer anchorRow
+    ) {
+        if (mDetached || mEmulator == null || request != mEmulator.getResizeSequence()) return;
+        if (actionSerial < 0L || actionSerial != mViewportActionSerial) {
+            mSearchFollow.cancelReposition();
+            return;
+        }
+        boolean confirmed = appliedGeneration != null
+            && mSearchFollow.confirmReposition(request, appliedGeneration);
+        if (anchorRow != null) {
+            setViewportPosition(anchorRow);
+        }
+        if (confirmed) {
+            recheckMokeSearchAfterResize();
+        }
+    }
+
+    private void recheckMokeSearchAfterResize() {
+        if (mMokeSearchQuery.isEmpty() || mEmulator == null || mDetached) return;
+        recomputeMokeSearch();
+        invalidate();
+        if (mSearchFollow.waiting()) {
+            scheduleMokeSearchRefresh();
+        }
     }
 
     private void setViewportPosition(double row) {
@@ -2056,6 +2176,7 @@ public final class TerminalView extends View {
         mInstalledFrame = null;
         mMokeSearchResult = null;
         mMokeSearchPending = null;
+        recordUserViewportAction();
         if (mEmulator != null) mEmulator.detachView(mBindingGeneration);
         mBindingGeneration = NEXT_BINDING.incrementAndGet();
         updateSearchOverlayTranslation();

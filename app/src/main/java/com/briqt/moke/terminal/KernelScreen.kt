@@ -285,16 +285,31 @@ internal class KernelScreen(
     }
     override fun setCursorStyle() = change(ScreenCommand.CURSOR, VtMutation.CursorStyle(cursor()))
     override fun resetPalette() = change(ScreenCommand.PALETTE, VtMutation.Palette(TerminalPalette.snapshot()))
+    private var resizeSequence = 0L
+    override fun getResizeSequence() = resizeSequence
     override fun setResizeAnchor(row: Int, column: Int) { anchor = VtPoint(row,column) }
     override fun takeResizeAnchor() = anchor?.let { anchor = null; intArrayOf(it.col, it.row) }
     override fun resize(columns: Int, rows: Int, cellWidth: Int, cellHeight: Int) {
-        size = VtSize(columns,rows,cellWidth,cellHeight)
+        size = VtSize(columns, rows, cellWidth, cellHeight)
         val next = VtMutation.Resize(size, anchor)
         val owner = binding
+        val request = ++resizeSequence
+        val viewAtStart = (client as? TerminalController)?.view?.takeIf {
+            it.mEmulator === this && it.bindingGeneration == owner
+        }
+        val actionSerial = viewAtStart?.viewportActionSerial ?: -1L
+        val searchActive = search != null
         transport.control(ScreenCommand.RESIZE) { native ->
             val moved = native.control(next)
-            if (moved != null) withContext(Dispatchers.Main) {
-                if (owner == binding && size == next.size) (client as? TerminalController)?.view?.setTopRow(moved.row)
+            if (owner <= 0L) return@control
+            if (!searchActive && moved == null) return@control
+            val applied = if (searchActive) native.gridAnchor()?.basis else null
+            withContext(Dispatchers.Main) {
+                if (dead || owner != binding || request != resizeSequence) return@withContext
+                val view = (client as? TerminalController)?.view?.takeIf {
+                    it.mEmulator === this@KernelScreen && it.bindingGeneration == owner
+                } ?: return@withContext
+                view.onEngineResizeApplied(request, actionSerial, applied?.historyGeneration, moved?.row)
             }
         }
     }
@@ -516,6 +531,7 @@ internal class KernelScreen(
 
     private var queryId = 0L
     private var search: Results? = null
+    internal val searchViewRevision: Long get() = search?.viewRevision ?: 0L
 
     /**
      * One query. A pass runs to completion in the background, one kernel turn per page, so output interleaves and
@@ -538,6 +554,7 @@ internal class KernelScreen(
         private var running = false
         /** Steps asked for and not yet sent, forward positive: they go before the next pass. */
         private var steps = 0
+        val viewRevision: Long get() = result?.viewRevision ?: 0L
         val due get() = !stopped && result != null && changed > scanned
 
         override fun screen() = result?.let { screens[if (it.basis.alternate) 1 else 0] } ?: grid

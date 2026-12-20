@@ -57,6 +57,8 @@ public interface TerminalEngine {
     default void clearSearch() {}
     int route(int mode, boolean selecting, boolean running);
     void resize(int columns, int rows, int cellWidth, int cellHeight);
+    /** Monotonic sequence of resize requests issued on this engine; 0 before any resize. */
+    default long getResizeSequence() { return 0L; }
     void resetPalette();
     void setResizeAnchor(int row, int column);
     int[] takeResizeAnchor();

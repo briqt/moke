@@ -18,6 +18,7 @@ public class SearchFollowTest {
     private static final class Result implements TerminalEngine.Search {
         boolean complete = true;
         int count, focus = -1;
+        long generation;
         Object focused;
         final Map<Object, int[]> places = new HashMap<>();
 
@@ -32,7 +33,7 @@ public class SearchFollowTest {
 
         @Override public TerminalEngine.Screen screen() { return null; }
         @Override public long shift() { return 0; }
-        @Override public long generation() { return 0; }
+        @Override public long generation() { return generation; }
         @Override public int count() { return count; }
         @Override public boolean complete() { return complete; }
         @Override public int focus() { return focus; }
@@ -116,5 +117,123 @@ public class SearchFollowTest {
         result.place("newest", PLACE, -7);
         follow.refresh(result, sink);
         assertTrue(revealed.isEmpty());
+    }
+
+    @Test public void repositionForRequiresConfirmationMatchesAppliedGenerationAndCanBeCancelled() {
+        SearchFollow follow = new SearchFollow();
+        Result result = new Result().found(2, 0, "first");
+        result.generation = 5;
+        result.place("first", PLACE, -20);
+        follow.start();
+        assertTrue(follow.refresh(result, sink));
+        assertEquals(List.of(-20), revealed);
+        assertFalse(follow.waiting());
+
+        // Consecutive resizes: request 1 is superseded by request 2.
+        follow.repositionFor(1);
+        follow.repositionFor(2);
+        assertTrue(follow.waiting());
+        assertFalse(follow.confirmReposition(1, 6));
+        result.generation = 6;
+        result.found(2, 0, "intermediate");
+        result.place("intermediate", PLACE, -30);
+        assertTrue(follow.refresh(result, sink));
+        assertEquals("intermediate resize result must not consume final reposition", List.of(-20), revealed);
+        assertTrue(follow.waiting());
+
+        // Final resize result arrives BEFORE confirmation: kept unconsumed until request 2 confirms, then re-checked.
+        result.generation = 7;
+        result.found(2, 0, "final-early");
+        result.place("final-early", PLACE, -35);
+        assertTrue(follow.refresh(result, sink));
+        assertEquals(List.of(-20), revealed);
+        assertTrue(follow.waiting());
+        assertTrue(follow.confirmReposition(2, 7));
+        assertTrue(follow.refresh(result, sink));
+        assertEquals(List.of(-20, -35), revealed);
+        assertFalse(follow.waiting());
+        assertTrue(follow.refresh(result, sink));
+        assertEquals(List.of(-20, -35), revealed);
+
+        // Once confirmed for generation 8, older generation 7 does not consume it, and user cancel drops it.
+        follow.repositionFor(3);
+        assertTrue(follow.confirmReposition(3, 8));
+        assertTrue(follow.refresh(result, sink));
+        assertEquals(List.of(-20, -35), revealed);
+        assertTrue(follow.waiting());
+        follow.cancelReposition();
+        assertFalse(follow.waiting());
+        result.generation = 8;
+        result.found(2, 0, "after-cancel");
+        result.place("after-cancel", PLACE, -50);
+        assertTrue(follow.refresh(result, sink));
+        assertEquals(List.of(-20, -35), revealed);
+    }
+
+    @Test public void cancellingOrSupersedingRepositionDropsWaitingRepositionTargetWithoutDroppingExplicitTargets() {
+        SearchFollow follow = new SearchFollow();
+        Result result = new Result().found(2, 0, "initial");
+        result.generation = 5;
+        result.place("initial", PLACE, -13);
+        follow.start();
+        assertTrue(follow.refresh(result, sink));
+        assertEquals(List.of(-13), revealed);
+
+        // 1) Confirmed reposition lands in WAIT -> user cancels -> PLACE does not reveal.
+        follow.repositionFor(1);
+        assertTrue(follow.confirmReposition(1, 6));
+        result.generation = 6;
+        result.found(2, 0, "waiting-resize");
+        result.place("waiting-resize", WAIT, -36);
+        assertTrue(follow.refresh(result, sink));
+        assertTrue(follow.waiting());
+        assertTrue(follow.hasPendingReposition());
+        assertEquals(List.of(-13), revealed);
+
+        follow.cancelReposition();
+        assertFalse(follow.waiting());
+        assertFalse(follow.hasPendingReposition());
+
+        result.place("waiting-resize", PLACE, -36);
+        assertTrue(follow.refresh(result, sink));
+        assertEquals(List.of(-13), revealed);
+
+        // 2) Confirmed reposition lands in WAIT -> superseded by a newer resize -> old WAIT target is dropped.
+        follow.repositionFor(2);
+        assertTrue(follow.confirmReposition(2, 7));
+        result.generation = 7;
+        result.found(2, 0, "waiting-mid");
+        result.place("waiting-mid", WAIT, -40);
+        assertTrue(follow.refresh(result, sink));
+        assertTrue(follow.hasPendingReposition());
+
+        follow.repositionFor(3);
+        result.place("waiting-mid", PLACE, -40);
+        assertTrue(follow.refresh(result, sink));
+        assertEquals("superseded resize WAIT target must not reveal", List.of(-13), revealed);
+
+        assertTrue(follow.confirmReposition(3, 8));
+        result.generation = 8;
+        result.found(2, 0, "final-wait");
+        result.place("final-wait", WAIT, -48);
+        assertTrue(follow.refresh(result, sink));
+        assertEquals(List.of(-13), revealed);
+        result.place("final-wait", PLACE, -48);
+        assertTrue(follow.refresh(result, sink));
+        assertEquals(List.of(-13, -48), revealed);
+        assertFalse(follow.waiting());
+
+        // 3) Explicit step WAIT target is preserved across cancelReposition and still reveals once on PLACE.
+        result.found(2, 1, "step-wait");
+        result.place("step-wait", WAIT, -60);
+        assertTrue(follow.step(result, sink));
+        assertTrue(follow.waiting());
+        assertFalse(follow.hasPendingReposition());
+        follow.cancelReposition();
+        assertTrue(follow.waiting());
+        result.place("step-wait", PLACE, -60);
+        assertTrue(follow.refresh(result, sink));
+        assertEquals(List.of(-13, -48, -60), revealed);
+        assertFalse(follow.waiting());
     }
 }

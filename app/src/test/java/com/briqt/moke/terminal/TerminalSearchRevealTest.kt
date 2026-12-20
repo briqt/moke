@@ -12,14 +12,26 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.VtInput
+import com.briqt.moke.data.Host
+import com.briqt.moke.data.HostProtocol
+import com.briqt.moke.data.StoreResult
+import com.briqt.moke.data.summary
+import com.briqt.moke.ui.PreviewTestStorage
 import com.briqt.moke.ui.finishTerminalApplication
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 import com.termux.terminal.TerminalEngine
 import com.termux.terminal.TerminalSession
 import com.termux.view.TerminalView
 import com.termux.view.textselection.TextSelectionCursorController
 import com.termux.view.textselection.TextSelectionHandleView
 import java.time.Duration
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -971,6 +983,607 @@ class TerminalSearchRevealTest {
             assertTrue("WAIT target must reveal once projection catches up", view.topRow < -100)
         } finally {
             session.finishIfRunning()
+            bitmap.recycle()
+            window.destroy()
+        }
+    }
+
+    private class LoopbackTelnet(
+        private val server: ServerSocket,
+        private val worker: Thread,
+        private val client: AtomicReference<Socket?>,
+        val transport: KernelTelnetTransport,
+        val session: TerminalSession,
+    ) : AutoCloseable {
+        override fun close() {
+            try { client.get()?.close() } catch (_: Exception) {}
+            try { server.close() } catch (_: Exception) {}
+            session.finishIfRunning()
+            worker.join(2_000)
+        }
+    }
+
+    private suspend fun openLoopbackTelnet(
+        activity: Activity,
+        controller: TerminalController,
+        payload: ByteArray,
+    ): LoopbackTelnet {
+        val app = activity.application as MokeApplication
+        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val host = Host(hostProtocol = HostProtocol.TELNET, host = "127.0.0.1", port = server.localPort)
+        assertTrue(app.kernelStores.putHost(host, false) is StoreResult.Saved)
+        val client = AtomicReference<Socket?>()
+        val worker = thread(isDaemon = true, name = "test-telnet-${server.localPort}") {
+            try {
+                server.accept().use { socket ->
+                    client.set(socket)
+                    val out = socket.getOutputStream()
+                    out.write("\u001b[3J\u001b[2J\u001b[H".toByteArray())
+                    out.write(payload)
+                    out.flush()
+                    val buf = ByteArray(256)
+                    while (socket.getInputStream().read(buf) >= 0) {
+                        // Drain Telnet negotiations (NAWS/TTYPE) without echoing or re-sending payload.
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        val transport = KernelTelnetTransport(host.summary(), app, suppressLogin = true)
+        val session = TerminalSession(transport, 2000, controller, transport)
+        return LoopbackTelnet(server, worker, client, transport, session)
+    }
+
+    @Test(timeout = 60_000)
+    @Config(shadows = [PreviewTestStorage::class])
+    fun shrinkingHeightDuringSearchReRevealsMiddleAndHistoryTopMatches(): Unit = runBlocking {
+        val window = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = window.get()
+        val controller = TerminalController(activity)
+        val width = 1080
+        val tallHeight = 1400
+        val shortHeight = 560
+        val lineHeight = 36
+        val overlayPx = 221
+        val textSizePx = findTextSizeForLineHeight(activity, lineHeight)
+        val (container, view) = setupHost(activity, controller, width, tallHeight, textSizePx)
+        val payload = buildString {
+            append("WELCOME_TOP")
+            for (i in 1..80) append("\r\nseq_$i")
+        }.toByteArray()
+        val link = openLoopbackTelnet(activity, controller, payload)
+        val session = link.session
+        var bitmap = Bitmap.createBitmap(width, tallHeight, Bitmap.Config.ARGB_8888)
+        var canvas = Canvas(bitmap)
+        fun draw() {
+            bitmap.eraseColor(Color.BLACK)
+            container.draw(canvas)
+        }
+        fun resizeHeight(height: Int) {
+            container.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(width, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(height, android.view.View.MeasureSpec.EXACTLY),
+            )
+            container.layout(0, 0, width, height)
+            bitmap.recycle()
+            bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            canvas = Canvas(bitmap)
+        }
+        var current = 0
+        var total = 0
+        view.mokeSearchListener = TerminalView.MokeSearchListener { cur, tot ->
+            current = cur
+            total = tot
+        }
+        val activeSearchField = TerminalView::class.java.getDeclaredField("mMokeSearchResult").apply {
+            isAccessible = true
+        }
+        try {
+            window.windowFocusChanged(true)
+            view.attachSession(session)
+            val screen = session.emulator as KernelScreen
+            until("81 lines drawn") {
+                draw()
+                screen.screen.activeTranscriptRows > 20 && screen.visibleText(0).contains("seq_80")
+            }
+            view.setMokeSearchTopOverlayPx(overlayPx)
+
+            // 1) Middle match (seq_30): visible in tall viewport, then keyboard shrinks height.
+            view.setMokeSearchQuery("seq_30")
+            var tallMidBand: IntRange? = null
+            until("seq_30 revealed in tall viewport") {
+                draw()
+                tallMidBand = focusHighlightBand(bitmap)
+                current == 1 && total == 1 && tallMidBand != null
+            }
+            val midBefore = checkNotNull(tallMidBand)
+            assertTrue("seq_30 must start below overlay $overlayPx", midBefore.first >= overlayPx)
+            assertTrue("seq_30 must fit in tall height $tallHeight", midBefore.last < tallHeight)
+
+            val genBeforeMidShrink = screen.screen.historyGeneration
+            resizeHeight(shortHeight)
+            val midShrinkBarrier = checkNotNull(link.transport.barrier())
+            until("post-resize search settled for seq_30") {
+                draw()
+                val res = activeSearchField.get(view) as? TerminalEngine.Search
+                val drawn = screen.drawn
+                midShrinkBarrier.isCompleted &&
+                    drawn != null && drawn.terminalRows() == screen.rows &&
+                    screen.screen.historyGeneration != genBeforeMidShrink &&
+                    !screen.needsSearchRefresh() &&
+                    res != null && res.complete() && res.generation() == screen.screen.historyGeneration &&
+                    drawn.stamp.viewRevision >= screen.searchViewRevision &&
+                    drawn.firstRow() == view.topRow
+            }
+            val midAfter = checkNotNull(focusHighlightBand(bitmap))
+            assertTrue("seq_30 top ${midAfter.first} must clear find bar $overlayPx after height shrink",
+                midAfter.first >= overlayPx)
+            assertTrue("seq_30 bottom ${midAfter.last} must fit in shrunk height $shortHeight",
+                midAfter.last < shortHeight)
+            assertTrue("seq_30 must remain full row height, got ${midAfter.last - midAfter.first + 1}px",
+                midAfter.last - midAfter.first + 1 >= lineHeight - 2)
+
+            // 2) History-top match (WELCOME_TOP): shifted below find bar in tall viewport, then keyboard shrinks height.
+            val genBeforeExpand = screen.screen.historyGeneration
+            resizeHeight(tallHeight)
+            until("expanded back to tall viewport") {
+                draw()
+                screen.drawn?.terminalRows() == screen.rows &&
+                    screen.screen.historyGeneration != genBeforeExpand
+            }
+            view.setMokeSearchQuery("WELCOME_TOP")
+            var tallTopBand: IntRange? = null
+            until("WELCOME_TOP revealed at history top") {
+                draw()
+                val history = screen.screen.activeTranscriptRows
+                val drawn = screen.drawn
+                tallTopBand = focusHighlightBand(bitmap)
+                current == 1 && total == 1 && view.topRow == -history &&
+                    drawn != null && drawn.firstRow() == -history && drawn.searchFocusRow() == -history &&
+                    view.translationY > 0f && tallTopBand != null
+            }
+            val topBefore = checkNotNull(tallTopBand)
+            assertTrue("WELCOME_TOP must clear overlay $overlayPx before shrink", topBefore.first >= overlayPx)
+
+            val genBeforeTopShrink = screen.screen.historyGeneration
+            resizeHeight(shortHeight)
+            val topShrinkBarrier = checkNotNull(link.transport.barrier())
+            until("post-resize search settled for WELCOME_TOP") {
+                draw()
+                val res = activeSearchField.get(view) as? TerminalEngine.Search
+                val drawn = screen.drawn
+                topShrinkBarrier.isCompleted &&
+                    drawn != null && drawn.terminalRows() == screen.rows &&
+                    screen.screen.historyGeneration != genBeforeTopShrink &&
+                    !screen.needsSearchRefresh() &&
+                    res != null && res.complete() && res.generation() == screen.screen.historyGeneration &&
+                    drawn.stamp.viewRevision >= screen.searchViewRevision &&
+                    drawn.firstRow() == view.topRow
+            }
+            val shrunkHistory = screen.screen.activeTranscriptRows
+            assertEquals("WELCOME_TOP must stay at history top after height shrink", -shrunkHistory, view.topRow)
+            assertTrue("WELCOME_TOP must keep whole-view shift after height shrink", view.translationY > 0f)
+            val topAfter = checkNotNull(focusHighlightBand(bitmap))
+            assertTrue("WELCOME_TOP top ${topAfter.first} must clear find bar $overlayPx after height shrink",
+                topAfter.first >= overlayPx)
+            assertTrue("WELCOME_TOP bottom ${topAfter.last} must fit in shrunk height $shortHeight",
+                topAfter.last < shortHeight)
+            assertTrue("WELCOME_TOP must remain full row height, got ${topAfter.last - topAfter.first + 1}px",
+                topAfter.last - topAfter.first + 1 >= lineHeight - 2)
+        } finally {
+            link.close()
+            bitmap.recycle()
+            window.destroy()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    @Config(shadows = [PreviewTestStorage::class])
+    fun shrinkingHeightDoesNotStealViewportAfterUserScrollsAwayFromFocus(): Unit = runBlocking {
+        val window = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = window.get()
+        val controller = TerminalController(activity)
+        val width = 1080
+        val tallHeight = 1400
+        val shortHeight = 560
+        val lineHeight = 36
+        val overlayPx = 221
+        val textSizePx = findTextSizeForLineHeight(activity, lineHeight)
+        val (container, view) = setupHost(activity, controller, width, tallHeight, textSizePx)
+        val payload = buildString {
+            append("WELCOME_TOP")
+            for (i in 1..120) append("\r\nseq_$i")
+        }.toByteArray()
+        val link = openLoopbackTelnet(activity, controller, payload)
+        val session = link.session
+        var bitmap = Bitmap.createBitmap(width, tallHeight, Bitmap.Config.ARGB_8888)
+        var canvas = Canvas(bitmap)
+        fun draw() {
+            bitmap.eraseColor(Color.BLACK)
+            container.draw(canvas)
+        }
+        var current = 0
+        var total = 0
+        view.mokeSearchListener = TerminalView.MokeSearchListener { cur, tot ->
+            current = cur
+            total = tot
+        }
+        val activeSearchField = TerminalView::class.java.getDeclaredField("mMokeSearchResult").apply {
+            isAccessible = true
+        }
+        try {
+            window.windowFocusChanged(true)
+            view.attachSession(session)
+            val screen = session.emulator as KernelScreen
+            until("121 lines drawn") {
+                draw()
+                screen.screen.activeTranscriptRows > 60 && screen.visibleText(0).contains("seq_120")
+            }
+            view.setMokeSearchTopOverlayPx(overlayPx)
+            view.setMokeSearchQuery("WELCOME_TOP")
+            until("WELCOME_TOP initially revealed") {
+                draw()
+                val history = screen.screen.activeTranscriptRows
+                current == 1 && total == 1 && view.topRow == -history && focusHighlightBand(bitmap) != null
+            }
+
+            // User actively scrolls down away from WELCOME_TOP so it is completely off screen.
+            val historyBeforeDrag = screen.screen.activeTranscriptRows
+            dispatchDragUp(container, 400f, 1100f, 900f)
+            until("user scrolled far away from WELCOME_TOP") {
+                draw()
+                view.topRow >= -historyBeforeDrag + 15 &&
+                    screen.drawn?.firstRow() == view.topRow &&
+                    focusHighlightBand(bitmap) == null
+            }
+            assertEquals(0f, view.translationY, 0.01f)
+
+            val genBeforeShrink = screen.screen.historyGeneration
+            container.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(width, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(shortHeight, android.view.View.MeasureSpec.EXACTLY),
+            )
+            container.layout(0, 0, width, shortHeight)
+            bitmap.recycle()
+            bitmap = Bitmap.createBitmap(width, shortHeight, Bitmap.Config.ARGB_8888)
+            canvas = Canvas(bitmap)
+
+            val shrinkAwayBarrier = checkNotNull(link.transport.barrier())
+            until("post-resize search settled after user scrolled away") {
+                draw()
+                val res = activeSearchField.get(view) as? TerminalEngine.Search
+                val drawn = screen.drawn
+                shrinkAwayBarrier.isCompleted &&
+                    drawn != null && drawn.terminalRows() == screen.rows &&
+                    screen.screen.historyGeneration != genBeforeShrink &&
+                    !screen.needsSearchRefresh() &&
+                    res != null && res.complete() && res.generation() == screen.screen.historyGeneration &&
+                    drawn.stamp.viewRevision >= screen.searchViewRevision &&
+                    drawn.firstRow() == view.topRow
+            }
+            assertEquals(1, current)
+            assertEquals(1, total)
+            assertEquals("must not shift view back to history top", 0f, view.translationY, 0.01f)
+            assertTrue(
+                "viewport must stay scrolled away from history top, got topRow=${view.topRow} vs history=${screen.screen.activeTranscriptRows}",
+                view.topRow > -screen.screen.activeTranscriptRows + 10,
+            )
+            assertEquals("scrolled-away match must not be pulled back into view", null, focusHighlightBand(bitmap))
+        } finally {
+            link.close()
+            bitmap.recycle()
+            window.destroy()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    @Config(shadows = [PreviewTestStorage::class])
+    fun doubleShrinkDuringSearchReRevealsFocusOnFinalGeometry(): Unit = runBlocking {
+        val window = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = window.get()
+        val controller = TerminalController(activity)
+        val width = 1080
+        val tallHeight = 1400
+        val midHeight = 1000
+        val shortHeight = 560
+        val lineHeight = 36
+        val overlayPx = 221
+        val textSizePx = findTextSizeForLineHeight(activity, lineHeight)
+        val (container, view) = setupHost(activity, controller, width, tallHeight, textSizePx)
+        val payload = buildString {
+            append("WELCOME_TOP")
+            for (i in 1..80) append("\r\nseq_$i")
+        }.toByteArray()
+        val link = openLoopbackTelnet(activity, controller, payload)
+        val session = link.session
+        var bitmap = Bitmap.createBitmap(width, tallHeight, Bitmap.Config.ARGB_8888)
+        var canvas = Canvas(bitmap)
+        fun draw() {
+            bitmap.eraseColor(Color.BLACK)
+            container.draw(canvas)
+        }
+        fun resizeHeight(height: Int) {
+            container.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(width, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(height, android.view.View.MeasureSpec.EXACTLY),
+            )
+            container.layout(0, 0, width, height)
+            bitmap.recycle()
+            bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            canvas = Canvas(bitmap)
+        }
+        var current = 0
+        var total = 0
+        view.mokeSearchListener = TerminalView.MokeSearchListener { cur, tot ->
+            current = cur
+            total = tot
+        }
+        val activeSearchField = TerminalView::class.java.getDeclaredField("mMokeSearchResult").apply {
+            isAccessible = true
+        }
+        val releaseSecondResize = CompletableDeferred<Unit>()
+        try {
+            window.windowFocusChanged(true)
+            view.attachSession(session)
+            val screen = session.emulator as KernelScreen
+            until("81 lines drawn") {
+                draw()
+                screen.screen.activeTranscriptRows > 20 && screen.visibleText(0).contains("seq_80")
+            }
+            view.setMokeSearchTopOverlayPx(overlayPx)
+            view.setMokeSearchQuery("seq_30")
+            until("seq_30 revealed in tall viewport") {
+                draw()
+                current == 1 && total == 1 && focusHighlightBand(bitmap) != null
+            }
+
+            // Issue both 1400 -> 1000 -> 560 px layouts while still on generation 0, holding the second
+            // Resize in the command queue until the intermediate (1000 px) search rescan completes.
+            val gen0 = screen.screen.historyGeneration
+            resizeHeight(midHeight)
+            assertTrue("second resize gate must enqueue", link.transport.dispatch { releaseSecondResize.await() })
+            resizeHeight(shortHeight)
+            assertEquals("both layouts must have been issued on generation 0", gen0, screen.screen.historyGeneration)
+
+            until("intermediate 1000px resize and search settled while 560px resize waits") {
+                draw()
+                val res = activeSearchField.get(view) as? TerminalEngine.Search
+                screen.screen.historyGeneration != gen0 &&
+                    !screen.needsSearchRefresh() &&
+                    res != null && res.complete() && res.generation() == screen.screen.historyGeneration
+            }
+            val gen1 = screen.screen.historyGeneration
+
+            releaseSecondResize.complete(Unit)
+            val finalBarrier = checkNotNull(link.transport.barrier())
+            until("final 560px resize and search settled") {
+                draw()
+                val res = activeSearchField.get(view) as? TerminalEngine.Search
+                val drawn = screen.drawn
+                finalBarrier.isCompleted &&
+                    drawn != null && drawn.terminalRows() == screen.rows &&
+                    screen.screen.historyGeneration != gen1 &&
+                    !screen.needsSearchRefresh() &&
+                    res != null && res.complete() && res.generation() == screen.screen.historyGeneration &&
+                    drawn.stamp.viewRevision >= screen.searchViewRevision &&
+                    drawn.firstRow() == view.topRow
+            }
+            val finalBand = checkNotNull(focusHighlightBand(bitmap)) {
+                "seq_30 focus highlight must remain visible after consecutive 1400->1000->560px shrink"
+            }
+            assertTrue("seq_30 top ${finalBand.first} must clear find bar $overlayPx",
+                finalBand.first >= overlayPx)
+            assertTrue("seq_30 bottom ${finalBand.last} must fit in shrunk height $shortHeight",
+                finalBand.last < shortHeight)
+            assertTrue("seq_30 must remain full row height, got ${finalBand.last - finalBand.first + 1}px",
+                finalBand.last - finalBand.first + 1 >= lineHeight - 2)
+        } finally {
+            releaseSecondResize.complete(Unit)
+            link.close()
+            bitmap.recycle()
+            window.destroy()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    @Config(shadows = [PreviewTestStorage::class])
+    fun scrollToBottomAfterShrinkIsNotRevertedByLateResizeAnchor(): Unit = runBlocking {
+        val window = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = window.get()
+        val controller = TerminalController(activity)
+        val width = 1080
+        val tallHeight = 1400
+        val shortHeight = 560
+        val lineHeight = 36
+        val overlayPx = 221
+        val textSizePx = findTextSizeForLineHeight(activity, lineHeight)
+        val (container, view) = setupHost(activity, controller, width, tallHeight, textSizePx)
+        val payload = buildString {
+            append("WELCOME_TOP")
+            for (i in 1..80) append("\r\nseq_$i")
+        }.toByteArray()
+        val link = openLoopbackTelnet(activity, controller, payload)
+        val session = link.session
+        var bitmap = Bitmap.createBitmap(width, tallHeight, Bitmap.Config.ARGB_8888)
+        var canvas = Canvas(bitmap)
+        fun draw() {
+            bitmap.eraseColor(Color.BLACK)
+            container.draw(canvas)
+        }
+        var current = 0
+        var total = 0
+        view.mokeSearchListener = TerminalView.MokeSearchListener { cur, tot ->
+            current = cur
+            total = tot
+        }
+        val activeSearchField = TerminalView::class.java.getDeclaredField("mMokeSearchResult").apply {
+            isAccessible = true
+        }
+        val releaseResize = CompletableDeferred<Unit>()
+        try {
+            window.windowFocusChanged(true)
+            view.attachSession(session)
+            val screen = session.emulator as KernelScreen
+            until("81 lines drawn") {
+                draw()
+                screen.screen.activeTranscriptRows > 20 && screen.visibleText(0).contains("seq_80")
+            }
+            view.setMokeSearchTopOverlayPx(overlayPx)
+            view.setMokeSearchQuery("seq_30")
+            until("seq_30 revealed in history") {
+                draw()
+                current == 1 && total == 1 && view.topRow < -10 && focusHighlightBand(bitmap) != null
+            }
+
+            // Hold Resize in flight so the user's jump-to-bottom deterministically runs before the resize callback.
+            val genBefore = screen.screen.historyGeneration
+            assertTrue("resize gate must enqueue", link.transport.dispatch { releaseResize.await() })
+            container.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(width, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(shortHeight, android.view.View.MeasureSpec.EXACTLY),
+            )
+            container.layout(0, 0, width, shortHeight)
+            bitmap.recycle()
+            bitmap = Bitmap.createBitmap(width, shortHeight, Bitmap.Config.ARGB_8888)
+            canvas = Canvas(bitmap)
+
+            controller.scrollToBottom()
+            assertEquals("scrollToBottom must jump immediately to row 0", 0, view.topRow)
+
+            releaseResize.complete(Unit)
+            val afterResize = checkNotNull(link.transport.barrier())
+            until("post-resize projection, anchor callback, and search settled") {
+                draw()
+                val res = activeSearchField.get(view) as? TerminalEngine.Search
+                val drawn = screen.drawn
+                afterResize.isCompleted &&
+                    drawn != null && drawn.terminalRows() == screen.rows &&
+                    screen.screen.historyGeneration != genBefore &&
+                    !screen.needsSearchRefresh() &&
+                    res != null && res.complete() && res.generation() == screen.screen.historyGeneration &&
+                    drawn.stamp.viewRevision >= screen.searchViewRevision &&
+                    drawn.firstRow() == view.topRow
+            }
+            // Drain any remaining posted Main-thread callbacks from the completed resize.
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            draw()
+            assertEquals("late resize anchor must not pull viewport away from bottom", 0, view.topRow)
+            assertEquals("drawn frame must remain at bottom", 0, screen.drawn?.firstRow())
+            assertEquals("view translation must remain cleared at bottom", 0f, view.translationY, 0.01f)
+        } finally {
+            releaseResize.complete(Unit)
+            link.close()
+            bitmap.recycle()
+            window.destroy()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    @Config(shadows = [PreviewTestStorage::class])
+    fun resizeWithoutSearchSkipsMainThreadWhenFollowingBottomAndStillGuardsMappedAnchor(): Unit = runBlocking {
+        val window = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = window.get()
+        val controller = TerminalController(activity)
+        val width = 1080
+        val tallHeight = 1400
+        val shortHeight = 560
+        val lineHeight = 36
+        val textSizePx = findTextSizeForLineHeight(activity, lineHeight)
+        val (container, view) = setupHost(activity, controller, width, tallHeight, textSizePx)
+        val payload = buildString {
+            append("WELCOME_TOP")
+            for (i in 1..80) append("\r\nseq_$i")
+        }.toByteArray()
+        val link = openLoopbackTelnet(activity, controller, payload)
+        val session = link.session
+        var bitmap = Bitmap.createBitmap(width, tallHeight, Bitmap.Config.ARGB_8888)
+        var canvas = Canvas(bitmap)
+        fun draw() {
+            bitmap.eraseColor(Color.BLACK)
+            container.draw(canvas)
+        }
+        fun resizeHeight(height: Int) {
+            container.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(width, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(height, android.view.View.MeasureSpec.EXACTLY),
+            )
+            container.layout(0, 0, width, height)
+            bitmap.recycle()
+            bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            canvas = Canvas(bitmap)
+        }
+        val releaseAnchoredResize = CompletableDeferred<Unit>()
+        try {
+            window.windowFocusChanged(true)
+            view.attachSession(session)
+            val screen = session.emulator as KernelScreen
+            until("81 lines drawn at bottom without search") {
+                draw()
+                screen.screen.activeTranscriptRows > 20 &&
+                    screen.visibleText(0).contains("seq_80") &&
+                    screen.drawn != null &&
+                    view.topRow == 0
+            }
+            assertTrue("view must have an active binding", view.bindingGeneration > 0L)
+
+            // 1) Following bottom with no active search: Resize must finish on the command pump
+            // without waiting for a Main-thread callback (Main Looper is intentionally NOT pumped here).
+            val genBeforeFollowResize = screen.screen.historyGeneration
+            resizeHeight(shortHeight)
+            val followBarrier = checkNotNull(link.transport.barrier())
+            withTimeout(5_000) {
+                assertTrue(
+                    "follow-bottom resize without search must not wait on main thread",
+                    followBarrier.await(),
+                )
+            }
+            until("follow-bottom resize frame settled at bottom") {
+                draw()
+                val drawn = screen.drawn
+                drawn != null && drawn.terminalRows() == screen.rows &&
+                    screen.screen.historyGeneration != genBeforeFollowResize &&
+                    drawn.firstRow() == 0
+            }
+            assertEquals(0, view.topRow)
+
+            // 2) Scrolled into history without search (mapped anchor present): late anchor still
+            // returns to Main and is discarded once the user jumps to the bottom.
+            val genBeforeExpand = screen.screen.historyGeneration
+            resizeHeight(tallHeight)
+            until("expanded back to tall viewport") {
+                draw()
+                screen.drawn?.terminalRows() == screen.rows &&
+                    screen.screen.historyGeneration != genBeforeExpand
+            }
+            view.setTopRow(-20)
+            until("scrolled into history without search") {
+                draw()
+                view.topRow == -20 && screen.drawn?.firstRow() == -20
+            }
+
+            val genBeforeAnchoredShrink = screen.screen.historyGeneration
+            assertTrue("anchored resize gate must enqueue", link.transport.dispatch { releaseAnchoredResize.await() })
+            resizeHeight(shortHeight)
+            controller.scrollToBottom()
+            assertEquals(0, view.topRow)
+
+            releaseAnchoredResize.complete(Unit)
+            val anchoredBarrier = checkNotNull(link.transport.barrier())
+            until("anchored resize callback and projection settled") {
+                draw()
+                val drawn = screen.drawn
+                anchoredBarrier.isCompleted &&
+                    drawn != null && drawn.terminalRows() == screen.rows &&
+                    screen.screen.historyGeneration != genBeforeAnchoredShrink &&
+                    drawn.firstRow() == view.topRow
+            }
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            draw()
+            assertEquals("late mapped anchor without search must not revert scrollToBottom", 0, view.topRow)
+            assertEquals(0, screen.drawn?.firstRow())
+        } finally {
+            releaseAnchoredResize.complete(Unit)
+            link.close()
             bitmap.recycle()
             window.destroy()
         }
