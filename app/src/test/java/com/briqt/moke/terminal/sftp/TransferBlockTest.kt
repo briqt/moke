@@ -196,6 +196,8 @@ class TransferBlockTest {
         withTimeout(20_000) {
             val current = """[{"remoteMtime":0,"remotePath":"/item","hostLabel":"name","destination":{"port":22,"host":"","username":""},"hostId":"host","actualTreeUri":"","localUri":"content://documents/item","error":"","done":12,"remoteGid":2,"createdAt":0,"total":35,"treeUri":"selected","remoteSize":35,"name":"item","sourceVerified":true,"remoteUid":0,"appendSupported":true,"id":"one","state":"FAILED","direction":"DOWNLOAD"}]"""
             val old = """[{"remoteMtime":0,"remotePath":"/item","hostLabel":"name","destination":{"port":22,"host":"","username":""},"hostId":"host","localUri":"content://documents/item","error":"","done":12,"remoteGid":2,"createdAt":0,"total":35,"treeUri":"","remoteSize":35,"name":"item","sourceVerified":false,"appendSupported":true,"id":"old","state":"FAILED","direction":"DOWNLOAD"}]"""
+            // Captured from the previous Android writer, including both UInt boundaries.
+            val android = """[{"id":"legacy","hostId":"host","hostLabel":"name","direction":"DOWNLOAD","remotePath":"\/item","name":"item","localUri":"","treeUri":"","total":-1,"done":0,"state":"FAILED","error":"","remoteSize":-1,"remoteMtime":-1,"sourceVerified":false,"remoteUid":0,"remoteGid":4294967295,"appendSupported":true,"createdAt":0}]"""
             val legacy = org.json.JSONArray(old).getJSONObject(0).apply {
                 remove("sourceVerified")
                 remove("appendSupported")
@@ -203,22 +205,55 @@ class TransferBlockTest {
             val host = app.kernelHost
             val previous = host.storeRequests
             host.storeRequests = app.transferFixture(data, file)
-            suspend fun restore(raw: String, rewritten: String, discarded: Int?) {
+            val recovery = file.parentFile!!.resolve("transfer-recovery/moke_transfers.corrupt")
+            suspend fun restore(raw: String, discarded: Int?, rewritten: String? = null): String {
                 data.edit { it[key] = raw }
                 val queue = KernelTransfers(app, {})
                 try {
-                    val ready = queue.storage.first { it is TransferStorage.Ready && it.savedSeq > 0 } as TransferStorage.Ready
-                    assertEquals(discarded, checkNotNull(ready.recovery).discarded)
-                    assertEquals(rewritten, data.data.first()[key])
-                    if (discarded == null) {
-                        assertEquals(raw, file.parentFile!!.resolve("transfer-recovery/moke_transfers.corrupt").readText())
+                    val ready = queue.storage.first {
+                        it is TransferStorage.Ready && (discarded == 0 || it.savedSeq > 0)
+                    } as TransferStorage.Ready
+                    if (discarded == 0) {
+                        assertNull(ready.recovery)
+                        assertEquals(0L, ready.savedSeq)
+                    } else {
+                        assertEquals(discarded, checkNotNull(ready.recovery).discarded)
                     }
+                    if (discarded == null) {
+                        assertArrayEquals(raw.encodeToByteArray(), recovery.readBytes())
+                        assertTrue(queue.tasks.value.isEmpty())
+                    } else {
+                        assertEquals(1, queue.tasks.value.size)
+                        assertFalse(recovery.exists())
+                    }
+                    val stored = checkNotNull(data.data.first()[key])
+                    if (rewritten != null) assertEquals(rewritten, stored)
+                    return stored
                 } finally { withContext(NonCancellable) { withTimeout(5000) { queue.stop() } } }
             }
             try {
-                restore(current.dropLast(1) + ",null]", current, 1)
-                restore("[$legacy,null,{},$legacy]", old, 3)
-                for (bad in listOf("[", "[] garbage")) restore(bad, "[]", null)
+                restore(current.dropLast(1) + ",null]", 1, current)
+                restore("[$legacy,null,{},$legacy]", 3, old)
+                restore("\uFEFF$current", 0, "\uFEFF$current")
+                val row = current.drop(1).dropLast(1)
+                restore("[$row,]", 1, current)
+                restore("[ , $row, , ]", 3, current)
+                val cleaned = restore(android.dropLast(1) + ",]", 1)
+                val saved = org.json.JSONArray(cleaned).getJSONObject(0)
+                assertTrue(saved.get("remoteUid") is Number && saved.get("remoteGid") is Number)
+                assertEquals(0L, saved.getLong("remoteUid"))
+                assertEquals(UInt.MAX_VALUE.toLong(), saved.getLong("remoteGid"))
+                val quoted = org.json.JSONObject(row).apply {
+                    put("remoteUid", "0")
+                    put("remoteGid", "2")
+                    put("createdAt", "17")
+                    getJSONObject("destination").put("port", "22")
+                }
+                restore("[$quoted,null]", 1, current.replace("\"createdAt\":0", "\"createdAt\":17"))
+                val invalid = org.json.JSONObject(row)
+                invalid.getJSONObject("destination").put("jumpPort", 22).put("proxyPort", "bad")
+                restore("[$invalid,$row]", 1, current)
+                for (bad in listOf("[", "[] garbage", "\uFEFF[$row,] garbage")) restore(bad, null, "[]")
             } finally { host.storeRequests = previous }
         }
     }

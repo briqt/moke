@@ -17,8 +17,50 @@ pub(super) struct Loaded {
     pub reset: bool,
 }
 
+// Only the legacy download array allows omitted elements. Keep the input
+// untouched for backup, and let the normal parser validate the entire result.
+fn document(bytes: &[u8]) -> Option<Value> {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    if let Ok(value) = parse(bytes) {
+        return Some(value);
+    }
+    let mut filled = Vec::with_capacity(bytes.len());
+    let mut previous = None;
+    let mut input = bytes.iter().copied();
+    while let Some(byte) = input.next() {
+        match byte {
+            b'"' => {
+                filled.push(byte);
+                loop {
+                    let ch = input.next()?;
+                    filled.push(ch);
+                    match ch {
+                        b'\\' => filled.push(input.next()?),
+                        b'"' => break,
+                        _ => {}
+                    }
+                }
+            }
+            b' ' | b'\r' | b'\n' | b'\t' => {
+                filled.push(byte);
+                continue;
+            }
+            b',' | b';' => {
+                if matches!(previous, Some(b'[' | b',' | b';')) {
+                    filled.extend_from_slice(b"null");
+                }
+                filled.push(b',');
+            }
+            b']' if matches!(previous, Some(b',' | b';')) => filled.extend_from_slice(b"null]"),
+            _ => filled.push(byte),
+        }
+        previous = Some(byte);
+    }
+    parse(&filled).ok()
+}
+
 pub(super) fn decode(bytes: &[u8], downloads: &str) -> Option<Loaded> {
-    let Value::Array(items) = parse(bytes).ok()? else {
+    let Value::Array(items) = document(bytes)? else {
         return None;
     };
     let count = items.len();
@@ -33,6 +75,17 @@ pub(super) fn decode(bytes: &[u8], downloads: &str) -> Option<Loaded> {
         rows,
         reset: false,
     })
+}
+
+// The old integer accessors converted numeric strings through a double.
+// Ownership IDs used unsigned decimal parsing instead.
+fn quoted_number(value: &Value) -> Option<f64> {
+    let number = value
+        .as_str()?
+        .trim_matches(|ch| ch <= ' ')
+        .parse::<f64>()
+        .ok()?;
+    number.is_finite().then_some(number)
 }
 
 fn row(o: &Object, downloads: &str) -> Option<Row> {
@@ -51,6 +104,7 @@ fn row(o: &Object, downloads: &str) -> Option<Row> {
     };
     let owner = |k| match o.get(k) {
         None => Some(None),
+        Some(Value::String(v)) => Some(Some(v.parse::<u32>().ok()?)),
         Some(v) => Some(Some(v.as_u64()?.try_into().ok()?)),
     };
     let done = o
@@ -100,7 +154,7 @@ fn row(o: &Object, downloads: &str) -> Option<Row> {
         append: flag("appendSupported", true)?,
         created: o
             .get("createdAt")
-            .and_then(Value::as_i64)
+            .and_then(|v| v.as_i64().or_else(|| quoted_number(v).map(|n| n as i64)))
             .unwrap_or_default(),
         restart: None,
         error: (!error.is_empty()).then_some(Failure::Text(error)),
@@ -118,6 +172,7 @@ fn destination(o: &Object) -> Option<Option<TransferDestination>> {
     };
     let number = |k| match o.get(k) {
         None | Some(Value::Null) => Some(None),
+        Some(v @ Value::String(_)) => Some(Some(quoted_number(v)? as i32)),
         Some(v) => Some(Some(i32::try_from(v.as_i64()?).ok()?)),
     };
     let endpoint = RouteEndpoint {
@@ -135,7 +190,18 @@ fn destination(o: &Object) -> Option<Option<TransferDestination>> {
     {
         return None;
     }
-    let jump = match (
+    let mut target = TransferDestination {
+        endpoint,
+        jump: None,
+        network_kind,
+        proxy_type,
+        network_id: string("networkId")?,
+        network_revision: number("networkRevision")?,
+        proxy_host: string("proxyHost")?,
+        proxy_port: number("proxyPort")?,
+        control_url: string("controlUrl")?,
+    };
+    target.jump = match (
         string("jumpHost")?,
         number("jumpPort")?,
         string("jumpUsername")?,
@@ -148,17 +214,6 @@ fn destination(o: &Object) -> Option<Option<TransferDestination>> {
         }),
         // Keep the row but never interpret a partial jump as a direct route.
         _ => return Some(None),
-    };
-    let target = TransferDestination {
-        endpoint,
-        jump,
-        network_kind,
-        proxy_type,
-        network_id: string("networkId")?,
-        network_revision: number("networkRevision")?,
-        proxy_host: string("proxyHost")?,
-        proxy_port: number("proxyPort")?,
-        control_url: string("controlUrl")?,
     };
     Some(persistable(&target).then_some(target))
 }
@@ -356,6 +411,132 @@ mod tests {
             let mut invalid = row.clone();
             invalid[field] = value;
             assert!(read(&invalid).is_empty(), "{field}");
+        }
+    }
+
+    #[test]
+    fn a_leading_bom_does_not_discard_the_array() {
+        let loaded = decode(format!("\u{feff}{CURRENT}").as_bytes(), DOWNLOADS).unwrap();
+        assert_eq!(loaded.discarded, None);
+        assert_eq!(encode(&loaded.rows), CURRENT);
+    }
+
+    #[test]
+    fn legacy_array_gaps_count_as_discarded_rows() {
+        let item = &CURRENT[1..CURRENT.len() - 1];
+        for (input, count) in [
+            (format!("[{item};]"), Some(1)),
+            (format!("[{item},]"), Some(1)),
+            (format!("[, {item},, ]"), Some(3)),
+            (format!("[ , {item},, null, {{}}]"), Some(4)),
+        ] {
+            let loaded = decode(input.as_bytes(), DOWNLOADS).expect("recoverable array");
+            assert_eq!(loaded.discarded, count);
+            assert_eq!(encode(&loaded.rows), CURRENT);
+        }
+        let gaps = decode(b"[, ,]", DOWNLOADS).unwrap();
+        assert_eq!(gaps.discarded, Some(3));
+        let mut record = parse(CURRENT.as_bytes()).unwrap()[0].take();
+        record["error"] = json!(r#"quoted ",] [,,] \\""#);
+        let input = format!("[{record},]");
+        let loaded = decode(input.as_bytes(), DOWNLOADS).unwrap();
+        assert_eq!(loaded.discarded, Some(1));
+        assert_eq!(parse(encode(&loaded.rows).as_bytes()).unwrap()[0], record);
+        for invalid in [
+            "\u{feff}[,] garbage",
+            "[,,",
+            "[{\"id\":,}]",
+            "[,] []",
+            "[,]x",
+        ] {
+            assert!(decode(invalid.as_bytes(), DOWNLOADS).is_none(), "{invalid}");
+        }
+    }
+
+    fn rewrite(record: Value) -> Value {
+        let loaded = decode(json!([record]).to_string().as_bytes(), DOWNLOADS).unwrap();
+        assert_eq!(loaded.discarded, None);
+        parse(encode(&loaded.rows).as_bytes()).unwrap()[0].take()
+    }
+
+    #[test]
+    fn quoted_owners_are_unsigned_and_not_interchangeable_with_missing_values() {
+        let original = parse(CURRENT.as_bytes()).unwrap()[0].take();
+        for field in ["remoteUid", "remoteGid"] {
+            let mut item = original.clone();
+            for number in [0u32, u32::MAX] {
+                item[field] = json!(number.to_string());
+                assert_eq!(rewrite(item.clone())[field], number);
+            }
+            item.as_object_mut().unwrap().remove(field);
+            assert!(rewrite(item.clone()).get(field).is_none());
+            for invalid in [json!("4294967296"), json!("-1"), json!("0.0"), json!(null)] {
+                item[field] = invalid;
+                assert!(row(item.as_object().unwrap(), DOWNLOADS).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn quoted_target_integers_are_normalized_on_write() {
+        let original = parse(CURRENT.as_bytes()).unwrap()[0].take();
+        for field in ["port", "jumpPort", "networkRevision", "proxyPort"] {
+            let mut item = original.clone();
+            if field == "jumpPort" {
+                item["destination"]["jumpHost"] = json!("jump");
+                item["destination"]["jumpUsername"] = json!("user");
+            }
+            item["destination"][field] = json!("22");
+            assert_eq!(rewrite(item)["destination"][field], 22, "{field}");
+        }
+    }
+
+    #[test]
+    fn quoted_creation_time_preserves_the_timestamp() {
+        let mut item = parse(CURRENT.as_bytes()).unwrap()[0].take();
+        for (value, expected) in [("17", 17), ("1.7e2", 170), ("invalid", 0)] {
+            item["createdAt"] = json!(value);
+            assert_eq!(rewrite(item.clone())["createdAt"], expected);
+        }
+    }
+
+    #[test]
+    fn strict_receipt_fields_never_coerce_strings() {
+        for field in [
+            "done",
+            "total",
+            "remoteSize",
+            "remoteMtime",
+            "sourceVerified",
+            "appendSupported",
+        ] {
+            let mut item = parse(CURRENT.as_bytes()).unwrap()[0].take();
+            item[field] = json!(item[field].to_string());
+            assert!(
+                row(item.as_object().unwrap(), DOWNLOADS).is_none(),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_partial_jump_does_not_claim_an_id_before_a_valid_row() {
+        let valid = parse(CURRENT.as_bytes()).unwrap()[0].take();
+        let mut first = valid.clone();
+        first["destination"]["jumpPort"] = json!(22);
+        assert!(rewrite(first.clone()).get("destination").is_none());
+        for (key, invalid) in [
+            ("proxyPort", json!("bad")),
+            ("networkRevision", json!("bad")),
+            ("proxyType", json!("UNKNOWN")),
+        ] {
+            let mut bad = first.clone();
+            bad["destination"][key] = invalid;
+            let raw = json!([bad, valid]).to_string();
+            let loaded = decode(raw.as_bytes(), DOWNLOADS).unwrap();
+            assert_eq!(loaded.discarded, Some(1));
+            assert!(loaded.rows[0].destination.is_some(), "{key}");
+            assert_eq!(encode(&loaded.rows), CURRENT);
         }
     }
 }
