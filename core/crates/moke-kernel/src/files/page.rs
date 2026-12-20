@@ -2086,7 +2086,8 @@ mod tests {
         let (go, wait) = std::sync::mpsc::channel::<()>();
         fs.stall(op, move || {
             reached.send(()).unwrap();
-            wait.recv().unwrap();
+            wait.recv_timeout(Duration::from_secs(10))
+                .unwrap_or_else(|_| panic!("the requester never left during {op}"));
         });
         let mut request = Box::pin(request);
         assert!(
@@ -2095,7 +2096,8 @@ mod tests {
                 .poll(&mut Context::from_waker(Waker::noop()))
                 .is_pending()
         );
-        at.recv().unwrap();
+        at.recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("the job never reached {op}"));
         drop(request);
         go.send(()).unwrap();
     }

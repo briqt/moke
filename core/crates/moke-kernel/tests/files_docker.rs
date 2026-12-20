@@ -9,7 +9,7 @@ use moke_kernel::{
     Kernel,
     control::*,
     files::{
-        local::{CreateKind, HostFd, HostFiles},
+        local::{CreateKind, HostFd, HostFiles, Local},
         page::{Change, Changed, Kept, Page, Preview},
         registry::Kind,
         remote::{Dialer, SshHandshake},
@@ -128,6 +128,7 @@ async fn host(kernel: &'static Kernel, dir: PathBuf, copies: Copies) {
 
 struct Fixture {
     kernel: &'static Kernel,
+    host: tokio::task::JoinHandle<()>,
     root: OperationId,
     page: Page,
     copies: Copies,
@@ -140,7 +141,7 @@ impl Fixture {
             env::temp_dir().join(format!("moke-files-it-{}-{serial}", kernel.port.instance()));
         std::fs::create_dir_all(&dir).unwrap();
         let copies = Copies::default();
-        kernel
+        let host = kernel
             .handle()
             .spawn(host(kernel, dir.clone(), copies.clone()));
         let root = OperationId {
@@ -178,6 +179,7 @@ impl Fixture {
         .unwrap();
         Self {
             kernel,
+            host,
             root,
             page,
             copies,
@@ -191,12 +193,44 @@ impl Fixture {
                 .expect("the page answers in time")
         })
     }
-    /// Closes the page and waits until its root reclaimed everything.
-    fn close(self) {
+    /// Closes the page and waits until its root reclaimed everything and the
+    /// host saw every notice the root left.
+    fn close(mut self) {
         self.kernel.files.cancel(self.root);
         let drained = self.run(self.kernel.files.drain(self.root));
         assert!(drained);
         assert!(self.kernel.files.is_empty());
+        // Asked after everything of the drained root was queued: once the host
+        // answers it, the host handled all of that.
+        let last = OperationId {
+            instance: self.kernel.port.instance(),
+            serial: 1 << 62,
+        };
+        let owner = self.kernel.files.admit(last, Kind::Page).unwrap();
+        let local = HostFiles {
+            port: self.kernel.port.clone(),
+            root: last,
+            lane: self.kernel.lane.clone(),
+        };
+        let reservation = self.kernel.lane.reserve(&owner).unwrap();
+        let kernel = self.kernel;
+        let host = &mut self.host;
+        kernel.handle().block_on(async {
+            tokio::select! {
+                answered = local.create(CreateKind::Shared { name: "last".into() }, 0, reservation) => {
+                    assert!(answered.is_ok(), "the host answers its last request");
+                }
+                ended = host => match ended {
+                    Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+                    ended => panic!("the host ended early: {ended:?}"),
+                },
+                _ = tokio::time::sleep(Duration::from_secs(90)) => panic!("the host answers in time"),
+            }
+        });
+        self.host.abort();
+        drop(owner);
+        self.kernel.files.cancel(last);
+        assert!(self.run(self.kernel.files.drain(last)));
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
