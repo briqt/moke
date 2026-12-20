@@ -424,7 +424,6 @@ async fn check_remember(session: &str) {
         captured: h,
         persistent: true,
         session: session.into(),
-        network: None,
     };
     if session == "second" {
         assert_eq!(

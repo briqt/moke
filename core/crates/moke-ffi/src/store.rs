@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::Kernel;
-use moke_domain::{RouteHost, RouteNetwork, tmux_machine::TmuxStep};
+use moke_domain::{RouteHost, tmux_machine::TmuxStep};
 use moke_kernel::{
     control::{Admission, OperationId},
     store::*,
@@ -89,7 +89,6 @@ pub enum StoreEdit {
         captured: RouteHost,
         persistent: bool,
         session: String,
-        network: Option<RouteNetwork>,
     },
     NetworkPut {
         entry: StoreBytes,

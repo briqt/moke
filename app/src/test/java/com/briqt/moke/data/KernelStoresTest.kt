@@ -74,7 +74,7 @@ class KernelStoresTest : PreferencesStoreFixture() {
                     val before = snapshot()
                     terminal.remember { evidence ->
                         if (failure == StoreFailure.CONFLICT) terminal.issue()
-                        app.kernelStores.remember(evidence, host.summary(), null)
+                        app.kernelStores.remember(evidence, host.summary())
                     }
                     val expected = failure?.takeUnless { it == StoreFailure.CONFLICT }
                     assertEquals(expected?.let { app.localized(storeFailureMessage(it)) }, terminal.state.ui(app).message)
@@ -101,7 +101,7 @@ class KernelStoresTest : PreferencesStoreFixture() {
             }) { terminal, hosts, _ ->
                 coroutineScope {
                     val memory = async(Dispatchers.Default) {
-                        terminal.remember { app.kernelStores.remember(it, host.summary(), null) }
+                        terminal.remember { app.kernelStores.remember(it, host.summary()) }
                     }
                     val touch = try {
                         entered.await()

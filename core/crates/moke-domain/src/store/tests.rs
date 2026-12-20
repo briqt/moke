@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use crate::RouteNetworkConfig;
 
 fn sample<T: Record>(value: Value) -> Stored<T> {
     Stored::decode(value, |_, _| panic!(), || Err(Error::Invalid)).unwrap()
@@ -80,6 +81,24 @@ fn identity_and_name_rules_run_against_current_records() {
             false
         ),
         Err(Error::TailnetLimit)
+    );
+}
+#[test]
+fn a_stored_tailnet_routes_by_its_own_control_address() {
+    let route = |url: &str| {
+        let n = sample::<RestoreNetwork>(json!({"id":"n","kind":"TAILSCALE","controlUrl":url}));
+        route_network(&n.record).config
+    };
+    let raw = " HTTPS://Control.example:443/ ";
+    assert_eq!(
+        route(raw),
+        RouteNetworkConfig::Tailscale {
+            control_url: raw.into()
+        }
+    );
+    assert_eq!(
+        route("https://user@control.example/"),
+        RouteNetworkConfig::InvalidControl
     );
 }
 #[test]

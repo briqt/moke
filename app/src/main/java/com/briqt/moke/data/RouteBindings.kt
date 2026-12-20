@@ -30,7 +30,7 @@ internal fun NetworkSummary.routeSpec() = RouteNetwork(
     revision = revision,
     config = when (kind) {
         NetworkKind.PROXY -> RouteNetworkConfig.Proxy(proxyType.name, proxyHost, proxyPort)
-        NetworkKind.TAILSCALE -> if (invalidControl) RouteNetworkConfig.InvalidControl else RouteNetworkConfig.Tailscale(controlUrl, null)
+        NetworkKind.TAILSCALE -> if (invalidControl) RouteNetworkConfig.InvalidControl else RouteNetworkConfig.Tailscale(controlUrl)
     },
 )
 

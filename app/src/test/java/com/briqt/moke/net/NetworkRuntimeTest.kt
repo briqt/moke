@@ -719,20 +719,6 @@ class NetworkRuntimeTest {
         failure("BUSY") { f.runtime.beginLogin(a, true, 1) }
     }
 
-    @Test fun `generated device name is always within the Go UTF8 byte limit`() {
-        val models = listOf("", "型".repeat(100), "Ü".repeat(100), "Model / Name\\42\u0000\r\n\t", "a".repeat(200), "😀")
-        for (model in models) {
-            val name = defaultDeviceNameForModel(model)
-            assertTrue(name.startsWith("moke"))
-            assertTrue(name.toByteArray(Charsets.UTF_8).size in 1..63)
-            assertFalse(name.any { it in "\u0000\r\n\t ./\\" })
-            assertFalse(name.endsWith('-'))
-            assertFalse(name.any { it.isSurrogate() })
-        }
-        assertEquals("moke-" + "型".repeat(19), defaultDeviceNameForModel("型".repeat(100)))
-        assertEquals("moke-model-name-42", defaultDeviceNameForModel("Model / Name\\42"))
-    }
-
     companion object {
         private fun running() = NetworkRuntime.Status("Running", emptyList(), "", "", false, true, 0)
     }

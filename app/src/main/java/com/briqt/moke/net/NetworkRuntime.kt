@@ -1,22 +1,9 @@
 package com.briqt.moke.net
 
 import java.io.IOException
-import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
-
-/** Only the generated fallback is sanitized; explicitly entered device names are not rewritten. */
-internal fun defaultDeviceNameForModel(model: String): String {
-    val sanitized = ("moke-" + model).lowercase(Locale.ROOT)
-        .map { if (it.isLetterOrDigit() || it == '-') it else '-' }.joinToString("")
-        .replace(Regex("-+"), "-").trim('-')
-    var bytes = 0
-    return sanitized.takeWhile { ch ->
-        bytes += ch.toString().toByteArray(Charsets.UTF_8).size
-        bytes <= 63
-    }.trimEnd('-')
-}
 
 /**
  * Blocking runtime boundary. Only metadata lives behind [lock]; each network has its own IO gate.

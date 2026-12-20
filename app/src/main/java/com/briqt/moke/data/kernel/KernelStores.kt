@@ -5,7 +5,6 @@ import com.briqt.moke.data.Host
 import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.KeyEntry
 import com.briqt.moke.data.NetworkEntry
-import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.SessionPersistence
 import com.briqt.moke.data.StoreFailure
 import com.briqt.moke.data.StoreResult as EditResult
@@ -128,12 +127,10 @@ internal class KernelStores(
     override suspend fun updateHosts(transform: (List<Host>) -> List<Host>?) =
         replace(Block.HOSTS, Host::fromJson, Host::toJson, transform)
 
-    suspend fun remember(
-        evidence: TmuxRemember, captured: HostSummary, network: NetworkSummary?,
-    ): TmuxRememberFailure? {
+    suspend fun remember(evidence: TmuxRemember, captured: HostSummary): TmuxRememberFailure? {
         if (captured.id != evidence.hostId) return null
         val edit = StoreEdit.TmuxRemember(evidence.step, captured.routeSpec(),
-            captured.persistence == SessionPersistence.TMUX, evidence.target.name, network?.routeSpec())
+            captured.persistence == SessionPersistence.TMUX, evidence.target.name)
         return when (submit(edit).status) {
             StoreStatus.SAVED, StoreStatus.UNCHANGED, StoreStatus.CONFLICT, StoreStatus.MISSING -> null
             StoreStatus.UNREADABLE -> TmuxRememberFailure.UNREADABLE

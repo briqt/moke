@@ -1,7 +1,7 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use moke_domain::{RouteHost, RouteNetwork, tmux_machine::TmuxStep};
+use moke_domain::{RouteHost, tmux_machine::TmuxStep};
 use std::{collections::HashMap, sync::Arc};
 use zeroize::Zeroizing;
 
@@ -121,7 +121,6 @@ pub enum StoreEdit {
         captured: RouteHost,
         persistent: bool,
         session: String,
-        network: Option<RouteNetwork>,
     },
     NetworkPut {
         entry: StoreBytes,

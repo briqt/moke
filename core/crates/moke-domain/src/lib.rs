@@ -69,16 +69,6 @@ pub struct RouteHost {
     pub network_id: String,
 }
 
-// Raw URI components retain the existing parser's authority and escape semantics.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RouteUriParts {
-    pub scheme: String,
-    pub host: String,
-    pub port: i32,
-    pub path: String,
-    pub query: Option<String>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RouteNetworkConfig {
     InvalidControl,
@@ -89,7 +79,6 @@ pub enum RouteNetworkConfig {
     },
     Tailscale {
         control_url: String,
-        parts: Option<RouteUriParts>,
     },
 }
 

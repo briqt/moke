@@ -97,20 +97,18 @@ pub fn route_host(h: &RestoreHost) -> RouteHost {
         network_id: h.network_id.clone(),
     }
 }
-pub fn route_network(n: &RestoreNetwork, parsed: Option<&RouteNetwork>) -> RouteNetwork {
+pub fn route_network(n: &RestoreNetwork) -> RouteNetwork {
     let config = match n.kind {
         RestoreNetworkKind::Proxy => RouteNetworkConfig::Proxy {
             proxy_type: n.proxy_type.code().to_owned(),
             host: n.proxy_host.clone(),
             port: n.proxy_port,
         },
-        RestoreNetworkKind::Tailscale => match parsed.filter(|v| v.id == n.id).map(|v| &v.config) {
-            Some(c @ RouteNetworkConfig::Tailscale { control_url, .. })
-                if control_url == &n.control_url =>
-            {
-                c.clone()
-            }
-            _ => RouteNetworkConfig::InvalidControl,
+        RestoreNetworkKind::Tailscale if crate::control_url_has_private_parts(&n.control_url) => {
+            RouteNetworkConfig::InvalidControl
+        }
+        RestoreNetworkKind::Tailscale => RouteNetworkConfig::Tailscale {
+            control_url: n.control_url.clone(),
         },
     };
     RouteNetwork {

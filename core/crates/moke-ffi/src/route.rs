@@ -28,15 +28,6 @@ pub struct RouteHost {
     pub network_id: String,
 }
 
-#[uniffi::remote(Record)]
-pub struct RouteUriParts {
-    pub scheme: String,
-    pub host: String,
-    pub port: i32,
-    pub path: String,
-    pub query: Option<String>,
-}
-
 #[uniffi::remote(Enum)]
 pub enum RouteNetworkConfig {
     InvalidControl,
@@ -47,7 +38,6 @@ pub enum RouteNetworkConfig {
     },
     Tailscale {
         control_url: String,
-        parts: Option<RouteUriParts>,
     },
 }
 

@@ -33,13 +33,6 @@ fn routing_has_distinct_comparisons() {
             revision: 1,
             config: RouteNetworkConfig::Tailscale {
                 control_url: raw.into(),
-                parts: v["host"].as_str().map(|name| RouteUriParts {
-                    scheme: raw.split(':').next().unwrap().into(),
-                    host: name.into(),
-                    port: v["port"].as_i64().unwrap() as i32,
-                    path: v["path"].as_str().unwrap().into(),
-                    query: None,
-                }),
             },
         };
         let target = EffectiveTarget {

@@ -182,7 +182,7 @@ internal class KernelTmuxBackend(
                     val session = links[evidence.step.scope]?.session
                     val failure = session?.let {
                         storeMutex.withLock {
-                            (context.applicationContext as MokeApplication).kernelStores.remember(evidence, it.host, it.network)
+                            (context.applicationContext as MokeApplication).kernelStores.remember(evidence, it.host)
                         }
                     }
                     finish(TmuxAnswer.Stored(failure))

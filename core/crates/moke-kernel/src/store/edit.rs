@@ -136,19 +136,14 @@ impl Cache {
             .as_ref()
             .map_or(if name.route() { b"[]" } else { b"{}" }, StoreBytes::as_ref)
     }
-    fn route(
-        &self,
-        port: &Port,
-        id: &str,
-        network: Option<&RouteNetwork>,
-    ) -> Result<(EffectiveTarget, u64), Error> {
+    fn route(&self, port: &Port, id: &str) -> Result<(EffectiveTarget, u64), Error> {
         let profiles = hosts(self.raw(Block::Hosts))?
             .iter()
             .map(|v| route_host(&v.record))
             .collect::<Vec<_>>();
         let nets = networks(self.raw(Block::Networks), port)?
             .iter()
-            .map(|v| route_network(&v.record, network))
+            .map(|v| route_network(&v.record))
             .collect::<Vec<_>>();
         let keys = credentials(self.raw(Block::Keys))?
             .into_iter()
@@ -272,7 +267,6 @@ impl StoreEdit {
                 captured,
                 persistent,
                 session,
-                network,
             } => {
                 let mut list = hosts(raw)?;
                 let h = &mut list
@@ -289,7 +283,7 @@ impl StoreEdit {
                 if session.is_empty() || step.scope.target_stamp.trim().is_empty() {
                     return Err(Error::Invalid.into());
                 }
-                let (target, epoch) = cache.route(port, &h.id, network.as_ref())?;
+                let (target, epoch) = cache.route(port, &h.id)?;
                 let stamp =
                     tmux_target_stamp(&target.host, target.jump.as_ref(), target.network.as_ref());
                 let check = TmuxRememberCheck {
@@ -416,7 +410,7 @@ impl StoreEdit {
                     };
                     let p = port.gates.inspect(id).ok_or(StoreStatus::Cancelled)?;
                     let (target, epoch) = cache
-                        .route(port, &p.target.host.id, p.target.network.as_ref())
+                        .route(port, &p.target.host.id)
                         .map_err(|_| StoreStatus::Cancelled)?;
                     if p.epoch != epoch || !same_connection_target(&p.target, &target) {
                         return Err(StoreStatus::Cancelled.into());

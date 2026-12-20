@@ -149,33 +149,16 @@ fn persisted_identity_vectors() {
         port: 22,
     };
     jump.network_id = "net".into();
-    let tailnet = |raw: &str, parts| RouteNetwork {
+    let tailnet = |raw: &str| RouteNetwork {
         id: "net".into(),
         revision: 9,
         config: RouteNetworkConfig::Tailscale {
             control_url: raw.into(),
-            parts,
         },
     };
-    let parts = RouteUriParts {
-        scheme: "HTTPS".into(),
-        host: "Control.example".into(),
-        port: 443,
-        path: "/".into(),
-        query: None,
-    };
-    let network = tailnet("HTTPS://Control.example:443/", Some(parts.clone()));
-    let escaped = tailnet(
-        "HTTP://Control.example:80/a%2Fb?q=x#part",
-        Some(RouteUriParts {
-            scheme: "HTTP".into(),
-            port: 80,
-            path: "/a%2Fb".into(),
-            query: Some("q=x".into()),
-            ..parts
-        }),
-    );
-    let invalid = tailnet(" not an absolute URI ", None);
+    let network = tailnet("HTTPS://Control.example:443/");
+    let escaped = tailnet("HTTP://Control.example:80/a%2Fb?q=x#part");
+    let invalid = tailnet(" not an absolute URI ");
     let proxy = RouteNetwork {
         config: RouteNetworkConfig::Proxy {
             proxy_type: "SOCKS5".into(),
@@ -226,7 +209,6 @@ fn unsafe_control_address_is_refused_before_checking_keys() {
         revision: 1,
         config: RouteNetworkConfig::Tailscale {
             control_url: "https://name@control.example/".into(),
-            parts: None,
         },
     };
     let decision = resolve_host_route(

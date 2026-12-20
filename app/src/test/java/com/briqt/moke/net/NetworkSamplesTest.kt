@@ -5,7 +5,6 @@ import com.briqt.moke.core.uniffi.RouteEndpoint
 import com.briqt.moke.core.uniffi.RouteHost
 import com.briqt.moke.core.uniffi.RouteNetwork
 import com.briqt.moke.core.uniffi.RouteNetworkConfig
-import com.briqt.moke.core.uniffi.RouteUriParts
 import com.briqt.moke.core.uniffi.controlUrlHasPrivateParts
 import com.briqt.moke.core.uniffi.generatedDeviceName
 import com.briqt.moke.core.uniffi.tmuxTargetStamp
@@ -30,8 +29,7 @@ class NetworkSamplesTest {
 
     @Test fun controlUrls() {
         val host = RouteHost("h", RouteEndpoint("server", 22, "user"), false, false, RouteAuth.Password, "", "n")
-        fun stamp(url: String, parts: RouteUriParts?) =
-            tmuxTargetStamp(host, null, RouteNetwork("n", 1, RouteNetworkConfig.Tailscale(url, parts)))
+        fun stamp(url: String) = tmuxTargetStamp(host, null, RouteNetwork("n", 1, RouteNetworkConfig.Tailscale(url)))
         for (line in lines("control-urls.jsonl")) {
             val row = JSONObject(line)
             val raw = row.getString("raw")
@@ -51,11 +49,10 @@ class NetworkSamplesTest {
             val private = row.getBoolean("private")
             assertEquals(raw, private, controlUrlHasPrivateParts(raw))
             assertEquals(raw, row.getBoolean("form"), FormValidation.controlUrl(raw))
-            val parts = uri?.let { u -> u.scheme?.let { s -> u.host?.let { RouteUriParts(s, it, u.port, u.rawPath.orEmpty(), u.rawQuery) } } }
             val route = NetworkEntry(id = "n", kind = NetworkKind.TAILSCALE, controlUrl = raw).summary().routeSpec().config
-            assertEquals(raw, if (private) RouteNetworkConfig.InvalidControl else RouteNetworkConfig.Tailscale(raw, null), route)
-            // Without parts the address is compared trimmed and verbatim, so equal stamps mean equal normalized forms.
-            assertEquals(raw, stamp(row.getString("normalized"), null), stamp(raw, parts))
+            assertEquals(raw, if (private) RouteNetworkConfig.InvalidControl else RouteNetworkConfig.Tailscale(raw), route)
+            // The normalized form normalizes to itself, so equal stamps mean the route normalized as frozen.
+            assertEquals(raw, stamp(row.getString("normalized")), stamp(raw))
         }
     }
 
@@ -91,13 +88,6 @@ class NetworkSamplesTest {
             for (query in filters.keys()) {
                 assertEquals("$line / $query", filters.getJSONArray(query).strings(), filterTailnetDevices(devices, query).map { it.id })
             }
-        }
-    }
-
-    @Test fun defaultDeviceNames() {
-        for (line in lines("device-names.jsonl")) {
-            val row = JSONObject(line)
-            assertEquals(line, row.getString("name"), defaultDeviceNameForModel(row.getString("model")))
         }
     }
 

@@ -81,9 +81,9 @@ pub fn tmux_target_stamp(
                     field(&address(host));
                     field(&port.to_string());
                 }
-                RouteNetworkConfig::Tailscale {
-                    control_url: raw, ..
-                } => field(&crate::network::url::normalize(raw)),
+                RouteNetworkConfig::Tailscale { control_url } => {
+                    field(&crate::network::url::normalize(control_url))
+                }
             }
         } else {
             field("missing-network");
