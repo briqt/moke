@@ -62,22 +62,32 @@ AAPT2="${AAPT2:-$(build_tool aapt2)}"
 APKSIGNER="${APKSIGNER:-$(build_tool apksigner)}"
 [ -n "$AAPT2" ] && [ -n "$APKSIGNER" ] || { echo "❌ 找不到 aapt2 或 apksigner，无法在写设备前核对两个 APK" >&2; exit 1; }
 
-# Each reader takes a tool's whole output only when the tool succeeded, and fails on an empty or
+# Each reader takes a tool's whole output only when the tool succeeded and walks it line by line
+# (no pipe that a matching grep could close early under pipefail), failing on an empty or
 # ambiguous answer instead of guessing.
 apk_package() {
-  local out names
+  local out line count=0 name=""
   out="$("$AAPT2" dump badging "$1")" || return 1
-  names="$(printf '%s\n' "$out" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
-  [ -n "$names" ] && [ "$(printf '%s\n' "$names" | wc -l | tr -d ' ')" = 1 ] || return 1
-  printf '%s\n' "$names"
+  while IFS= read -r line; do
+    case "$line" in
+      "package: "*) count=$((count + 1)); [[ $line =~ ^package:\ name=\'([^\']*)\' ]] && name=${BASH_REMATCH[1]} || name="" ;;
+    esac
+  done <<<"$out"
+  [ "$count" = 1 ] && [[ $name =~ ^[A-Za-z0-9._]+$ ]] || return 1
+  printf '%s\n' "$name"
 }
 apk_signers() {
-  local out digests
+  local out line digests=()
   out="$("$APKSIGNER" verify --print-certs "$1")" || return 1
-  digests="$(printf '%s\n' "$out" | sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' | sort)"
-  [ -n "$digests" ] || return 1
-  if printf '%s\n' "$digests" | grep -Evq '^[0-9a-f]{64}$'; then return 1; fi
-  printf '%s\n' "$digests"
+  while IFS= read -r line; do
+    if [[ $line =~ ^Signer\ \#[0-9]+\ certificate\ SHA-256\ digest:\ (.*)$ ]]; then
+      local digest=${BASH_REMATCH[1]}
+      [[ $digest =~ ^[0-9a-f]{64}$ ]] || return 1
+      digests+=("$digest")
+    fi
+  done <<<"$out"
+  [ "${#digests[@]}" -gt 0 ] || return 1
+  printf '%s\n' "${digests[@]}" | sort
 }
 
 FROM_PKG="$(apk_package "$FROM_APK")" || { echo "❌ 无法解析旧版 APK 的包名" >&2; exit 1; }
@@ -115,17 +125,23 @@ sh_priv() {
 refuse_unknown() { echo "❌ 无法确认设备上是否已有 $PKG（$1），未做任何改动" >&2; exit 1; }
 STATE="$(adb_cmd get-state 2>/dev/null)" || { echo "❌ 设备 $SERIAL 不可用" >&2; exit 1; }
 [ "$(printf '%s' "$STATE" | tr -d '\r\n')" = "device" ] || { echo "❌ 设备 $SERIAL 不可用" >&2; exit 1; }
-PM_LIST="$(sh_priv "pm list packages -u --user all '$PKG'; echo rc=\$?" 2>/dev/null)" || refuse_unknown "查询未完成"
-PM_LIST="$(printf '%s\n' "$PM_LIST" | tr -d '\r')"
-[ "$(printf '%s\n' "$PM_LIST" | tail -n 1)" = "rc=0" ] || refuse_unknown "查询失败"
-PM_RECORDS="$(printf '%s\n' "$PM_LIST" | sed '$d')"
-if [ -n "$PM_RECORDS" ]; then
-  if printf '%s\n' "$PM_RECORDS" | grep -Evq '^package:[A-Za-z0-9._]+$'; then refuse_unknown "回答异常"; fi
-  if printf '%s\n' "$PM_RECORDS" | grep -Fxq "package:$PKG"; then
-    echo "❌ 设备上已有 $PKG（某个用户已安装或卸载后保留了数据）。脚本不会动既有安装，请换一台没有该包的隔离设备" >&2
-    exit 1
-  fi
-fi
+PM_LIST="$(sh_priv "pm list packages -u --user all '$PKG'; echo rc=\$?" 2>&1)" || refuse_unknown "查询未完成"
+# A clean answer is zero or more package records followed by exactly one final rc=0; anything
+# else, including the target itself, stops here.
+PM_RC_SEEN=false
+while IFS= read -r line; do
+  line=${line%$'\r'}
+  [ "$PM_RC_SEEN" = false ] || refuse_unknown "回答异常"
+  case "$line" in
+    rc=0) PM_RC_SEEN=true ;;
+    "package:$PKG")
+      echo "❌ 设备上已有 $PKG（某个用户已安装或卸载后保留了数据）。脚本不会动既有安装，请换一台没有该包的隔离设备" >&2
+      exit 1 ;;
+    package:*) [[ ${line#package:} =~ ^[A-Za-z0-9._]+$ ]] || refuse_unknown "回答异常" ;;
+    *) refuse_unknown "回答异常" ;;
+  esac
+done <<<"$PM_LIST"
+[ "$PM_RC_SEEN" = true ] || refuse_unknown "查询失败"
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/moke-upgrade-smoke.XXXXXXXX")"
 REMOTE_TMP="/data/local/tmp/moke-upgrade-smoke-$$"
@@ -193,10 +209,10 @@ adb_cmd push "$TO_APK" "$REMOTE_TMP/to.apk" >/dev/null
 adb_cmd push "$SEED_PB" "$REMOTE_TMP/moke_settings.preferences_pb" >/dev/null
 # -R refuses to replace: if the package appeared since the check, the install fails and nothing
 # is claimed. Only an explicit Success makes the package ours to remove later.
-FIRST_INSTALL="$(sh_priv "pm install -R '$REMOTE_TMP/from.apk'")" || {
+FIRST_INSTALL="$(sh_priv "pm install -R '$REMOTE_TMP/from.apk'" 2>&1)" || {
   echo "❌ 旧版安装失败，未改动设备上的既有安装：$FIRST_INSTALL" >&2; exit 1; }
-printf '%s\n' "$FIRST_INSTALL" | tr -d '\r' | grep -qx 'Success' || {
-  echo "❌ 旧版安装没有明确的成功回执：$FIRST_INSTALL" >&2; exit 1; }
+[ "${FIRST_INSTALL//$'\r'/}" = "Success" ] || {
+  echo "❌ 旧版安装的回执不是唯一的 Success：$FIRST_INSTALL" >&2; exit 1; }
 INSTALLED_BY_SCRIPT=true
 
 echo "==> [2/5] 注入满载存量 DataStore（含 latest_seen_tag=$SEED_TAG）"
@@ -235,7 +251,7 @@ PID="$(adb_cmd shell "pidof '$PKG'" | tr -d '\r\n' || true)"
 }
 
 CRASH_LOG="$(adb_cmd logcat -d -b crash || true)"
-if printf '%s\n' "$CRASH_LOG" | grep -Eq "Process: ${PKG_RE}(:[^,[:space:]]+)?,|>>> ${PKG_RE}(:[^,[:space:]]+)? <<<"; then
+if grep -Eq "Process: ${PKG_RE}(:[^,[:space:]]+)?,|>>> ${PKG_RE}(:[^,[:space:]]+)? <<<" <<<"$CRASH_LOG"; then
   echo "❌ 覆盖升级后检测到崩溃日志：" >&2
   printf '%s\n' "$CRASH_LOG" | grep -E -A 15 "Process: ${PKG_RE}(:[^,[:space:]]+)?,|>>> ${PKG_RE}(:[^,[:space:]]+)? <<<" >&2 || true
   exit 1
