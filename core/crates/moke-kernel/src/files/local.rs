@@ -305,7 +305,7 @@ pub struct HostFiles {
     pub lane: Lane,
 }
 impl HostFiles {
-    async fn receive(
+    pub(super) async fn receive(
         &self,
         request: HostRequest,
         reservation: Reservation,

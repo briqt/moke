@@ -6,10 +6,11 @@ import android.content.Context
 import android.net.Uri
 import android.widget.Toast
 import com.briqt.moke.R
-import com.briqt.moke.core.uniffi.attachmentCandidate
+import com.briqt.moke.MokeApplication
+import com.briqt.moke.core.uniffi.AttachSource
+import com.briqt.moke.data.Route
 import com.briqt.moke.core.uniffi.attachmentDirectory
 import com.briqt.moke.core.uniffi.attachmentInsertion
-import com.briqt.moke.core.uniffi.attachmentName
 import com.briqt.moke.localized
 import com.briqt.moke.net.connectFailureText
 import com.briqt.moke.terminal.KernelScreen
@@ -17,8 +18,6 @@ import com.briqt.moke.terminal.KernelTerminal
 import com.briqt.moke.terminal.RefusedTransport
 import com.briqt.moke.terminal.TermSession
 import com.briqt.moke.terminal.TerminalAlerts
-import com.briqt.moke.terminal.sftp.SftpSession
-import com.briqt.moke.terminal.sftp.UnsafeAttachmentDirectory
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -31,10 +30,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.cancellation.CancellationException
 
 /** What the terminal shows about the latest batch of files pasted or shared into one session. */
@@ -87,7 +84,6 @@ class AttachmentUploads(
     /** One upload run. Its identity guards every status write, so a cancelled run never touches the next one. */
     internal class Batch {
         lateinit var job: Job
-        @Volatile var abortConnection: (() -> Unit)? = null
 
         private val pendingProgress = AtomicReference<AttachmentStatus.Uploading?>()
 
@@ -102,15 +98,6 @@ class AttachmentUploads(
             scope.launch {
                 val latest = pendingProgress.getAndSet(null) ?: return@launch
                 if (current() === this@Batch && job.isActive) status.value = latest
-            }
-        }
-
-        fun cancel(scope: CoroutineScope, timeoutMs: Long = FORCE_ABORT_MS): Job {
-            job.cancel()
-            return scope.launch {
-                // A cancelled job is inactive even while a blocking write is still running.
-                withTimeoutOrNull(timeoutMs) { job.join() }
-                if (!job.isCompleted) abortConnection?.invoke()
             }
         }
     }
@@ -251,12 +238,8 @@ class AttachmentUploads(
         sources.remove(id)
     }
 
-    /**
-     * Cancels between chunks so the batch can still delete what it wrote over its live connection; the
-     * connection is forced closed only if a write hangs past [FORCE_ABORT_MS].
-     */
     private fun stop(id: String) {
-        batches.remove(id)?.cancel(scope)
+        batches.remove(id)?.job?.cancel()
     }
 
     private fun admissible(ts: TermSession, uris: List<Uri>, onRejected: ((Int) -> Unit)? = null): Boolean {
@@ -277,84 +260,34 @@ class AttachmentUploads(
     }
 
     private suspend fun upload(ts: TermSession, uris: List<Uri>, batch: Batch): Pair<String, List<String>> {
-        val directory = attachmentDirectory(ts.host.username) ?: throw AttachmentProblem(R.string.attach_missing_user)
+        if (attachmentDirectory(ts.host.username) == null) throw AttachmentProblem(R.string.attach_missing_user)
         val described = uris.map {
             currentCoroutineContext().ensureActive()
             runCatching { Attachments.describe(appContext, it) }.getOrElse { throw AttachmentProblem(R.string.attach_unreadable) }
         }
-        val totalBytes = knownTotalBytes(described.map { it.size })
+        val total = knownTotalBytes(described.map { it.size })
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date())
-        val job = currentCoroutineContext().job
-        fun checkCurrent() {
-            job.ensureActive()
-            if (!isCurrent(ts)) throw CancellationException("session closed")
+        val sources = described.mapIndexed { index, source ->
+            val fallback = if (described.size == 1) "attachment-$stamp" else "attachment-$stamp-${index + 1}"
+            AttachSource(source.uri.toString(), source.displayName, source.mime, fallback)
         }
-        checkCurrent()
-        val session = SftpSession(ts.host, ts.jumpHost, appContext, ts.network, ts.scopeKey.networkEpoch)
-        batch.abortConnection = session::abort
-        return try {
-            session.use { remote ->
-                checkCurrent()
-                remote.ensurePrivateDirectory(directory)
-                val written = ArrayList<String>()
-                try {
-                    var finished = 0L
-                    described.forEachIndexed { index, source ->
-                        checkCurrent()
-                        val fallback = if (described.size == 1) "attachment-$stamp" else "attachment-$stamp-${index + 1}"
-                        val name = attachmentName(source.displayName, source.mime, fallback)
-                        var bytes = 0L
-                        val path = (0u until MAX_NAME_ATTEMPTS).firstNotNullOfOrNull { attempt ->
-                            checkCurrent()
-                            val candidate = "$directory/${attachmentCandidate(name, attempt)}"
-                            candidate.takeIf {
-                                remote.uploadNewPrivate(
-                                    directory,
-                                    candidate,
-                                    open = {
-                                        appContext.contentResolver.openInputStream(source.uri)
-                                            ?: throw AttachmentProblem(R.string.attach_unreadable)
-                                    },
-                                    onProgress = { n ->
-                                        bytes = n
-                                        batch.reportProgress(
-                                            scope, AttachmentStatus.Uploading(described.size, finished + n, totalBytes), ts.attachments,
-                                        ) { batches[ts.id] }
-                                    },
-                                    cancelled = { !job.isActive },
-                                )
-                            }
-                        } ?: throw AttachmentProblem(R.string.attach_no_name)
-                        written += path
-                        finished += bytes
-                    }
-                } catch (e: Throwable) {
-                    // All or nothing. A directory that stopped being ours is left alone: its paths are not trusted.
-                    if (e !is UnsafeAttachmentDirectory) written.forEach { runCatching { remote.removeOwned(it) } }
-                    throw e
-                }
-                directory to written.toList()
-            }
-        } finally {
-            batch.abortConnection = null
+        if (!isCurrent(ts)) throw CancellationException("session closed")
+        val result = uploadAttachments(
+            appContext as MokeApplication, Route.Ok(ts.host, ts.jumpHost, ts.network), ts.scopeKey.networkEpoch,
+            (ts.transport as? KernelTerminal)?.root, sources,
+        ) { bytes ->
+            batch.reportProgress(scope, AttachmentStatus.Uploading(sources.size, bytes, total), ts.attachments) { batches[ts.id] }
         }
+        return result.directory to result.paths
     }
 
     private fun message(error: Throwable): String = when (error) {
-        is AttachmentProblem -> appContext.localized(error.text)
-        is UnsafeAttachmentDirectory -> appContext.localized(R.string.attach_unsafe_dir, error.path)
+        is AttachmentProblem -> error.directory?.let { appContext.localized(error.text, it) } ?: appContext.localized(error.text)
         is SecurityException -> appContext.localized(R.string.attach_unreadable)
         else -> appContext.localized(R.string.attach_failed, error.connectFailureText(appContext))
     }
 
     private fun toast(text: Int) {
         Toast.makeText(appContext, appContext.localized(text), Toast.LENGTH_SHORT).show()
-    }
-
-    private class AttachmentProblem(val text: Int) : Exception()
-
-    private companion object {
-        const val MAX_NAME_ATTEMPTS = 100u
-        const val FORCE_ABORT_MS = 3_000L
     }
 }

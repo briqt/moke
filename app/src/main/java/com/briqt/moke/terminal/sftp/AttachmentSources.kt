@@ -1,0 +1,144 @@
+package com.briqt.moke.terminal.sftp
+
+import android.content.Context
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.system.Os
+import android.system.OsConstants
+import com.briqt.moke.core.uniffi.HostAnswer
+import com.briqt.moke.core.uniffi.HostRequest
+import com.briqt.moke.core.uniffi.LocalRefusal
+import com.briqt.moke.core.uniffi.OpenMode
+import com.briqt.moke.terminal.attach.Attachments
+import java.io.Closeable
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+
+/** Only the selected sources of the current batch may be opened. */
+internal class AttachmentSources(private val context: Context, private val scope: CoroutineScope) {
+    private val copies = CopyResults()
+
+    fun register(root: ULong, uris: Set<String>) = copies.register(root, uris)
+
+    fun forget(root: ULong) {
+        copies.forget(root).forEach { source -> scope.launch(Dispatchers.IO) { runCatching { source.close() } } }
+    }
+
+    suspend fun finish(root: ULong, request: HostRequest.FileFinish): HostAnswer =
+        copies.finish(root, request.resource, request.ack)
+
+    fun open(root: ULong, id: ULong, request: HostRequest.FileOpen, hand: (AutoCloseable) -> Unit): HostAnswer {
+        val uri = Uri.parse(request.uri)
+        if (request.mode != OpenMode.READ || !copies.allowed(root, request.uri) || !Attachments.acceptable(context, uri)) {
+            return HostAnswer.Refused(LocalRefusal.DENIED)
+        }
+        return try {
+            val asset = context.contentResolver.openAssetFileDescriptor(uri, "r")
+                ?: return HostAnswer.Refused(LocalRefusal.UNREADABLE)
+            var transferred = false
+            try {
+                val descriptor = asset.parcelFileDescriptor
+                val regular = !descriptor.canDetectErrors() && asset.startOffset == 0L && asset.declaredLength < 0 &&
+                    OsConstants.S_ISREG(Os.fstat(descriptor.fileDescriptor).st_mode)
+                val fd = if (regular) {
+                    descriptor.detachFd().also { transferred = true }
+                } else {
+                    val pipe = ParcelFileDescriptor.createPipe()
+                    val output = ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])
+                    try {
+                        val input = asset.createInputStream()
+                        val accepted = copies.start(root, id, input, output) {
+                            if (descriptor.canDetectErrors()) descriptor.checkError()
+                        }
+                        if (!accepted) return HostAnswer.Refused(LocalRefusal.BUSY)
+                        transferred = true
+                        pipe[0].detachFd()
+                    } finally {
+                        if (!transferred) runCatching { output.close() }
+                        runCatching { pipe[0].close() }
+                    }
+                }
+                hand(AutoCloseable { PlatformDescriptors.close(fd) })
+                HostAnswer.File(id, fd, request.uri, 0uL, regular, regular, !regular, null, null)
+            } finally {
+                if (!transferred) asset.close()
+            }
+        } catch (_: SecurityException) {
+            HostAnswer.Refused(LocalRefusal.DENIED)
+        } catch (_: Exception) {
+            HostAnswer.Refused(LocalRefusal.UNREADABLE)
+        }
+    }
+}
+
+/** A copy holds one worker until both streams close. Its receipt lives until acknowledgement. */
+internal class CopyResults {
+    private class Copy(val input: InputStream, val output: OutputStream) {
+        val result = CompletableDeferred<HostAnswer>()
+    }
+    private class Batch(val allowed: Set<String>) {
+        val pending = mutableMapOf<ULong, Copy>()
+    }
+    private val roots = mutableMapOf<ULong, Batch>()
+    private val slots = Semaphore(4)
+    private val workers = Executors.newFixedThreadPool(4) { task -> Thread(task, "file-copy").apply { isDaemon = true } }
+
+    @Synchronized fun register(root: ULong, uris: Set<String>) {
+        check(root !in roots)
+        roots[root] = Batch(uris)
+    }
+
+    @Synchronized fun allowed(root: ULong, uri: String) = roots[root]?.allowed?.contains(uri) == true
+
+    @Synchronized fun start(
+        root: ULong, id: ULong, input: InputStream, output: OutputStream, checkSource: () -> Unit = {},
+    ): Boolean {
+        val batch = roots[root] ?: return false
+        if (batch.pending.size >= 16 || id in batch.pending || !slots.tryAcquire()) return false
+        val copy = Copy(input, output)
+        batch.pending[id] = copy
+        try {
+            workers.execute {
+                val answer = try {
+                    output.use { sink -> input.use { it.copyTo(sink); checkSource() } }
+                    HostAnswer.Done
+                } catch (_: SecurityException) {
+                    HostAnswer.Refused(LocalRefusal.DENIED)
+                } catch (_: Exception) {
+                    HostAnswer.Refused(LocalRefusal.UNREADABLE)
+                } finally {
+                    slots.release()
+                }
+                copy.result.complete(answer)
+            }
+        } catch (failure: Exception) {
+            batch.pending.remove(id)
+            slots.release()
+            throw failure
+        }
+        return true
+    }
+
+    suspend fun finish(root: ULong, id: ULong, ack: Boolean): HostAnswer {
+        val result = synchronized(this) {
+            val pending = roots[root]?.pending
+            val copy = pending?.get(id)
+            if (ack) {
+                if (copy?.result?.isCompleted == true) pending.remove(id)
+                return HostAnswer.Done
+            }
+            copy?.result
+        }
+        return result?.await() ?: HostAnswer.Refused(LocalRefusal.OTHER)
+    }
+
+    @Synchronized fun forget(root: ULong): List<Closeable> = roots.remove(root)?.pending?.values.orEmpty()
+        .filter { it.result.complete(HostAnswer.Refused(LocalRefusal.OTHER)) }
+        .flatMap { listOf(it.output, it.input) }
+}

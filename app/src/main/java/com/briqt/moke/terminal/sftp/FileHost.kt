@@ -27,16 +27,22 @@ internal object PlatformDescriptors : Descriptors {
 
 /**
  * Answers the file requests of file owners whose roots are still live. It creates the private copies of their
- * reads; it refuses the other requests.
+ * reads; it also opens the sources of attachment batches.
  */
 internal class FileHost(
     private val viewer: ViewerFiles,
     private val live: suspend (ULong) -> Boolean,
     private val descriptors: Descriptors = PlatformDescriptors,
+    private val sources: AttachmentSources? = null,
 ) : FileRequests {
     override suspend fun answer(source: ULong, resource: ULong, job: HostWork, hand: (AutoCloseable) -> Unit): HostAnswer {
-        val request = job.request as? HostRequest.FileCreate ?: return refused(LocalRefusal.OTHER)
+        val request = job.request
+        if (request is HostRequest.FileFinish) return sources?.finish(source, request) ?: refused(LocalRefusal.OTHER)
         if (!live(source)) return refused(LocalRefusal.OTHER)
+        if (request is HostRequest.FileOpen) {
+            return sources?.open(source, resource, request, hand) ?: refused(LocalRefusal.OTHER)
+        }
+        if (request !is HostRequest.FileCreate) return refused(LocalRefusal.OTHER)
         val (token, file) = viewer.create(source, request.read, request.kind) ?: return refused(LocalRefusal.OTHER)
         val fd = try {
             descriptors.create(file)

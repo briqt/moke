@@ -1,0 +1,77 @@
+package com.briqt.moke.terminal.sftp
+
+import com.briqt.moke.core.uniffi.HostAnswer
+import com.briqt.moke.core.uniffi.LocalRefusal
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.*
+import org.junit.Test
+
+class CopyResultsTest {
+    @Test(timeout = 20_000)
+    fun aCopyMustFinishSuccessfullyAndItsReceiptSurvivesUntilAcknowledged(): Unit = runBlocking {
+        withTimeout(10_000) {
+            val copies = CopyResults()
+            val root = 7uL
+            copies.register(root, setOf("item"))
+            assertTrue(copies.allowed(root, "item"))
+            assertFalse(copies.allowed(8u, "item"))
+            assertFalse(copies.allowed(root, "other"))
+            val received = ByteArrayOutputStream()
+            val broken = object : InputStream() {
+                var first = true
+                override fun read(): Int = if (first) { first = false; 1 } else throw IOException()
+            }
+            assertTrue(copies.start(root, 1u, broken, received))
+            repeat(2) {
+                assertEquals(HostAnswer.Refused(LocalRefusal.UNREADABLE), copies.finish(root, 1u, false))
+            }
+            assertEquals(HostAnswer.Done, copies.finish(root, 1u, true))
+            for (id in 2uL..18uL) {
+                val out = ByteArrayOutputStream()
+                assertTrue(copies.start(root, id, "ok".byteInputStream(), out))
+                assertEquals(HostAnswer.Done, copies.finish(root, id, false))
+                assertEquals("ok", out.toString())
+                assertEquals(HostAnswer.Done, copies.finish(root, id, true))
+            }
+            val denied = object : InputStream() { override fun read(): Int = throw SecurityException() }
+            assertTrue(copies.start(root, 19u, denied, received))
+            assertEquals(HostAnswer.Refused(LocalRefusal.DENIED), copies.finish(root, 19u, false))
+            copies.forget(root)
+            assertFalse(copies.allowed(root, "item"))
+            assertEquals(HostAnswer.Refused(LocalRefusal.OTHER), copies.finish(root, 19u, false))
+        }
+    }
+
+    @Test(timeout = 20_000)
+    fun blockedProvidersKeepTheirPermitsUntilTheyExit(): Unit = runBlocking {
+        val entered = CountDownLatch(4)
+        val resume = CountDownLatch(1)
+        val copies = CopyResults()
+        copies.register(1u, setOf("item"))
+        try {
+            for (id in 1uL..4uL) {
+                val input = object : InputStream() {
+                    override fun read(): Int {
+                        entered.countDown()
+                        check(resume.await(10, TimeUnit.SECONDS))
+                        return -1
+                    }
+                }
+                assertTrue(copies.start(1u, id, input, ByteArrayOutputStream()))
+            }
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            assertFalse(copies.start(1u, 5u, "busy".byteInputStream(), ByteArrayOutputStream()))
+        } finally {
+            resume.countDown()
+        }
+        withTimeout(5_000) {
+            for (id in 1uL..4uL) assertEquals(HostAnswer.Done, copies.finish(1u, id, false))
+        }
+    }
+}

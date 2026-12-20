@@ -73,6 +73,7 @@ pub enum HostRequest {
     },
     FileFinish {
         resource: u64,
+        ack: bool,
     },
 }
 

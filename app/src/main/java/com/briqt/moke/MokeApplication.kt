@@ -23,6 +23,7 @@ import com.briqt.moke.terminal.KernelHost
 import com.briqt.moke.terminal.KnownHosts
 import com.briqt.moke.terminal.SessionManager
 import com.briqt.moke.terminal.Tmux
+import com.briqt.moke.terminal.sftp.AttachmentSources
 import com.briqt.moke.terminal.sftp.FileHost
 import com.briqt.moke.terminal.sftp.TransferManager
 import com.briqt.moke.terminal.sftp.ViewerFiles
@@ -48,9 +49,10 @@ class MokeApplication : Application() {
             Log.w("moke", "Background application task failed", t)
         })
     }
+    internal val attachmentSources by lazy { AttachmentSources(this, appScope) }
     internal val kernelHost by lazy {
         KernelHost(this, appScope).also { host ->
-            host.fileRequests = FileHost(viewerFiles, live = { source ->
+            host.fileRequests = FileHost(viewerFiles, sources = attachmentSources, live = { source ->
                 val kernel = host.start()
                 kernel.filesLookup(OperationId(kernel.instance(), source)) == Phase.OPEN
             })

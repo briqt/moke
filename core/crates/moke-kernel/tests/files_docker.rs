@@ -85,6 +85,26 @@ async fn host(kernel: &'static Kernel, dir: PathBuf, copies: Copies) {
                             value: env::var("MOKE_SSH_IT_PASS").unwrap(),
                         },
                         HostRequest::Authenticated { approval: None } => HostAnswer::Done,
+                        HostRequest::FileOpen {
+                            uri,
+                            mode: moke_kernel::files::local::OpenMode::Read,
+                        } => {
+                            let input = dir.join("source");
+                            assert_eq!(uri, input.display().to_string());
+                            HostAnswer::File {
+                                resource: id.owner.serial,
+                                fd: HostFd::from(OwnedFd::from(
+                                    std::fs::File::open(input).unwrap(),
+                                )),
+                                uri,
+                                token: 0,
+                                seekable: true,
+                                syncable: true,
+                                adapted: false,
+                                size: None,
+                                modified: None,
+                            }
+                        }
                         HostRequest::FileCreate {
                             kind: CreateKind::Cache { .. } | CreateKind::Shared { .. },
                             ..
@@ -426,6 +446,60 @@ fn a_conflicting_save_is_not_written() {
             .await
             .unwrap();
         assert!(matches!(done(&kept), Changed::Done));
+    });
+    fixture.close();
+}
+
+#[test]
+#[ignore = "requires a local secure shell fixture"]
+fn attachment_uses_a_private_directory_and_cleans_up_on_cancel() {
+    use moke_kernel::files::attach::{Attachment, Source};
+    let fixture = Fixture::open(3);
+    let kernel = fixture.kernel;
+    let page = &fixture.page;
+    let input = fixture.dir.join("source");
+    std::fs::write(&input, b"abc").unwrap();
+    let stamp = kernel.port.instance();
+    let item = |name: &str| Source {
+        uri: input.display().to_string(),
+        name: Some(format!("{name}-{stamp}")),
+        mime: None,
+        fallback: "item".into(),
+    };
+    fixture.run(async {
+        for cancel in [false, true] {
+            let root = OperationId { instance: stamp, serial: if cancel { 5 } else { 4 } };
+            let owner = kernel.files.admit(root, Kind::Attachment { session: None }).unwrap();
+            let target = Arc::new(target());
+            let username = target.host.endpoint.username.clone();
+            let job = Attachment {
+                owner,
+                connector: Dialer {
+                    port: kernel.port.clone(), root, target: target.clone(), epoch: 0,
+                    handshake: SshHandshake { target, executor: kernel.ssh.clone() },
+                    notice: Arc::default(),
+                },
+                local: HostFiles { port: kernel.port.clone(), root, lane: kernel.lane.clone() },
+                pools: &kernel.pools, lane: kernel.lane.clone(), progress: tokio::sync::watch::Sender::new(0),
+            };
+            let dir = moke_domain::attachment_directory(&username).unwrap();
+            if cancel {
+                // Stop after the first write has been acknowledged, before the next source opens.
+                let mut progress = job.progress.subscribe();
+                let stop = async { progress.wait_for(|bytes| *bytes > 0).await.unwrap(); };
+                let result = job.upload(&username, vec![item("cancel"), item("later")], stop).await;
+                assert!(matches!(result, Err(moke_kernel::files::attach::Error::File(moke_kernel::files::FileError::Cancelled))));
+                assert_eq!(remote(page, format!("test ! -e {dir}/cancel-{stamp} && test ! -e {dir}/later-{stamp} && echo clean")).await.trim(), "clean");
+            } else {
+                let uploaded = job.upload(&username, vec![item("upload")], std::future::pending()).await.unwrap();
+                let path = &uploaded.paths[0];
+                assert_eq!(remote(page, format!("stat -c %a {dir} {path}")).await.trim(), "700\n600");
+                assert_eq!(remote(page, format!("sha256sum {path}")).await.split_whitespace().next(), Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+                remote(page, format!("rm -- {path}")).await;
+            }
+            kernel.files.cancel(root);
+            assert!(kernel.files.drain(root).await);
+        }
     });
     fixture.close();
 }

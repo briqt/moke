@@ -249,6 +249,54 @@ impl<C: Connector, L: Sources> Attachment<'_, C, L> {
     }
 }
 
+impl Sources for super::local::HostFiles {
+    async fn open(&self, uri: &str, reservation: Reservation) -> Result<Opened, FileError> {
+        self.receive(
+            crate::platform::HostRequest::FileOpen {
+                uri: uri.to_owned(),
+                mode: super::local::OpenMode::Read,
+            },
+            reservation,
+        )
+        .await
+    }
+
+    async fn finish(&self, resource: u64) -> Result<(), FileError> {
+        use crate::{
+            platform::{HostAnswer, HostRequest},
+            port::Unanswered,
+        };
+        let mut result = None;
+        loop {
+            let request = HostRequest::FileFinish {
+                resource,
+                ack: result.is_some(),
+            };
+            match self.port.try_ask(self.root, request).await {
+                Err(Unanswered::Closed) => return Err(FileError::Gone),
+                Err(Unanswered::Dropped) => continue,
+                Err(Unanswered::Refused) => tokio::time::sleep(crate::platform::RETRY).await,
+                Ok((answer, _)) => match answer {
+                    HostAnswer::Done => {
+                        if let Some(kept) = result {
+                            return kept;
+                        }
+                        result = Some(Ok(()));
+                    }
+                    HostAnswer::Refused { reason } if result.is_none() => {
+                        result = Some(Err(FileError::Local { kind: reason }));
+                    }
+                    _ => {
+                        return Err(FileError::Local {
+                            kind: LocalRefusal::Other,
+                        });
+                    }
+                },
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

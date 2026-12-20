@@ -466,3 +466,134 @@ impl FilePage {
         }
     }
 }
+
+#[cfg(feature = "vt")]
+mod batches {
+    use super::*;
+    use moke_kernel::files::attach::{Attachment, Error, Source as AttachSource};
+    use tokio::sync::watch;
+
+    #[uniffi::remote(Record)]
+    pub struct AttachSource {
+        pub uri: String,
+        pub name: Option<String>,
+        pub mime: Option<String>,
+        pub fallback: String,
+    }
+
+    #[derive(uniffi::Enum)]
+    pub enum AttachResult {
+        Uploaded {
+            directory: String,
+            paths: Vec<String>,
+            inserted: bool,
+        },
+        Unsafe {
+            directory: String,
+        },
+        MissingUser,
+        NoName,
+    }
+
+    #[derive(uniffi::Object)]
+    pub struct AttachBatch {
+        job: Mutex<Option<Attachment<'static, Dialer<SshHandshake>, HostFiles>>>,
+        session: Option<OperationId>,
+        progress: watch::Receiver<u64>,
+    }
+
+    /// Admission only. No source or connection is opened until the host starts the batch.
+    #[uniffi::export]
+    pub async fn open_attachment(
+        root: OperationId,
+        session: Option<OperationId>,
+        target: EffectiveTarget,
+        epoch: u64,
+    ) -> Result<Arc<AttachBatch>, FileError> {
+        let kernel = crate::legacy::kernel();
+        let owner = kernel
+            .files
+            .admit(root, Kind::Attachment { session })
+            .map_err(|_| FileError::Busy)?;
+        let (progress, receiver) = watch::channel(0);
+        let target = Arc::new(target);
+        let job = Attachment {
+            owner,
+            connector: Dialer {
+                port: kernel.port.clone(),
+                root,
+                target: target.clone(),
+                epoch,
+                handshake: SshHandshake {
+                    target,
+                    executor: kernel.ssh.clone(),
+                },
+                notice: Arc::default(),
+            },
+            local: HostFiles {
+                port: kernel.port.clone(),
+                root,
+                lane: kernel.lane.clone(),
+            },
+            lane: kernel.lane.clone(),
+            pools: &kernel.pools,
+            progress,
+        };
+        Ok(Arc::new(AttachBatch {
+            job: Mutex::new(Some(job)),
+            session,
+            progress: receiver,
+        }))
+    }
+
+    #[uniffi::export]
+    impl AttachBatch {
+        /// The latest byte count, or none after the last report.
+        pub async fn progress_after(&self, after: u64) -> Option<u64> {
+            let mut receiver = self.progress.clone();
+            receiver.wait_for(|n| *n > after).await.ok().map(|v| *v)
+        }
+
+        pub async fn upload(&self, sources: Vec<AttachSource>) -> Result<AttachResult, FileError> {
+            let job = self.job.lock().unwrap().take().ok_or(FileError::Gone)?;
+            let kernel = crate::legacy::kernel();
+            let session = self.session;
+            kernel
+                .handle()
+                .spawn(async move {
+                    let terminal = match session {
+                        Some(id) => Some(
+                            kernel
+                                .port
+                                .session(id)
+                                .await
+                                .ok()
+                                .flatten()
+                                .ok_or(FileError::Cancelled)?,
+                        ),
+                        None => None,
+                    };
+                    let stopping = async {
+                        match &terminal {
+                            Some(t) => t.stopping().await,
+                            None => std::future::pending().await,
+                        }
+                    };
+                    let username = &job.connector.target.host.endpoint.username;
+                    match job.upload(username, sources, stopping).await {
+                        Ok(uploaded) => Ok(AttachResult::Uploaded {
+                            directory: uploaded.directory,
+                            paths: uploaded.paths,
+                            inserted: false,
+                        }),
+                        Err(Error::Unsafe(directory)) => Ok(AttachResult::Unsafe { directory }),
+                        Err(Error::NoName) => Ok(AttachResult::NoName),
+                        Err(Error::MissingUser) => Ok(AttachResult::MissingUser),
+                        Err(Error::File(error)) => Err(error.into()),
+                    }
+                })
+                .await
+                .map_err(|_| FileError::Gone)?
+        }
+    }
+}

@@ -103,6 +103,7 @@ pub enum HostRequest {
     /// The result of the copy behind an adapted descriptor, once it ended.
     FileFinish {
         resource: u64,
+        ack: bool,
     },
 }
 
