@@ -32,7 +32,7 @@ class NetHostTest {
     // submissions have no body, so supply it here and map their operation
     // numbers into the child namespace used by the reader.
     private class Port(val real: Kernel) : Kernel(NoHandle) {
-        class Entry(val call: NetCall?) {
+        class Entry(val call: NetCall?, val deadline: ULong) {
             val answer = CompletableDeferred<HostAnswer>()
             val answers = AtomicInteger()
         }
@@ -63,7 +63,7 @@ class NetHostTest {
         override suspend fun dispose(op: OperationId) = real.dispose(op.flip())
         override suspend fun hostWork(id: RequestId): HostWork? {
             val entry = entries[id.owner.flip()] ?: return real.hostWork(id)
-            return entry.call?.let { HostWork(HostRequest.Net(it), ULong.MAX_VALUE) }
+            return entry.call?.let { HostWork(HostRequest.Net(it), entry.deadline) }
         }
 
         override suspend fun answerHost(id: RequestId, value: HostAnswer): Decision {
@@ -118,13 +118,21 @@ class NetHostTest {
             return """{"localPort":61234}"""
         }
         override fun startRelay(relay: String, port: Long, key: String) { calls["start"] = "$relay/$port/$key" }
+        override fun startLocalRelay(relay: String, port: Long, auth: ByteArray) {
+            check(auth.size == 32 && auth.all { it == 7.toByte() })
+            calls["local"] = "$relay/$port"
+        }
+        override fun refreshLocalRelay(relay: String, backend: Long, request: Long): Long {
+            calls["refresh"] = "$relay/$backend/$request"
+            return if (request == 3L) 0 else backend + 1
+        }
         override fun closeRelay(relay: String) { calls["close"] = relay }
     }
 
     private class Reader(val host: KernelHost, val port: Port, val bridge: Bridge, val source: OperationId) {
-        suspend fun submit(call: NetCall?, origin: ULong = source.serial): Deferred<HostAnswer> =
+        suspend fun submit(call: NetCall?, origin: ULong = source.serial, deadline: ULong = ULong.MAX_VALUE): Deferred<HostAnswer> =
             host.admission { _, op ->
-                val entry = Port.Entry(call)
+                val entry = Port.Entry(call, deadline)
                 port.entries[op] = entry
                 check(port.real.submit(op, ReplyKind.PERMISSION, origin, 20_000uL) == Admission.ACCEPTED)
                 entry.answer
@@ -292,6 +300,20 @@ class NetHostTest {
         assertEquals("target", relay.getString("targetHost"))
         assertEquals(NetReply.Done, ask(NetCall.StartRelay("r", 60123u, "secret")))
         assertEquals("r/60123/secret", bridge.calls["start"])
+        val auth = ByteArray(32) { 7 }
+        val startLocal = NetCall.StartLocalRelay("r", 60123u, LocalRelayMaterial(auth))
+        assertFalse(startLocal.toString().contains("7, 7, 7"))
+        val expired = ByteArray(32) { 7 }
+        val late = submit(startLocal.copy(auth = LocalRelayMaterial(expired)), deadline = 0uL).await()
+        assertEquals(NetReply.NotExecuted, (late as HostAnswer.Net).reply)
+        assertFalse(bridge.calls.containsKey("local"))
+        assertTrue(expired.all { it == 0.toByte() })
+        assertEquals(NetReply.Done, ask(startLocal))
+        assertTrue(auth.all { it == 0.toByte() })
+        assertEquals("r/60123", bridge.calls["local"])
+        assertEquals(NetReply.Backend(0u), ask(NetCall.RefreshLocalRelay("r", 1u, 3u)))
+        assertEquals("r/1/3", bridge.calls["refresh"])
+        assertEquals(NetReply.Backend(2u), ask(NetCall.RefreshLocalRelay("r", 1u, 4u)))
         assertEquals(NetReply.Done, ask(NetCall.CloseRelay("r")))
         assertEquals("r", bridge.calls["close"])
         assertEquals(NetReply.Done, ask(NetCall.Logout("node")))

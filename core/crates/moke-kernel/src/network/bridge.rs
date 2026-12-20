@@ -13,6 +13,23 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
+/// Per-lease loopback material. Every delivery owns a fresh, erasable copy.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RelayAuth(Zeroizing<Vec<u8>>);
+impl RelayAuth {
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(Zeroizing::new(bytes))
+    }
+    pub fn expose(&self) -> &[u8] {
+        &self.0
+    }
+}
+impl fmt::Debug for RelayAuth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RelayAuth(..)")
+    }
+}
+
 /// A credential: wiped on drop, never printed.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Secret(Zeroizing<String>);
@@ -91,6 +108,16 @@ pub enum NetCall {
         port: u16,
         key: Secret,
     },
+    StartLocalRelay {
+        relay: String,
+        port: u16,
+        auth: RelayAuth,
+    },
+    RefreshLocalRelay {
+        relay: String,
+        backend: u64,
+        request: u64,
+    },
     CancelDial {
         username: String,
     },
@@ -133,6 +160,7 @@ pub(crate) enum Expected {
     Json,
     Text,
     Count,
+    Backend,
     Exists,
     Dial,
     Port,
@@ -146,6 +174,8 @@ impl Expected {
             Status { .. } | Peers { .. } => Self::Json,
             LoginUrl { .. } | Resolve { .. } | DialError { .. } => Self::Text,
             Leases { .. } => Self::Count,
+            RefreshLocalRelay { .. } => Self::Backend,
+            StartLocalRelay { .. } => Self::Done,
             OpenDial { .. } => Self::Dial,
             OpenRelay { .. } => Self::Port,
             MarkerRead { .. } | StateExists { .. } => Self::Exists,
@@ -175,6 +205,7 @@ impl Expected {
                 | (Self::Json, NetReply::Json(_))
                 | (Self::Text, NetReply::Text(_))
                 | (Self::Count, NetReply::Count(_))
+                | (Self::Backend, NetReply::Backend(_))
                 | (Self::Exists, NetReply::Exists(_))
                 | (Self::Dial, NetReply::Dial { .. })
                 | (Self::Port, NetReply::Port(_))
@@ -231,6 +262,7 @@ pub enum NetReply {
     /// A login URL, a resolved address or a dial error, unchanged.
     Text(String),
     Count(u32),
+    Backend(u64),
     /// The local port of an opened relay.
     Port(u16),
     Exists(bool),

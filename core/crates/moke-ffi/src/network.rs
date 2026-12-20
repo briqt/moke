@@ -5,7 +5,12 @@
 //! as they cross the boundary.
 
 use moke_domain::network::{names, url};
-use moke_kernel::network::bridge::{NetCall, NetReply, Secret};
+use moke_kernel::network::bridge::{NetCall, NetReply, RelayAuth, Secret};
+
+uniffi::custom_type!(RelayAuth, Vec<u8>, {remote,
+    lower: |v| v.expose().to_vec(),
+    try_lift: |bytes| Ok(RelayAuth::new(bytes)),
+});
 
 /// Whether a network form accepts this control server address.
 #[uniffi::export]
@@ -82,6 +87,16 @@ pub enum NetCall {
         port: u16,
         key: Secret,
     },
+    StartLocalRelay {
+        relay: String,
+        port: u16,
+        auth: RelayAuth,
+    },
+    RefreshLocalRelay {
+        relay: String,
+        backend: u64,
+        request: u64,
+    },
     CancelDial {
         username: String,
     },
@@ -123,6 +138,7 @@ pub enum NetReply {
     Json(String),
     Text(String),
     Count(u32),
+    Backend(u64),
     Port(u16),
     Exists(bool),
     Ids(Vec<String>),

@@ -429,9 +429,11 @@ internal class KernelHost(
                 val job = runCatching { kernel.hostWork(id) }.getOrNull()
                 val response = when (val request = job?.request) {
                     null -> HostAnswer.Net(NetReply.NotExecuted)
-                    is HostRequest.Net -> HostAnswer.Net(
-                        adapter?.answer(id.owner.instance, request.call) ?: NetReply.NotExecuted,
-                    )
+                    is HostRequest.Net -> try {
+                        HostAnswer.Net(adapter?.answer(id.owner.instance, request.call, job.deadlineMs) ?: NetReply.NotExecuted)
+                    } finally {
+                        (request.call as? NetCall.StartLocalRelay)?.auth?.clear()
+                    }
                     else -> HostAnswer.Failed
                 }
                 work.close(id.owner)

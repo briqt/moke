@@ -670,6 +670,8 @@ fn call_name(c: &NetCall) -> &'static str {
         OpenDial { .. } => "OpenDial",
         OpenRelay { .. } => "OpenRelay",
         StartRelay { .. } => "StartRelay",
+        StartLocalRelay { .. } => "StartLocalRelay",
+        RefreshLocalRelay { .. } => "RefreshLocalRelay",
         CancelDial { .. } => "CancelDial",
         CloseRelay { .. } => "CloseRelay",
         MarkerRead { .. } => "MarkerRead",
@@ -2021,3 +2023,82 @@ async fn retiring_revokes_the_holders_connected_through_it() {
 mod races;
 
 mod model;
+
+#[tokio::test(start_paused = true)]
+async fn local_relay_control_stays_with_the_live_lease() {
+    let rig = Rig::with(|c| match c {
+        NetCall::OpenRelay { .. } => Some(NetReply::Port(40200)),
+        NetCall::StartLocalRelay { .. } => Some(NetReply::Done),
+        NetCall::RefreshLocalRelay { .. } => None,
+        c => routine(c),
+    })
+    .await;
+    rig.put(proxy("p", 1));
+    let grant = rig.grant("p");
+    let lease = within(rig.net.open_relay(
+        rig.holder(11, HolderKind::Guard),
+        grant.clone(),
+        "target".into(),
+        &mut rig.route("p"),
+    ))
+    .await
+    .unwrap();
+    let basis = grant.lineage;
+    assert_eq!(
+        within(lease.start_local(60001, RelayAuth::new(vec![7; 32]), basis)).await,
+        Ok(())
+    );
+    let begin = rig.seen(1, is("StartLocalRelay")).await;
+    let Some(NetCall::StartLocalRelay { auth, .. }) = rig.bridge.call(begin) else {
+        panic!()
+    };
+    assert_eq!(auth.expose(), &[7; 32]);
+    assert!(!format!("{auth:?}").contains('7'));
+    let issue = || lease.refresh_local(1, 9, basis);
+    let (expired, serial) = tokio::join!(within(issue()), async {
+        let call = rig.next(is("RefreshLocalRelay")).await;
+        assert!(rig.bridge.settle(call, Settle::Overdue));
+        call
+    });
+    assert_eq!(expired, Err(NetCode::Timeout));
+    assert_eq!(within(issue()).await, Err(NetCode::Busy));
+    // The stale receipt releases its slot, never the current request.
+    rig.bridge.reply(serial, NetReply::Backend(2));
+    rig.settle().await;
+    for answer in [0, 3] {
+        let (result, ()) = tokio::join!(within(issue()), async {
+            let call = rig.next(is("RefreshLocalRelay")).await;
+            assert!(matches!(
+                rig.bridge.call(call),
+                Some(NetCall::RefreshLocalRelay {
+                    backend: 1,
+                    request: 9,
+                    ..
+                })
+            ));
+            assert_eq!(within(issue()).await, Err(NetCode::Busy));
+            rig.bridge.reply(call, NetReply::Backend(answer));
+        });
+        assert_eq!(result, Ok(answer));
+    }
+    let (result, ()) = tokio::join!(within(lease.refresh_local(3, 10, basis)), async {
+        let call = rig.next(is("RefreshLocalRelay")).await;
+        rig.lineage.fetch_add(1, Ordering::SeqCst);
+        rig.bridge.reply(call, NetReply::Backend(4));
+    });
+    assert_eq!(result, Err(NetCode::RouteChanged));
+    assert_eq!(within(issue()).await, Err(NetCode::RouteChanged));
+    let call = {
+        let refresh = lease.refresh_local(3, 11, basis + 1);
+        tokio::pin!(refresh);
+        tokio::select! {
+            _=&mut refresh=>panic!("answered without receipt"),
+            id=rig.next(is("RefreshLocalRelay"))=>id,
+        }
+    };
+    drop(lease);
+    rig.seen(1, is("CloseRelay")).await;
+    rig.bridge.reply(call, NetReply::Backend(5));
+    rig.settle().await;
+    assert_eq!(rig.count(is("CloseRelay")), 1);
+}

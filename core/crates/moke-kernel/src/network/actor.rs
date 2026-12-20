@@ -29,7 +29,68 @@ use tokio::sync::{mpsc, oneshot, watch};
 /// Queued operations per network; a full mailbox answers BUSY.
 pub(crate) const MAILBOX: usize = 32;
 
+pub(crate) enum LocalControl {
+    Start {
+        port: u16,
+        auth: super::bridge::RelayAuth,
+    },
+    Refresh {
+        backend: u64,
+        request: u64,
+    },
+}
+
+impl RelayLease {
+    pub async fn start_local(
+        &self,
+        port: u16,
+        auth: super::bridge::RelayAuth,
+        lineage: u64,
+    ) -> Result<(), NetCode> {
+        self.local(LocalControl::Start { port, auth }, lineage)
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn refresh_local(
+        &self,
+        backend: u64,
+        request: u64,
+        lineage: u64,
+    ) -> Result<u64, NetCode> {
+        self.local(LocalControl::Refresh { backend, request }, lineage)
+            .await
+    }
+
+    async fn local(&self, action: LocalControl, lineage: u64) -> Result<u64, NetCode> {
+        let rt = self.runtime().ok_or(NetCode::Cancelled)?;
+        let actor = rt.actor(&self.network)?;
+        let caller = rt.caller(&actor, Some(self.root()))?;
+        let (reply, answer) = oneshot::channel();
+        actor
+            .post(Op::LocalRelay {
+                work: caller.work.clone(),
+                due: self.due,
+                action,
+                lineage,
+                reply,
+            })
+            .map_err(|_| NetCode::Busy)?;
+        let result = answer.await;
+        #[cfg(test)]
+        caller.assert_answered();
+        result.unwrap_or(Err(NetCode::Cancelled))
+    }
+}
+
 pub(crate) enum Op {
+    LocalRelay {
+        work: Arc<Work>,
+        due: u64,
+        action: LocalControl,
+        lineage: u64,
+        reply: oneshot::Sender<Result<u64, NetCode>>,
+    },
     Use(UseOp),
     #[cfg(test)]
     Probe(oneshot::Sender<usize>),
@@ -151,12 +212,17 @@ pub(crate) struct ActorRef {
 impl Op {
     fn work(&self) -> &Work {
         match self {
-            Self::DialError { work, .. } | Self::StartRelay { work, .. } => work,
+            Self::LocalRelay { work, .. }
+            | Self::DialError { work, .. }
+            | Self::StartRelay { work, .. } => work,
             _ => unreachable!(),
         }
     }
     fn refuse(self, code: NetCode) {
         match self {
+            Self::LocalRelay { work, reply, .. } => {
+                let _ = reply.send(work.terminal(Err(code)));
+            }
             Self::StartRelay { work, reply, .. } => {
                 let _ = reply.send(work.terminal(Err(code)));
             }
@@ -279,6 +345,11 @@ pub(super) enum Purpose {
         generation: u64,
         owner: (String, u64),
         reply: Option<Borrowed<Option<NetError>>>,
+    },
+    LocalRelay {
+        source: u64,
+        lineage: u64,
+        reply: Option<Borrowed<Result<u64, NetCode>>>,
     },
     StartRelay {
         source: u64,
@@ -812,7 +883,10 @@ impl Actor {
                 Purpose::Evicted(epoch) => self.evict.is_some_and(|(e, _)| e == *epoch),
                 Purpose::Retire(step) => self.retire_owns(*step, due),
                 Purpose::Use { .. } => rec.r.stage == Stage::Returning,
-                Purpose::DialError { .. } | Purpose::StartRelay { .. } | Purpose::LoginUrl => false,
+                Purpose::LocalRelay { .. }
+                | Purpose::DialError { .. }
+                | Purpose::StartRelay { .. }
+                | Purpose::LoginUrl => false,
             });
         if needed {
             self.submit(due, call)
@@ -1318,6 +1392,24 @@ impl Actor {
                     let _ = tx.reply.send(tx.work.terminal(error.filter(|_| allowed)));
                 }
             }
+            Purpose::LocalRelay {
+                source,
+                lineage,
+                reply: Some(tx),
+            } => {
+                let result = self.borrow_access(&tx.work, source).and_then(|()| {
+                    if self.rt.lineage() != lineage {
+                        return Err(NetCode::RouteChanged);
+                    }
+                    match (ok, reply) {
+                        (true, Some(NetReply::Backend(backend))) => Ok(backend),
+                        (true, Some(NetReply::Done)) => Ok(1),
+                        _ => Err(failure(how)),
+                    }
+                });
+                let _ = tx.reply.send(tx.work.terminal(result));
+            }
+            Purpose::LocalRelay { reply: None, .. } => {}
             Purpose::StartRelay { source, reply: tx } => {
                 if let Some(tx) = tx {
                     let result = if ok {
@@ -1377,11 +1469,28 @@ impl Actor {
             Op::Login(l) => self.begin_login(l),
             op => {
                 let source = match &op {
-                    Op::DialError { due, .. } | Op::StartRelay { due, .. } => *due,
+                    Op::LocalRelay { due, .. }
+                    | Op::DialError { due, .. }
+                    | Op::StartRelay { due, .. } => *due,
                     _ => unreachable!(),
                 };
                 if let Err(code) = self.borrow_access(op.work(), source) {
                     return op.refuse(code);
+                }
+                if let Op::LocalRelay { lineage, .. } = &op
+                    && *lineage != self.rt.lineage()
+                {
+                    return op.refuse(NetCode::RouteChanged);
+                }
+                // Repeat the check after a slot grant. An overdue call still
+                // owns the control slot, but never the separate return lane.
+                if !matches!(op, Op::DialError { .. })
+                    && self.records.values().any(|r| {
+                        matches!(r.purpose, Purpose::LocalRelay { source: owner, .. }
+                        | Purpose::StartRelay { source: owner, .. } if owner == source)
+                    })
+                {
+                    return op.refuse(NetCode::Busy);
                 }
                 if self.slot.is_none() {
                     let id = self.rt.next_due();
@@ -1415,6 +1524,38 @@ impl Actor {
                                 reply: Some(Borrowed { work, reply }),
                             },
                             NetCall::DialError { username },
+                        );
+                    }
+                    Op::LocalRelay {
+                        work,
+                        due,
+                        action,
+                        lineage,
+                        reply,
+                    } => {
+                        let Resource::Relay { id, .. } = &self.records[&due].resource else {
+                            unreachable!()
+                        };
+                        let relay = id.clone();
+                        let call = match action {
+                            LocalControl::Start { port, auth } => {
+                                NetCall::StartLocalRelay { relay, port, auth }
+                            }
+                            LocalControl::Refresh { backend, request } => {
+                                NetCall::RefreshLocalRelay {
+                                    relay,
+                                    backend,
+                                    request,
+                                }
+                            }
+                        };
+                        self.foreground(
+                            Purpose::LocalRelay {
+                                source,
+                                lineage,
+                                reply: Some(Borrowed { work, reply }),
+                            },
+                            call,
                         );
                     }
                     Op::StartRelay {
@@ -2733,6 +2874,13 @@ fn take_purpose(p: &mut Purpose) -> Purpose {
             source: *source,
             generation: *generation,
             owner: owner.clone(),
+            reply: None,
+        },
+        Purpose::LocalRelay {
+            source, lineage, ..
+        } => Purpose::LocalRelay {
+            source: *source,
+            lineage: *lineage,
             reply: None,
         },
         Purpose::StartRelay { source, .. } => Purpose::StartRelay {

@@ -7,3 +7,8 @@ android_cleaner = true
 [bindings.swift]
 module_name = "MokeCore"
 cdylib_name = "moke_core"
+
+[bindings.kotlin.custom_types.RelayAuth]
+type_name = "com.briqt.moke.net.LocalRelayMaterial"
+lift = "com.briqt.moke.net.LocalRelayMaterial({})"
+lower = "{}.bytes"

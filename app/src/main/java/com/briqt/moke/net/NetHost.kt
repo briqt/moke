@@ -31,6 +31,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
+/** Keep the generated request's string representation free of authentication bytes. */
+class LocalRelayMaterial internal constructor(internal val bytes: ByteArray) {
+    override fun toString() = "LocalRelayMaterial(..)"
+    internal fun clear() = bytes.fill(0)
+}
+
 /** Blocking bridge operations. Configuration and result decoding stay on the host. */
 internal interface NetworkBridge {
     fun initialize(snapshot: String)
@@ -50,6 +56,8 @@ internal interface NetworkBridge {
     fun cancelDial(username: String)
     fun openRelay(config: String): String
     fun startRelay(relay: String, port: Long, key: String)
+    fun startLocalRelay(relay: String, port: Long, auth: ByteArray)
+    fun refreshLocalRelay(relay: String, backend: Long, request: Long): Long
     fun closeRelay(relay: String)
 }
 
@@ -85,6 +93,10 @@ private class GoBridge(private val app: Context) : NetworkBridge {
     override fun cancelDial(username: String) = Netbridge.cancelDial(username)
     override fun openRelay(config: String): String = Netbridge.openUDPRelay(config)
     override fun startRelay(relay: String, port: Long, key: String) = Netbridge.startUDPRelay(relay, port, key)
+    override fun startLocalRelay(relay: String, port: Long, auth: ByteArray) =
+        Netbridge.startLocalRelay(relay, port, auth)
+    override fun refreshLocalRelay(relay: String, backend: Long, request: Long) =
+        Netbridge.refreshLocalRelay(relay, backend, request)
     override fun closeRelay(relay: String) = Netbridge.closeUDPRelay(relay)
 }
 
@@ -146,9 +158,9 @@ internal class NetHost(
         Unit
     }
 
-    suspend fun answer(instance: ULong, call: NetCall): NetReply = withContext(NetworkLanes.forCall(call)) {
+    suspend fun answer(instance: ULong, call: NetCall, deadline: ULong = ULong.MAX_VALUE): NetReply = withContext(NetworkLanes.forCall(call)) {
         try {
-            execute(instance, call)
+            execute(instance, call, deadline)
         } catch (_: SnapshotUnavailable) {
             NetReply.NotExecuted
         } catch (_: InvalidIdentity) {
@@ -162,7 +174,7 @@ internal class NetHost(
         }
     }
 
-    private suspend fun execute(instance: ULong, call: NetCall): NetReply {
+    private suspend fun execute(instance: ULong, call: NetCall, deadline: ULong): NetReply {
         when (call) {
             is NetCall.StartNode -> {
                 val dir = files.path("tailnet", call.network)
@@ -209,6 +221,18 @@ internal class NetHost(
                 return NetReply.Port(port.toUShort())
             }
             is NetCall.StartRelay -> initialized.startRelay(call.relay, call.port.toLong(), call.key)
+            is NetCall.StartLocalRelay -> {
+                val local = initialized
+                if (android.os.SystemClock.elapsedRealtime().toULong() >= deadline) return NetReply.NotExecuted
+                local.startLocalRelay(call.relay, call.port.toLong(), call.auth.bytes)
+            }
+            is NetCall.RefreshLocalRelay -> {
+                val local = initialized
+                if (android.os.SystemClock.elapsedRealtime().toULong() >= deadline) return NetReply.NotExecuted
+                val backend = local.refreshLocalRelay(call.relay, call.backend.toLong(), call.request.toLong())
+                if (backend < 0) return NetReply.Error(INTERNAL)
+                return NetReply.Backend(backend.toULong())
+            }
             is NetCall.CloseRelay -> initialized.closeRelay(call.relay)
             is NetCall.MarkerRead -> return NetReply.Exists(files.markerExists(call.network))
             is NetCall.MarkerWrite -> files.writeMarker("tailnet-login", call.network)
