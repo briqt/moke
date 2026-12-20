@@ -123,6 +123,7 @@ pub enum NetCall {
         network: String,
         epoch: u64,
     },
+    IdentityList,
 }
 
 /// Successful payload expected for one submission. Keep no copy of the call.
@@ -148,7 +149,7 @@ impl Expected {
             OpenDial { .. } => Self::Dial,
             OpenRelay { .. } => Self::Port,
             MarkerRead { .. } | StateExists { .. } => Self::Exists,
-            RetireList => Self::Ids,
+            RetireList | IdentityList => Self::Ids,
             StartNode { .. }
             | StartProxy { .. }
             | Stop { .. }
@@ -194,6 +195,7 @@ impl NetCall {
             | StateExists { .. }
             | StateDelete { .. }
             | RetireList
+            | IdentityList
             | RetireWrite { .. }
             | RetireClear { .. } => Channel::File,
             _ => Channel::Normal,

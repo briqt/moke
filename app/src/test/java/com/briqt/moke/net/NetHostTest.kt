@@ -352,6 +352,52 @@ class NetHostTest {
     }
 
     @Test(timeout = 65_000)
+    fun identityListUnitesNamesWithoutChangingLegacyFiles() = withReader {
+        assertEquals(NetReply.Ids(emptyList()), ask(NetCall.IdentityList))
+        assertTrue(temporary.root.listFiles()!!.isEmpty())
+        val login = temporary.newFolder("tailnet-login")
+        val marker = File(login, "login-only").apply { writeText("present") }
+        val legacy = File(login, "old name").apply { writeText("keep") }
+        File(login, "shared").createNewFile()
+        assertEquals(NetReply.Ids(listOf("login-only", "shared")), ask(NetCall.IdentityList))
+
+        val state = temporary.newFolder("tailnet-state")
+        val saved = File(state, "shared").apply { mkdir() }.resolve("value").apply { writeText("saved") }
+        File(state, "state_only").mkdir()
+        File(state, "ü").mkdir()
+        File(state, "...").mkdir()
+        File(state, "x".repeat(65)).mkdir()
+        val working = temporary.newFolder("tailnet")
+        File(working, "shared").mkdir()
+        File(working, "work.only").mkdir()
+        temporary.newFolder("tailnet-retire").resolve("retired").createNewFile()
+        val expected = NetReply.Ids(listOf("login-only", "shared", "state_only", "work.only"))
+        assertEquals(expected, ask(NetCall.IdentityList))
+
+        // A failed third listing must not expose the first two as a complete result.
+        val backup = File(temporary.root, "saved-work")
+        Files.move(working.toPath(), backup.toPath())
+        working.writeText("not a directory")
+        assertTrue(ask(NetCall.IdentityList) is NetReply.Error)
+        Files.delete(working.toPath())
+        Files.createSymbolicLink(working.toPath(), backup.toPath())
+        assertTrue(ask(NetCall.IdentityList) is NetReply.Error)
+        Files.delete(working.toPath())
+        Files.move(backup.toPath(), working.toPath())
+        val alias = state.resolve("alias").toPath()
+        Files.createSymbolicLink(alias, working.toPath())
+        assertTrue(ask(NetCall.IdentityList) is NetReply.Error)
+        Files.delete(alias)
+
+        assertEquals(expected, ask(NetCall.IdentityList))
+        assertEquals("present", marker.readText())
+        assertEquals("keep", legacy.readText())
+        assertTrue(state.resolve("ü").isDirectory)
+        assertEquals("saved", saved.readText())
+        assertEquals(0, bridge.setups.get())
+    }
+
+    @Test(timeout = 65_000)
     fun releasesAndFilesPassBlockedCallsAndCancellationCannotLoseAnAnswer() = withReader {
         val parent = host.scope.coroutineContext.job
         val existing = parent.children.toSet()
@@ -364,6 +410,7 @@ class NetHostTest {
             withTimeout(3_000) {
                 assertEquals(NetReply.Done, ask(NetCall.CancelDial("release")))
                 assertEquals(NetReply.Done, ask(NetCall.MarkerWrite("node")))
+                assertEquals(NetReply.Ids(listOf("node")), ask(NetCall.IdentityList))
             }
         } finally {
             bridge.unblock.countDown()

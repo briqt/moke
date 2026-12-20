@@ -114,6 +114,7 @@ pub enum NetCall {
         network: String,
         epoch: u64,
     },
+    IdentityList,
 }
 
 #[uniffi::remote(Enum)]

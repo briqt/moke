@@ -102,7 +102,7 @@ private object NetworkLanes {
     fun forCall(call: NetCall) = when (call) {
         is NetCall.CancelDial, is NetCall.CloseRelay -> release
         is NetCall.MarkerRead, is NetCall.MarkerWrite, is NetCall.MarkerClear,
-        is NetCall.StateExists, is NetCall.StateDelete, NetCall.RetireList,
+        is NetCall.StateExists, is NetCall.StateDelete, NetCall.RetireList, NetCall.IdentityList,
         is NetCall.RetireWrite, is NetCall.RetireClear -> files
         else -> normal
     }
@@ -216,6 +216,7 @@ internal class NetHost(
             is NetCall.StateExists -> return NetReply.Exists(files.hasState(call.network))
             is NetCall.StateDelete -> files.deleteState(call.network)
             NetCall.RetireList -> return NetReply.Ids(files.retiring())
+            NetCall.IdentityList -> return NetReply.Ids(files.identities())
             is NetCall.RetireWrite -> files.writeMarker("tailnet-retire", call.network)
             is NetCall.RetireClear -> files.clearMarker("tailnet-retire", call.network)
             is NetCall.Evicted -> if (!evicted(call.network, call.epoch)) return NetReply.NotExecuted
@@ -239,10 +240,12 @@ private fun registerPaths(app: Context, report: () -> Unit) {
 
 private class InvalidIdentity : IllegalArgumentException()
 
+private fun validId(id: String): Boolean =
+    id.length in 1..64 && id.any { it != '.' } &&
+        id.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it in "-_." }
+
 private fun checkId(id: String) {
-    if (id.length !in 1..64 || id.all { it == '.' } ||
-        id.any { it !in 'a'..'z' && it !in 'A'..'Z' && it !in '0'..'9' && it !in "-_." }
-    ) throw InvalidIdentity()
+    if (!validId(id)) throw InvalidIdentity()
 }
 
 private class IdentityFiles(private val home: Path) {
@@ -301,6 +304,24 @@ private class IdentityFiles(private val home: Path) {
                 id
             }.sorted()
         }
+    }
+
+    /** Return names only. Legacy entries outside the accepted alphabet stay untouched. */
+    fun identities(): List<String> {
+        val ids = sortedSetOf<String>()
+        for (name in listOf("tailnet-login", "tailnet-state", "tailnet")) {
+            val dir = directory(name)
+            if (attributes(dir) == null) continue
+            Files.newDirectoryStream(dir).use { entries ->
+                for (entry in entries) {
+                    val id = entry.fileName.toString()
+                    if (!validId(id)) continue
+                    check(attributes(entry)?.isSymbolicLink == false)
+                    ids.add(id)
+                }
+            }
+        }
+        return ids.toList()
     }
 
     fun hasState(id: String): Boolean {

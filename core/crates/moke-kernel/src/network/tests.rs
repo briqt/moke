@@ -14,6 +14,11 @@ fn calls_take_their_lane_deadline_and_settlement() {
     };
     let close = NetCall::CloseRelay { relay: "r".into() };
     let list = NetCall::RetireList;
+    let identities = NetCall::IdentityList;
+    assert_eq!(identities.channel(), Channel::File);
+    assert_eq!(identities.timeout(), list.timeout());
+    assert!(Expected::for_call(&identities).accepts(&NetReply::Ids(vec![])));
+    assert!(!Expected::for_call(&identities).accepts(&NetReply::Done));
     assert_eq!(
         [stop.channel(), close.channel(), list.channel()],
         [Channel::Normal, Channel::Release, Channel::File]
@@ -402,7 +407,7 @@ fn routine(call: &NetCall) -> Option<NetReply> {
         MarkerRead { .. } | StateExists { .. } => NetReply::Exists(false),
         MarkerWrite { .. } | MarkerClear { .. } | StateDelete { .. } => NetReply::Done,
         RetireWrite { .. } | RetireClear { .. } => NetReply::Done,
-        RetireList => NetReply::Ids(vec![]),
+        RetireList | IdentityList => NetReply::Ids(vec![]),
         StartRelay { .. } => NetReply::Done,
         _ => return None,
     })
@@ -673,6 +678,7 @@ fn call_name(c: &NetCall) -> &'static str {
         StateExists { .. } => "StateExists",
         StateDelete { .. } => "StateDelete",
         RetireList => "RetireList",
+        IdentityList => "IdentityList",
         RetireWrite { .. } => "RetireWrite",
         RetireClear { .. } => "RetireClear",
         Evicted { .. } => "Evicted",
