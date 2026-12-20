@@ -964,7 +964,7 @@ impl Actor {
         };
         let holder = match &p.holder {
             Some(h) if matches!(p.what, Use::Dial { .. } | Use::Relay { .. }) => {
-                if !self.rt.table.lock().unwrap().hold(h) {
+                if !self.rt.table.lock().unwrap().hold(h, &self.id) {
                     return self.finish_use(op, UseReply::Failed(NetCode::Cancelled));
                 }
                 Some(h.root)

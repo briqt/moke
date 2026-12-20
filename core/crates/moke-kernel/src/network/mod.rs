@@ -384,6 +384,16 @@ impl Network {
     }
 
     /// The network paths changed.
+    /// Waits until what an earlier process left behind was listed, so
+    /// starts are no longer held for it; false when nothing is bound.
+    pub async fn listed(&self) -> bool {
+        let Some(rt) = self.runtime() else {
+            return false;
+        };
+        let mut listed = rt.listed.subscribe();
+        listed.wait_for(|l| *l).await.is_ok()
+    }
+
     pub fn path_changed(&self) {
         if let Some(rt) = self.runtime() {
             rt.path_changed();

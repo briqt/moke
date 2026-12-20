@@ -1279,6 +1279,14 @@ async fn e8_a_held_fence_keeps_a_retired_network_from_restarting() {
     let fence = rig.net.fence("t");
     let retired = within(rig.spawn_retire("t", true)).await.unwrap();
     assert_eq!(retired, Retired::Cleared { logged_out: true });
+    // The session's connection outlived its ticket: it is revoked too.
+    assert_eq!(
+        *rig.revoked.lock().unwrap(),
+        [OperationId {
+            instance: 30,
+            serial: 10
+        }]
+    );
     assert_eq!(within(rig.dial("t", 11)).await.unwrap_err(), NetCode::Busy);
     assert_eq!(rig.count(is("StartNode")), 1);
     drop(fence);
@@ -1914,4 +1922,35 @@ async fn e6_returns_are_sent_again_until_one_succeeds() {
         .filter(|c| cancel(c))
         .count();
     assert_eq!(cancels, 6);
+}
+
+/// Retiring a network revokes the holders whose current connection runs
+/// through it, also once their tickets were consumed, and no holder that
+/// moved to another network or finished.
+#[tokio::test(start_paused = true)]
+async fn retiring_revokes_the_holders_connected_through_it() {
+    let rig = Rig::with(|c| match c {
+        NetCall::OpenDial { .. } => Some(dial("u")),
+        c => routine(c),
+    })
+    .await;
+    rig.put(proxy("p", 1));
+    rig.put(proxy("q", 1));
+    let root = |serial| OperationId {
+        instance: 30,
+        serial,
+    };
+    // 10 stays on p; 11 moved from p to q; 12 finished on p.
+    within(rig.dial("p", 10)).await.unwrap().complete(true);
+    within(rig.dial("p", 11)).await.unwrap().complete(true);
+    within(rig.dial("q", 11)).await.unwrap().complete(true);
+    within(rig.dial("p", 12)).await.unwrap().complete(true);
+    rig.net.seal_holder(root(12));
+    let retired = within(rig.spawn_retire("p", true)).await.unwrap();
+    assert_eq!(retired, Retired::Cleared { logged_out: true });
+    assert_eq!(*rig.revoked.lock().unwrap(), [root(10)]);
+    // Revoked once: retiring again finds nobody.
+    let retired = within(rig.spawn_retire("p", true)).await.unwrap();
+    assert_eq!(retired, Retired::Absent);
+    assert_eq!(rig.revoked.lock().unwrap().len(), 1);
 }

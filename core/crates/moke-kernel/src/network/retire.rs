@@ -129,23 +129,23 @@ impl Actor {
         self.m.revoke(local_only);
         self.recheck_waiting();
         self.login_revoked();
-        let mut roots = Vec::new();
-        let mut orphans = Vec::new();
-        for (due, rec) in &self.records {
-            if !rec.r.outstanding() || rec.generation > retired {
-                continue;
-            }
-            match rec.holder {
-                Some(root) if !roots.contains(&root) => roots.push(root),
-                Some(_) => {}
-                None if matches!(rec.purpose, Purpose::Use { .. }) => orphans.push(*due),
-                None => {}
-            }
-        }
+        // Records no holder answers for are revoked here; every holder that
+        // used the network is asked to finish, and returns what it holds.
+        let orphans: Vec<u64> = self
+            .records
+            .iter()
+            .filter(|(_, r)| {
+                r.r.outstanding()
+                    && r.generation <= retired
+                    && r.holder.is_none()
+                    && matches!(r.purpose, Purpose::Use { .. })
+            })
+            .map(|(due, _)| *due)
+            .collect();
         for due in orphans {
             self.step(due, Event::Revoke { waiter_left: false }, None, None);
         }
-        let revokers = self.rt.table.lock().unwrap().revokers(roots);
+        let revokers = self.rt.table.lock().unwrap().revoke_network(&self.id);
         for (_, revoke) in revokers {
             revoke();
         }

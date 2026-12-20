@@ -12,7 +12,7 @@ use super::actor::Now;
 use super::bridge::{NetBridge, NetCall, Secret, Settle, Settled};
 use crate::control::OperationId;
 use moke_domain::network::due::{Channel, Quota};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use tokio::sync::{mpsc::UnboundedSender, watch};
 
@@ -46,6 +46,9 @@ struct Held {
     sealed: bool,
     revoke: Arc<dyn Fn() + Send + Sync>,
     outstanding: usize,
+    /// Networks it used: a consumed ticket's connection still runs through
+    /// them, so retiring one of them revokes the holder.
+    networks: HashSet<String>,
 }
 
 struct Queued {
@@ -165,19 +168,27 @@ impl Table {
             && self.queue.iter().all(VecDeque::is_empty)
     }
 
-    /// Registers `holder` for a new record. `false` once it is sealed.
-    pub(crate) fn hold(&mut self, holder: &Holder) -> bool {
+    /// Registers `holder` for a new record through `network`. `false` once
+    /// it is sealed.
+    pub(crate) fn hold(&mut self, holder: &Holder, network: &str) -> bool {
         let held = self.holders.entry(holder.root).or_insert_with(|| Held {
             kind: holder.kind,
             sealed: false,
             revoke: holder.revoke.clone(),
             outstanding: 0,
+            networks: HashSet::new(),
         });
         if held.sealed {
             return false;
         }
         held.kind = holder.kind;
+        // A holder with nothing outstanding starts a new connection; the
+        // networks of its earlier one are no longer its own.
+        if held.outstanding == 0 {
+            held.networks.clear();
+        }
         held.outstanding += 1;
+        held.networks.insert(network.into());
         true
     }
 
@@ -185,9 +196,6 @@ impl Table {
     pub(crate) fn release(&mut self, root: OperationId) {
         if let Some(held) = self.holders.get_mut(&root) {
             held.outstanding = held.outstanding.saturating_sub(1);
-            if held.outstanding == 0 && !held.sealed {
-                self.holders.remove(&root);
-            }
         }
         self.changed.send_modify(|v| *v += 1);
     }
@@ -199,8 +207,10 @@ impl Table {
             sealed: true,
             revoke: Arc::new(|| {}),
             outstanding: 0,
+            networks: HashSet::new(),
         });
         held.sealed = true;
+        held.networks.clear();
         self.changed.send_modify(|v| *v += 1);
     }
 
@@ -213,16 +223,20 @@ impl Table {
         self.changed.subscribe()
     }
 
-    /// The revoke handles of `roots`, to be called outside the lock.
-    pub(crate) fn revokers(
-        &self,
-        roots: impl IntoIterator<Item = OperationId>,
+    /// The revoke handles of every unsealed holder that used `network`, to
+    /// be called outside the lock. They no longer count as its users.
+    pub(crate) fn revoke_network(
+        &mut self,
+        network: &str,
     ) -> Vec<(HolderKind, Arc<dyn Fn() + Send + Sync>)> {
-        roots
-            .into_iter()
-            .filter_map(|r| self.holders.get(&r))
-            .map(|h| (h.kind, h.revoke.clone()))
-            .collect()
+        let mut revoke = Vec::new();
+        self.holders.retain(|_, h| {
+            if h.networks.remove(network) && !h.sealed {
+                revoke.push((h.kind, h.revoke.clone()));
+            }
+            h.sealed || h.outstanding > 0 || !h.networks.is_empty()
+        });
+        revoke
     }
 }
 
