@@ -599,6 +599,9 @@ async fn serve(
         // Leave the marker in place so adjacent changes replace it without moving
         // the deadline. Input, replies and forced reports end the wait immediately.
         let writable = !broken && writing.is_none();
+        if writable {
+            d.queue.discard_stale_attachments(d.context);
+        }
         let defer = writable && d.queue.can_defer_resize() && d.now() < next_resize;
         if writable
             && !defer

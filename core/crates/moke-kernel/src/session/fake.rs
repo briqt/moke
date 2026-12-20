@@ -1045,9 +1045,19 @@ async fn a_stale_attachment_between_sizes_is_skipped_without_merging_them() {
             .unwrap();
         assert_eq!(result.await.unwrap(), InputResult::Stale);
         resize(&session, 120).await;
+        let start = tokio::time::Instant::now();
+        fake.hold(false);
+        assert_eq!(fake.wait_writes(2).await[1], size(100, false));
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        assert_eq!(fake.wait_writes(3).await[2], size(120, false));
+        assert_eq!(start.elapsed(), Duration::from_millis(100));
+        assert_eq!(session.turn(|d| d.queue.pending()).await.unwrap(), 0);
+        fake.end(None);
+        until(&port, op(1), terminal(op(1))).await;
+        finish(&port, op(1), &session).await;
         assert_eq!(
-            release(&port, 1, &fake, &session, 2).await,
-            [size(100, false), size(120, false)]
+            fake.writes(),
+            [size(80, false), size(100, false), size(120, false)]
         );
     })
     .await;

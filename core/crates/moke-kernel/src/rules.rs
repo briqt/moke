@@ -184,34 +184,37 @@ impl Writes {
             }
         }
     }
+    /// Skip only stale attachments at the front. A preceding size must keep its place.
+    pub(crate) fn discard_stale_attachments(&mut self, context: Context) {
+        while let Some(Write::Data(_, Source::Attachment(expected))) = self.items.front()
+            && (!context.visible || context != *expected)
+        {
+            self.pop();
+        }
+    }
     /// A size already taken is final. Merging never looks past queued data.
     pub fn take(&mut self, context: Context) -> Option<Write> {
-        while let Some(item) = self.items.pop_front() {
-            if !matches!(item, Write::Resize { .. }) {
-                self.data -= 1;
-            }
-            match &item {
-                Write::Data(bytes, source) => {
-                    match source {
-                        Source::Reply => self.replies -= bytes.len(),
-                        Source::Scroll(..) => {
-                            self.scroll -= bytes.len();
-                            self.batches -= 1;
-                        }
-                        _ => self.bytes -= bytes.len(),
-                    }
-                    if let Source::Attachment(expected) = source
-                        && (!context.visible || context != *expected)
-                    {
-                        continue;
-                    }
-                }
-                Write::Wire(bytes) => self.wire -= bytes.len(),
-                Write::Resize { .. } => {}
-            }
-            return Some(item);
+        self.discard_stale_attachments(context);
+        self.pop()
+    }
+    fn pop(&mut self) -> Option<Write> {
+        let item = self.items.pop_front()?;
+        if !matches!(item, Write::Resize { .. }) {
+            self.data -= 1;
         }
-        None
+        match &item {
+            Write::Data(bytes, source) => match source {
+                Source::Reply => self.replies -= bytes.len(),
+                Source::Scroll(..) => {
+                    self.scroll -= bytes.len();
+                    self.batches -= 1;
+                }
+                _ => self.bytes -= bytes.len(),
+            },
+            Write::Wire(bytes) => self.wire -= bytes.len(),
+            Write::Resize { .. } => {}
+        }
+        Some(item)
     }
     #[cfg(test)]
     pub(crate) fn pending(&self) -> usize {
