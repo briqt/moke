@@ -7,6 +7,7 @@ mod host_form;
 mod host_trust;
 mod identity;
 mod lists;
+pub mod network;
 mod preview;
 mod remote_entry;
 mod route;

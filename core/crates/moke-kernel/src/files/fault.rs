@@ -3,6 +3,7 @@
 
 //! What a file owner reports, and which failures a browse may retry once on
 //! a new connection.
+use moke_domain::network::codes::NetCode;
 use moke_ssh::SshError;
 
 /// Why the host refused to hand over a local file.
@@ -65,7 +66,7 @@ pub fn browse_retry(error: &SshError, host_reported: bool) -> bool {
         | SshError::HostKeyChanged
         | SshError::AuthFailed
         | SshError::TailscaleAuth { .. } => false,
-        SshError::Dial { code } => moke_domain::dial_retryable(code),
+        SshError::Dial { code } => NetCode::parse(code).retryable(),
         SshError::Callback => !host_reported,
         SshError::Sftp { status } => matches!(*status, NO_CONNECTION | CONNECTION_LOST),
         SshError::Io { .. } | SshError::Protocol { .. } => true,

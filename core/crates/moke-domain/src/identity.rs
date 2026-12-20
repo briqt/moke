@@ -16,7 +16,7 @@ pub fn fingerprint_key(host: &str, port: i32, network_id: Option<&str>) -> Strin
     }
 }
 
-fn address(raw: &str) -> String {
+pub(crate) fn address(raw: &str) -> String {
     let trimmed = raw.trim_matches(whitespace);
     match trimmed.split_once('%') {
         Some((host, zone)) => format!("{}%{zone}", host.to_lowercase()),
