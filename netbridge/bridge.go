@@ -64,6 +64,7 @@ type network struct {
 }
 
 type ticket struct {
+	root    string
 	secret  string
 	network *network
 	expires time.Time
@@ -80,6 +81,7 @@ type bridge struct {
 	mu          sync.Mutex
 	networks    map[string]*network
 	tickets     map[string]*ticket
+	fileDials   map[string]int // Leases by file root, including consumed tickets.
 	dialErrors  map[string]dialError
 	initialized bool
 	logsDir     string
@@ -102,6 +104,7 @@ func newBridge() *bridge {
 	b := &bridge{
 		networks:      make(map[string]*network),
 		tickets:       make(map[string]*ticket),
+		fileDials:     make(map[string]int),
 		dialErrors:    make(map[string]dialError),
 		relays:        relay.NewManager(),
 		newNode:       func(c tailnet.Config, s tailnet.Store) tailnetNode { return tailnet.New(c, s) },
@@ -352,9 +355,19 @@ func (b *bridge) acquire(id string) (*network, error) {
 }
 
 func (b *bridge) release(n *network) {
+	b.releaseLease(n, "")
+}
+
+func (b *bridge) releaseLease(n *network, root string) {
 	b.mu.Lock()
 	if n.leases > 0 {
 		n.leases--
+	}
+	if root != "" {
+		b.fileDials[root]--
+		if b.fileDials[root] == 0 {
+			delete(b.fileDials, root)
+		}
 	}
 	b.mu.Unlock()
 }
@@ -548,6 +561,17 @@ type dialInfo struct {
 // id. The ticket holds a lease from now until the connection ends (or the
 // ticket expires unused, or is cancelled).
 func (b *bridge) openDial(id string) (dialInfo, error) {
+	return b.issueDial(id, "")
+}
+
+func (b *bridge) fileDialsDrained(root string) bool {
+	b.sweepTickets()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.fileDials[root] == 0
+}
+
+func (b *bridge) issueDial(id, root string) (dialInfo, error) {
 	b.sweepTickets()
 	n, err := b.acquire(id)
 	if err != nil {
@@ -559,7 +583,10 @@ func (b *bridge) openDial(id string) (dialInfo, error) {
 	if b.ln != nil {
 		addr = b.ln.Addr().String()
 	}
-	b.tickets[name] = &ticket{secret: secret, network: n, expires: b.now().Add(ticketTTL)}
+	if root != "" {
+		b.fileDials[root]++
+	}
+	b.tickets[name] = &ticket{root: root, secret: secret, network: n, expires: b.now().Add(ticketTTL)}
 	b.mu.Unlock()
 	if addr == "" {
 		b.cancelDial(name)
@@ -574,7 +601,7 @@ func (b *bridge) cancelDial(name string) {
 	delete(b.tickets, name)
 	b.mu.Unlock()
 	if t != nil {
-		b.release(t.network)
+		b.releaseLease(t.network, t.root)
 	}
 }
 
@@ -595,7 +622,7 @@ func (b *bridge) sweepTickets() {
 	}
 	b.mu.Unlock()
 	for _, t := range expired {
-		b.release(t.network)
+		b.releaseLease(t.network, t.root)
 	}
 }
 
@@ -610,10 +637,11 @@ func (b *bridge) authenticate(username, password string) (socks.Session, bool) {
 	if !valid {
 		return nil, false
 	}
-	return &dialSession{bridge: b, name: username, network: t.network}, true
+	return &dialSession{bridge: b, name: username, root: t.root, network: t.network}, true
 }
 
 type dialSession struct {
+	root    string
 	bridge  *bridge
 	name    string
 	network *network
@@ -651,7 +679,7 @@ func (s *dialSession) Failed(err error) byte {
 }
 
 func (s *dialSession) Done() {
-	s.once.Do(func() { s.bridge.release(s.network) })
+	s.once.Do(func() { s.bridge.releaseLease(s.network, s.root) })
 }
 
 func replyFor(code codes.Code) byte {

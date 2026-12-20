@@ -249,6 +249,57 @@ func TestTailnetDialHoldsLeaseUntilConnectionEnds(t *testing.T) {
 	}
 }
 
+func TestFileDialsDrainOnlyWhenTheirOwnConnectionsEnd(t *testing.T) {
+	tb := newTestBridge(t)
+	tb.startFake(t, "home", &fakeNode{state: "Running"})
+	issue := func(root string) dialInfo {
+		info, err := tb.issueDial("home", root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	other := issue("other")
+	defer tb.cancelDial(other.Username)
+	first, second := issue("page"), issue("page")
+	session, ok := tb.authenticate(first.Username, first.Password)
+	if !ok {
+		t.Fatal("ticket was not consumed")
+	}
+	// Hold Done after the host has returned both tickets. Only the
+	// unconsumed ticket can be released by cancellation.
+	finish := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case <-finish:
+		case <-time.After(5 * time.Second):
+		}
+		session.Done()
+		session.Done()
+	}()
+	tb.cancelDial(first.Username)
+	tb.cancelDial(second.Username)
+	if tb.fileDialsDrained("page") || tb.leaseCount("home") != 2 {
+		t.Error("a live connection still holds the page lease")
+	}
+	close(finish)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("connection did not finish")
+	}
+	if !tb.fileDialsDrained("page") || tb.fileDialsDrained("other") || tb.leaseCount("home") != 1 {
+		t.Fatal("draining one page must leave the other lease alone")
+	}
+	issue("expired")
+	tb.nextNow.Store(int64(ticketTTL/time.Second) + 1)
+	if !tb.fileDialsDrained("expired") || tb.leaseCount("home") != 0 {
+		t.Fatal("an unused ticket must release its page on expiry")
+	}
+}
+
 func TestTicketsAreSingleUseAndExpire(t *testing.T) {
 	tb := newTestBridge(t)
 	echo := echoServer(t)

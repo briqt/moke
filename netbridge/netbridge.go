@@ -170,7 +170,20 @@ func ResolveTarget(id, target string) (string, error) { return defaultBridge.res
 // OpenDial issues single-use SOCKS5 credentials for one connection on network
 // id: {"addr","username","password"}. They expire unused after a minute.
 func OpenDial(id string) (string, error) {
-	info, err := defaultBridge.openDial(id)
+	return encodeDial(defaultBridge.openDial(id))
+}
+
+// OpenFileDial issues a ticket whose lease remains attributed to root until
+// cancellation, expiry or the end of the connection that consumed it.
+func OpenFileDial(id, root string) (string, error) {
+	return encodeDial(defaultBridge.issueDial(id, root))
+}
+
+// FileDialsDrained reports whether all dial leases of root have been returned.
+// Call after the host has stopped issuing tickets for this root.
+func FileDialsDrained(root string) bool { return defaultBridge.fileDialsDrained(root) }
+
+func encodeDial(info dialInfo, err error) (string, error) {
 	if err != nil {
 		return "", err
 	}
