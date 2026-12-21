@@ -80,7 +80,7 @@ pub fn phase(facts: &Facts, flow: Option<Flow>, persisted: bool, now: i64) -> Ta
         Some(Flow::Failed) | None => {}
     }
     let expired = match status {
-        Some(s) => s.expired(now) || (s.state == NodeState::NeedsLogin && s.ever_logged_in),
+        Some(s) => sample_expired(&s, now),
         None => facts.expired,
     };
     if expired {
@@ -93,6 +93,12 @@ pub fn phase(facts: &Facts, flow: Option<Flow>, persisted: bool, now: i64) -> Ta
         Marker::Unread if needs_login || !persisted => NotLoggedIn,
         Marker::Unread => Checking,
     }
+}
+
+/// A sample's login has expired at `now`: by the node's flag, by a key
+/// expiry already past, or because a node logged in before needs login.
+fn sample_expired(status: &NodeStatus, now: i64) -> bool {
+    status.expired(now) || (status.state == NodeState::NeedsLogin && status.ever_logged_in)
 }
 
 /// The answer to clicking a host to connect, known before any connection is
@@ -140,9 +146,13 @@ pub fn route_recovery(decision: &RouteDecision) -> Option<Recovery> {
 /// The check before connecting to a host along `decision`. `tailnet` gives
 /// the facts of the route's tailnet by network ID; it is asked only for a
 /// tailnet. `marker_read`: this check already tried to read the marker.
+/// An expiry remembered from a dial or from before the node stopped stops
+/// the connection, and so does the latest sample's expiry judged at `now`
+/// (Unix seconds) as [phase] judges it.
 pub fn preflight(
     decision: &RouteDecision,
     marker_read: bool,
+    now: i64,
     tailnet: impl FnOnce(&str) -> Facts,
 ) -> Preflight {
     let RouteDecision::Ready { target } = decision else {
@@ -156,7 +166,7 @@ pub fn preflight(
         return Preflight::Ok;
     };
     let facts = tailnet(&network.id).effective();
-    if facts.expired {
+    if facts.expired || facts.status.is_some_and(|s| sample_expired(&s, now)) {
         return Preflight::NeedsLogin { expired: true };
     }
     if facts.running {

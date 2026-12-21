@@ -2288,7 +2288,7 @@ fn u6_the_check_before_connecting_reads_an_unread_marker_first() {
     }
     for (decision, recovery) in refused {
         assert_eq!(view::route_recovery(&decision), Some(recovery), "{decision:?}");
-        let refusal = view::preflight(&decision, false, unused);
+        let refusal = view::preflight(&decision, false, NOW, unused);
         assert_eq!(refusal, Preflight::Refused(recovery), "{decision:?}");
     }
     // Direct and proxy routes need nothing more.
@@ -2299,7 +2299,7 @@ fn u6_the_check_before_connecting_reads_an_unread_marker_first() {
     };
     for decision in [route(None), route(Some(proxy))] {
         assert_eq!(view::route_recovery(&decision), None);
-        assert_eq!(view::preflight(&decision, false, unused), Preflight::Ok);
+        assert_eq!(view::preflight(&decision, false, NOW, unused), Preflight::Ok);
     }
     // A tailnet: running, expired, marker, bound elsewhere; marker already read; answer.
     let tailnet = route(Some(RouteNetworkConfig::Tailscale {
@@ -2320,12 +2320,34 @@ fn u6_the_check_before_connecting_reads_an_unread_marker_first() {
         (facts(false, false, Unread, true), false, Preflight::NeedsLogin { expired: false }),
     ];
     for (n, (f, read, want)) in rows.into_iter().enumerate() {
-        let got = view::preflight(&tailnet, read, |id| {
+        let got = view::preflight(&tailnet, read, NOW, |id| {
             assert_eq!(id, "a");
             f
         });
         assert_eq!(got, want, "preflight row {n}");
     }
+    // The latest sample's expiry is judged at the same second in both
+    // places; a key expiring at a second has not expired during it.
+    let sampled = |status, expired| Facts {
+        status: Some(status),
+        ..facts(true, expired, Present, false)
+    };
+    let check = |f: Facts, now| {
+        let phase = view::phase(&f, None, true, now);
+        (phase, view::preflight(&tailnet, false, now, |_| f))
+    };
+    let ok = (TailnetPhase::Active, Preflight::Ok);
+    let expired = (TailnetPhase::Expired, Preflight::NeedsLogin { expired: true });
+    assert_eq!(check(sampled(KEY_FUTURE, false), NOW), ok);
+    assert_eq!(check(sampled(KEY_FUTURE, false), NOW + 1), ok);
+    assert_eq!(check(sampled(KEY_FUTURE, false), NOW + 2), expired);
+    assert_eq!(check(sampled(KEY_PAST, false), NOW), expired);
+    assert_eq!(check(sampled(EXPIRED, false), NOW), expired);
+    assert_eq!(check(sampled(LOGGED_OUT, false), NOW), expired);
+    // An expiry seen by a dial, or before the node stopped, still stops the
+    // connection, even under a later sample of a running node.
+    let remembered = view::preflight(&tailnet, false, NOW, |_| sampled(RUNNING, true));
+    assert_eq!(remembered, Preflight::NeedsLogin { expired: true });
     let recoveries = [
         (Preflight::Ok, None),
         (Preflight::ReadMarker, None),
