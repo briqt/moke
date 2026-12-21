@@ -107,6 +107,7 @@ import com.briqt.moke.R
 import com.briqt.moke.data.FilesSort
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
+import com.briqt.moke.core.uniffi.TransferLeftover
 import com.briqt.moke.terminal.sftp.RemoteEntry
 import com.briqt.moke.terminal.sftp.RemotePath
 import com.briqt.moke.terminal.sftp.TransferStorage
@@ -164,6 +165,7 @@ fun FilesScreen(
     onRetryStorage: () -> Unit,
     onTaskCancel: (String) -> Unit,
     onTaskRemove: (String) -> Unit,
+    onTaskDiscard: (String) -> Unit,
     onClearFinished: () -> Unit,
     onBack: () -> Unit,
     onRecover: (NetworkRecovery) -> Unit = { recovery ->
@@ -190,6 +192,7 @@ fun FilesScreen(
         }
     }
     var restart by remember { mutableStateOf<TransferTask?>(null) }
+    var removal by remember { mutableStateOf<TransferTask?>(null) }
     var selected by remember { mutableStateOf<RemoteEntry?>(null) }
     var renameTarget by remember { mutableStateOf<RemoteEntry?>(null) }
     var deleteTarget by remember { mutableStateOf<RemoteEntry?>(null) }
@@ -653,6 +656,22 @@ fun FilesScreen(
                 onDismiss = { restart = null },
             )
         }
+        removal?.takeIf { it in tasks }?.let { task ->
+            val delete = task.leftover == TransferLeftover.OWNED
+            ConfirmDialog(
+                title = stringResource(R.string.transfer_remove),
+                message = task.name + "\n" + stringResource(
+                    if (delete) R.string.transfer_remove_delete else R.string.transfer_remove_keep,
+                ),
+                confirmLabel = stringResource(R.string.files_transfer_remove),
+                destructive = delete,
+                onConfirm = {
+                    removal = null
+                    if (delete) onTaskDiscard(task.id) else onTaskRemove(task.id)
+                },
+                onDismiss = { removal = null },
+            )
+        }
         TransferQueueSheet(
             tasks = tasks,
             onResume = { task ->
@@ -663,12 +682,12 @@ fun FilesScreen(
                 }
             },
             onCancel = onTaskCancel,
-            onRemove = onTaskRemove,
+            onRemove = { task -> if (task.leftover != null) removal = task else onTaskRemove(task.id) },
             onClearFinished = {
                 onClearFinished()
                 if (tasks.none { it.active || it.state == TransferState.FAILED }) showQueue = false
             },
-            onDismiss = { restart = null; showQueue = false },
+            onDismiss = { restart = null; removal = null; showQueue = false },
         )
     }
 }
@@ -1144,7 +1163,7 @@ private fun TransferQueueSheet(
     tasks: List<TransferTask>,
     onResume: (TransferTask) -> Unit,
     onCancel: (String) -> Unit,
-    onRemove: (String) -> Unit,
+    onRemove: (TransferTask) -> Unit,
     onClearFinished: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1178,14 +1197,14 @@ private fun TransferQueueSheet(
                                 t.active -> TextButton(onClick = { onCancel(t.id) }) {
                                     Text(stringResource(R.string.files_transfer_cancel))
                                 }
-                                t.state == TransferState.DONE -> TextButton(onClick = { onRemove(t.id) }) {
+                                t.state == TransferState.DONE -> TextButton(onClick = { onRemove(t) }) {
                                     Text(stringResource(R.string.files_transfer_remove))
                                 }
                                 else -> {
                                     TextButton(onClick = { onResume(t) }) {
                                         Text(stringResource(if (t.restartId == null) R.string.files_transfer_resume else R.string.transfer_restart))
                                     }
-                                    TextButton(onClick = { onRemove(t.id) }) {
+                                    TextButton(onClick = { onRemove(t) }) {
                                         Text(stringResource(R.string.files_transfer_remove))
                                     }
                                 }

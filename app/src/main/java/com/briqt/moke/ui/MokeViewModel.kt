@@ -1241,6 +1241,11 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelTransfer(id: String) = transfers.cancel(id)
     fun removeTransfer(id: String) = transfers.remove(id)
+    fun discardTransfer(id: String) {
+        viewModelScope.launch {
+            if (!transfers.discard(id)) _networkNotice.value = str(R.string.transfer_discard_failed)
+        }
+    }
     fun clearFinishedTransfers() = transfers.clearFinished()
 
     /** 把远端路径写进终端输入行（已 shell 转义），省掉在手机上手打长路径。 */

@@ -8,6 +8,10 @@
     <string name="transfer_restart">Restart transfer</string>
     <string name="transfer_restart_upload">Start over and replace the remote file if present?</string>
     <string name="transfer_restart_download">Download to a new document and keep the existing one?</string>
+    <string name="transfer_remove">Remove transfer</string>
+    <string name="transfer_remove_delete">The incomplete file will also be deleted. This cannot be undone.</string>
+    <string name="transfer_remove_keep">The incomplete file stays in its folder.</string>
+    <string name="transfer_discard_failed">Could not delete the incomplete file. The transfer was kept.</string>
     <string name="transfer_store_read">Cannot load transfer history.</string>
     <string name="transfer_store_write">Transfer progress not saved. Retrying.</string>
     <string name="transfer_source_changed">Source changed. Select the file again.</string>
