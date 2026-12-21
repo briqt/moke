@@ -196,10 +196,12 @@ impl Port {
         admitted: impl FnOnce(OperationId),
     ) -> Result<(HostAnswer, Child), moke_ssh::SshError> {
         use moke_ssh::SshError;
+        let route = matches!(request, HostRequest::Route { .. });
         let (answer, owner) = self
             .ask_with_proof(root, request, None, admitted)
             .await
             .map_err(|e| match e {
+                Unanswered::Refused if route => SshError::Dial { code: "BUSY".into() },
                 Unanswered::Refused => SshError::Callback,
                 Unanswered::Dropped | Unanswered::Closed => SshError::Cancelled,
             })?;

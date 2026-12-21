@@ -211,11 +211,15 @@ internal class KernelHost(
     }
 
     private val resumes = java.util.concurrent.atomic.AtomicLong()
-    fun resume() {
+    private var resumeJob: Job? = null
+
+    @Synchronized fun resume() {
         if (shutdown != Shutdown.OPEN) return
         val kernel = running ?: return
+        val source = networkSource
         val epoch = resumes.incrementAndGet().toULong()
-        scope.launch {
+        resumeJob?.cancel()
+        resumeJob = scope.launch {
             kernel.reportResume()
             val active = owners.entries.mapNotNull { (serial, owner) ->
                 (owner as? HostAttempt)?.let { serial to it }
@@ -226,14 +230,31 @@ internal class KernelHost(
                 val op = OperationId(kernel.instance(), serial)
                 kernel.terminal(op)?.use { terminal ->
                     terminal.beginResume(epoch)
-                    val valid = runCatching {
-                        withContext(storage) { owner.revalidate() }
-                        owner.binding.route.network?.let { entry ->
-                            check(checked.await()[entry.id] == true)
+                    val worker = currentCoroutineContext().job
+                    val detach = owner.owner.onCancel { worker.cancel() }
+                    try {
+                        val id = owner.binding.route.network?.id
+                        if (id != null && checked.await()[id] != true) {
+                            if (source == null || !kernel.networkWaitVerified(source, id)) return@use
                         }
-                        !owner.owner.isCancelled
-                    }.getOrDefault(false)
-                    terminal.reconcileResume(epoch, valid && owners[serial] === owner)
+                        // A sample is evidence about leases, never authorization.
+                        // Check the current binding only after that evidence arrives.
+                        val valid = try {
+                            withContext(storage) { owner.revalidate() }
+                            true
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            false
+                        }
+                        currentCoroutineContext().ensureActive()
+                        if (resumes.get().toULong() == epoch && running === kernel && owners[serial] === owner &&
+                            !owner.owner.isCancelled && shutdown == Shutdown.OPEN) {
+                            terminal.reconcileResume(epoch, valid)
+                        }
+                    } finally {
+                        detach()
+                    }
                 }
             }
         }
@@ -819,7 +840,14 @@ internal class HostAttempt(
             cause is SshIdentityException || cause is TailscaleSshAuthException
         if (!known) return HostAnswer.Failed
         val line = TerminalStatusText.connectFailed(app, cause.connectFailureText(app))
-        return HostAnswer.Failure(line, network?.code)
+        val code = network?.code ?: cause.routeUnavailable()?.let {
+            when (it.refusal) {
+                Route.Loading -> "BUSY"
+                is Route.Unreadable -> "INTERNAL"
+                else -> "ROUTE_CHANGED"
+            }
+        }
+        return HostAnswer.Failure(line, code)
     }
 
     // Cancel only the read. The worker must still answer and settle any resources.

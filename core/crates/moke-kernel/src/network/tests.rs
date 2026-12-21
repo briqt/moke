@@ -338,10 +338,10 @@ impl Catalog for TestCatalog {
         })
     }
 
-    fn read(&self, network: &str) -> super::Boxed<'_, Option<(Config, u64)>> {
+    fn read(&self, network: &str) -> super::Boxed<'_, super::CatalogRead> {
         let found = self.records.lock().unwrap().get(network).cloned();
         let lineage = self.lineage.load(Ordering::SeqCst);
-        Box::pin(async move { found.map(|c| (c, lineage)) })
+        Box::pin(async move { Ok(found.map(|c| (c, lineage))) })
     }
 }
 
@@ -362,7 +362,7 @@ impl Review for Route {
             if changed {
                 return Err(NetCode::RouteChanged);
             }
-            match self.catalog.read(&self.grant.network).await {
+            match self.catalog.read(&self.grant.network).await? {
                 Some((c, lineage)) if c.grants(&self.grant) => Ok(Grant {
                     lineage,
                     ..self.grant.clone()
@@ -2221,7 +2221,8 @@ async fn local_relay_control_stays_with_the_live_lease() {
     // A view that never catches up exhausts the budget before any dispatch.
     let mut stale = rig.route("p");
     stale.catalog = Arc::new(TestCatalog {
-        lists: Default::default(), reads: Default::default(),
+        lists: Default::default(),
+        reads: Default::default(),
         records: Mutex::new(HashMap::from([("p".into(), proxy("p", 1))])),
         lineage: Arc::new(AtomicU64::new(1)),
     });
@@ -2760,6 +2761,203 @@ async fn e15f_after_restart_marked_identities_retry_deletion_before_any_start() 
                     "StartNode"
                 ]
             );
+        }
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_sample_keeps_the_last_complete_display() {
+    within(async {
+        let rig = Rig::with(|c| match c {
+            NetCall::Status { .. } => Some(running(3)),
+            _ => manual_open(c),
+        })
+        .await;
+        let _lease = running_tailnet(&rig).await;
+        let before = rig.net.live(vec!["t".into()], false).await.remove(0);
+        assert_eq!(before.leases, 3);
+        rig.set_policy(|c| match c {
+            NetCall::Status { .. } => Some(NetReply::Error { raw: "{}".into() }),
+            _ => manual_open(c),
+        });
+        let after = rig.net.live(vec!["t".into()], true).await.remove(0);
+        assert_eq!(after.state, before.state);
+        assert_eq!(after.details, before.details);
+        assert_eq!(after.leases, before.leases);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_next_tick_can_verify_an_incomplete_resume() {
+    within(async {
+        let rig = Rig::with(manual_open).await;
+        let _lease=running_tailnet(&rig).await;
+        rig.set_policy(|c| match c {
+            NetCall::Status{..}=>Some(NetReply::Error{raw:"{}".into()}),
+            _=>manual_open(c),
+        });
+        let rt=rig.net.runtime().unwrap();
+        let mut checks=super::reap::begin_round(&rt);
+        checks.wait_for(|r| r["t"].is_some()).await.unwrap();
+        assert_eq!(checks.borrow()["t"],Some(false));
+        let check=rig.net.wait_verified(NET_ROOT,"t");
+        tokio::pin!(check);
+        tokio::select!{biased; _=&mut check=>panic!("unverified resume"),_=std::future::ready(())=>{}}
+        rig.set_policy(manual_open);
+        tokio::time::advance(super::reap::TICK).await;
+        rig.seen(3,is("Status")).await;
+        rig.settle().await;
+        assert_eq!(checks.borrow()["t"],Some(true));
+        assert!(check.await);
+    }).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_route_review_returns_the_ticket_and_keeps_the_read_error() {
+    use crate::platform::{DialApproval, NetworkDial, Platform};
+    use moke_domain::{
+        EffectiveTarget, RouteAuth, RouteEndpoint, RouteHost, RouteNetwork, RouteNetworkConfig,
+    };
+    use moke_ssh::{Hop, SshError, hooks::AsyncHooks};
+    within(async {
+        for code in ["BUSY", "INTERNAL"] {
+            let rig = Rig::with(manual_open).await;
+            rig.put(proxy("p", 1));
+            let mut port = Port::start(
+                &tokio::runtime::Handle::current(),
+                ROOT.instance,
+                rig.clock.clone(),
+            );
+            port.network = rig.net.clone();
+            let target = EffectiveTarget {
+                host: RouteHost {
+                    id: "h".into(),
+                    network_id: "p".into(),
+                    jump_id: String::new(),
+                    telnet: false,
+                    use_mosh: false,
+                    auth: RouteAuth::Password,
+                    endpoint: RouteEndpoint {
+                        address: "h".into(),
+                        port: 22,
+                        username: String::new(),
+                    },
+                },
+                jump: None,
+                network: Some(RouteNetwork {
+                    id: "p".into(),
+                    revision: 1,
+                    config: RouteNetworkConfig::Proxy {
+                        proxy_type: "SOCKS5".into(),
+                        host: match proxy("p", 1).setup {
+                            Setup::Proxy { host, .. } => host,
+                            _ => unreachable!(),
+                        },
+                        port: 1080,
+                    },
+                }),
+            };
+            let (notices, _rx) = mpsc::channel(6);
+            let platform = Platform {
+                port: port.clone(),
+                root: ROOT,
+                target: Arc::new(target.clone()),
+                epoch: crate::identity::SessionNetworkEpoch(1),
+                notices,
+                approval: DialApproval::new(&port),
+                dial: NetworkDial::session(&port, ROOT, ROOT),
+            };
+            let access = async {
+                platform.before_dial(Hop::Target).await.unwrap();
+                platform.open_dial(Hop::Target).await
+            };
+            let host = async {
+                let mut reads = 0;
+                loop {
+                    for id in pull(&port).await {
+                        let req = port.host_request(id).await.unwrap().unwrap().0;
+                        let answer = match req {
+                            HostRequest::Route { .. } if reads == 0 => {
+                                reads += 1;
+                                HostAnswer::Route {
+                                    target: target.clone(),
+                                    epoch: 1,
+                                    lineage: 1,
+                                }
+                            }
+                            HostRequest::Route { .. } => HostAnswer::Failure {
+                                message: "unavailable".into(),
+                                code: Some(code.into()),
+                            },
+                            HostRequest::Diagnostic { code: actual, .. } => {
+                                assert_eq!(actual, code);
+                                HostAnswer::Diagnostic { code: Some(actual) }
+                            }
+                            _ => panic!("unexpected request"),
+                        };
+                        let done = matches!(answer, HostAnswer::Diagnostic { .. });
+                        port.host_answer(id, answer).await.unwrap();
+                        if done {
+                            return;
+                        }
+                    }
+                }
+            };
+            let open = async {
+                let id = rig.next(is("OpenDial")).await;
+                rig.bump_lineage();
+                rig.bridge.reply(id, dial("review"));
+            };
+            let (result, (), ()) = tokio::join!(access, host, open);
+            assert!(matches!(result,Err(SshError::Dial{code:actual}) if actual==code));
+            rig.seen(1, is("CancelDial")).await;
+            assert_eq!(rig.count(is("CancelDial")), 1);
+            assert_eq!(rig.count(is("OpenDial")), 1);
+        }
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn control_edit_rechecks_registration_and_requires_a_confirmed_stop() {
+    within(async {
+        for case in ["registered", "in_use", "stop_busy", "available"] {
+            let r = Rig::with(|call| match call {
+                NetCall::Status { .. } => Some(node("NeedsLogin", false)),
+                _ => routine(call),
+            })
+            .await;
+            r.put(tailnet("t"));
+            assert_eq!(r.dial("t", 3).await.unwrap_err(), NetCode::NeedsLogin);
+            let _fence = r.net.fence("t");
+            r.set_policy(move |call| match call {
+                NetCall::Status { .. } if case == "registered" => Some(running(0)),
+                NetCall::Status { .. } if case == "in_use" => Some(NetReply::Json(
+                    r#"{"state":"NeedsLogin","leases":1}"#.into(),
+                )),
+                NetCall::Status { .. } => Some(node("NeedsLogin", false)),
+                NetCall::Stop { .. } if case == "stop_busy" => Some(NetReply::Error {
+                    raw: r#"{"code":"BUSY"}"#.into(),
+                }),
+                _ => routine(call),
+            });
+            let checked = r
+                .net
+                .prepare_control(tailnet("t"), r.grant("t").lineage)
+                .await;
+            let expected = match case {
+                "registered" => Err(NetCode::ControlChanged),
+                "available" => Ok(()),
+                _ => Err(NetCode::Busy),
+            };
+            assert_eq!(checked, expected, "{case}");
+            assert_eq!(
+                r.count(is("Stop")),
+                usize::from(matches!(case, "stop_busy" | "available"))
+            );
+            assert_eq!(r.count(is("StateDelete")), 0);
         }
     })
     .await;

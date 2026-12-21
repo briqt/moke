@@ -87,6 +87,7 @@ impl Root {
 
 #[derive(Default)]
 pub(super) struct Book {
+    network: Option<crate::network::Network>,
     roots: HashMap<OperationId, Root>,
     binding: Option<StoreBinding>,
     below: HashMap<String, u64>,
@@ -140,6 +141,15 @@ impl Book {
         Ok(owner)
     }
 
+    // Queue cancellation and dial registration must agree before workers
+    // observe revocation, even if their cancellation futures have not run.
+    fn revoke(&self, id: OperationId, root: &Root) {
+        if let Some(net) = &self.network {
+            net.seal_holder(id);
+        }
+        root.revoke();
+    }
+
     pub fn stop_matching(
         &mut self,
         cancel: bool,
@@ -148,7 +158,7 @@ impl Book {
         let (count, ids) = self.queue.stop_matching(cancel, filter);
         for id in ids {
             if let Some(root) = self.roots.get(&id) {
-                root.revoke();
+                self.revoke(id, root);
             }
         }
         count
@@ -162,6 +172,15 @@ pub struct Registry {
     signal: watch::Sender<u64>,
 }
 impl Registry {
+    pub(crate) fn with_network(network: crate::network::Network) -> Self {
+        Self {
+            book: Mutex::new(Book {
+                network: Some(network),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
     pub fn rebind(&self, binding: StoreBinding) {
         let mut b = self.book.lock().unwrap();
         if b.binding != Some(binding) {
@@ -188,9 +207,9 @@ impl Registry {
         }
         *below = cut.below.0;
         let mut count = b.stop_matching(false, |e| cut.includes(e.stamp.as_ref()));
-        for root in b.roots.values() {
+        for (&id, root) in &b.roots {
             if cut.includes(root.stamp.as_ref()) && root.owner.phase() == Phase::Open {
-                root.revoke();
+                b.revoke(id, root);
                 count += 1;
             }
         }
@@ -329,8 +348,10 @@ impl Registry {
         let book = self.book.lock().unwrap();
         let roots = &book.roots;
         let entry = roots.get(&root)?;
-        seal();
-        entry.revoke();
+        if book.network.is_none() {
+            seal();
+        }
+        book.revoke(root, entry);
         Some(entry.owner.phase())
     }
     /// Waits until `root` is reclaimed, then forgets it and returns its

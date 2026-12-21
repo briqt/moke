@@ -560,6 +560,14 @@ impl NetworkDial {
     }
 }
 
+pub(crate) fn review_error(error: SshError) -> NetCode {
+    match error {
+        SshError::Cancelled => NetCode::Cancelled,
+        SshError::Dial { code } => NetCode::parse(&code),
+        _ => NetCode::Internal,
+    }
+}
+
 struct RouteReview<'a>(&'a Platform, Hop);
 impl Review for RouteReview<'_> {
     fn review(&mut self) -> crate::network::Boxed<'_, Result<Grant, NetCode>> {
@@ -567,10 +575,7 @@ impl Review for RouteReview<'_> {
             self.0
                 .checked(self.1)
                 .await
-                .map_err(|error| match error {
-                    SshError::Cancelled => NetCode::Cancelled,
-                    _ => NetCode::RouteChanged,
-                })?
+                .map_err(review_error)?
                 .ok_or(NetCode::RouteChanged)
         })
     }
@@ -597,7 +602,7 @@ impl Platform {
             &target,
             SessionNetworkEpoch(epoch),
         ) {
-            return Err(SshError::Callback);
+            return Err(SshError::Dial { code: NetCode::RouteChanged.as_str().into() });
         }
         let Some(n) = &self.target.network else {
             return Ok(None);

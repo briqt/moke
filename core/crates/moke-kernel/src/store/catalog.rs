@@ -59,25 +59,40 @@ impl Catalog for BoundCatalog {
         })
     }
 
-    fn read(&self, network: &str) -> Boxed<'_, Option<(Config, u64)>> {
+    fn read(&self, network: &str) -> Boxed<'_, crate::network::CatalogRead> {
+        use moke_domain::network::codes::NetCode;
         let id = network.to_owned();
         Box::pin(async move {
-            let view = self
+            let Some(view) = self
                 .storage
                 .view(self.root, vec![Block::Networks], true, false)
-                .await?;
-            if view.block(Block::Networks).state != ReadState::Values {
-                return None;
+                .await
+            else {
+                return Err(if self.storage.active_root() == Some(self.root) {
+                    NetCode::Busy
+                } else {
+                    NetCode::Cancelled
+                });
+            };
+            let block = view.block(Block::Networks);
+            match block.state {
+                ReadState::Missing => return Ok(None),
+                ReadState::Pending => return Err(NetCode::Busy),
+                ReadState::Unreadable | ReadState::Failed => return Err(NetCode::Internal),
+                ReadState::Values => {}
             }
-            let mut rows = edit::networks(view.raw(Block::Networks), &self.port)
-                .ok()?
+            let raw = block.bytes.as_ref().ok_or(NetCode::Internal)?;
+            let mut rows = edit::networks(raw.as_ref(), &self.port)
+                .map_err(|_| NetCode::Internal)?
                 .into_iter()
                 .filter(|n| n.record.id == id);
-            let row = rows.next()?;
+            let Some(row) = rows.next() else {
+                return Ok(None);
+            };
             if rows.next().is_some() {
-                return None;
+                return Err(NetCode::Internal);
             }
-            Some((config(&row.record, view.epoch(&id)), view.lineage))
+            Ok(Some((config(&row.record, view.epoch(&id)), view.lineage)))
         })
     }
 }

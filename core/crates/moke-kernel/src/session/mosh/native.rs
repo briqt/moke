@@ -85,8 +85,8 @@ impl Review for Route {
                 jump: false,
                 approval: None,
             };
-            let Ok((HostAnswer::Route { target, epoch, lineage }, _)) = p.exchange(request).await else {
-                return Err(NetCode::RouteChanged);
+            let (HostAnswer::Route { target, epoch, lineage }, _) = p.exchange(request).await.map_err(crate::platform::review_error)? else {
+                return Err(NetCode::Internal);
             };
             if !current_route(&p.target, p.epoch, &target, SessionNetworkEpoch(epoch)) {
                 return Err(NetCode::RouteChanged);

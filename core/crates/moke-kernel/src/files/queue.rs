@@ -530,7 +530,7 @@ impl super::Registry {
 }
 
 #[cfg(test)]
-pub(super) fn row(id: &str) -> Row {
+pub(crate) fn row(id: &str) -> Row {
     Row {
         id: id.into(),
         host: "host".into(),

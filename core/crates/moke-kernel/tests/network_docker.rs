@@ -267,9 +267,9 @@ impl Catalog for Stored {
         Box::pin(async { moke_kernel::network::NetworkList::Values(Default::default()) })
     }
 
-    fn read(&self, network: &str) -> Boxed<'_, Option<(Config, u64)>> {
+    fn read(&self, network: &str) -> Boxed<'_, moke_kernel::network::CatalogRead> {
         let found = (network == self.0.network).then(|| (self.0.clone(), 1));
-        Box::pin(async move { found })
+        Box::pin(async move { Ok(found) })
     }
 }
 

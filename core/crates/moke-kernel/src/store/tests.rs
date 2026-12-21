@@ -959,3 +959,48 @@ async fn checkpoint_receipt_loss_fences_only_that_block_and_stop_waits_for_seal(
     .await
     .unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_full_store_cannot_prove_that_a_network_disappeared() {
+    use crate::network::{Bind, fake::FakeBridge};
+    use moke_domain::network::codes::NetCode;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let (store, p, root) = (Storage::default(), port(), id(1));
+        let mut host = start(&store, &p, root);
+        let net = &p.network;
+        assert_eq!(
+            net.open(Bind {
+                root: id(9),
+                bridge: Arc::new(FakeBridge::new()),
+                catalog: store.network_catalog(&p).unwrap(),
+                clock: p.clock.clone(),
+                lineage: p.lineage.clone(),
+                handle: p.handle.clone(),
+                model: String::new(),
+                instance: 7
+            }),
+            Admission::Accepted
+        );
+        let mut first = Box::pin(store.view(root, vec![Block::Networks], false, false));
+        let (_, reply) = tokio::select! {
+            _=&mut first=>panic!(),
+            call=next(&mut host)=>call,
+        };
+        let mut waiting = Vec::new();
+        for _ in 0..64 {
+            let mut view = Box::pin(store.view(root, vec![Block::Networks], true, false));
+            tokio::select! {biased; _=&mut view=>panic!(), _=std::future::ready(())=>{}}
+            waiting.push(view);
+        }
+        assert_eq!(net.devices("n").await.unwrap_err(), NetCode::Busy);
+        answer(reply, StoreReply::Unreadable);
+        first.await.unwrap();
+        for view in waiting {
+            view.await.unwrap();
+        }
+        assert_eq!(net.devices("n").await.unwrap_err(), NetCode::Internal);
+        finish(&store, root, &mut host).await;
+    })
+    .await
+    .unwrap();
+}

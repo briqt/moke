@@ -73,6 +73,25 @@ pub(crate) fn report(rt: &Runtime, round: u64, id: &str, ok: bool) {
     }
 }
 
+/// Continue an incomplete check without starting another external resume.
+/// Supersession or shutdown closes this receiver.
+pub(super) async fn verified(rt: &Runtime, id: &str) -> bool {
+    let Some(mut checks) = rt
+        .rounds
+        .lock()
+        .unwrap()
+        .reports
+        .as_ref()
+        .map(watch::Sender::subscribe)
+    else {
+        return false;
+    };
+    checks
+        .wait_for(|map| matches!(map.get(id), Some(Some(true))))
+        .await
+        .is_ok()
+}
+
 pub(crate) async fn resumed(rt: &Arc<Runtime>, ids: Vec<String>) -> Vec<bool> {
     let mut results = begin_round(rt);
     let checked = results

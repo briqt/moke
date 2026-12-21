@@ -25,7 +25,10 @@ type Result<T> = std::result::Result<T, StoreStatus>;
 impl StoreEdit {
     pub(super) fn flow_key(&self) -> Option<&str> {
         match self {
-            Self::HostDelete { .. } | Self::KeysMigrate { .. } | Self::Maintain { .. } => Some(""),
+            Self::HostDelete { .. }
+            | Self::KeysMigrate { .. }
+            | Self::Maintain { .. }
+            | Self::NetworkPut { editing: true, .. } => Some(""),
             Self::NetworkPrepare { expected }
             | Self::NetworkLogout { expected, .. }
             | Self::NetworkDelete { expected } => Some(&expected.id),
@@ -50,6 +53,14 @@ impl StoreEdit {
 pub(super) struct Serial(Arc<std::sync::Mutex<HashMap<String, Weak<Mutex<()>>>>>);
 impl Serial {
     pub fn for_edit(&mut self, edit: &StoreEdit) -> Arc<Mutex<()>> {
+        if let StoreEdit::NetworkPut {
+            entry,
+            editing: true,
+        } = edit
+            && let Ok(row) = edit::draft::<RestoreNetwork>(entry)
+        {
+            return self.gate(&row.record.id);
+        }
         self.gate(edit.flow_key().expect("flow"))
     }
     pub fn gate(&self, key: &str) -> Arc<Mutex<()>> {
@@ -192,6 +203,16 @@ impl<B: Blobs> Flow<B> {
         let _ = stop.wait_for(|stopped| *stopped).await;
     }
     pub async fn run(&self, edit: StoreEdit, lock: Arc<Mutex<()>>) -> StoreResult {
+        if let StoreEdit::NetworkPut {
+            entry,
+            editing: true,
+        } = edit
+        {
+            return self
+                .edit_network(entry, lock)
+                .await
+                .unwrap_or_else(StoreResult::from);
+        }
         let _serial = tokio::select! {biased; _=self.stopped()=>return StoreStatus::Cancelled.into(), guard=lock.lock()=>guard};
         let result = match edit {
             StoreEdit::HostDelete { id } => self.delete_host(id).await,
@@ -383,6 +404,89 @@ impl<B: Blobs> Flow<B> {
             return Err(StoreStatus::Conflict);
         }
         Ok(view)
+    }
+
+    async fn edit_network(&self, entry: StoreBytes, lock: Arc<Mutex<()>>) -> Result<StoreResult> {
+        use moke_domain::network::codes::NetCode;
+        let draft = edit::draft::<RestoreNetwork>(&entry).map_err(|_| StoreStatus::Invalid)?;
+        let key = draft.record.id.clone();
+        let id = key.as_str();
+        let (view, original) = self.record(id).await?;
+        if original.record.kind != RestoreNetworkKind::Tailscale
+            || original.record.control_url == draft.record.control_url
+        {
+            // A rename can still proceed while a cleanup is waiting. Recheck
+            // its original revision so it cannot overwrite a server change.
+            return self
+                .step(
+                    &view,
+                    Some(id),
+                    Some(StoreEdit::NetworkPut {
+                        entry,
+                        editing: true,
+                    }),
+                )
+                .await;
+        }
+        let _serial = tokio::select! {biased; _=self.stopped()=>return Err(StoreStatus::Cancelled), guard=lock.lock()=>guard};
+        let mut current = self.check(&original, view.epoch(id)).await?;
+        let mut rows = edit::networks(current.raw(Block::Networks), &self.port)
+            .map_err(|_| StoreStatus::Unreadable)?;
+        let saved = put_network(&mut rows, draft, true).map_err(|e| StoreResult::from(e).status)?;
+        let _fence = self.port.network.fence(id);
+        let mut config = catalog::config(&original.record, current.epoch(id));
+        tokio::select! {
+            biased;
+            _=self.stopped()=>return Err(StoreStatus::Cancelled),
+            permission=self.port.network.prepare_control(config.clone(),current.lineage)=>permission.map_err(|code| match code {
+                NetCode::ControlChanged=>StoreStatus::Conflict,
+                NetCode::Cancelled=>StoreStatus::Cancelled,
+                _=>StoreStatus::Busy,
+            })?,
+        }
+        let epoch = self
+            .step(
+                &current,
+                Some(id),
+                Some(StoreEdit::EpochAdvance {
+                    network: id.to_owned(),
+                }),
+            )
+            .await?
+            .epoch
+            .ok_or(StoreStatus::Io)?;
+        config.epoch = epoch;
+        let prepared = config.prepared();
+        let reply = tokio::select! {
+            biased;
+            _=self.stopped()=>return Err(StoreStatus::Cancelled),
+            reply=self.backend.retire(config,true)=>reply,
+        };
+        match reply {
+            NetworkCleanupResult::Absent | NetworkCleanupResult::Cleared { .. } => {}
+            NetworkCleanupResult::Unfinished => return Err(StoreStatus::Busy),
+            NetworkCleanupResult::Failed => return Err(StoreStatus::Io),
+        }
+        // Keep the original block revision, including other networks. Only
+        // the epoch advanced by this command may change before the write.
+        current.epochs.insert(id.to_owned(), epoch);
+        let mut doc = current
+            .document(Block::Networks, encode(&rows))
+            .ok_or(StoreStatus::Conflict)?;
+        doc.cleaned.push(Prepared {
+            id: prepared.network,
+            revision: prepared.revision,
+            epoch,
+            tailnet: true,
+            control_url: prepared.control,
+            invalid_control: prepared.invalid_control,
+        });
+        self.step(&current, Some(id), Some(doc)).await?;
+        Ok(StoreResult {
+            value: Some(saved.to_string().into_bytes().into()),
+            epoch: Some(epoch),
+            ..StoreStatus::Saved.into()
+        })
     }
 
     async fn network(&self, expected: RouteNetwork, intent: Intent) -> Result<StoreResult> {

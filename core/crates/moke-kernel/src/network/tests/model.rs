@@ -1856,3 +1856,44 @@ async fn cancelling_reclaim_preserves_only_independent_reasons_to_stop() {
         assert!(l.lanes[0].0.drained());
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_a_claimed_transfer_closes_the_gate_before_a_slot_returns() {
+    use crate::files::{
+        Registry,
+        queue::{Command, row},
+    };
+    let mut l = Lab::new();
+    let _full = l.full();
+    let files = Registry::with_network(l.net.clone());
+    let run = files.start_queue().unwrap();
+    files.enqueue(run, vec![(row("task"), None)], None).unwrap();
+    let ticket = files.claim_task(run).unwrap().ticket;
+    let root = OperationId {
+        instance: ROOT.instance,
+        serial: 125,
+    };
+    let owner = files.accept_attempt(&ticket, root, None).unwrap();
+    let mut route = l.route("q");
+    let net = l.net.clone();
+    let holder = Holder {
+        root,
+        kind: HolderKind::Files,
+        revoke: Arc::new(|| {}),
+    };
+    let mut task = begin(async move {
+        net.open_dial(holder, route.grant.clone(), Some(root.serial), &mut route)
+            .await
+    });
+    l.pump();
+    assert_eq!(l.count("OpenDial"), 8);
+    files.command(run, Command::Cancel { id: "task".into() });
+    assert_ne!(owner.phase(), crate::executor::Phase::Open);
+    l.reply("OpenDial", dial("free"));
+    assert_eq!(l.count("OpenDial"), 8);
+    assert!(matches!(
+        poll(&mut task),
+        Poll::Ready(Err(NetCode::Cancelled))
+    ));
+    assert!(within(l.net.drain_files(&files, root)).await);
+}

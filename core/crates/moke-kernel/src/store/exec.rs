@@ -93,7 +93,7 @@ impl Cache {
 // Resolution ends the old write's claim on its route. Only a successful
 // reload makes the block itself readable again.
 enum Resolution {
-    Stopped(Block, StoreStatus),
+    Stopped(Block, StoreStatus, Vec<(String, bool)>),
     Reloaded(Block, StoreReply),
 }
 
@@ -163,7 +163,12 @@ impl<B: Blobs> Executor<B> {
                 }
                 Some(done)=self.resolving.join_next(), if !self.resolving.is_empty()=>{
                     match done.expect("store resolution") {
-                        Resolution::Stopped(name, status) => {
+                        Resolution::Stopped(name, status, membership) => {
+                            if status == StoreStatus::Saved {
+                                for (id, present) in membership {
+                                    self.port.network.membership(&id, present);
+                                }
+                            }
                             // Resolve returns the original write outcome or fences a write
                             // that never ran. Neither requires a readable snapshot.
                             if name == Block::Networks && let Some(tx) = self.removal.take() {
@@ -503,6 +508,7 @@ impl<B: Blobs> Executor<B> {
                 name,
                 round,
                 commit,
+                vec![],
             ));
         }
         result
@@ -683,6 +689,7 @@ impl<B: Blobs> Executor<B> {
                 name,
                 round,
                 commit,
+                membership,
             ));
         }
         status.into()
@@ -709,6 +716,7 @@ async fn resolve(
     name: Block,
     round: u64,
     commit: u64,
+    membership: Vec<(String, bool)>,
 ) -> Resolution {
     let mut delay = Duration::from_millis(500);
     loop {
@@ -721,7 +729,7 @@ async fn resolve(
             .await
             && let Some(status) = write_status(&reply, false)
         {
-            return Resolution::Stopped(name, status);
+            return Resolution::Stopped(name, status, membership);
         }
         backoff(&port, &mut delay).await;
     }

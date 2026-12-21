@@ -1278,7 +1278,11 @@ async fn restore_releases_removals_at_the_network_decision() {
                         let physical=f.resolve.recv().await.unwrap();
                         assert!(net.fenced("a") && net.fenced("b"));
                         assert!(disk.lock().unwrap().released.is_empty());
+                        let mut removed=net.observe_executor("a");
                         physical.send(()).unwrap();
+                        tokio::time::timeout(Duration::from_secs(3),async {
+                            while removed.changed().await.is_ok() {}
+                        }).await.expect("resolved network removal retained the executor");
                     }
                 }
             );
@@ -1305,7 +1309,7 @@ async fn restore_new_identities() {
         fake::FakeBridge,
     };
 
-    for problem in ["write", "delete", "listing"] {
+    for problem in ["proxy", "write", "delete", "listing"] {
         let mut f = Fixture::new(
             [],
             json!({"networks":[
@@ -1356,6 +1360,50 @@ async fn restore_new_identities() {
         assert!(port.network.listed().await);
         let mut sent = bridge.subscribe();
         let mut seen = 2;
+        let mut eviction = None;
+        let mut keep = None;
+        if problem == "proxy" {
+            let proxy = json!({"id":"x","name":"X","kind":"PROXY"});
+            let expected = route_network(
+                &edit::draft::<RestoreNetwork>(&bytes(proxy.clone()))
+                    .unwrap()
+                    .record,
+            );
+            let store = &f.flow.store;
+            for (serial, command) in [
+                (
+                    7,
+                    StoreEdit::NetworkPut {
+                        entry: bytes(proxy),
+                        editing: false,
+                    },
+                ),
+                (8, StoreEdit::NetworkDelete { expected }),
+            ] {
+                assert_eq!(
+                    store.submit(id(1), id(serial), command),
+                    Admission::Accepted
+                );
+                assert_eq!(
+                    store.result(id(1), id(serial)).await.unwrap().status,
+                    StoreStatus::Saved
+                );
+            }
+            // Keep the old executor through the retry as well. With only a
+            // marker on disk, inheriting the proxy's cache would lose it.
+            keep = Some(port.network.fence("x"));
+            eviction = Some(
+                bridge
+                    .wait(
+                        1,
+                        Duration::from_secs(2),
+                        |c| matches!(c,Evicted {network,..} if network=="x"),
+                    )
+                    .await
+                    .unwrap()[0],
+            );
+            seen += 1;
+        }
         let mut state = true;
         let mut marker = false;
         for failing in [true, false] {
@@ -1375,8 +1423,12 @@ async fn restore_new_identities() {
                 for (serial, call) in bridge.calls().into_iter().skip(seen) {
                     seen += 1;
                     let answer = match call {
-                        StateExists { network } => NetReply::Exists(network == "x" && state),
-                        MarkerRead { .. } => NetReply::Exists(false),
+                        StateExists { network } => {
+                            NetReply::Exists(network == "x" && state && problem != "proxy")
+                        }
+                        MarkerRead { network } => {
+                            NetReply::Exists(network == "x" && state && problem == "proxy")
+                        }
                         Evicted { .. } => NetReply::Done,
                         RetireWrite { network } if network == "x" => {
                             if failing && problem == "write" {
@@ -1420,13 +1472,145 @@ async fn restore_new_identities() {
             assert_eq!(networks.as_array().unwrap().len(), ids.len());
             assert_eq!(state, failing);
             assert_eq!(marker, failing && problem == "delete");
+            if let Some(serial) = eviction.take() {
+                assert!(bridge.find(|c| matches!(c, RetireWrite { .. })).is_empty());
+                bridge.reply(serial, NetReply::Done);
+            }
         }
+        drop(keep);
         assert!(
             bridge
                 .find(|call| matches!(call, StartNode { .. } | Logout { .. }))
                 .is_empty()
         );
         assert!(port.network.finish(root).await);
+        f.finish().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn ordinary_control_edit_clears_only_the_replaced_identity_before_saving() {
+    tokio::time::timeout(Duration::from_secs(30), control_edits(false))
+        .await
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn ordinary_control_edit_cannot_leave_an_old_identity_for_restart() {
+    tokio::time::timeout(Duration::from_secs(30), control_edits(true))
+        .await
+        .unwrap();
+}
+
+async fn control_edits(restart: bool) {
+    use crate::network::{
+        Bind,
+        bridge::{NetCall::*, NetReply},
+        fake::FakeBridge,
+    };
+    let row = |control: &str| json!({"id":"x","kind":"TAILSCALE","name":"X","controlUrl":control});
+    let mut docs = json!([row("a")]);
+    let mut state = true;
+    let mut marker = false;
+    for boot in 0..=usize::from(restart) {
+        let f = Fixture::new([(Block::Networks, docs.clone())], json!({}));
+        let port = &f.flow.port;
+        let store = &f.flow.store;
+        let disk = f.flow.backend.disk.clone();
+        disk.lock().unwrap().runtime = Some(Arc::new(host::Host {
+            port: port.clone(),
+            root: id(1),
+        }));
+        let bridge = Arc::new(FakeBridge::new());
+        let net = &port.network;
+        let root = id(99);
+        assert_eq!(
+            net.open(Bind {
+                root,
+                bridge: bridge.clone(),
+                catalog: store.network_catalog(port).unwrap(),
+                clock: port.clock.clone(),
+                lineage: port.lineage.clone(),
+                handle: port.handle.clone(),
+                model: String::new(),
+                instance: port.instance()
+            }),
+            Admission::Accepted
+        );
+        let mut sent = bridge.subscribe();
+        let mut seen = 0;
+        for (serial, control) in if boot == 0 {
+            vec![(3, "a"), (4, "b")]
+        } else {
+            vec![(3, "b")]
+        } {
+            let saving = async {
+                assert!(net.listed().await);
+                assert_eq!(
+                    store.submit(
+                        id(1),
+                        id(serial),
+                        StoreEdit::NetworkPut {
+                            entry: bytes(row(control)),
+                            editing: true
+                        }
+                    ),
+                    Admission::Accepted
+                );
+                store.result(id(1), id(serial)).await.unwrap()
+            };
+            tokio::pin!(saving);
+            let result = loop {
+                tokio::select! {
+                    result=&mut saving=>break result,
+                    changed=sent.changed()=>changed.unwrap(),
+                }
+                for (serial, call) in bridge.calls().into_iter().skip(seen) {
+                    seen += 1;
+                    let reply = match call {
+                        RetireList => NetReply::Ids(vec![]),
+                        IdentityList => {
+                            NetReply::Ids(if state { vec!["x".into()] } else { vec![] })
+                        }
+                        MarkerRead { .. } => NetReply::Exists(false),
+                        StateExists { .. } => NetReply::Exists(state),
+                        RetireWrite { .. } => {
+                            marker = true;
+                            NetReply::Done
+                        }
+                        MarkerClear { .. } if marker => NetReply::Done,
+                        StateDelete { .. } if marker => {
+                            assert_eq!(
+                                disk.lock().unwrap().docs[&Block::Networks][0]["controlUrl"],
+                                "a"
+                            );
+                            assert!(net.fenced("x"));
+                            state = false;
+                            NetReply::Done
+                        }
+                        RetireClear { .. } if !state => {
+                            marker = false;
+                            NetReply::Done
+                        }
+                        Evicted { .. } => NetReply::Done,
+                        _ => panic!("unexpected operation during local reset"),
+                    };
+                    bridge.reply(serial, reply);
+                }
+            };
+            assert!(
+                matches!(result.status, StoreStatus::Saved | StoreStatus::Unchanged),
+                "{:?}",
+                result.status
+            );
+            docs = disk.lock().unwrap().docs[&Block::Networks].clone();
+            assert_eq!(docs[0]["controlUrl"], control);
+            assert!(!marker);
+            if !restart || boot == 1 || control == "a" {
+                assert_eq!(state, control == "a");
+            }
+        }
+        assert!(net.finish(root).await);
         f.finish().await;
     }
 }

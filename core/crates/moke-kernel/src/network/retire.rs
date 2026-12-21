@@ -87,7 +87,10 @@ impl Actor {
         local_only: bool,
         reply: Option<oneshot::Sender<Retired>>,
     ) {
-        if !self.rt.listed() || self.rt.closing() {
+        if !self.rt.listed()
+            || self.rt.closing()
+            || config.as_ref().is_some_and(|c| !self.select_kind(c.kind()))
+        {
             if let Some(reply) = reply {
                 let _ = reply.send(Retired::Unfinished);
             }
@@ -101,13 +104,6 @@ impl Actor {
             }
         }
         if let Some(config) = config {
-            if self.m.kind != config.kind()
-                && self.m.instances.is_empty()
-                && self.m.retire.is_none()
-                && self.records.is_empty()
-            {
-                self.m.kind = config.kind();
-            }
             self.retire.config = Some(config);
         }
         if let Some(probe) = self.retire.probe.as_mut() {

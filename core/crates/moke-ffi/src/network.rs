@@ -368,6 +368,10 @@ impl Kernel {
     pub async fn network_resumed(&self, ids: Vec<String>) -> Vec<bool> {
         network().resumed(ids).await
     }
+    /// Wait for the pending recovery check of this network on this binding.
+    pub async fn network_wait_verified(&self, root: OperationId, id: String) -> bool {
+        network().wait_verified(root, &id).await
+    }
     /// Each network as it is now; `refresh` reads unread login markers and
     /// samples running nodes first.
     pub async fn network_live(&self, ids: Vec<String>, refresh: bool) -> Vec<NetworkSnapshot> {

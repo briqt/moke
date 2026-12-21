@@ -19,7 +19,7 @@ impl network::Catalog for Proxy {
     fn tailnets(&self) -> network::Boxed<'_, network::NetworkList> {
         Box::pin(async { network::NetworkList::Values(Default::default()) })
     }
-    fn read(&self, id: &str) -> Boxed<'_, Option<(network::Config, u64)>> {
+    fn read(&self, id: &str) -> Boxed<'_, network::CatalogRead> {
         let config = network::Config {
             network: id.into(),
             revision: 1,
@@ -33,7 +33,7 @@ impl network::Catalog for Proxy {
                 ca: String::new(),
             },
         };
-        Box::pin(async move { Some((config, 1)) })
+        Box::pin(async move { Ok(Some((config, 1))) })
     }
 }
 

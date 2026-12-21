@@ -57,12 +57,12 @@ impl Kernel {
         let lane = files::local::Lane::new(pools.cleanup().clone());
         Self {
             store: store::Storage::default(),
+            files: files::Registry::with_network(port.network.clone()),
             network: port.network.clone(),
             port,
             runtime,
             pools,
             ssh,
-            files: files::Registry::default(),
             lane,
         }
     }

@@ -177,13 +177,16 @@ pub enum NetworkList {
     Unavailable,
 }
 
+/// A missing row is proof that the grant expired. An unavailable view is not.
+pub type CatalogRead = Result<Option<(Config, u64)>, NetCode>;
+
 /// Reads stored network records.
 pub trait Catalog: Send + Sync + 'static {
     fn tailnets(&self) -> Boxed<'_, NetworkList>;
 
     /// The record of `network` and the lineage of the view it was read from;
-    /// `None` when there is no such record or it cannot be read.
-    fn read(&self, network: &str) -> Boxed<'_, Option<(Config, u64)>>;
+    /// `Ok(None)` only when the record is known to be absent.
+    fn read(&self, network: &str) -> Boxed<'_, CatalogRead>;
 }
 
 /// No record is readable.
@@ -194,8 +197,8 @@ impl Catalog for NoCatalog {
         Box::pin(async { NetworkList::Unavailable })
     }
 
-    fn read(&self, _: &str) -> Boxed<'_, Option<(Config, u64)>> {
-        Box::pin(async { None })
+    fn read(&self, _: &str) -> Boxed<'_, CatalogRead> {
+        Box::pin(async { Err(NetCode::Internal) })
     }
 }
 
@@ -217,7 +220,7 @@ struct CatalogReview<'a> {
 impl Review for CatalogReview<'_> {
     fn review(&mut self) -> Boxed<'_, Result<Grant, NetCode>> {
         Box::pin(async move {
-            match self.catalog.read(&self.grant.network).await {
+            match self.catalog.read(&self.grant.network).await? {
                 Some((config, lineage)) if config.grants(&self.grant) => Ok(config.grant(lineage)),
                 _ => Err(NetCode::RouteChanged),
             }
@@ -335,13 +338,21 @@ pub struct Bind {
 
 /// Stops the network's admissions until dropped.
 pub struct Fence {
-    gates: Option<Arc<Gates>>,
+    gates: Option<(Arc<Gates>, std::sync::Weak<Runtime>, String)>,
 }
 
 impl Drop for Fence {
     fn drop(&mut self) {
-        if let Some(gates) = self.gates.take() {
-            gates.fences.fetch_sub(1, Ordering::SeqCst);
+        if let Some((gates, runtime, id)) = self.gates.take()
+            && gates.fences.fetch_sub(1, Ordering::SeqCst) == 1
+            && gates.removed.load(Ordering::SeqCst)
+            && let Some(rt) = runtime.upgrade()
+            && let Some(actor) = rt.actors.lock().unwrap().get(&id)
+        {
+            // The removal notification can precede the physical write receipt.
+            // Once the last fence leaves, let the executor collect immediately.
+            drop(gates);
+            let _ = actor.now.send(Now::Fence);
         }
     }
 }
@@ -481,6 +492,13 @@ impl Network {
         }
     }
 
+    pub async fn wait_verified(&self, root: OperationId, id: &str) -> bool {
+        let Some(rt) = self.bound(root) else {
+            return false;
+        };
+        reap::verified(&rt, id).await && !rt.closing()
+    }
+
     /// Each network as it is now. With `refresh`, unread login markers are
     /// read and running nodes sampled first.
     pub async fn live(&self, ids: Vec<String>, refresh: bool) -> Vec<Live> {
@@ -549,15 +567,60 @@ impl Network {
         }
     }
 
+    /// Under the storage fence, refresh the old identity and let its
+    /// executor check and stop it in the same turn as the decision.
+    pub(crate) async fn prepare_control(
+        &self,
+        config: Config,
+        lineage: u64,
+    ) -> Result<(), NetCode> {
+        let rt = self.runtime().ok_or(NetCode::Busy)?;
+        let actor = rt.actor(&config.network)?;
+        let slot = || {
+            actor
+                .control_slots
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| NetCode::Busy)
+        };
+        let (tx, rx) = oneshot::channel();
+        actor
+            .now
+            .send(Now::Refresh {
+                config: Some(config),
+                reply: tx,
+                _slot: slot()?,
+            })
+            .map_err(|_| NetCode::Busy)?;
+        rx.await.map_err(|_| NetCode::Busy)?;
+        let (reply, rx) = oneshot::channel();
+        actor
+            .now
+            .send(Now::PrepareControl {
+                lineage,
+                reply,
+                _slot: slot()?,
+            })
+            .map_err(|_| NetCode::Busy)?;
+        rx.await.unwrap_or(Err(NetCode::Cancelled))
+    }
+
     /// Stops admissions to `id` until the returned fence drops.
     pub fn fence(&self, id: &str) -> Fence {
         let gates = self.runtime().and_then(|rt| {
             let actor = rt.actor(id).ok()?;
             actor.gates.fences.fetch_add(1, Ordering::SeqCst);
             let _ = actor.now.send(Now::Fence);
-            Some(actor.gates)
+            Some((actor.gates, Arc::downgrade(&rt), id.to_owned()))
         });
         Fence { gates }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn observe_executor(&self, id: &str) -> watch::Receiver<Live> {
+        self.runtime().unwrap().actors.lock().unwrap()[id]
+            .live
+            .clone()
     }
 
     #[cfg(test)]
@@ -952,7 +1015,7 @@ impl Runtime {
                 out.push(existing.map_or_else(|| Live::new(&id), |a| a.live.borrow().clone()));
                 continue;
             }
-            let config = self.catalog.read(&id).await.map(|(c, _)| c);
+            let config = self.catalog.read(&id).await.ok().flatten().map(|(c, _)| c);
             let actor = match (existing, &config) {
                 (Some(a), _) => a,
                 (None, Some(_)) => match self.actor(&id) {
@@ -987,7 +1050,7 @@ impl Runtime {
     }
 
     async fn devices(self: &Arc<Self>, id: &str) -> Result<Vec<Device>, NetCode> {
-        let (config, lineage) = self.catalog.read(id).await.ok_or(NetCode::RouteChanged)?;
+        let (config, lineage) = self.catalog.read(id).await?.ok_or(NetCode::RouteChanged)?;
         if config.kind() != NetKind::Tailnet {
             return Err(NetCode::InvalidArgument);
         }
@@ -1013,7 +1076,7 @@ impl Runtime {
         let caller = self.caller(&actor, None)?;
         let mut reviews = 0;
         loop {
-            let (config, lineage) = self.catalog.read(id).await.ok_or(NetCode::RouteChanged)?;
+            let (config, lineage) = self.catalog.read(id).await?.ok_or(NetCode::RouteChanged)?;
             moke_domain::network::machine::check_prepared(&prepared, &config.prepared())?;
             let (tx, mut rx) = mpsc::unbounded_channel();
             actor
@@ -1052,15 +1115,16 @@ impl Runtime {
                     login::LoginReply::Review => {
                         reviews += 1;
                         let fresh = match self.catalog.read(id).await {
-                            Some((config, lineage)) if reviews <= REVIEWS => {
+                            Ok(Some((config, lineage))) if reviews <= REVIEWS => {
                                 moke_domain::network::machine::check_prepared(
                                     &prepared,
                                     &config.prepared(),
                                 )
                                 .map(|_| lineage)
                             }
-                            Some(_) => Err(NetCode::Busy),
-                            None => Err(NetCode::RouteChanged),
+                            Ok(Some(_)) => Err(NetCode::Busy),
+                            Ok(None) => Err(NetCode::RouteChanged),
+                            Err(code) => Err(code),
                         };
                         let _ = actor.now.send(Now::LoginReviewed { attempt, fresh });
                     }
@@ -1123,7 +1187,7 @@ impl Runtime {
             Ok(())
         };
         'submit: loop {
-            let Some((config, lineage)) = self.catalog.read(&grant.network).await else {
+            let Some((config, lineage)) = self.catalog.read(&grant.network).await? else {
                 return Err(NetCode::RouteChanged);
             };
             if lineage != grant.lineage || !config.grants(&grant) {

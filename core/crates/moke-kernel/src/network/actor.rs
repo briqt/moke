@@ -264,6 +264,11 @@ pub(crate) enum Now {
         local_only: bool,
         reply: oneshot::Sender<Retired>,
     },
+    PrepareControl {
+        lineage: u64,
+        reply: oneshot::Sender<Result<(), NetCode>>,
+        _slot: tokio::sync::OwnedSemaphorePermit,
+    },
     LoginEnd,
     LoginReviewed {
         attempt: u64,
@@ -565,6 +570,11 @@ pub(crate) struct Actor {
     pub(super) timers: Vec<(Duration, Timer)>,
     pub(super) live: watch::Sender<Live>,
     round: Option<RoundRun>,
+    retry_round: Option<u64>,
+    control_stop: Option<(u64, oneshot::Sender<Result<(), NetCode>>)>,
+    // Presentation retains the last complete sample for each live birth.
+    // Admission and idle decisions use only the machine's current evidence.
+    displayed_leases: HashMap<u64, u32>,
     /// Reclaims waiting for a sample or a stop.
     reclaims: Vec<oneshot::Sender<()>>,
     reclaim_stop: Option<Claim>,
@@ -622,6 +632,9 @@ pub(super) fn build(rt: Arc<Runtime>, id: String) -> (Actor, ActorRef, Inbox) {
         timers: Vec::new(),
         live,
         round: None,
+        retry_round: None,
+        control_stop: None,
+        displayed_leases: HashMap::new(),
         reclaims: Vec::new(),
         reclaim_stop: None,
         reclaim_sample: None,
@@ -744,7 +757,14 @@ impl Actor {
     }
 
     fn publish(&mut self) {
-        let leases = self.m.instances.iter().filter_map(|i| i.leases).sum();
+        let displayed = |i: &machine::Instance| {
+            self.births
+                .get(&i.id)
+                .and_then(|birth| self.displayed_leases.get(birth))
+                .copied()
+                .unwrap_or_default()
+        };
+        let leases = self.m.instances.iter().map(displayed).sum();
         let live = Live {
             network: self.id.clone(),
             running: self.m.instances.iter().any(|i| i.phase == Phase::Running),
@@ -756,7 +776,7 @@ impl Actor {
                 .instances
                 .iter()
                 .filter(|i| self.m.kind == NetKind::Proxy && i.phase == Phase::Running)
-                .map(|i| (i.revision, i.leases.unwrap_or_default()))
+                .map(|i| (i.revision, displayed(i)))
                 .collect(),
             state: self.state,
             control: self.m.control.clone(),
@@ -781,12 +801,27 @@ impl Actor {
             && self.m.hold.is_none()
     }
 
+    pub(super) fn select_kind(&mut self, kind: NetKind) -> bool {
+        if self.m.kind == kind {
+            return true;
+        }
+        if !self.empty() || self.retire_pending() || self.m.switching.is_some() {
+            return false;
+        }
+        // Absence of a proxy says nothing about node files with this ID.
+        self.m.kind = kind;
+        self.m.marker = machine::Marker::Unread;
+        self.m.control = None;
+        self.m.completed = None;
+        self.m.expired = false;
+        self.config = None;
+        self.retire = Default::default();
+        true
+    }
+
     fn adopt(&mut self, config: &Config) -> bool {
-        if self.m.kind != config.kind() {
-            if !self.empty() {
-                return false;
-            }
-            self.m.kind = config.kind();
+        if !self.select_kind(config.kind()) {
+            return false;
         }
         self.config = Some(config.clone());
         true
@@ -2170,6 +2205,13 @@ impl Actor {
             self.reclaim_stop = None;
             self.end_reclaims();
         }
+        if let Some((_, reply)) = self.control_stop.take_if(|(id, _)| *id == due) {
+            let _ = reply.send(if result == Stop::Stopped {
+                Ok(())
+            } else {
+                Err(NetCode::Busy)
+            });
+        }
         self.login_stopped(due, result);
         if result == Stop::Stopped {
             self.lost_instance(instance);
@@ -2367,6 +2409,9 @@ impl Actor {
         self.latest.insert(instance.into(), claim);
         if self.m.kind == NetKind::Tailnet && instance == self.id {
             self.observation = status;
+        }
+        if let Some(count) = leases {
+            self.displayed_leases.insert(claim.birth, count);
         }
         self.m.sampled(instance, leases, now);
         // The round counts only samples sent after it began.
@@ -2595,6 +2640,10 @@ impl Actor {
             self.retire_tick();
             return;
         }
+        if let Some(round) = self.retry_round.take() {
+            self.resume(round);
+            return;
+        }
         let now = self.elapsed();
         if let Some(h) = self.m.hold.as_ref().filter(|h| h.deadline <= now) {
             let attempt = h.attempt;
@@ -2614,6 +2663,7 @@ impl Actor {
     }
 
     fn resume(&mut self, round: u64) {
+        self.retry_round = None;
         let running: HashSet<String> = self
             .m
             .instances
@@ -2636,6 +2686,9 @@ impl Actor {
     }
 
     fn lost_instance(&mut self, instance: &str) {
+        if let Some(birth) = self.births.get(instance) {
+            self.displayed_leases.remove(birth);
+        }
         if let Some(birth) = self.births.remove(instance)
             && let Some(id) = self.pending.iter().find_map(|(&id, i)| {
                 matches!(i,Intent::Maintenance{claim,..} if claim.birth==birth).then_some(id)
@@ -2691,6 +2744,7 @@ impl Actor {
                 self.idle_eval(&id);
             }
             self.round = None;
+            self.retry_round = (!ok).then_some(round);
             self.publish();
             super::reap::report(&self.rt, round, &self.id, ok);
         }
@@ -2779,9 +2833,73 @@ impl Actor {
         }
     }
 
+    // The storage flow holds the fence from before sampling until the
+    // conditional save finishes. A cold node has only its durable marker;
+    // a running node must also prove that it has never registered.
+    fn prepare_control(&mut self, lineage: u64, reply: oneshot::Sender<Result<(), NetCode>>) {
+        if reply.is_closed() {
+            return;
+        }
+        let decision = self.control_admission(lineage);
+        match decision {
+            Ok(true) if self.rt.table.lock().unwrap().try_take(Channel::Normal) => {
+                self.slot = Some(Channel::Normal);
+                let due = self.stop_for(&self.id.clone(), true, None);
+                self.control_stop = Some((due, reply));
+            }
+            Ok(true) => {
+                let _ = reply.send(Err(NetCode::Busy));
+            }
+            other => {
+                let _ = reply.send(other.map(|_| ()));
+            }
+        }
+    }
+
+    fn control_admission(&self, lineage: u64) -> Result<bool, NetCode> {
+        if !self.rt.listed()
+            || !self.rt.admitting()
+            || self.rt.lineage() != lineage
+            || self.m.fence != 1
+            || self.m.fault
+            || self.m.kind != NetKind::Tailnet
+            || self.m.retire.is_some()
+            || self.m.switching.is_some()
+            || self.writing_marker()
+            || self.login.is_some()
+            || self.control_stop.is_some()
+            || !self.uses.is_empty()
+            || !self.sampling.is_empty()
+            || self.m.marker == machine::Marker::Unread
+        {
+            return Err(NetCode::Busy);
+        }
+        if self.m.marker == machine::Marker::Present || self.m.expired {
+            return Err(NetCode::ControlChanged);
+        }
+        let Some(instance) = self.m.instance(&self.id) else {
+            if self.m.control.is_some() {
+                return Err(NetCode::ControlChanged);
+            }
+            return Ok(false);
+        };
+        if instance.unsettled() || !matches!(instance.phase, Phase::Running) {
+            return Err(NetCode::Busy);
+        }
+        machine::may_switch_control(
+            true,
+            instance.leases.ok_or(NetCode::Busy)?,
+            self.observation.as_ref().ok_or(NetCode::Busy)?,
+            false,
+            false,
+        )?;
+        Ok(true)
+    }
+
     fn refresh(&mut self, config: Option<Config>, reply: oneshot::Sender<Live>) {
         if self.refreshes.len() >= MAILBOX {
-            let _ = reply.send(self.live.borrow().clone());
+            // A display reader can fall back to its snapshot. A control edit
+            // must never mistake that fallback for a fresh observation.
             return;
         }
         self.refreshes.push(reply);
@@ -2892,6 +3010,7 @@ impl Actor {
                 local_only,
                 reply,
             } => self.begin_retire(config, epoch, local_only, Some(reply)),
+            Now::PrepareControl { lineage, reply, .. } => self.prepare_control(lineage, reply),
             Now::LoginEnd => {}
             Now::LoginReviewed { attempt, fresh } => self.login_reviewed(attempt, fresh),
             Now::Fence => {

@@ -32,7 +32,8 @@ internal class KernelStores(
     private fun failed(status: StoreStatus) = StoreResult(null, null, emptyList(), status, null, null)
 
     suspend fun submit(edit: StoreEdit, expectedRoot: OperationId? = null): StoreResult {
-        val flow = edit is StoreEdit.HostDelete || edit is StoreEdit.KeysMigrate || edit is StoreEdit.Maintain ||
+        val flow = (edit is StoreEdit.NetworkPut && edit.editing) ||
+            edit is StoreEdit.HostDelete || edit is StoreEdit.KeysMigrate || edit is StoreEdit.Maintain ||
             edit is StoreEdit.NetworkPrepare || edit is StoreEdit.NetworkLogout || edit is StoreEdit.NetworkDelete
         return execute(expectedRoot, flow, edit) { kernel, root, id -> kernel.storeSubmit(root, id, edit) }
     }
