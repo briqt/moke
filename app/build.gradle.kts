@@ -223,3 +223,28 @@ tasks.matching { it.name == "preBuild" }.configureEach {
         }
     }
 }
+
+// Pre-resolve external dependencies needed by instrumented tests (including the UTP work action
+// resolved only by connectedDebugAndroidTest) without requiring a connected device.
+tasks.register("resolveAndroidTestDependencies") {
+    doNotTrackState("Resolves external instrumented-test artifacts into the Gradle cache")
+    val externalArtifacts = project.objects.fileCollection()
+    for (name in listOf(
+        "debugAndroidTestCompileClasspath",
+        "debugAndroidTestRuntimeClasspath",
+        "kotlinCompilerPluginClasspathDebugAndroidTest",
+        "androidTestUtil",
+        "unified-test-platform-gradle-work-action",
+    )) {
+        externalArtifacts.from(
+            project.configurations.named(name).map { config ->
+                config.incoming.artifactView {
+                    componentFilter { it is org.gradle.api.artifacts.component.ModuleComponentIdentifier }
+                }.files
+            }
+        )
+    }
+    doLast {
+        logger.lifecycle("Resolved {} external androidTest artifacts.", externalArtifacts.files.size)
+    }
+}

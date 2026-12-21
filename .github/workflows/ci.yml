@@ -312,10 +312,10 @@ jobs:
           tar -xf netbridge.tar
           bash scripts/verify-netbridge.sh check
 
-      - name: Assemble debug APK, run unit tests and lint all modules
+      - name: Assemble debug APK, run unit tests, lint and resolve instrumented test dependencies
         shell: bash
         run: |
-          build=(./gradlew assembleDebug testDebugUnitTest lintDebug --stacktrace --console=plain --dependency-verification strict)
+          build=(./gradlew assembleDebug testDebugUnitTest lintDebug :app:resolveAndroidTestDependencies --stacktrace --console=plain --dependency-verification strict)
           log="$RUNNER_TEMP/android-build.log"
           if "${build[@]}" 2>&1 | tee "$log"; then
             exit 0
