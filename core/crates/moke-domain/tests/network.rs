@@ -1787,9 +1787,10 @@ fn to_starting() -> Vec<L> {
     ops
 }
 
-fn to_browser(url: &str) -> Vec<L> {
+/// Started: `None` when the start never asked for a page, else the page it got.
+fn to_browser(start: Option<&str>) -> Vec<L> {
     let mut ops = to_starting();
-    ops.push(L::Step(login::Event::Started(page(url)), Change::Moved));
+    ops.push(L::Step(login::Event::Started(start.map(page)), Change::Moved));
     ops
 }
 
@@ -1815,7 +1816,7 @@ fn u5_a_login_attempt_saves_prepares_starts_and_waits_for_the_browser() {
             Shows(Some(Flow::Busy)),
             Samples(false),
             Fetch(NEEDS_LOGIN, false),
-            Step(E::Started(page(PAGE)), Change::Moved),
+            Step(E::Started(Some(page(PAGE))), Change::Moved),
             At(Some(Browser)),
             Shows(browser),
             Samples(true),
@@ -1832,8 +1833,8 @@ fn u5_a_login_attempt_saves_prepares_starts_and_waits_for_the_browser() {
             Samples(false),
             Take(1, false, None),
         ]),
-        ("a start with nothing to open waits, and the sampler asks once when login is needed", lseq(&[
-            &to_browser(""),
+        ("a start that never asked for a page waits, and the sampler asks once when login is needed", lseq(&[
+            &to_browser(None),
             &[
                 At(Some(Browser)),
                 Shows(Some(Flow::Busy)),
@@ -1858,8 +1859,22 @@ fn u5_a_login_attempt_saves_prepares_starts_and_waits_for_the_browser() {
                 Ends(Some(End::Completed)),
             ],
         ])),
+        ("a page the start asked for may come back empty; the attempt never asks again", lseq(&[
+            &to_browser(Some("")),
+            &[
+                At(Some(Browser)),
+                Shows(Some(Flow::Busy)),
+                Fetch(NEEDS_LOGIN, false),
+                Fetch(LOGGED_OUT, false),
+                Take(1, false, None),
+                Step(E::Url(page(PAGE)), Change::Ignored),
+                Step(E::Failed(NetCode::Internal), Change::Ignored),
+                Step(E::Completed(completion(1)), Change::Ended),
+                Ends(Some(End::Completed)),
+            ],
+        ])),
         ("an empty page from the sampler leaves the attempt waiting without asking again", lseq(&[
-            &to_browser(""),
+            &to_browser(None),
             &[
                 Fetch(NEEDS_LOGIN, true),
                 Step(E::Url(page("")), Change::Moved),
@@ -1874,7 +1889,7 @@ fn u5_a_login_attempt_saves_prepares_starts_and_waits_for_the_browser() {
             &[
                 Step(E::Completed(completion(1)), Change::Ended),
                 Ends(Some(End::Completed)),
-                Step(E::Started(page("")), Change::Ignored),
+                Step(E::Started(None), Change::Ignored),
                 Shows(None),
             ],
         ])),
@@ -1893,7 +1908,7 @@ fn u5_a_login_attempt_ends_in_one_of_four_ways_or_by_a_failure() {
         (Saving, vec![]),
         (Preparing, to_preparing()),
         (Starting, to_starting()),
-        (Browser, to_browser(PAGE)),
+        (Browser, to_browser(Some(PAGE))),
     ];
     // Whatever ended the attempt, nothing afterwards changes it.
     let after = || {
@@ -1904,7 +1919,7 @@ fn u5_a_login_attempt_ends_in_one_of_four_ways_or_by_a_failure() {
             Step(saved(), Change::Ignored),
             Step(E::SaveFailed, Change::Ignored),
             Step(E::Prepared(prepared()), Change::Ignored),
-            Step(E::Started(page(PAGE)), Change::Ignored),
+            Step(E::Started(Some(page(PAGE))), Change::Ignored),
             Step(E::Url(page(PAGE)), Change::Ignored),
             Step(E::Failed(NetCode::Internal), Change::Ignored),
             Step(E::Completed(completion(1)), Change::Ignored),
@@ -1970,7 +1985,7 @@ fn u5_a_login_attempt_ends_in_one_of_four_ways_or_by_a_failure() {
                 ],
             ]),
             Browser => lseq(&[
-                &to_browser(""),
+                &to_browser(None),
                 &[
                     Step(E::Failed(NetCode::Internal), Change::Ignored),
                     Fetch(NEEDS_LOGIN, true),
@@ -2016,7 +2031,7 @@ fn u5_late_foreign_and_out_of_turn_results_change_nothing() {
             &to_preparing(),
             &[
                 Step(E::Prepared(newer.clone()), Change::Moved),
-                Step(E::Started(page(PAGE)), Change::Moved),
+                Step(E::Started(Some(page(PAGE))), Change::Moved),
                 Step(E::Completed(completion(1)), Change::Ignored),
                 Step(
                     E::Completed(Completion { attempt: 2, prepared: newer.clone() }),
@@ -2041,7 +2056,7 @@ fn u5_late_foreign_and_out_of_turn_results_change_nothing() {
             &to_starting(),
             &[
                 Step(E::Cancel, Change::Ended),
-                Step(E::Started(page(PAGE)), Change::Ignored),
+                Step(E::Started(Some(page(PAGE))), Change::Ignored),
                 Step(E::Failed(NetCode::Internal), Change::Ignored),
                 Take(1, true, None),
                 Take(1, false, None),
@@ -2049,7 +2064,7 @@ fn u5_late_foreign_and_out_of_turn_results_change_nothing() {
             ],
         ])),
         ("revoked while waiting: the page is gone", lseq(&[
-            &to_browser(PAGE),
+            &to_browser(Some(PAGE)),
             &[
                 Step(E::Revoke, Change::Ended),
                 Take(1, true, None),
@@ -2060,19 +2075,19 @@ fn u5_late_foreign_and_out_of_turn_results_change_nothing() {
         ])),
         ("results out of turn", vec![
             Step(E::Prepared(prepared()), Change::Ignored),
-            Step(E::Started(page(PAGE)), Change::Ignored),
+            Step(E::Started(Some(page(PAGE))), Change::Ignored),
             Step(E::Url(page(PAGE)), Change::Ignored),
             At(Some(login::Stage::Saving)),
             Step(saved(), Change::Moved),
             Step(saved(), Change::Ignored),
-            Step(E::Started(page(PAGE)), Change::Ignored),
+            Step(E::Started(Some(page(PAGE))), Change::Ignored),
             At(Some(login::Stage::Preparing)),
             Step(E::Prepared(prepared()), Change::Moved),
             Step(E::Prepared(prepared()), Change::Ignored),
             Step(E::Url(page(PAGE)), Change::Ignored),
             At(Some(login::Stage::Starting)),
-            Step(E::Started(page(PAGE)), Change::Moved),
-            Step(E::Started(page("https://login.example/b")), Change::Ignored),
+            Step(E::Started(Some(page(PAGE))), Change::Moved),
+            Step(E::Started(Some(page("https://login.example/b"))), Change::Ignored),
             Take(1, false, Some(PAGE)),
         ]),
     ];
@@ -2108,10 +2123,10 @@ fn u5_a_failure_stays_shown_until_dismissed_and_the_page_never_prints() {
         Reason(None),
         Step(E::Cancel, Change::Ignored),
     ]);
-    let waiting = drive("waiting", &to_browser(PAGE));
+    let waiting = drive("waiting", &to_browser(Some(PAGE)));
     for printed in [
         format!("{waiting:?}"),
-        format!("{:?}", LoginEvent::Started(page(PAGE))),
+        format!("{:?}", LoginEvent::Started(Some(page(PAGE)))),
         format!("{:?}", LoginEvent::Url(page(PAGE))),
     ] {
         assert!(!printed.contains("login.example"), "{printed}");

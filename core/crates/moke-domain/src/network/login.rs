@@ -85,9 +85,11 @@ pub enum Event<E> {
     SaveFailed,
     /// The storage step returned the identity the login may use.
     Prepared(Prepared),
-    /// The start steps returned a login page, or an empty one when there is
-    /// nothing to open yet.
-    Started(LoginUrl),
+    /// The start steps finished. `None`: they never asked for a page (the
+    /// node runs, or waits for approval). `Some`: they asked, and the page
+    /// may be empty when the node stopped needing login meanwhile; this
+    /// attempt does not ask again.
+    Started(Option<LoginUrl>),
     /// The page the sampler asked for ([Attempt::fetch_url]); empty when
     /// there was nothing to open.
     Url(LoginUrl),
@@ -139,7 +141,7 @@ enum State<E> {
 /// The page of an attempt that is waiting for the browser.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Page {
-    /// None yet; the sampler may ask for one, once.
+    /// Never asked for: the sampler may ask once.
     Unasked,
     Asking,
     /// Asked for; there was nothing to open.
@@ -221,8 +223,8 @@ impl<E> Attempt<E> {
     }
 
     /// A sample of the attempt's node. The first time one needs login while
-    /// the attempt has no page, it asks for one; `true` means ask now. It
-    /// never asks twice.
+    /// the attempt has never asked for a page, it asks; `true` means ask now.
+    /// An attempt asks at most once, whether its start or its sampler asked.
     pub fn fetch_url(&mut self, status: &NodeStatus) -> bool {
         let ask =
             self.samples() && self.page == Page::Unasked && status.state == NodeState::NeedsLogin;
@@ -338,7 +340,10 @@ impl<E: From<NetCode>> Attempt<E> {
             (Preparing | Starting, Event::Failed(e)) => self.finish(End::Failed(e)),
             (Starting, Event::Started(url)) => {
                 self.state = State::Live(Browser);
-                self.open(url);
+                if let Some(url) = url {
+                    self.page = Page::Empty;
+                    self.open(url);
+                }
                 Change::Moved
             }
             (Browser, Event::Url(url)) if self.page == Page::Asking => {
