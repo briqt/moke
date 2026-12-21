@@ -169,14 +169,14 @@ pub fn preflight(
     if facts.expired || facts.status.is_some_and(|s| sample_expired(&s, now)) {
         return Preflight::NeedsLogin { expired: true };
     }
-    if facts.running {
-        return Preflight::Ok;
-    }
+    // An unread marker is no answer, even while an instance runs: read it
+    // first. Once read, a running instance goes ahead.
     match facts.marker {
-        Marker::Present => Preflight::Ok,
-        Marker::Absent => Preflight::NeedsLogin { expired: false },
         Marker::Unread if marker_read => Preflight::Checking,
         Marker::Unread => Preflight::ReadMarker,
+        _ if facts.running => Preflight::Ok,
+        Marker::Present => Preflight::Ok,
+        Marker::Absent => Preflight::NeedsLogin { expired: false },
     }
 }
 

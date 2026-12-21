@@ -2306,15 +2306,22 @@ fn u6_the_check_before_connecting_reads_an_unread_marker_first() {
         control_url: "https://control.example".into(),
     }));
     use Marker::*;
-    let rows: [(Facts, bool, Preflight); 11] = [
+    let rows: [(Facts, bool, Preflight); 15] = [
         (facts(false, false, Present, false), false, Preflight::Ok),
         (facts(false, false, Absent, false), false, Preflight::NeedsLogin { expired: false }),
         (facts(false, false, Unread, false), false, Preflight::ReadMarker),
         (facts(false, false, Unread, false), true, Preflight::Checking),
         (facts(false, false, Present, false), true, Preflight::Ok),
+        // A running instance without a read marker gives no answer either:
+        // read first, show checking if that fails, and a retry reads again.
+        (facts(true, false, Unread, false), false, Preflight::ReadMarker),
+        (facts(true, false, Unread, false), true, Preflight::Checking),
+        (facts(true, false, Unread, false), false, Preflight::ReadMarker),
+        // Once read, a running instance goes ahead whatever the marker says.
         (facts(true, false, Absent, false), false, Preflight::Ok),
-        (facts(true, false, Unread, false), false, Preflight::Ok),
+        (facts(true, false, Present, false), true, Preflight::Ok),
         (facts(false, true, Present, false), false, Preflight::NeedsLogin { expired: true }),
+        (facts(true, true, Unread, false), false, Preflight::NeedsLogin { expired: true }),
         (facts(true, true, Present, false), false, Preflight::NeedsLogin { expired: true }),
         (facts(true, true, Present, true), false, Preflight::NeedsLogin { expired: false }),
         (facts(false, false, Unread, true), false, Preflight::NeedsLogin { expired: false }),
