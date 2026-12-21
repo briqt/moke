@@ -20,6 +20,7 @@ import com.briqt.moke.terminal.attach.AttachmentUploads
 import com.briqt.moke.terminal.PortForwards
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -28,6 +29,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -798,14 +800,6 @@ fun TerminalScreen(
                     hasAttachment = hasAttachment,
                     terminal = {
                         TerminalCanvas(view, controller, Modifier.fillMaxSize())
-                        if (alive && ts.usesMosh && !searchOpen && !hasAttachment && zoomHintSp == null && entityMenu == null) {
-                            androidx.compose.runtime.key(ts.transport) {
-                                val health = (ts.transport as? KernelTerminal)?.moshHealth?.collectAsState()?.value
-                                val below = swipeMode != ScrollMode.SMART && !panelOpen && !showComposer
-                                MoshHint(health, Modifier.align(if (below) Alignment.BottomCenter else Alignment.TopCenter)
-                                    .padding(horizontal = if (below) 56.dp else 12.dp, vertical = 10.dp))
-                            }
-                        }
                         // 缩放提示浮层：字号 + 百分比，非默认给「恢复默认」。
                         if (!searchOpen && !hasAttachment) {
                             zoomHintSp?.let { sp ->
@@ -816,23 +810,22 @@ fun TerminalScreen(
                                 )
                             }
                         }
-                        // 「跳到底部」：只在真的翻进历史时出现。翻到几百行深处后，回底部原本只能反复滑动，
-                        // 或者随便敲个键——但敲键会把字节真发给远端，在别人的 shell 里不是无害动作。
-                        JumpToBottomButton(
-                            visible = topRow < 0 && !panelOpen && !showComposer && entityMenu == null,
-                            onClick = { controller.scrollToBottom() },
-                            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 12.dp),
+                        val hints = !searchOpen && !hasAttachment && zoomHintSp == null && entityMenu == null
+                        val health = if (hints && alive && ts.usesMosh) {
+                            androidx.compose.runtime.key(ts.transport) {
+                                (ts.transport as? KernelTerminal)?.moshHealth?.collectAsState()?.value
+                            }
+                        } else null
+                        TerminalHints(
+                            health = health,
+                            swipe = if (hints && !panelOpen && !showComposer) swipeMode else ScrollMode.SMART,
+                            jump = topRow < 0 && !panelOpen && !showComposer && entityMenu == null,
+                            onJump = { controller.scrollToBottom() },
+                            onAutomatic = {
+                                swipeMode = ScrollMode.SMART
+                                view.setMokeScrollMode(ScrollMode.SMART.ordinal)
+                            },
                         )
-                        if (!hasAttachment && swipeMode != ScrollMode.SMART && zoomHintSp == null && !searchOpen && !panelOpen && !showComposer && entityMenu == null) {
-                            TemporarySwipeHint(
-                                mode = swipeMode,
-                                onAutomatic = {
-                                    swipeMode = ScrollMode.SMART
-                                    view.setMokeScrollMode(ScrollMode.SMART.ordinal)
-                                },
-                                modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),
-                            )
-                        }
                     },
                     search = {
                         if (searchOpen) {
@@ -1600,8 +1593,8 @@ private const val LINK_BAR_VISIBLE_MS = 8000L
 
 /** 「跳到底部」浮动按钮：仅在滚屏离开底部时淡入。 */
 @Composable
-private fun JumpToBottomButton(visible: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    AnimatedVisibility(visible = visible, enter = fadeIn(tween(120)), exit = fadeOut(tween(120)), modifier = modifier) {
+private fun JumpToBottomButton(visible: MutableTransitionState<Boolean>, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    AnimatedVisibility(visibleState = visible, enter = fadeIn(tween(120)), exit = fadeOut(tween(120)), modifier = modifier) {
         Surface(
             color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.92f),
             contentColor = MaterialTheme.colorScheme.inverseOnSurface,
@@ -1628,20 +1621,43 @@ private fun JumpToBottomButton(visible: Boolean, onClick: () -> Unit, modifier: 
 }
 
 @Composable
-private fun MoshHint(health: MoshHealth?, modifier: Modifier) {
+internal fun BoxScope.TerminalHints(
+    health: MoshHealth?,
+    swipe: ScrollMode,
+    jump: Boolean,
+    onJump: () -> Unit,
+    onAutomatic: () -> Unit,
+) {
     val message = when (health?.status) {
         MoshStatus.WAITING -> stringResource(R.string.mosh_waiting_first)
         MoshStatus.NO_CONTACT -> stringResource(R.string.mosh_waiting_server, health.ageSeconds.toLong())
         MoshStatus.NO_REPLY -> stringResource(R.string.mosh_waiting_ack, health.ageSeconds.toLong())
-        MoshStatus.CONNECTING, MoshStatus.ONLINE, MoshStatus.CLOSING, null -> return
+        MoshStatus.CONNECTING, MoshStatus.ONLINE, MoshStatus.CLOSING, null -> null
     }
-    Surface(
-        color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.92f),
-        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-        shape = MokeShapes.floating,
-        modifier = modifier,
-    ) {
-        Text(message, Modifier.padding(horizontal = 14.dp, vertical = 8.dp), style = MaterialTheme.typography.labelLarge)
+    // Reserve the corner until the jump button has finished fading out.
+    val button = remember { MutableTransitionState(jump) }
+    button.targetState = jump
+    val bottomOccupied = jump || !button.isIdle
+    val showSwipe = swipe != ScrollMode.SMART && (message == null || !bottomOccupied)
+    if (message != null) {
+        Text(
+            text = message,
+            color = MaterialTheme.colorScheme.inverseOnSurface,
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier
+                .align(if (showSwipe) Alignment.BottomCenter else Alignment.TopCenter)
+                .padding(horizontal = if (showSwipe) 56.dp else 12.dp, vertical = 10.dp)
+                .background(MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.92f), MokeShapes.floating)
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+        )
+    }
+    JumpToBottomButton(
+        visible = button,
+        onClick = onJump,
+        modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 12.dp),
+    )
+    if (showSwipe) {
+        TemporarySwipeHint(swipe, onAutomatic, Modifier.align(Alignment.TopEnd).padding(12.dp))
     }
 }
 

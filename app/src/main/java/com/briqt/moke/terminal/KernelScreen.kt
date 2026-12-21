@@ -69,7 +69,11 @@ internal class KernelScreen(
     override fun transportStarted() = client.observeTerminalVisibility(::visibilityChanged)
     override fun visibilityChanged() { epoch++; publishContext() }
 
-    fun project(native: TerminalHandle, next: TerminalProjection) {
+    fun project(
+        native: TerminalHandle,
+        next: TerminalProjection,
+        requestFrame: KernelScreen.() -> Unit = KernelScreen::request,
+    ) {
         if (dead || next.update.sessionId != id) return
         handle = native
         val previous = state
@@ -78,7 +82,8 @@ internal class KernelScreen(
         // A new age alone does not invalidate the terminal or its selection.
         if (next.mosh != null && !next.gap && update.events.isEmpty() && update == previous &&
             routes == next.routes && title == next.title) return
-        state = update
+        // Keep only persistent state. Dispatch this delivery's events below.
+        state = if (update.events.isEmpty()) update else update.copy(events = emptyList())
         routes = next.routes
         // A lost event changes nothing for search: the flag holds until a pass completes, and passes survive output.
         if (update.searchRefreshNeeded) search?.let { it.changed = maxOf(it.changed, update.textVersion) }
@@ -121,7 +126,7 @@ internal class KernelScreen(
             is VtEngineEffect.Title, is VtEngineEffect.Reply -> Unit
         }
         client.onTextChanged(session)
-        request()
+        requestFrame()
     }
 
     override fun viewport(binding: Long, top: Int, fraction: Float) {
