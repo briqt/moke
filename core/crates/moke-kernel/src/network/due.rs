@@ -310,7 +310,6 @@ impl Table {
         self.holders.get(&root).is_none_or(|h| h.outstanding == 0)
     }
 
-    // Registry removal proves that every producer of this root has exited.
     pub(super) fn forget(&mut self, root: OperationId) {
         if self.settled(root) && self.sealed(root) {
             self.holders.remove(&root);

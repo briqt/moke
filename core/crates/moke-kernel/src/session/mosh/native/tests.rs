@@ -244,8 +244,10 @@ async fn exercise(case: Scenario) {
                     ended.try_recv(),
                     Err(mpsc::error::TryRecvError::Empty)
                 ));
+                assert!(net.holder_sealed(guard));
                 bridge.reply(close, NetReply::Done);
                 finish.await;
+                assert!(!net.holder_sealed(guard));
                 assert_eq!(ended.recv().await, Some(Outcome::Succeeded));
                 assert!(matches!(
                     ended.try_recv(),

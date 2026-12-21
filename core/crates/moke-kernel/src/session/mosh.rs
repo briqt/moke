@@ -408,6 +408,8 @@ async fn finish_guard(port: &Port, op: OperationId, cell: &Cell) {
         }
         port.network.seal_holder(op);
         while !port.network.settled(op, Duration::from_secs(30)).await {}
+        // The connector and the guard's last cleanup dial have both ended.
+        port.network.forget_holder(op);
     }
     let _ = port
         .dispatch(move |l, _| l.close(op, Outcome::Succeeded))

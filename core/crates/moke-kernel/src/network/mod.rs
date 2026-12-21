@@ -624,6 +624,11 @@ impl Network {
     }
 
     #[cfg(test)]
+    pub(crate) fn holder_sealed(&self, root: OperationId) -> bool {
+        self.runtime().unwrap().table.lock().unwrap().sealed(root)
+    }
+
+    #[cfg(test)]
     pub(crate) fn fenced(&self, id: &str) -> bool {
         self.runtime()
             .unwrap()
@@ -775,10 +780,15 @@ impl Network {
         {
             return false;
         }
+        self.forget_holder(root);
+        true
+    }
+
+    /// Only the owner can prove that no producer can register under this root again.
+    pub(crate) fn forget_holder(&self, root: OperationId) {
         if let Some(rt) = self.runtime() {
             rt.table.lock().unwrap().forget(root);
         }
-        true
     }
 
     /// Waits up to `limit` for `root` to have no record outstanding.
