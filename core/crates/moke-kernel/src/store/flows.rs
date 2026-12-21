@@ -429,10 +429,16 @@ impl<B: Blobs> Flow<B> {
                 .await;
         }
         let _serial = tokio::select! {biased; _=self.stopped()=>return Err(StoreStatus::Cancelled), guard=lock.lock()=>guard};
-        let mut current = self.check(&original, view.epoch(id)).await?;
-        let mut rows = edit::networks(current.raw(Block::Networks), &self.port)
-            .map_err(|_| StoreStatus::Unreadable)?;
-        let saved = put_network(&mut rows, draft, true).map_err(|e| StoreResult::from(e).status)?;
+        let original_epoch = view.epoch(id);
+        let current = self.check(&original, original_epoch).await?;
+        let validate = |view: &StoreView| {
+            let mut rows = edit::networks(view.raw(Block::Networks), &self.port)
+                .map_err(|_| StoreStatus::Unreadable)?;
+            let saved = put_network(&mut rows, draft.clone(), true)
+                .map_err(|e| StoreResult::from(e).status)?;
+            Ok::<_, StoreStatus>((rows, saved))
+        };
+        validate(&current)?;
         let _fence = self.port.network.fence(id);
         let mut config = catalog::config(&original.record, current.epoch(id));
         tokio::select! {
@@ -444,17 +450,20 @@ impl<B: Blobs> Flow<B> {
                 _=>StoreStatus::Busy,
             })?,
         }
-        let epoch = self
-            .step(
-                &current,
-                Some(id),
-                Some(StoreEdit::EpochAdvance {
-                    network: id.to_owned(),
-                }),
-            )
-            .await?
-            .epoch
-            .ok_or(StoreStatus::Io)?;
+        // Stop may have waited behind edits to other networks. Only retry
+        // conditional steps, never a stop, an epoch change or a retirement.
+        let mut retries = 2;
+        let epoch = loop {
+            let current = self.check(&original, original_epoch).await?;
+            validate(&current)?;
+            let advance = StoreEdit::EpochAdvance {
+                network: id.to_owned(),
+            };
+            match self.step(&current, Some(id), Some(advance)).await {
+                Err(StoreStatus::Conflict) if retries > 0 => retries -= 1,
+                result => break result?.epoch.ok_or(StoreStatus::Io)?,
+            }
+        };
         config.epoch = epoch;
         let prepared = config.prepared();
         let reply = tokio::select! {
@@ -467,21 +476,27 @@ impl<B: Blobs> Flow<B> {
             NetworkCleanupResult::Unfinished => return Err(StoreStatus::Busy),
             NetworkCleanupResult::Failed => return Err(StoreStatus::Io),
         }
-        // Keep the original block revision, including other networks. Only
-        // the epoch advanced by this command may change before the write.
-        current.epochs.insert(id.to_owned(), epoch);
-        let mut doc = current
-            .document(Block::Networks, encode(&rows))
-            .ok_or(StoreStatus::Conflict)?;
-        doc.cleaned.push(Prepared {
+        let proof = Prepared {
             id: prepared.network,
             revision: prepared.revision,
             epoch,
             tailnet: true,
             control_url: prepared.control,
             invalid_control: prepared.invalid_control,
-        });
-        self.step(&current, Some(id), Some(doc)).await?;
+        };
+        let saved = loop {
+            let current = self.check(&original, epoch).await?;
+            let (rows, saved) = validate(&current)?;
+            let mut doc = current
+                .document(Block::Networks, encode(&rows))
+                .ok_or(StoreStatus::Conflict)?;
+            doc.cleaned.push(proof.clone());
+            match self.step(&current, Some(id), Some(doc)).await {
+                Err(StoreStatus::Conflict) if retries > 0 => retries -= 1,
+                Err(status) => return Err(status),
+                Ok(_) => break saved,
+            }
+        };
         Ok(StoreResult {
             value: Some(saved.to_string().into_bytes().into()),
             epoch: Some(epoch),

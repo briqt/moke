@@ -15,6 +15,11 @@ import com.briqt.moke.ui.PreviewTestStorage
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -30,14 +35,74 @@ class HostAttemptTest {
     @org.junit.After fun closeKernel() = com.briqt.moke.ui.finishTerminalApplication()
 
     @Test(timeout = 20_000)
+    fun resumeWaitsForTheOriginalRouteAfterLeaseVerification(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val network = NetworkEntry(name = "network", proxyHost = "proxy.example")
+        val host = Host(host = "target.example", networkId = network.id)
+        assertTrue(app.kernelStores.putNetwork(network, false) is Saved)
+        assertTrue(app.kernelStores.putHost(host, false) is Saved)
+        val route = Route.Ok(host.summary(), null, network.summary())
+        val round = AtomicInteger(1)
+        val settled = mutableListOf<Pair<Int, Boolean>>()
+        suspend fun resume(epoch: Int, supersede: Boolean) = coroutineScope {
+            val leases = CompletableDeferred<Boolean>()
+            val retry = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val reads = AtomicInteger()
+            val access = com.briqt.moke.data.ConnectionAccess { names ->
+                check(leases.isCompleted)
+                when (reads.incrementAndGet()) {
+                    1 -> null
+                    2 -> {
+                        retry.complete(Unit)
+                        release.await()
+                        app.kernelStores.view(*names, wait = true)
+                    }
+                    else -> app.kernelStores.view(*names, wait = true)
+                }
+            }
+            val attempt = HostAttempt(app, access, access.bind(route)) {}
+            val work = async(start = CoroutineStart.UNDISPATCHED) {
+                attempt.reconcileResume(leases::await, { round.get() == epoch }) { settled.add(epoch to it) }
+            }
+            try {
+                assertEquals(0, reads.get())
+                leases.complete(true)
+                withTimeout(5000) {
+                    select<Unit> {
+                        work.onAwait { fail("settled without a route: $settled") }
+                        retry.onAwait {}
+                    }
+                    assertTrue(settled.isEmpty())
+                    if (supersede) {
+                        round.incrementAndGet()
+                        attempt.reconcileResume({ true }, { round.get() == epoch + 1 }) {
+                            settled.add(epoch + 1 to it)
+                        }
+                    }
+                    release.complete(Unit)
+                    work.await()
+                }
+                assertEquals(listOf(round.get() to true), settled)
+            } finally {
+                release.complete(Unit)
+                attempt.cancel()
+            }
+        }
+        resume(1, false)
+        settled.clear()
+        resume(round.incrementAndGet(), true)
+    }
+
+    @Test(timeout = 20_000)
     fun interruptedReadsEndBeforeTheStoreRecovers(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         val network = NetworkEntry(id = "n", name = "network")
         val host = Host(id = "h", networkId = network.id)
         val route = Route.Ok(host.summary(), null, network.summary())
         for (kind in listOf("interrupt", "deadline", "resume")) {
-            val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
-            val recover = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val entered = CompletableDeferred<Unit>()
+            val recover = CompletableDeferred<Unit>()
             val access = com.briqt.moke.data.ConnectionAccess {
                 entered.complete(Unit)
                 recover.await()
@@ -56,7 +121,7 @@ class HostAttemptTest {
                 }
             }
             try {
-                kotlinx.coroutines.withTimeout(3000) {
+                withTimeout(3000) {
                     entered.await()
                     when (kind) {
                         "resume" -> attempt.cancel()

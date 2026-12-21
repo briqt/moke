@@ -19,10 +19,7 @@ use crate::{
 };
 use moke_domain::{RouteNetworkConfig, network::codes::NetCode};
 use moke_ssh::Pty;
-use std::{
-    sync::Arc,
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use zeroize::Zeroizing;
 
@@ -75,18 +72,37 @@ impl Session {
 #[cfg(test)]
 use std::sync::atomic::Ordering;
 
-struct Route(Arc<Platform>);
+struct Route {
+    platform: Arc<Platform>,
+    background: bool,
+}
 
 impl Review for Route {
     fn review(&mut self) -> Boxed<'_, Result<Grant, NetCode>> {
         Box::pin(async move {
-            let p = &self.0;
+            let p = &self.platform;
             let request = HostRequest::Route {
                 jump: false,
                 approval: None,
             };
-            let (HostAnswer::Route { target, epoch, lineage }, _) = p.exchange(request).await.map_err(crate::platform::review_error)? else {
-                return Err(NetCode::Internal);
+            // Refresh outlives the connection progress reader. Only the
+            // request and the session determine whether it was cancelled.
+            let (answer, _) = if self.background {
+                p.port.ask(p.root, request).await
+            } else {
+                p.exchange(request).await
+            }
+            .map_err(crate::platform::review_error)?;
+            let (target, epoch, lineage) = match answer {
+                HostAnswer::Route {
+                    target,
+                    epoch,
+                    lineage,
+                } => (target, epoch, lineage),
+                HostAnswer::Failure {
+                    code: Some(code), ..
+                } => return Err(NetCode::parse(&code)),
+                _ => return Err(NetCode::Internal),
             };
             if !current_route(&p.target, p.epoch, &target, SessionNetworkEpoch(epoch)) {
                 return Err(NetCode::RouteChanged);
@@ -149,7 +165,10 @@ impl Setup {
             .ok_or(SshError::Cancelled)?;
         Ok(Self {
             session,
-            route: Route(platform),
+            route: Route {
+                platform,
+                background: false,
+            },
             relay: None,
             auth: None,
             #[cfg(test)]
@@ -167,7 +186,7 @@ impl Setup {
         host: &str,
         port: u16,
     ) -> Result<Option<String>, SshError> {
-        let net = self.route.0.port.network.clone();
+        let net = self.route.platform.port.network.clone();
         let mut grant = self.route.review().await.map_err(dial)?;
         let literal = if matches!(grant.binding, Binding::Tailnet { .. }) {
             let ip = net
@@ -221,6 +240,7 @@ impl Setup {
 
     async fn refresh(&mut self, mut requests: mpsc::Receiver<udp::Refresh>, control: udp::Control) {
         let Some(lease) = &self.relay else { return };
+        self.route.background = true;
         let mut backend = 1;
         while let Some(mut pending) = requests.recv().await {
             let request = pending.request.id;
@@ -289,7 +309,7 @@ fn refresh_action(
         Ok(RelayResult::Backend(next)) if next > backend => Advance(next),
         Ok(RelayResult::Backend(_)) => Fail,
         Err(code) | Ok(RelayResult::Failed(code)) => match code {
-            Busy if from_gate => RetryAdmission,
+            Busy | Internal if from_gate => RetryAdmission,
             Cancelled if from_gate && stopped => Stop,
             Cancelled | RouteChanged if from_gate => Revoke,
             InvalidArgument => Revoke,
@@ -397,7 +417,7 @@ impl Launcher for Native {
             let Some(mut setup) = launch.setup else {
                 return;
             };
-            let mut paths = setup.route.0.port.network.paths();
+            let mut paths = setup.route.platform.port.network.paths();
             let (refresh, requests) = mpsc::channel(1);
             let route = match (&setup.relay, setup.auth.take()) {
                 (None, None) => udp::Route::Direct(launch.endpoint),
@@ -417,8 +437,8 @@ impl Launcher for Native {
                     rows: size.rows,
                     epoch: 1,
                 },
-                clock: setup.route.0.port.clock.clone(),
-                budget: setup.route.0.port.screen_budget.clone(),
+                clock: setup.route.platform.port.clock.clone(),
+                budget: setup.route.platform.port.screen_budget.clone(),
             };
             let Ok((driver, client)) = udp::Driver::open(config, &pools).await else {
                 return;

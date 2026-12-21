@@ -58,6 +58,18 @@ async fn confirmed_busy_ends_the_request_like_other_bridge_failures() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn refresh_retries_route_reads_after_progress_has_ended() {
+    for code in ["BUSY", "INTERNAL"] {
+        exercise(Scenario::ReadFailure(code)).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_changed_route_still_revokes_after_progress_has_ended() {
+    exercise(Scenario::ReadFailure("ROUTE_CHANGED")).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_temporary_fence_preserves_an_unresolved_refresh() {
     exercise(Scenario::Fence).await;
 }
@@ -76,6 +88,7 @@ async fn unrelated_writes_recheck_without_restarting_or_losing_a_refresh() {
 enum Scenario {
     Pending,
     Failure(&'static str),
+    ReadFailure(&'static str),
     Fence,
     Invalid,
     Abandon,
@@ -147,6 +160,18 @@ async fn exercise(case: Scenario) {
                             }
                             if let Notice::Request{id,..}=item {
                                 assert!(matches!(port.host_request(id).await.unwrap(),Some((HostRequest::Route{jump:false,..},_))));
+                                if let Scenario::ReadFailure(code) = case
+                                    && refreshes(&bridge).len() == 1
+                                {
+                                    checks.set(checks.get() + 1);
+                                    if checks.get() == 1 {
+                                        port.host_answer(id, HostAnswer::Failure {
+                                            code: Some(code.into()),
+                                            message: "unavailable".into(),
+                                        }).await.unwrap();
+                                        continue;
+                                    }
+                                }
                                 // Only fence the review after the first pending receipt.
                                 // The next route request proves that admission was retried.
                                 if case == Scenario::Fence && refreshes(&bridge).len() == 1 {
@@ -307,12 +332,16 @@ async fn exercise(case: Scenario) {
                 }
                 let before = tokio::time::Instant::now();
                 bridge.reply(first, NetReply::Backend(0));
+                if case == Scenario::ReadFailure("ROUTE_CHANGED") {
+                    assert!(reply.await.is_err());
+                    return None;
+                }
                 let second = tokio::select! {
                     biased;
                     result = &mut reply => panic!("unresolved request finished: {result:?}"),
                     second = call(2) => second,
                 };
-                if case == Scenario::Fence {
+                if matches!(case, Scenario::Fence | Scenario::ReadFailure(_)) {
                     assert_eq!(checks.get(), 2);
                     assert!(before.elapsed() >= Duration::from_millis(1000));
                 }
@@ -371,8 +400,12 @@ async fn exercise(case: Scenario) {
                 Some(third)
             };
             let (_, late) = tokio::join!(setup.refresh(rx, control.clone()), join);
-            assert_eq!(control.revoked(), case == Scenario::Invalid);
-            if case == Scenario::Invalid {
+            let revoked = matches!(
+                case,
+                Scenario::Invalid | Scenario::ReadFailure("ROUTE_CHANGED")
+            );
+            assert_eq!(control.revoked(), revoked);
+            if revoked {
                 assert_eq!(refreshes(&bridge).len(), 1);
             }
             drop(setup);

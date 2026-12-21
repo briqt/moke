@@ -217,6 +217,7 @@ internal class KernelHost(
         if (shutdown != Shutdown.OPEN) return
         val kernel = running ?: return
         val source = networkSource
+        val root = storeRoot
         val epoch = resumes.incrementAndGet().toULong()
         resumeJob?.cancel()
         resumeJob = scope.launch {
@@ -230,31 +231,17 @@ internal class KernelHost(
                 val op = OperationId(kernel.instance(), serial)
                 kernel.terminal(op)?.use { terminal ->
                     terminal.beginResume(epoch)
-                    val worker = currentCoroutineContext().job
-                    val detach = owner.owner.onCancel { worker.cancel() }
-                    try {
-                        val id = owner.binding.route.network?.id
-                        if (id != null && checked.await()[id] != true) {
-                            if (source == null || !kernel.networkWaitVerified(source, id)) return@use
-                        }
-                        // A sample is evidence about leases, never authorization.
-                        // Check the current binding only after that evidence arrives.
-                        val valid = try {
-                            withContext(storage) { owner.revalidate() }
-                            true
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (_: Exception) {
-                            false
-                        }
-                        currentCoroutineContext().ensureActive()
-                        if (resumes.get().toULong() == epoch && running === kernel && owners[serial] === owner &&
-                            !owner.owner.isCancelled && shutdown == Shutdown.OPEN) {
-                            terminal.reconcileResume(epoch, valid)
-                        }
-                    } finally {
-                        detach()
-                    }
+                    owner.reconcileResume(
+                        verified = {
+                            val id = owner.binding.route.network?.id
+                            id == null || checked.await()[id] == true ||
+                                (source != null && kernel.networkWaitVerified(source, id))
+                        },
+                        current = {
+                            resumes.get().toULong() == epoch && boundTo(kernel, root) &&
+                                networkSource == source && owners[serial] === owner
+                        },
+                    ) { valid -> terminal.reconcileResume(epoch, valid) }
                 }
             }
         }
@@ -873,6 +860,51 @@ internal class HostAttempt(
     }
 
     suspend fun revalidate() = read(owner, ULong.MAX_VALUE) { access.check(binding) }
+
+    /** A lease sample alone cannot authorize a suspended session. */
+    suspend fun reconcileResume(
+        verified: suspend () -> Boolean,
+        current: () -> Boolean,
+        settle: suspend (Boolean) -> Unit,
+    ) {
+        val worker = currentCoroutineContext().job
+        val detach = owner.onCancel { worker.cancel() }
+        try {
+            if (!verified()) return
+            var backoff = 100L
+            while (current() && !owner.isCancelled) {
+                worker.ensureActive()
+                val valid = try {
+                    withContext(app.kernelHost.storage) {
+                        if (!current()) throw CancellationException()
+                        revalidate()
+                    }
+                    true
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (unavailable: RouteUnavailable) {
+                    when (unavailable.refusal) {
+                        Route.Loading, is Route.Unreadable -> null
+                        else -> false
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+                // Even a waiting read can be refused at admission. Keep this
+                // round pending until we have evidence about the binding.
+                if (valid == null) {
+                    delay(backoff)
+                    backoff = (backoff * 2).coerceAtMost(2_000L)
+                    continue
+                }
+                worker.ensureActive()
+                if (current() && !owner.isCancelled) settle(valid)
+                return
+            }
+        } finally {
+            detach()
+        }
+    }
 
     /**
      * Shows the approval prompt that [request]'s answer asks for; a later prompt, its withdrawal or [cancel] closes

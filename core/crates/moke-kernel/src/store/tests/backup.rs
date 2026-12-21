@@ -1490,19 +1490,43 @@ async fn restore_new_identities() {
 
 #[tokio::test(start_paused = true)]
 async fn ordinary_control_edit_clears_only_the_replaced_identity_before_saving() {
-    tokio::time::timeout(Duration::from_secs(30), control_edits(false))
+    tokio::time::timeout(Duration::from_secs(30), control_edits(ControlEdit::Cold))
         .await
         .unwrap();
 }
 
 #[tokio::test(start_paused = true)]
 async fn ordinary_control_edit_cannot_leave_an_old_identity_for_restart() {
-    tokio::time::timeout(Duration::from_secs(30), control_edits(true))
+    tokio::time::timeout(Duration::from_secs(30), control_edits(ControlEdit::Restart))
         .await
         .unwrap();
 }
 
-async fn control_edits(restart: bool) {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ControlEdit {
+    Cold,
+    Restart,
+    OtherNetwork,
+    SameNetwork,
+    NewEpoch,
+}
+
+#[tokio::test(start_paused = true)]
+async fn control_edit_after_stop_accepts_only_unrelated_changes() {
+    for case in [
+        ControlEdit::OtherNetwork,
+        ControlEdit::SameNetwork,
+        ControlEdit::NewEpoch,
+    ] {
+        tokio::time::timeout(Duration::from_secs(30), control_edits(case))
+            .await
+            .unwrap();
+    }
+}
+
+async fn control_edits(case: ControlEdit) {
+    let restart = case == ControlEdit::Restart;
+    let running = !matches!(case, ControlEdit::Cold | ControlEdit::Restart);
     use crate::network::{
         Bind,
         bridge::{NetCall::*, NetReply},
@@ -1546,6 +1570,12 @@ async fn control_edits(restart: bool) {
         } {
             let saving = async {
                 assert!(net.listed().await);
+                if running && control == "b" {
+                    assert!(matches!(
+                        net.devices("x").await,
+                        Err(moke_domain::network::codes::NetCode::NeedsLogin)
+                    ));
+                }
                 assert_eq!(
                     store.submit(
                         id(1),
@@ -1574,6 +1604,35 @@ async fn control_edits(restart: bool) {
                         }
                         MarkerRead { .. } => NetReply::Exists(false),
                         StateExists { .. } => NetReply::Exists(state),
+                        StartNode { .. } if running => NetReply::Done,
+                        Status { .. } if running => NetReply::Json(
+                            r#"{"state":"NeedsLogin","haveNodeKey":false,"leases":0}"#.into(),
+                        ),
+                        Stop { .. } if running => {
+                            assert!(net.fenced("x"));
+                            let change = match case {
+                                ControlEdit::OtherNetwork => StoreEdit::NetworkPut {
+                                    entry: bytes(json!({"id":"y","kind":"TAILSCALE","name":"Y"})),
+                                    editing: false,
+                                },
+                                ControlEdit::SameNetwork => StoreEdit::NetworkPut {
+                                    entry: bytes(
+                                        json!({"id":"x","kind":"TAILSCALE","name":"new","controlUrl":"a"}),
+                                    ),
+                                    editing: true,
+                                },
+                                ControlEdit::NewEpoch => StoreEdit::EpochAdvance {
+                                    network: "x".into(),
+                                },
+                                _ => unreachable!(),
+                            };
+                            assert_eq!(store.submit(id(1), id(7), change), Admission::Accepted);
+                            assert_eq!(
+                                store.result(id(1), id(7)).await.unwrap().status,
+                                StoreStatus::Saved
+                            );
+                            NetReply::Done
+                        }
                         RetireWrite { .. } => {
                             marker = true;
                             NetReply::Done
@@ -1598,12 +1657,23 @@ async fn control_edits(restart: bool) {
                     bridge.reply(serial, reply);
                 }
             };
+            docs = disk.lock().unwrap().docs[&Block::Networks].clone();
+            if running && control == "b" {
+                assert_eq!(bridge.find(|c| matches!(c, Stop { .. })).len(), 1);
+                if case != ControlEdit::OtherNetwork {
+                    assert_eq!(result.status, StoreStatus::Conflict);
+                    assert_eq!(docs[0]["controlUrl"], "a");
+                    assert!(state && !marker);
+                    assert!(bridge.find(|c| matches!(c, RetireWrite { .. })).is_empty());
+                    continue;
+                }
+                assert_eq!(docs[1]["id"], "y");
+            }
             assert!(
                 matches!(result.status, StoreStatus::Saved | StoreStatus::Unchanged),
-                "{:?}",
+                "{case:?}: {:?}",
                 result.status
             );
-            docs = disk.lock().unwrap().docs[&Block::Networks].clone();
             assert_eq!(docs[0]["controlUrl"], control);
             assert!(!marker);
             if !restart || boot == 1 || control == "a" {
