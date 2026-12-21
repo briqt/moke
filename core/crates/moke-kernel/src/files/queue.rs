@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Transfer decisions. Only the current attempt may publish a result.
-use super::registry::Stamp;
+use super::{registry::Stamp, targets::Key};
 use crate::control::OperationId;
 use moke_domain::{
     CheckpointState as State, TransferDestination, TransferResult, TransferSource, remote_parent,
 };
 use moke_ssh::SftpAttrs;
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     time::Duration,
 };
 
@@ -82,6 +82,48 @@ impl Row {
     }
 }
 
+/// What removing a failed download does with its local file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leftover {
+    /// The task created this entry in system downloads. Removal may delete it.
+    Owned,
+    /// A partial file may remain, but deleting it is not provably safe.
+    Kept,
+}
+
+/// Only a failed download that created its own entry in system downloads
+/// owns its file. Its URI is assigned by that creation alone, the collection
+/// never reuses an entry ID, and an app can delete only entries it inserted.
+/// A document in a selected tree may be named by path, so a later file could
+/// take its place.
+pub fn leftover(row: &Row, downloads: &str) -> Option<Leftover> {
+    if row.upload || row.state != State::Failed || row.uri.is_empty() {
+        return None;
+    }
+    let entry = row
+        .uri
+        .strip_prefix(downloads)
+        .filter(|id| !downloads.is_empty() && !id.is_empty());
+    let owned = entry.is_some_and(|id| id.bytes().all(|b| b.is_ascii_digit()))
+        && row.actual_tree.as_deref().is_none_or(str::is_empty);
+    Some(if owned {
+        Leftover::Owned
+    } else {
+        Leftover::Kept
+    })
+}
+
+/// How a request to delete a failed download's file and remove its row ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Discarded {
+    /// The file is gone and the row was removed.
+    Deleted,
+    /// The file was not deleted. The row stays.
+    Failed,
+    /// The row did not own a file at the time. Nothing changed.
+    Unchanged,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ticket {
     pub run: u64,
@@ -109,6 +151,10 @@ pub struct Entry {
     restart: bool,
     confirmed: i64,
     last: Option<Duration>,
+    /// Deleting the file. The row takes no retry or removal until that settles.
+    discarding: bool,
+    /// A file whose deletion failed. Later removals keep it.
+    undeletable: Option<String>,
 }
 impl Entry {
     fn new(row: Row, stamp: Option<Stamp>, approval: Option<SftpAttrs>) -> Self {
@@ -122,6 +168,8 @@ impl Entry {
             saved: None,
             restart: false,
             last: None,
+            discarding: false,
+            undeletable: None,
         }
     }
     fn end(&mut self, state: State, error: Option<Failure>) {
@@ -162,6 +210,8 @@ pub struct Completion {
 pub struct Queue {
     pub run: u64,
     pub stopped: bool,
+    /// The URI prefix of entries in system downloads.
+    pub downloads: String,
     pub entries: Vec<Entry>,
     pub storage: Storage,
     pub discarded: Option<u64>,
@@ -223,7 +273,10 @@ impl Queue {
         let Some(e) = self.entries.iter_mut().find(|e| e.row.id == id) else {
             return false;
         };
-        if !matches!(e.row.state, State::Failed | State::Cancelled) || e.row.restart != restart {
+        if e.discarding
+            || !matches!(e.row.state, State::Failed | State::Cancelled)
+            || e.row.restart != restart
+        {
             return false;
         }
         if !valid {
@@ -411,6 +464,24 @@ impl Queue {
             self.seq += 1
         }
     }
+    /// Rows whose removal concerns a local file. Another row naming the same
+    /// URI, or a failed deletion, leaves the file in place.
+    pub fn leftovers(&self) -> HashMap<String, Leftover> {
+        let mut named = HashMap::<&str, usize>::new();
+        for e in self.entries.iter().filter(|e| !e.row.uri.is_empty()) {
+            *named.entry(&e.row.uri).or_default() += 1;
+        }
+        self.entries
+            .iter()
+            .filter_map(|e| {
+                let mut kind = leftover(&e.row, &self.downloads)?;
+                if named[e.row.uri.as_str()] > 1 || e.undeletable.as_ref() == Some(&e.row.uri) {
+                    kind = Leftover::Kept;
+                }
+                Some((e.row.id.clone(), kind))
+            })
+            .collect()
+    }
     pub fn checkpoint(&self) -> Option<(u64, Vec<Row>)> {
         if self.stopped
             || match self.storage {
@@ -459,6 +530,8 @@ pub struct Snapshot {
     pub revision: u64,
     pub storage: Storage,
     pub rows: Vec<Row>,
+    /// By row ID, for rows whose removal concerns a local file.
+    pub leftovers: HashMap<String, Leftover>,
     pub discarded: Option<u64>,
     pub reset: bool,
     pub completed: u64,
@@ -475,6 +548,7 @@ impl super::Registry {
             revision: *self.changes().borrow(),
             storage: q.storage,
             rows: q.entries.iter().map(|e| e.row.clone()).collect(),
+            leftovers: q.leftovers(),
             completed: q.completed,
             events: q.completions.iter().cloned().collect(),
             discarded: q.discarded,
@@ -501,7 +575,7 @@ impl super::Registry {
                 let mut removed = Vec::new();
                 b.queue.entries.retain(|e| {
                     let remove = match &command {
-                        Command::Remove { id } => &e.row.id == id,
+                        Command::Remove { id } => &e.row.id == id && !e.discarding,
                         _ => matches!(e.row.state, State::Cancelled | State::Done),
                     };
                     if remove {
@@ -518,6 +592,65 @@ impl super::Registry {
             }
         }
         self.notify();
+    }
+    /// Delete the file a failed download created, then remove its row. A
+    /// failed deletion keeps the row, so no record is lost, and later
+    /// removals keep the file.
+    pub async fn discard<F: Future<Output = bool>>(
+        &self,
+        run: u64,
+        id: &str,
+        delete: impl FnOnce(String) -> F,
+    ) -> Discarded {
+        let uri = {
+            let mut b = self.book.lock().unwrap();
+            let b = &mut *b;
+            if !b.queue.live(run) || b.queue.leftovers().get(id) != Some(&Leftover::Owned) {
+                return Discarded::Unchanged;
+            }
+            let Some(e) = b.queue.entries.iter_mut().find(|e| e.row.id == id) else {
+                return Discarded::Unchanged;
+            };
+            if e.discarding {
+                return Discarded::Unchanged;
+            }
+            // A failed attempt holds its file until every descriptor has closed.
+            if b.targets.busy(&Key::Local(e.row.uri.clone())) {
+                return Discarded::Failed;
+            }
+            e.discarding = true;
+            e.row.uri.clone()
+        };
+        let deleted = delete(uri.clone()).await;
+        let outcome = if deleted {
+            Discarded::Deleted
+        } else {
+            Discarded::Failed
+        };
+        let mut b = self.book.lock().unwrap();
+        let b = &mut *b;
+        if !b.queue.live(run) {
+            return outcome;
+        }
+        let Some(i) = b
+            .queue
+            .entries
+            .iter()
+            .position(|e| e.row.id == id && e.discarding)
+        else {
+            return outcome;
+        };
+        if deleted {
+            b.queue.entries.remove(i);
+            b.queue.seq += 1;
+            b.targets.forget(run, id);
+        } else {
+            let e = &mut b.queue.entries[i];
+            e.discarding = false;
+            e.undeletable = Some(uri);
+        }
+        self.notify();
+        outcome
     }
     pub fn stop_queue(&self, run: u64) {
         let mut b = self.book.lock().unwrap();
@@ -709,7 +842,7 @@ mod tests {
     #[test]
     fn a_late_attempt_cannot_change_its_successor() {
         let r = Registry::default();
-        let run = r.start_queue().unwrap();
+        let run = r.start_queue("").unwrap();
         r.enqueue(run, vec![(row("a"), None), (row("b"), None)], None)
             .unwrap();
         let first = r.claim_task(run).unwrap().ticket;
@@ -759,7 +892,7 @@ mod tests {
             for active in ["a", "b"] {
                 let r = Registry::default();
                 r.rebind(op(1));
-                let run = r.start_queue().unwrap();
+                let run = r.start_queue("").unwrap();
                 r.enqueue(run, vec![(row("active"), None)], stamp(active))
                     .unwrap();
                 let t = r.claim_task(run).unwrap().ticket;
@@ -812,7 +945,7 @@ mod tests {
         }
         let r = Registry::default();
         r.rebind(op(1));
-        let run = r.start_queue().unwrap();
+        let run = r.start_queue("").unwrap();
         r.enqueue(run, vec![(row("id"), None)], stamp("a")).unwrap();
         let ticket = r.claim_task(run).unwrap().ticket;
         assert!(r.accept_attempt(&ticket, op(2), stamp("b")).is_err());
@@ -821,5 +954,164 @@ mod tests {
             Some(Failure::Destination { .. })
         ));
         assert!(r.is_empty());
+    }
+
+    const DOWNLOADS: &str = "content://media/external/downloads/";
+    fn failed(id: &str, uri: &str) -> Row {
+        Row {
+            state: State::Failed,
+            uri: uri.into(),
+            ..row(id)
+        }
+    }
+    fn restored(rows: Vec<Row>) -> (Registry, u64) {
+        let r = Registry::default();
+        let run = r.start_queue(DOWNLOADS).unwrap();
+        r.book.lock().unwrap().queue.restore(run, rows, None, false);
+        (r, run)
+    }
+    fn state(r: &Registry, run: u64, id: &str) -> Option<(State, Option<Leftover>)> {
+        let s = r.snapshot(run).unwrap();
+        let row = s.rows.iter().find(|row| row.id == id)?;
+        Some((row.state, s.leftovers.get(id).copied()))
+    }
+
+    #[test]
+    fn only_a_failed_download_that_created_its_entry_in_system_downloads_owns_its_file() {
+        use Leftover::*;
+        let entry = format!("{DOWNLOADS}1000003485");
+        let tree = "content://com.android.externalstorage.documents/tree/primary%3AMoke/document/primary%3AMoke%2Fitem";
+        let cases = [
+            (failed("a", &entry), Some(Owned)),
+            (
+                Row {
+                    actual_tree: Some(String::new()),
+                    ..failed("a", &entry)
+                },
+                Some(Owned),
+            ),
+            (
+                Row {
+                    actual_tree: Some("selected".into()),
+                    ..failed("a", &entry)
+                },
+                Some(Kept),
+            ),
+            (failed("a", tree), Some(Kept)),
+            (failed("a", DOWNLOADS), Some(Kept)),
+            (failed("a", &format!("{entry}/1")), Some(Kept)),
+            (
+                failed("a", "content://media/external/images/media/1"),
+                Some(Kept),
+            ),
+            (failed("a", ""), None),
+            (
+                Row {
+                    upload: true,
+                    ..failed("a", &entry)
+                },
+                None,
+            ),
+        ];
+        for (row, expected) in cases {
+            assert_eq!(leftover(&row, DOWNLOADS), expected, "{row:?}");
+        }
+        for other in [State::Queued, State::Running, State::Done, State::Cancelled] {
+            let row = Row {
+                state: other,
+                ..failed("a", &entry)
+            };
+            assert_eq!(leftover(&row, DOWNLOADS), None);
+        }
+        assert_eq!(leftover(&failed("a", &entry), ""), Some(Kept));
+    }
+
+    #[tokio::test]
+    async fn a_file_is_deleted_before_its_row_and_a_failed_deletion_keeps_both() {
+        let owned = format!("{DOWNLOADS}1");
+        let other = format!("{DOWNLOADS}2");
+        let (r, run) = restored(vec![failed("a", &owned), failed("b", &other)]);
+        let before = r.book.lock().unwrap().queue.seq;
+        let outcome = r
+            .discard(run, "a", |uri| {
+                assert_eq!(uri, owned);
+                // The row stays until the file is gone and takes no other command meanwhile.
+                r.retry(run, "a", None, None);
+                r.command(run, Command::Remove { id: "a".into() });
+                assert_eq!(
+                    state(&r, run, "a"),
+                    Some((State::Failed, Some(Leftover::Owned)))
+                );
+                async {
+                    let again = r.discard(run, "a", |_| async { unreachable!() }).await;
+                    assert_eq!(again, Discarded::Unchanged);
+                    true
+                }
+            })
+            .await;
+        assert_eq!(outcome, Discarded::Deleted);
+        assert_eq!(state(&r, run, "a"), None);
+        assert!(r.book.lock().unwrap().queue.seq > before);
+
+        let outcome = r.discard(run, "b", |_| async { false }).await;
+        assert_eq!(outcome, Discarded::Failed);
+        assert_eq!(
+            state(&r, run, "b"),
+            Some((State::Failed, Some(Leftover::Kept)))
+        );
+        // Removal now keeps the file instead of asking again.
+        let again = r.discard(run, "b", |_| async { unreachable!() }).await;
+        assert_eq!(again, Discarded::Unchanged);
+        r.retry(run, "b", None, None);
+        assert_eq!(state(&r, run, "b"), Some((State::Queued, None)));
+        assert_eq!(
+            r.discard(run, "missing", |_| async { unreachable!() })
+                .await,
+            Discarded::Unchanged
+        );
+    }
+
+    #[tokio::test]
+    async fn a_held_or_shared_file_is_not_deleted() {
+        let uri = format!("{DOWNLOADS}1");
+        let (r, run) = restored(vec![
+            failed("held", &uri),
+            failed("first", &format!("{DOWNLOADS}2")),
+            failed("second", &format!("{DOWNLOADS}2")),
+        ]);
+        let draining = Ticket {
+            run,
+            task: "held".into(),
+            attempt: 1,
+        };
+        let key = Key::Local(uri);
+        r.book
+            .lock()
+            .unwrap()
+            .targets
+            .claim(&key, &draining)
+            .unwrap();
+        let outcome = r.discard(run, "held", |_| async { unreachable!() }).await;
+        assert_eq!(outcome, Discarded::Failed);
+        assert_eq!(
+            state(&r, run, "held"),
+            Some((State::Failed, Some(Leftover::Owned)))
+        );
+        r.book.lock().unwrap().targets.exit(&draining);
+        assert_eq!(
+            r.discard(run, "held", |_| async { true }).await,
+            Discarded::Deleted
+        );
+
+        for id in ["first", "second"] {
+            assert_eq!(
+                state(&r, run, id),
+                Some((State::Failed, Some(Leftover::Kept)))
+            );
+            assert_eq!(
+                r.discard(run, id, |_| async { unreachable!() }).await,
+                Discarded::Unchanged
+            );
+        }
     }
 }

@@ -1,7 +1,6 @@
 package com.briqt.moke.terminal.sftp
 
 import android.net.Uri
-import android.provider.MediaStore
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.*
 import com.briqt.moke.data.HostSummary
@@ -59,7 +58,7 @@ internal class TransferCommands(
 
     internal suspend fun publish(next: TransferUpdate) = projection.withLock {
         if (revision?.let { it >= next.revision } == true) return@withLock
-        rows.value = next.rows.map { it.task(strings) }
+        rows.value = next.rows.map { it.task(strings, next.leftovers[it.id]) }
         if (recovery == null && (next.reset || next.discarded != null)) recovery = TransferRecovery(next.discarded?.toInt())
         store.value = when (val state = next.storage) {
             CheckpointStorage.Loading -> TransferStorage.Loading
@@ -128,7 +127,7 @@ internal class KernelTransfers(
     private val worker = host.scope.async(start = CoroutineStart.LAZY) {
         try {
             val (root, queue) = withContext(NonCancellable) {
-                host.submit(owner) { _, root -> root to startTransfers(root, "${MediaStore.Downloads.EXTERNAL_CONTENT_URI}/") }
+                host.submit(owner) { _, root -> root to startTransfers(root, TransferDocuments.systemDownloads()) }
             }
             try {
                 commands.serve(queue)
@@ -217,6 +216,11 @@ internal class KernelTransfers(
         val task = queue.snapshot()?.rows?.firstOrNull { it.id == id } ?: return@call
         val saved = app.fileRoute(task.host)
         queue.retry(id, restartId?.toULong(), saved.stamp)
+    }
+    override suspend fun discard(id: String): Boolean {
+        var outcome = TransferDiscard.UNCHANGED
+        commands.call { queue -> outcome = queue.discard(id) }
+        return outcome != TransferDiscard.FAILED
     }
     override fun cancel(id: String) = commands.post(TransferCommand.Cancel(id))
     override fun interruptActive() = commands.post(TransferCommand.Interrupt)

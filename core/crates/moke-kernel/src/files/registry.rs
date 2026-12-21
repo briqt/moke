@@ -227,7 +227,8 @@ impl Registry {
     pub fn running(&self, run: u64) -> bool {
         self.book.lock().unwrap().queue.live(run)
     }
-    pub fn start_queue(&self) -> Option<u64> {
+    /// `downloads` is the URI prefix of entries in system downloads.
+    pub fn start_queue(&self, downloads: &str) -> Option<u64> {
         let mut b = self.book.lock().unwrap();
         if b.queue.live(b.queue.run) {
             return None;
@@ -235,6 +236,7 @@ impl Registry {
         let run = b.queue.run + 1;
         b.queue = Queue {
             run,
+            downloads: downloads.into(),
             ..Queue::default()
         };
         self.notify();

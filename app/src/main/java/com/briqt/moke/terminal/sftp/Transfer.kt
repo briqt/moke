@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal.sftp
 
+import com.briqt.moke.core.uniffi.TransferLeftover
 import com.briqt.moke.core.uniffi.TransferSource
 import java.util.UUID
 
@@ -54,6 +55,8 @@ data class TransferTask(
     val destination: UploadDestination? = null,
     /** Empty for system downloads. Keep the original choice for a confirmed restart. */
     val actualTreeUri: String? = null,
+    /** What removing this task does with its local file; null when there is none. Never persisted. */
+    val leftover: TransferLeftover? = null,
 ) {
     val finished: Boolean get() = state == TransferState.DONE
     val active: Boolean get() = state == TransferState.QUEUED || state == TransferState.RUNNING

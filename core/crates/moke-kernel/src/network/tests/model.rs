@@ -1866,7 +1866,7 @@ async fn cancelling_a_claimed_transfer_closes_the_gate_before_a_slot_returns() {
     let mut l = Lab::new();
     let _full = l.full();
     let files = Registry::with_network(l.net.clone());
-    let run = files.start_queue().unwrap();
+    let run = files.start_queue("").unwrap();
     files.enqueue(run, vec![(row("task"), None)], None).unwrap();
     let ticket = files.claim_task(run).unwrap().ticket;
     let root = OperationId {

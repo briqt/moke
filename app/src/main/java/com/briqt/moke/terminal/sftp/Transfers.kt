@@ -31,5 +31,8 @@ internal interface Transfers {
     fun cancel(id: String)
     fun interruptActive()
     fun remove(id: String)
+    /** Deletes the partial file a failed download created, then removes the task.
+     * False when the file was not deleted and the task stays. */
+    suspend fun discard(id: String): Boolean
     fun clearFinished()
 }

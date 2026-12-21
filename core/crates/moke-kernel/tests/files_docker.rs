@@ -92,7 +92,7 @@ async fn host(kernel: &'static Kernel, dir: PathBuf, copies: Copies) {
                                 HostAnswer::Destination{target:target(),epoch:0,binding:id.owner}
                             }
                             TransferCall::Localize{problems}=>HostAnswer::Localized{messages:vec!["failure".into();problems.len()]},
-                            TransferCall::DrainPipes|TransferCall::Drain=>HostAnswer::Done,
+                            TransferCall::DrainPipes|TransferCall::Drain|TransferCall::Discard{..}=>HostAnswer::Done,
                             TransferCall::Explain{..}=>HostAnswer::Explained{text:"transfer failed".into()},
                         },
                         HostRequest::FileStat{uri}=>{

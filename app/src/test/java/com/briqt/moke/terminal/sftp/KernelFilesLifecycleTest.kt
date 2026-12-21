@@ -3,7 +3,11 @@ package com.briqt.moke.terminal.sftp
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.OperationId
+import com.briqt.moke.core.uniffi.TransferDiscard
 import com.briqt.moke.core.uniffi.TransferItem
+import com.briqt.moke.core.uniffi.TransferLeftover
+import com.briqt.moke.core.uniffi.TransferStamp
 import com.briqt.moke.core.uniffi.startTransfers
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.NetworkEntry
@@ -61,6 +65,36 @@ class KernelFilesLifecycleTest {
                 queue.enqueue(rows.map { TransferItem(it, null) }, null)
                 assertEquals(listOf("first", "other"), queue.snapshot()!!.rows.map { it.id })
             }
+        } finally {
+            try {
+                withTimeout(10_000) { queue.stop() }
+            } finally {
+                kernel.forget(root)
+                queue.close()
+            }
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun aFailedDownloadDeletesItsOwnEntryThroughTheHostBeforeItsRowGoes(): Unit = runBlocking {
+        val kernel = app.kernelHost
+        val strings = TransferMessages(app)
+        val documents = TransferDocuments(app.contentResolver, strings) { error("Unexpected tree") }
+        val owner = TransferOwner(TransferHost(app, documents, strings, null))
+        val (root, queue) = kernel.submit(owner) { _, op -> op to startTransfers(op, TransferDocuments.systemDownloads()) }
+        try {
+            val entry = documents.createTarget("item", null).uri
+            assertTrue(entry.toString().startsWith(TransferDocuments.systemDownloads()))
+            val row = testRow("failed").copy(localUri = entry.toString(), actualTreeUri = "").row()
+            // A stamp from another binding fails the row at admission, before any attempt.
+            val stale = TransferStamp(OperationId(root.instance, root.serial + 1000u), "network", 0u)
+            withTimeout(10_000) {
+                queue.enqueue(listOf(TransferItem(row, null)), stale)
+                assertEquals(TransferLeftover.OWNED, queue.snapshot()!!.leftovers["failed"])
+                assertEquals(TransferDiscard.DELETED, queue.discard("failed"))
+                assertTrue(queue.snapshot()!!.rows.isEmpty())
+            }
+            assertEquals(0, app.contentResolver.query(entry, null, null, null, null)?.use { it.count })
         } finally {
             try {
                 withTimeout(10_000) { queue.stop() }

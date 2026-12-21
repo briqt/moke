@@ -26,7 +26,7 @@ class TransferFacadeTest {
                 }
             }
             suspend fun publish(sequence: ULong, directory: String) {
-                commands.publish(TransferUpdate(sequence, CheckpointStorage.Loading, emptyList(), null, false,
+                commands.publish(TransferUpdate(sequence, CheckpointStorage.Loading, emptyList(), emptyMap(), null, false,
                     sequence, listOf(TransferCompletion(sequence, "peer", directory))))
             }
             try {
@@ -58,7 +58,7 @@ class TransferFacadeTest {
                 override suspend fun after(revision: ULong): TransferUpdate? = awaitCancellation()
                 override suspend fun snapshot(): TransferUpdate {
                     if (rows.isNotEmpty()) { entered.complete(Unit); release.await() }
-                    return TransferUpdate(revision, CheckpointStorage.Loading, rows, null, false, 0u, emptyList())
+                    return TransferUpdate(revision, CheckpointStorage.Loading, rows, emptyMap(), null, false, 0u, emptyList())
                 }
                 override suspend fun enqueue(items: List<TransferItem>, stamp: TransferStamp?) {
                     rows = items.map { it.row }
@@ -70,6 +70,7 @@ class TransferFacadeTest {
                     revision++
                 }
                 override suspend fun retry(id: String, restart: ULong?, stamp: TransferStamp?) { seen += "retry"; revision++ }
+                override suspend fun discard(id: String): TransferDiscard = error("Unexpected discard")
                 override suspend fun stop() {}
             }
             val worker = launch(start = CoroutineStart.UNDISPATCHED) { commands.serve(queue) }

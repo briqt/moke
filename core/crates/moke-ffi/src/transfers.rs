@@ -68,18 +68,21 @@ pub enum TransferCall {
     },
     DrainPipes,
     Drain,
+    Discard {
+        uri: String,
+    },
 }
 
 use crate::{FileError, runtime::kernel};
 use moke_kernel::files::{
     queue::{
-        Command as TransferCommand, Completion as TransferCompletion, Snapshot as TransferUpdate,
-        Storage as CheckpointStorage,
+        Command as TransferCommand, Completion as TransferCompletion, Discarded as TransferDiscard,
+        Leftover as TransferLeftover, Snapshot as TransferUpdate, Storage as CheckpointStorage,
     },
     registry::Stamp as FileStamp,
     transfer::Transfers,
 };
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 #[uniffi::remote(Enum)]
 pub enum TransferCommand {
@@ -96,6 +99,17 @@ pub enum CheckpointStorage {
     Ready(u64),
     Pending { seq: u64, io: bool },
 }
+#[uniffi::remote(Enum)]
+pub enum TransferLeftover {
+    Owned,
+    Kept,
+}
+#[uniffi::remote(Enum)]
+pub enum TransferDiscard {
+    Deleted,
+    Failed,
+    Unchanged,
+}
 #[uniffi::remote(Record)]
 pub struct TransferCompletion {
     pub sequence: u64,
@@ -107,6 +121,7 @@ pub struct TransferUpdate {
     pub revision: u64,
     pub storage: CheckpointStorage,
     pub rows: Vec<TransferRow>,
+    pub leftovers: HashMap<String, TransferLeftover>,
     pub discarded: Option<u64>,
     pub reset: bool,
     pub completed: u64,
@@ -181,6 +196,10 @@ impl TransferQueue {
     }
     pub async fn command(&self, command: TransferCommand) {
         kernel().files.command(self.0.run, command)
+    }
+    /// Delete a failed download's own file, then remove its row.
+    pub async fn discard(&self, id: String) -> TransferDiscard {
+        self.0.discard(id).await
     }
     pub async fn snapshot(&self) -> Option<TransferUpdate> {
         self.0

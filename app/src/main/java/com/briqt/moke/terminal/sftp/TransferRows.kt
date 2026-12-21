@@ -1,6 +1,7 @@
 package com.briqt.moke.terminal.sftp
 
 import com.briqt.moke.core.uniffi.CheckpointState
+import com.briqt.moke.core.uniffi.TransferLeftover
 import com.briqt.moke.core.uniffi.TransferProblem
 import com.briqt.moke.core.uniffi.TransferRow
 
@@ -11,12 +12,12 @@ internal fun TransferTask.row(target: UploadDestination? = destination) = Transf
     sourceVerified, remoteUid, remoteGid, appendSupported, createdAt, target?.toCore(), null,
 )
 
-internal fun TransferRow.task(strings: TransferStrings) = TransferTask(
+internal fun TransferRow.task(strings: TransferStrings, leftover: TransferLeftover? = null) = TransferTask(
     id, host, label, if (upload) TransferDirection.UPLOAD else TransferDirection.DOWNLOAD, path, name,
     uri, tree, total ?: -1L, done, TransferState.valueOf(state.name),
     error.message(strings),
     size ?: -1L, modified ?: -1L, verified, uid, gid, restart?.toLong(), append, created,
-    if (upload) null else destination?.let { UploadDestination.fromCore(it) }, actualTree,
+    if (upload) null else destination?.let { UploadDestination.fromCore(it) }, actualTree, leftover,
 )
 
 internal fun TransferProblem?.message(strings: TransferStrings): String = when (val issue = this) {

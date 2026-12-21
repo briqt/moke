@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
 import android.system.Os
 import android.system.OsConstants
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -40,6 +41,18 @@ class DownloadFilesTest {
             val name = "download-${UUID.randomUUID()}$suffix"
             download(name) { assertEquals(name, documents.queryNameSize(it).first) }
         }
+    }
+
+    @Test(timeout = 30_000)
+    fun discardsOnlyEntriesItInsertedIntoSystemDownloads() {
+        download("download-${UUID.randomUUID()}.log") { uri ->
+            // The queue recognizes a file it may delete by this prefix.
+            assertTrue(uri.toString().startsWith(TransferDocuments.systemDownloads()))
+            assertTrue(documents.discard(uri.toString()))
+            assertEquals(0, resolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.count } ?: 0)
+            assertTrue(documents.discard(uri.toString()))
+        }
+        assertFalse(documents.discard("content://com.android.externalstorage.documents/document/primary%3ADownload%2Fitem"))
     }
 
     @Test(timeout = 30_000)

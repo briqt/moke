@@ -195,6 +195,12 @@ impl Targets {
         e.age = self.clock;
         Ok(())
     }
+    /// Whether an attempt, running or draining, still holds `key`.
+    pub fn busy(&self, key: &Key) -> bool {
+        self.slots
+            .iter()
+            .any(|(k, e)| k == key && e.holder.is_some())
+    }
     pub fn held(&mut self, t: &Ticket) -> Result<&mut Evidence, Refused> {
         self.slots
             .iter_mut()

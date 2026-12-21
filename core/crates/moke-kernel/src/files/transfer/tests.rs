@@ -69,7 +69,7 @@ enum Change {
 impl Fixture {
     fn new() -> Self {
         let files = Registry::default();
-        assert_eq!(files.start_queue(), Some(1));
+        assert_eq!(files.start_queue(""), Some(1));
         files
             .book
             .lock()
@@ -554,7 +554,7 @@ async fn interrupted_read_only_verification_never_grants_append_on_restore() {
         f.files.book.lock().unwrap().targets.exit(&job.ticket);
         f.files.stop_queue(1);
         fs::write(&f.path, b"ab").unwrap();
-        let run = f.files.start_queue().unwrap();
+        let run = f.files.start_queue("").unwrap();
         f.files
             .book
             .lock()

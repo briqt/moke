@@ -71,6 +71,20 @@ internal class TransferDocuments(
     private fun touchable(uri: Uri): Boolean =
         runCatching { resolver.openOutputStream(uri)?.use { } != null }.getOrDefault(false)
 
+    /**
+     * Deletes an entry this app inserted into system downloads. Without storage permissions the
+     * collection shows and deletes only the app's own entries. Deleting an absent entry may throw,
+     * so success means the entry is no longer there afterwards.
+     */
+    fun discard(uri: String): Boolean {
+        val target = Uri.parse(uri)
+        if (target.authority != MediaStore.AUTHORITY) return false
+        runCatching { resolver.delete(target, null, null) }
+        return runCatching {
+            resolver.query(target, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.count == 0 }
+        }.getOrNull() ?: false
+    }
+
     /** 从 SAF URI 取显示名与大小；取不到大小返回 -1（进度显示为不确定）。 */
     fun queryNameSize(uri: Uri): Pair<String, Long> {
         val fallback = uri.lastPathSegment?.substringAfterLast('/') ?: "file"
@@ -89,6 +103,9 @@ internal class TransferDocuments(
     companion object {
         /** 默认下载子目录（系统「下载」之下）。 */
         const val DEFAULT_SUBDIR = "Moke"
+
+        /** The URI prefix of entries in system downloads. */
+        fun systemDownloads(): String = "${MediaStore.Downloads.EXTERNAL_CONTENT_URI}/"
     }
 }
 

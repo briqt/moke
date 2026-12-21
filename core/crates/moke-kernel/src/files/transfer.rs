@@ -8,7 +8,7 @@ use super::{
     attach::Sources,
     checkpoint,
     local::{CreateKind, HostFiles, OpenMode, Opened},
-    queue::{Failure, Job, Row, Storage, Ticket},
+    queue::{Discarded, Failure, Job, Row, Storage, Ticket},
     registry::Stamp,
     remote::{Dialer, Remote, RemoteFile, SshHandshake, Stop, connect_owned},
     targets::{Evidence, Key, Operation, Outcome, Purpose, Refused},
@@ -59,6 +59,11 @@ pub enum TransferCall {
     },
     DrainPipes,
     Drain,
+    /// Delete an entry the queue created in system downloads. An absent
+    /// entry counts as deleted.
+    Discard {
+        uri: String,
+    },
 }
 impl TransferCall {
     pub(crate) fn accepts(&self, a: &Answer) -> bool {
@@ -69,7 +74,10 @@ impl TransferCall {
                 | (Self::Destination { .. }, Answer::Destination { .. })
                 | (Self::Localize { .. }, Answer::Localized { .. })
                 | (Self::Explain { .. }, Answer::Explained { .. })
-                | (Self::DrainPipes | Self::Drain, Answer::Done)
+                | (
+                    Self::DrainPipes | Self::Drain | Self::Discard { .. },
+                    Answer::Done
+                )
         )
     }
     fn request(self) -> HostRequest {
@@ -112,7 +120,7 @@ impl Transfers {
         downloads: String,
     ) -> Option<Arc<Self>> {
         let blocks = kernel.store.transfer_blocks()?;
-        let run = kernel.files.start_queue()?;
+        let run = kernel.files.start_queue(&downloads)?;
         let this = Arc::new(Self {
             kernel,
             root,
@@ -129,6 +137,26 @@ impl Transfers {
             worker.finished.send_replace(true);
         });
         Some(this)
+    }
+    /// Delete a failed download's own file, then remove its row. The work
+    /// finishes on the runtime even if the caller goes away.
+    pub async fn discard(&self, id: String) -> Discarded {
+        let (kernel, root, run) = (self.kernel, self.root, self.run);
+        let work = async move {
+            let delete = move |uri| async move {
+                let call = TransferCall::Discard { uri };
+                matches!(
+                    kernel.port.ask(root, call.request()).await,
+                    Ok((Answer::Done, _))
+                )
+            };
+            kernel.files.discard(run, &id, delete).await
+        };
+        kernel
+            .handle()
+            .spawn(work)
+            .await
+            .unwrap_or(Discarded::Unchanged)
     }
     pub async fn stop(&self) {
         self.kernel.files.stop_queue(self.run);
