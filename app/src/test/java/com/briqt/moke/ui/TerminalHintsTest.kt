@@ -10,7 +10,14 @@ import android.view.ViewConfiguration
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.semantics.SemanticsNode
@@ -27,6 +34,10 @@ import com.termux.terminal.TerminalSession
 import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
 import java.time.Duration
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -121,6 +132,7 @@ class TerminalHintsTest {
         assertTrue(transport.sent.any { it is VtInput.Physical && it.key == "DPAD_UP" })
     }
 
+    @Config(qualifiers = "en-w540dp-h640dp-mdpi")
     @Test fun jumpAndContactTakePriorityOverManualSwipe() {
         withHints(ScrollMode.WHEEL, jump = false) { view, root, _ ->
             val swipe = checkNotNull(root.text(view.context.getString(R.string.scroll_temporary_wheel)))
@@ -136,10 +148,30 @@ class TerminalHintsTest {
         withHints(ScrollMode.WHEEL, jump = true, health = null) { view, root, _ ->
             assertNotNull(root.text(view.context.getString(R.string.scroll_temporary_wheel)))
         }
+        // No room, room for a wrapped line, then room for the full line.
+        for ((width, height) in listOf(320 to 64, 360 to 84, 440 to 64)) {
+            withHints(ScrollMode.WHEEL, jump = true, viewport = DpSize(width.dp, height.dp)) { view, root, _ ->
+                assertEquals(height, view.height)
+                assertEquals(width, view.width)
+                val button = checkNotNull(root.text(view.context.getString(R.string.scroll_jump_bottom)))
+                val message = root.text(view.context.getString(R.string.mosh_waiting_server, 12))
+                assertFalse(button.boundsInRoot.isEmpty)
+                assertNull(root.text(view.context.getString(R.string.scroll_temporary_wheel)))
+                if (width == 320) {
+                    assertNull("no room beside the button", message)
+                } else {
+                    val hint = checkNotNull(message).boundsInRoot
+                    assertFalse(hint.isEmpty)
+                    assertTrue(hint.bottom <= height && hint.left >= 0)
+                    assertTrue("side by side: $hint vs ${button.boundsInRoot}", hint.right < button.boundsInRoot.left)
+                }
+            }
+        }
     }
 
     private fun RootForTest.text(value: String): SemanticsNode? {
         fun find(node: SemanticsNode): SemanticsNode? {
+            if (!node.layoutInfo.isPlaced) return null
             if (node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == value } == true) return node
             return node.children.firstNotNullOfOrNull(::find)
         }
@@ -150,6 +182,7 @@ class TerminalHintsTest {
         mode: ScrollMode = ScrollMode.SMART,
         jump: Boolean = false,
         health: MoshHealth? = waiting,
+        viewport: DpSize? = null,
         test: (TerminalView, RootForTest, RecordingTerminal) -> Unit,
     ) {
         val window = Robolectric.buildActivity(ComponentActivity::class.java).setup()
@@ -164,27 +197,54 @@ class TerminalHintsTest {
         }
         controller.view = view
         val compose = ComposeView(activity)
+        val visible = mutableStateOf(jump)
+        val clock = BroadcastFrameClock()
+        val scope = CoroutineScope(Dispatchers.Main.immediate + clock)
+        val recomposer = Recomposer(scope.coroutineContext)
+        var nanos = 0L
+        fun frames(count: Int) {
+            repeat(count) {
+                Snapshot.sendApplyNotifications()
+                nanos += 16_000_000
+                clock.sendFrame(nanos)
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                (compose.getChildAt(0) as RootForTest).measureAndLayoutForTest()
+            }
+        }
         try {
+            scope.launch { recomposer.runRecomposeAndApplyChanges() }
+            compose.setParentCompositionContext(recomposer)
             compose.setContent {
                 MokeTheme(darkTheme = true) {
                     Box(Modifier.fillMaxSize()) {
-                        TerminalCanvas(view, controller, Modifier.fillMaxSize())
-                        TerminalHints(health, mode, jump, {}, {})
+                        Box(if (viewport == null) Modifier.fillMaxSize() else Modifier.size(viewport)) {
+                            TerminalCanvas(view, controller, Modifier.fillMaxSize())
+                            TerminalHints(health, mode, visible.value, {}, {})
+                        }
                     }
                 }
             }
             activity.setContentView(compose)
             window.windowFocusChanged(true)
-            fun settle() {
-                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(250))
-            }
-            settle()
+            frames(4)
             view.attachSession(session)
             val screen = session.emulator as KernelScreen
             screen.project(handle, frame(screen)) {}
-            settle()
-            test(view, compose.getChildAt(0) as RootForTest, transport)
+            frames(4)
+            val root = compose.getChildAt(0) as RootForTest
+            test(view, root, transport)
+            if (viewport != null) {
+                visible.value = false
+                frames(4) // Inside the 120 ms fade.
+                test(view, root, transport)
+                frames(10)
+                assertNull(root.text(activity.getString(R.string.scroll_jump_bottom)))
+                val restored = checkNotNull(root.text(activity.getString(R.string.mosh_waiting_server, 12)))
+                assertEquals(view.width / 2f, restored.boundsInRoot.center.x, 1f)
+            }
         } finally {
+            recomposer.cancel()
+            scope.cancel()
             session.dispose()
             controller.view = null
             window.pause().stop().destroy()

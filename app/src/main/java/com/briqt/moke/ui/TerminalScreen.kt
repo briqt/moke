@@ -13,6 +13,8 @@ import com.briqt.moke.core.uniffi.MoshStatus
 import com.briqt.moke.core.uniffi.TextAction
 import com.briqt.moke.core.uniffi.TextEntity
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import com.briqt.moke.terminal.ContentSelection
@@ -113,6 +115,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -1620,6 +1623,8 @@ private fun JumpToBottomButton(visible: MutableTransitionState<Boolean>, onClick
     }
 }
 
+private enum class TerminalHint { Jump, Contact, Swipe }
+
 @Composable
 internal fun BoxScope.TerminalHints(
     health: MoshHealth?,
@@ -1639,25 +1644,69 @@ internal fun BoxScope.TerminalHints(
     button.targetState = jump
     val bottomOccupied = jump || !button.isIdle
     val showSwipe = swipe != ScrollMode.SMART && (message == null || !bottomOccupied)
-    if (message != null) {
-        Text(
-            text = message,
-            color = MaterialTheme.colorScheme.inverseOnSurface,
-            style = MaterialTheme.typography.labelLarge,
-            modifier = Modifier
-                .align(if (showSwipe) Alignment.BottomCenter else Alignment.TopCenter)
-                .padding(horizontal = if (showSwipe) 56.dp else 12.dp, vertical = 10.dp)
-                .background(MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.92f), MokeShapes.floating)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-        )
-    }
-    JumpToBottomButton(
-        visible = button,
-        onClick = onJump,
-        modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 12.dp),
-    )
-    if (showSwipe) {
-        TemporarySwipeHint(swipe, onAutomatic, Modifier.align(Alignment.TopEnd).padding(12.dp))
+    Layout(
+        modifier = Modifier.matchParentSize(),
+        content = {
+            JumpToBottomButton(
+                visible = button,
+                onClick = onJump,
+                modifier = Modifier.layoutId(TerminalHint.Jump).padding(end = 12.dp, bottom = 12.dp),
+            )
+            if (message != null) {
+                Text(
+                    text = message,
+                    color = MaterialTheme.colorScheme.inverseOnSurface,
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier
+                        .layoutId(TerminalHint.Contact)
+                        .padding(vertical = 10.dp)
+                        .background(MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.92f), MokeShapes.floating)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                )
+            }
+            if (showSwipe) {
+                TemporarySwipeHint(swipe, onAutomatic, Modifier.layoutId(TerminalHint.Swipe).padding(12.dp))
+            }
+        },
+    ) { children, constraints ->
+        val width = constraints.maxWidth
+        val height = constraints.maxHeight
+        // Measure complete hints, including their margins. Clipping the text
+        // to the remaining height would make even a partial line look like a fit.
+        fun child(id: TerminalHint) = children.firstOrNull { it.layoutId == id }
+        val jumpButton = child(TerminalHint.Jump)?.measure(Constraints(maxWidth = width, maxHeight = height))
+        val manual = child(TerminalHint.Swipe)?.measure(Constraints(maxWidth = width))?.takeIf { it.height <= height }
+        val margin = 12.dp.roundToPx()
+        val above = height - (jumpButton?.height ?: 0)
+        val beside = width - (jumpButton?.width ?: 0)
+        val contact = child(TerminalHint.Contact)?.let { hint ->
+            val full = width - 2 * margin
+            val narrow = width - 2 * 56.dp.roundToPx()
+            val available = when {
+                jumpButton != null && full > 0 && hint.minIntrinsicHeight(full) > above -> beside - 2 * margin
+                manual != null && narrow > 0 && hint.minIntrinsicHeight(narrow) <= height - manual.height -> narrow
+                else -> full
+            }
+            if (available > 0) hint.measure(Constraints(maxWidth = available)) else null
+        }?.takeIf { it.height <= height }
+        layout(width, height) {
+            jumpButton?.placeRelative(width - jumpButton.width, height - jumpButton.height)
+            if (contact != null) {
+                val center = (width - contact.width) / 2
+                when {
+                    manual != null && contact.height + manual.height <= height -> {
+                        manual.placeRelative(width - manual.width, 0)
+                        contact.placeRelative(center, height - contact.height)
+                    }
+                    contact.height <= above -> contact.placeRelative(center, 0)
+                    contact.width + 2 * margin <= beside ->
+                        contact.placeRelative(minOf(center, beside - margin - contact.width), 0)
+                }
+            } else if (manual != null) {
+                if (manual.height <= above) manual.placeRelative(width - manual.width, 0)
+                else if (manual.width <= beside) manual.placeRelative(beside - manual.width, 0)
+            }
+        }
     }
 }
 
