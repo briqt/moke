@@ -95,8 +95,9 @@ func main() {
 	port := read()
 	var key [32]byte
 	_, err = io.ReadFull(os.Stdin, key[:])
-	check(err == nil)
-	err = manager.StartLocal(id, int(port), key[:])
+	if err == nil {
+		err = manager.StartLocal(id, int(port), key[:])
+	}
 	clear(key[:])
 	check(err == nil)
 	send(uint64(info.LocalPort))

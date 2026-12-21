@@ -52,14 +52,15 @@ impl Drop for Relay {
 }
 impl Relay {
     fn open(server: u16, auth: &LocalAuth) -> (Self, u16) {
-        let mut child =
+        let (send, answers) = mpsc::sync_channel(1);
+        let child =
             Command::new(std::env::var_os("MOKE_RELAY_HELPER").expect("missing relay helper"))
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap();
-        let mut output = child.stdout.take().unwrap();
-        let (send, answers) = mpsc::sync_channel(1);
+        let mut relay = Self { child, answers };
+        let mut output = relay.child.stdout.take().unwrap();
         std::thread::spawn(move || {
             let mut value = [0; 8];
             while output.read_exact(&mut value).is_ok() {
@@ -68,7 +69,6 @@ impl Relay {
                 }
             }
         });
-        let mut relay = Self { child, answers };
         let input = relay.child.stdin.as_mut().unwrap();
         input.write_all(&u64::from(server).to_be_bytes()).unwrap();
         input.write_all(auth.expose()).unwrap();
