@@ -5,7 +5,10 @@
 //! samples frozen from the platform implementation they replace. U4 holds
 //! the network state machine, responsibility records, outcome classes,
 //! retirement and login rules to their frozen transition tables: one row
-//! per transition or per sequence of events.
+//! per transition or per sequence of events. U5 holds the kernel's login
+//! attempts to their stages and ends; U6 holds tailnet phases to the frozen
+//! phase samples, and the check before connecting and its recovery to their
+//! tables.
 
 use moke_domain::control_url_has_private_parts;
 use moke_domain::network::codes::{NetCode, NetError, Recovery};
@@ -1705,4 +1708,623 @@ fn node_status_samples_parse_as_the_bridge_reports_them() {
     );
     assert_eq!(machine::parse_status("[]"), None);
     assert_eq!(machine::parse_status("not json"), None);
+}
+
+// ---- U5: login attempts of the kernel's login flow ----
+
+use moke_domain::network::login::{self, Attempt, Change, End, Flow, LIFETIME, LoginUrl};
+use moke_domain::network::machine::Completion;
+
+type Login = Attempt<NetCode>;
+type LoginEvent = login::Event<NetCode>;
+
+const BEGUN: Duration = Duration::from_secs(100);
+const PAGE: &str = "https://login.example/a";
+
+fn page(url: &str) -> LoginUrl {
+    LoginUrl::new(url)
+}
+
+fn completion(attempt: u64) -> Completion {
+    Completion {
+        attempt,
+        prepared: prepared(),
+    }
+}
+
+/// One input to an attempt of network "a" numbered 1, or one expectation.
+#[derive(Clone, Debug)]
+enum L {
+    Step(LoginEvent, Change),
+    At(Option<login::Stage>),
+    Ends(Option<End<NetCode>>),
+    Shows(Option<Flow>),
+    Reason(Option<NetCode>),
+    Samples(bool),
+    /// A status sample: whether the sampler asks for a page now.
+    Fetch(NodeStatus, bool),
+    /// `take_url(attempt, auto)`.
+    Take(u64, bool, Option<&'static str>),
+}
+
+fn drive(name: &str, ops: &[L]) -> Login {
+    let mut a = Login::new("a", 1, BEGUN);
+    for (n, op) in ops.iter().enumerate() {
+        let at = format!("{name}, step {n}: {op:?}");
+        match op {
+            L::Step(event, want) => assert_eq!(a.step(event.clone()), *want, "{at}"),
+            L::At(want) => assert_eq!(a.stage(), *want, "{at}"),
+            L::Ends(want) => assert_eq!(a.end(), want.as_ref(), "{at}"),
+            L::Shows(want) => assert_eq!(a.flow(), *want, "{at}"),
+            L::Reason(want) => assert_eq!(a.failure(), want.as_ref(), "{at}"),
+            L::Samples(want) => assert_eq!(a.samples(), *want, "{at}"),
+            L::Fetch(status, want) => assert_eq!(a.fetch_url(status), *want, "{at}"),
+            L::Take(attempt, auto, want) => {
+                assert_eq!(a.take_url(*attempt, *auto).as_deref(), *want, "{at}")
+            }
+        }
+    }
+    a
+}
+
+fn lseq(parts: &[&[L]]) -> Vec<L> {
+    parts.concat()
+}
+
+fn saved() -> LoginEvent {
+    login::Event::Saved {
+        control: prepared().control,
+    }
+}
+
+fn to_preparing() -> Vec<L> {
+    vec![L::Step(saved(), Change::Moved)]
+}
+
+fn to_starting() -> Vec<L> {
+    let mut ops = to_preparing();
+    ops.push(L::Step(login::Event::Prepared(prepared()), Change::Moved));
+    ops
+}
+
+fn to_browser(url: &str) -> Vec<L> {
+    let mut ops = to_starting();
+    ops.push(L::Step(login::Event::Started(page(url)), Change::Moved));
+    ops
+}
+
+#[test]
+fn u5_a_login_attempt_saves_prepares_starts_and_waits_for_the_browser() {
+    use L::*;
+    use login::Event as E;
+    use login::Stage::*;
+    assert_eq!(LIFETIME, Duration::from_secs(600));
+    assert_eq!(login::SAMPLE_EVERY, Duration::from_secs(2));
+    assert_eq!(Login::new("a", 1, BEGUN).deadline(), BEGUN + LIFETIME);
+    let browser = Some(Flow::Browser { auto_open: 1 });
+    let rows: Vec<(&str, Vec<L>)> = vec![
+        ("a browser login completes from a sample of this attempt", vec![
+            At(Some(Saving)),
+            Shows(None),
+            Samples(false),
+            Step(saved(), Change::Moved),
+            At(Some(Preparing)),
+            Shows(Some(Flow::Busy)),
+            Step(E::Prepared(prepared()), Change::Moved),
+            At(Some(Starting)),
+            Shows(Some(Flow::Busy)),
+            Samples(false),
+            Fetch(NEEDS_LOGIN, false),
+            Step(E::Started(page(PAGE)), Change::Moved),
+            At(Some(Browser)),
+            Shows(browser),
+            Samples(true),
+            // The start steps already brought a page: the sampler never asks.
+            Fetch(NEEDS_LOGIN, false),
+            Take(1, true, Some(PAGE)),
+            Take(1, true, None),
+            Take(1, false, Some(PAGE)),
+            Take(1, false, Some(PAGE)),
+            Take(2, false, None),
+            Step(E::Completed(completion(1)), Change::Ended),
+            Ends(Some(End::Completed)),
+            Shows(None),
+            Samples(false),
+            Take(1, false, None),
+        ]),
+        ("a start with nothing to open waits, and the sampler asks once when login is needed", lseq(&[
+            &to_browser(""),
+            &[
+                At(Some(Browser)),
+                Shows(Some(Flow::Busy)),
+                Take(1, false, None),
+                Step(E::Url(page(PAGE)), Change::Ignored),
+                Step(E::Failed(NetCode::Internal), Change::Ignored),
+                Fetch(STARTING, false),
+                Fetch(APPROVAL, false),
+                Fetch(RUNNING, false),
+                Fetch(EXPIRED, false),
+                Fetch(LOGGED_OUT, true),
+                Fetch(NEEDS_LOGIN, false),
+                Shows(Some(Flow::Busy)),
+                Step(E::Url(page(PAGE)), Change::Moved),
+                Shows(browser),
+                Fetch(NEEDS_LOGIN, false),
+                Step(E::Url(page("https://login.example/b")), Change::Ignored),
+                Take(1, true, Some(PAGE)),
+                Take(1, true, None),
+                Take(1, false, Some(PAGE)),
+                Step(E::Completed(completion(1)), Change::Ended),
+                Ends(Some(End::Completed)),
+            ],
+        ])),
+        ("an empty page from the sampler leaves the attempt waiting without asking again", lseq(&[
+            &to_browser(""),
+            &[
+                Fetch(NEEDS_LOGIN, true),
+                Step(E::Url(page("")), Change::Moved),
+                Shows(Some(Flow::Busy)),
+                Fetch(NEEDS_LOGIN, false),
+                Take(1, false, None),
+                At(Some(Browser)),
+            ],
+        ])),
+        ("a node that already runs completes the attempt while it starts", lseq(&[
+            &to_starting(),
+            &[
+                Step(E::Completed(completion(1)), Change::Ended),
+                Ends(Some(End::Completed)),
+                Step(E::Started(page("")), Change::Ignored),
+                Shows(None),
+            ],
+        ])),
+    ];
+    for (name, ops) in rows {
+        drive(name, &ops);
+    }
+}
+
+#[test]
+fn u5_a_login_attempt_ends_in_one_of_four_ways_or_by_a_failure() {
+    use L::*;
+    use login::Event as E;
+    use login::Stage::*;
+    let live: [(login::Stage, Vec<L>); 4] = [
+        (Saving, vec![]),
+        (Preparing, to_preparing()),
+        (Starting, to_starting()),
+        (Browser, to_browser(PAGE)),
+    ];
+    // Whatever ended the attempt, nothing afterwards changes it.
+    let after = || {
+        vec![
+            Step(E::Cancel, Change::Ignored),
+            Step(E::Revoke, Change::Ignored),
+            Step(E::Tick(BEGUN + LIFETIME * 2), Change::Ignored),
+            Step(saved(), Change::Ignored),
+            Step(E::SaveFailed, Change::Ignored),
+            Step(E::Prepared(prepared()), Change::Ignored),
+            Step(E::Started(page(PAGE)), Change::Ignored),
+            Step(E::Url(page(PAGE)), Change::Ignored),
+            Step(E::Failed(NetCode::Internal), Change::Ignored),
+            Step(E::Completed(completion(1)), Change::Ignored),
+            Take(1, false, None),
+            Samples(false),
+        ]
+    };
+    for (stage, prefix) in &live {
+        let ends: [(LoginEvent, End<NetCode>); 3] = [
+            (E::Cancel, End::Cancelled),
+            (E::Revoke, End::Revoked),
+            (E::Tick(BEGUN + LIFETIME), End::TimedOut),
+        ];
+        for (event, end) in ends {
+            let name = format!("{stage:?} then {event:?}");
+            let ops = lseq(&[
+                prefix,
+                &[
+                    Step(E::Tick(BEGUN + LIFETIME - Duration::from_nanos(1)), Change::Ignored),
+                    At(Some(*stage)),
+                    Step(event, Change::Ended),
+                    Ends(Some(end)),
+                    Shows(None),
+                    Reason(None),
+                ],
+                &after(),
+            ]);
+            drive(&name, &ops);
+        }
+        // Completion: only once the attempt prepared its identity.
+        let completes = matches!(stage, Starting | Browser);
+        let name = format!("{stage:?} then a completion");
+        let applies = if completes { Change::Ended } else { Change::Ignored };
+        let mut ops = lseq(&[prefix, &[Step(E::Completed(completion(1)), applies)]]);
+        if completes {
+            ops.extend([Ends(Some(End::Completed)), Shows(None)]);
+            ops.extend(after());
+        } else {
+            ops.push(At(Some(*stage)));
+        }
+        drive(&name, &ops);
+        // A failure: of the save, the preparation, the start, or the page the sampler asked for.
+        let name = format!("{stage:?} then a failure");
+        let ops = match stage {
+            Saving => lseq(&[
+                prefix,
+                &[
+                    Step(E::Failed(NetCode::Internal), Change::Ignored),
+                    Step(E::SaveFailed, Change::Ended),
+                    Ends(Some(End::Unsaved)),
+                    Shows(None),
+                ],
+                &after(),
+            ]),
+            Preparing | Starting => lseq(&[
+                prefix,
+                &[
+                    Step(E::SaveFailed, Change::Ignored),
+                    Step(E::Failed(NetCode::NotReady), Change::Ended),
+                    Ends(Some(End::Failed(NetCode::NotReady))),
+                    Shows(Some(Flow::Failed)),
+                    Reason(Some(NetCode::NotReady)),
+                ],
+            ]),
+            Browser => lseq(&[
+                &to_browser(""),
+                &[
+                    Step(E::Failed(NetCode::Internal), Change::Ignored),
+                    Fetch(NEEDS_LOGIN, true),
+                    Step(E::Failed(NetCode::Timeout), Change::Ended),
+                    Ends(Some(End::Failed(NetCode::Timeout))),
+                    Shows(Some(Flow::Failed)),
+                ],
+            ]),
+        };
+        drive(&name, &ops);
+    }
+}
+
+#[test]
+fn u5_late_foreign_and_out_of_turn_results_change_nothing() {
+    use L::*;
+    use login::Event as E;
+    type Redirect = (&'static str, fn(&mut Prepared));
+    // The prepared identity must be the network this attempt saved.
+    let redirects: [Redirect; 3] = [
+        ("another network", |p| p.network = "b".into()),
+        ("a proxy", |p| p.tailnet = false),
+        ("another control server", |p| p.control = NEW.into()),
+    ];
+    for (name, change) in redirects {
+        let mut p = prepared();
+        change(&mut p);
+        drive(name, &lseq(&[
+            &to_preparing(),
+            &[
+                Step(E::Prepared(p), Change::Ended),
+                Ends(Some(End::Failed(NetCode::RouteChanged))),
+                Shows(Some(Flow::Failed)),
+            ],
+        ]));
+    }
+    // A newer revision and epoch are what preparing writes; a completion must carry them.
+    let mut newer = prepared();
+    newer.revision += 1;
+    newer.epoch += 1;
+    let rows: Vec<(&str, Vec<L>)> = vec![
+        ("preparing writes a newer revision; only a completion carrying it counts", lseq(&[
+            &to_preparing(),
+            &[
+                Step(E::Prepared(newer.clone()), Change::Moved),
+                Step(E::Started(page(PAGE)), Change::Moved),
+                Step(E::Completed(completion(1)), Change::Ignored),
+                Step(
+                    E::Completed(Completion { attempt: 2, prepared: newer.clone() }),
+                    Change::Ignored,
+                ),
+                At(Some(login::Stage::Browser)),
+                Step(E::Completed(Completion { attempt: 1, prepared: newer }), Change::Ended),
+                Ends(Some(End::Completed)),
+            ],
+        ])),
+        ("cancelled while preparing: the late preparation and its failure do nothing", lseq(&[
+            &to_preparing(),
+            &[
+                Step(E::Cancel, Change::Ended),
+                Step(E::Prepared(prepared()), Change::Ignored),
+                Step(E::Failed(NetCode::Internal), Change::Ignored),
+                Ends(Some(End::Cancelled)),
+                Shows(None),
+            ],
+        ])),
+        ("cancelled while starting: a late page or failure does nothing", lseq(&[
+            &to_starting(),
+            &[
+                Step(E::Cancel, Change::Ended),
+                Step(E::Started(page(PAGE)), Change::Ignored),
+                Step(E::Failed(NetCode::Internal), Change::Ignored),
+                Take(1, true, None),
+                Take(1, false, None),
+                Shows(None),
+            ],
+        ])),
+        ("revoked while waiting: the page is gone", lseq(&[
+            &to_browser(PAGE),
+            &[
+                Step(E::Revoke, Change::Ended),
+                Take(1, true, None),
+                Take(1, false, None),
+                Step(E::Completed(completion(1)), Change::Ignored),
+                Ends(Some(End::Revoked)),
+            ],
+        ])),
+        ("results out of turn", vec![
+            Step(E::Prepared(prepared()), Change::Ignored),
+            Step(E::Started(page(PAGE)), Change::Ignored),
+            Step(E::Url(page(PAGE)), Change::Ignored),
+            At(Some(login::Stage::Saving)),
+            Step(saved(), Change::Moved),
+            Step(saved(), Change::Ignored),
+            Step(E::Started(page(PAGE)), Change::Ignored),
+            At(Some(login::Stage::Preparing)),
+            Step(E::Prepared(prepared()), Change::Moved),
+            Step(E::Prepared(prepared()), Change::Ignored),
+            Step(E::Url(page(PAGE)), Change::Ignored),
+            At(Some(login::Stage::Starting)),
+            Step(E::Started(page(PAGE)), Change::Moved),
+            Step(E::Started(page("https://login.example/b")), Change::Ignored),
+            Take(1, false, Some(PAGE)),
+        ]),
+    ];
+    for (name, ops) in rows {
+        drive(name, &ops);
+    }
+}
+
+#[test]
+fn u5_a_failure_stays_shown_until_dismissed_and_the_page_never_prints() {
+    use L::*;
+    use login::Event as E;
+    for dismiss in [E::Cancel, E::Revoke] {
+        drive(&format!("dismissed by {dismiss:?}"), &lseq(&[
+            &to_preparing(),
+            &[
+                Step(E::Failed(NetCode::Internal), Change::Ended),
+                Step(E::Tick(BEGUN + LIFETIME), Change::Ignored),
+                Shows(Some(Flow::Failed)),
+                Reason(Some(NetCode::Internal)),
+                Step(dismiss, Change::Moved),
+                Shows(None),
+                Reason(None),
+                Ends(Some(End::Failed(NetCode::Internal))),
+                Step(E::Cancel, Change::Ignored),
+                Step(E::Revoke, Change::Ignored),
+            ],
+        ]));
+    }
+    drive("a failed save shows nothing to dismiss", &[
+        Step(E::SaveFailed, Change::Ended),
+        Shows(None),
+        Reason(None),
+        Step(E::Cancel, Change::Ignored),
+    ]);
+    let waiting = drive("waiting", &to_browser(PAGE));
+    for printed in [
+        format!("{waiting:?}"),
+        format!("{:?}", LoginEvent::Started(page(PAGE))),
+        format!("{:?}", LoginEvent::Url(page(PAGE))),
+    ] {
+        assert!(!printed.contains("login.example"), "{printed}");
+    }
+}
+
+// ---- U6: tailnet phases, the check before connecting, recovery ----
+
+use moke_domain::network::view::{self, Facts, Preflight, TailnetPhase};
+use moke_domain::{
+    EffectiveTarget, MissingReference, RouteAuth, RouteCatalogKind, RouteDecision, RouteEndpoint,
+    RouteHost, RouteNetwork, RouteNetworkConfig,
+};
+
+fn phase_named(name: &str) -> TailnetPhase {
+    use TailnetPhase::*;
+    match name {
+        "CHECKING" => Checking,
+        "NOT_LOGGED_IN" => NotLoggedIn,
+        "CONNECTING" => Connecting,
+        "WAITING_BROWSER" => WaitingBrowser,
+        "WAITING_APPROVAL" => WaitingApproval,
+        "EXPIRED" => Expired,
+        "LOGGED_IN" => LoggedIn,
+        "ACTIVE" => Active,
+        other => panic!("unknown phase {other}"),
+    }
+}
+
+const fn facts(running: bool, expired: bool, marker: Marker, elsewhere: bool) -> Facts {
+    Facts {
+        running,
+        status: None,
+        expired,
+        marker,
+        elsewhere,
+    }
+}
+
+#[test]
+fn u6_tailnet_phases_follow_the_frozen_table() {
+    let mut count = 0;
+    for line in rows(include_str!("fixtures/network/phases.tsv")) {
+        let fields = line.split('\t').collect::<Vec<_>>();
+        let [status, flow, remembered, marker, persisted, want] = fields[..] else {
+            panic!("{line:?}");
+        };
+        let node = (status != "-").then(|| {
+            let state = match status.split('+').next().unwrap() {
+                "Running" => NodeState::Running,
+                "NeedsLogin" => NodeState::NeedsLogin,
+                "NeedsMachineAuth" => NodeState::NeedsMachineAuth,
+                "Starting" => NodeState::Starting,
+                other => panic!("unknown state {other}"),
+            };
+            NodeStatus {
+                state,
+                self_expired: status.ends_with("+expired"),
+                key_expiry: 0,
+                ever_logged_in: status.ends_with("+ever"),
+                identified: false,
+            }
+        });
+        let flow = match flow {
+            "-" => None,
+            "busy" => Some(Flow::Busy),
+            "url" => Some(Flow::Browser { auto_open: 1 }),
+            "idle" => Some(Flow::Failed),
+            other => panic!("unknown flow {other}"),
+        };
+        let marker = match marker {
+            "-" => Marker::Unread,
+            "0" => Marker::Absent,
+            "1" => Marker::Present,
+            other => panic!("unknown marker {other}"),
+        };
+        let facts = Facts {
+            status: node,
+            ..facts(node.is_some(), remembered == "1", marker, false)
+        };
+        assert_eq!(view::phase(&facts, flow, persisted == "1", NOW), phase_named(want), "{line}");
+        count += 1;
+    }
+    assert_eq!(count, 8 * 4 * 2 * 3 * 2);
+
+    use TailnetPhase::*;
+    let running = |status| Facts {
+        status: Some(status),
+        ..facts(true, false, Marker::Present, false)
+    };
+    // Expiry is judged as dialing judges it: a key expiry already past
+    // counts even while the node's own flag is clear.
+    assert_eq!(view::phase(&running(KEY_PAST), None, true, NOW), Expired);
+    assert_eq!(view::phase(&running(KEY_FUTURE), None, true, NOW), Active);
+    assert_eq!(view::phase(&running(KEY_PAST), Some(Flow::Busy), true, NOW), Connecting);
+    // An identity bound to another control server says nothing about the
+    // stored network: it reads as not logged in.
+    let elsewhere = Facts {
+        elsewhere: true,
+        ..running(RUNNING)
+    };
+    let expired_elsewhere = Facts {
+        expired: true,
+        status: None,
+        ..elsewhere
+    };
+    for f in [elsewhere, expired_elsewhere] {
+        assert_eq!(view::phase(&f, None, true, NOW), NotLoggedIn, "{f:?}");
+        assert_eq!(view::phase(&f, Some(Flow::Failed), true, NOW), NotLoggedIn, "{f:?}");
+        assert_eq!(view::phase(&f, Some(Flow::Busy), true, NOW), Connecting, "{f:?}");
+        let browser = Some(Flow::Browser { auto_open: 1 });
+        assert_eq!(view::phase(&f, browser, true, NOW), WaitingBrowser, "{f:?}");
+    }
+    assert_eq!(view::WATCH_EVERY, Duration::from_secs(2));
+}
+
+fn route(network: Option<RouteNetworkConfig>) -> RouteDecision {
+    RouteDecision::Ready {
+        target: EffectiveTarget {
+            host: RouteHost {
+                id: "h".into(),
+                endpoint: RouteEndpoint {
+                    address: "server.example".into(),
+                    port: 22,
+                    username: "user".into(),
+                },
+                telnet: false,
+                use_mosh: false,
+                auth: RouteAuth::Password,
+                jump_id: String::new(),
+                network_id: "a".into(),
+            },
+            jump: None,
+            network: network.map(|config| RouteNetwork {
+                id: "a".into(),
+                revision: 1,
+                config,
+            }),
+        },
+    }
+}
+
+#[test]
+fn u6_the_check_before_connecting_reads_an_unread_marker_first() {
+    let unused = |_: &str| -> Facts { panic!("only a tailnet route asks for facts") };
+    // Routes that cannot be used, and the recovery each offers.
+    let mut refused = vec![
+        (RouteDecision::Loading, Recovery::Retry),
+        (RouteDecision::InvalidNetwork { id: "a".into() }, Recovery::EditNetwork),
+    ];
+    for catalog in [RouteCatalogKind::Hosts, RouteCatalogKind::Networks, RouteCatalogKind::Keys] {
+        refused.push((RouteDecision::Unreadable { catalog }, Recovery::Retry));
+    }
+    use MissingReference::*;
+    for kind in [Host, JumpHost, JumpChain, Network, Key, JumpKey] {
+        for target_host_id in [None, Some("jump".to_owned())] {
+            refused.push((RouteDecision::Missing { kind, target_host_id }, Recovery::EditHost));
+        }
+    }
+    for (decision, recovery) in refused {
+        assert_eq!(view::route_recovery(&decision), Some(recovery), "{decision:?}");
+        let refusal = view::preflight(&decision, false, unused);
+        assert_eq!(refusal, Preflight::Refused(recovery), "{decision:?}");
+    }
+    // Direct and proxy routes need nothing more.
+    let proxy = RouteNetworkConfig::Proxy {
+        proxy_type: "SOCKS5".into(),
+        host: "proxy.example".into(),
+        port: 1080,
+    };
+    for decision in [route(None), route(Some(proxy))] {
+        assert_eq!(view::route_recovery(&decision), None);
+        assert_eq!(view::preflight(&decision, false, unused), Preflight::Ok);
+    }
+    // A tailnet: running, expired, marker, bound elsewhere; marker already read; answer.
+    let tailnet = route(Some(RouteNetworkConfig::Tailscale {
+        control_url: "https://control.example".into(),
+    }));
+    use Marker::*;
+    let rows: [(Facts, bool, Preflight); 11] = [
+        (facts(false, false, Present, false), false, Preflight::Ok),
+        (facts(false, false, Absent, false), false, Preflight::NeedsLogin { expired: false }),
+        (facts(false, false, Unread, false), false, Preflight::ReadMarker),
+        (facts(false, false, Unread, false), true, Preflight::Checking),
+        (facts(false, false, Present, false), true, Preflight::Ok),
+        (facts(true, false, Absent, false), false, Preflight::Ok),
+        (facts(true, false, Unread, false), false, Preflight::Ok),
+        (facts(false, true, Present, false), false, Preflight::NeedsLogin { expired: true }),
+        (facts(true, true, Present, false), false, Preflight::NeedsLogin { expired: true }),
+        (facts(true, true, Present, true), false, Preflight::NeedsLogin { expired: false }),
+        (facts(false, false, Unread, true), false, Preflight::NeedsLogin { expired: false }),
+    ];
+    for (n, (f, read, want)) in rows.into_iter().enumerate() {
+        let got = view::preflight(&tailnet, read, |id| {
+            assert_eq!(id, "a");
+            f
+        });
+        assert_eq!(got, want, "preflight row {n}");
+    }
+    let recoveries = [
+        (Preflight::Ok, None),
+        (Preflight::ReadMarker, None),
+        (Preflight::Refused(Recovery::EditHost), Some(Recovery::EditHost)),
+        (Preflight::NeedsLogin { expired: false }, Some(Recovery::LoginNetwork)),
+        (Preflight::NeedsLogin { expired: true }, Some(Recovery::LoginNetwork)),
+        (Preflight::Checking, Some(Recovery::Retry)),
+    ];
+    for (p, want) in recoveries {
+        assert_eq!(p.recovery(), want, "{p:?}");
+    }
+    // A restore's list of networks to log in to reads an unread marker first.
+    assert_eq!(view::logged_in(&facts(false, false, Unread, false)), None);
+    assert_eq!(view::logged_in(&facts(false, false, Absent, false)), Some(false));
+    assert_eq!(view::logged_in(&facts(true, true, Present, false)), Some(true));
+    assert_eq!(view::logged_in(&facts(true, false, Present, true)), Some(false));
 }

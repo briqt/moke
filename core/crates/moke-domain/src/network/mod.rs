@@ -8,10 +8,12 @@
 pub mod codes;
 pub mod devices;
 pub mod due;
+pub mod login;
 pub mod machine;
 pub mod names;
 pub mod retire;
 pub mod url;
+pub mod view;
 
 use serde_json::Value;
 
