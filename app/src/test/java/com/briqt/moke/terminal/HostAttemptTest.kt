@@ -37,9 +37,10 @@ class HostAttemptTest {
     @Test(timeout = 20_000)
     fun resumeWaitsForTheOriginalRouteAfterLeaseVerification(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
-        val network = NetworkEntry(name = "network", proxyHost = "proxy.example")
+        val network = NetworkEntry(name = "resume-${java.util.UUID.randomUUID()}", proxyHost = "proxy.example")
         val host = Host(host = "target.example", networkId = network.id)
-        assertTrue(app.kernelStores.putNetwork(network, false) is Saved)
+        val saved = app.kernelStores.putNetwork(network, false)
+        assertTrue(saved.toString(), saved is Saved)
         assertTrue(app.kernelStores.putHost(host, false) is Saved)
         val route = Route.Ok(host.summary(), null, network.summary())
         val round = AtomicInteger(1)
