@@ -138,6 +138,7 @@ class TerminalSessionEndTest {
             until("$case: first projection") { "title first" in events }
             screen.viewport(1, 0, 0f)
             until("$case: frame requested") { terminal.reads == 1 }
+            val fetching = KernelScreen::class.java.getDeclaredField("fetching").apply { isAccessible = true }
             events.clear()
 
             var closed = false
@@ -148,7 +149,11 @@ class TerminalSessionEndTest {
                         terminal.frames.complete(Unit)
                         // Another read starts only once the screen dealt with the failed one.
                         if (silent == null) screen.project(terminal.served, ready)
-                        until("$case: frame fault") { if (silent == null) terminal.reads > 1 else terminal.read.isCompleted }
+                        // After a disposal no read follows, so wait for the fetch that owns this one to leave.
+                        until("$case: frame fault") {
+                            if (silent == null) terminal.reads > 1
+                            else terminal.read.isCompleted && !fetching.getBoolean(screen)
+                        }
                         closed = true
                     }
                     Step.END -> {
