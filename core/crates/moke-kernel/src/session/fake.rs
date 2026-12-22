@@ -1650,3 +1650,73 @@ async fn a_drawn_screen_takes_every_size_whatever_the_room() {
     })
     .await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_end_without_a_last_drawing_returns_the_copy_kept_for_it() {
+    bounded(async {
+        for (broken, stopped) in [(false, false), (true, false), (true, true)] {
+            let port = port();
+            let fake = Fake::new();
+            assert!(fake.presentation.set(crate::udp::test_control()).is_ok());
+            let mut live = fake.live();
+            live.origin = Origin::Rendered;
+            let session = open(&port, op(1), connector(async move { Ok(live) })).await;
+            let mut seen = until(&port, op(1), ready(op(1))).await;
+            let rows = (1..=20).map(|i| format!("\r\nrow {i}")).collect::<String>();
+            session
+                .turn(move |d| d.feed(rows.into_bytes()))
+                .await
+                .unwrap()
+                .unwrap();
+            apply(&session, Size { rows: 14, ..SIZE }).await;
+            assert!(port.screen_budget.used() > 0);
+            if broken {
+                // A command cut short leaves nothing to resize safely, and
+                // no more output is there to report it.
+                session
+                    .turn(|d| d.feed(b"\x1b[".to_vec()))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let own = session.clone();
+                let result = session.turn(move |d| {
+                    let result = d.control(Mutation::Resize {
+                        size: SIZE,
+                        anchor: None,
+                    });
+                    if stopped {
+                        // Whoever hears of the fault may stop the session at
+                        // once, before the session itself has moved on.
+                        own.stop();
+                    }
+                    result
+                });
+                assert_eq!(result.await.unwrap(), Err(moke_vt::Error::Native));
+            } else {
+                fake.push(Err(SshError::Io {
+                    kind: moke_ssh::IoKind::Other,
+                }));
+            }
+            seen.extend(until(&port, op(1), terminal(op(1))).await);
+            let (stage, end) = if broken {
+                (Stage::EngineFault, Outcome::EngineFault)
+            } else {
+                (Stage::Ended, Outcome::Succeeded)
+            };
+            settled_once(&seen, Outcome::Succeeded, end);
+            if !stopped {
+                assert_eq!(session.turn(|d| d.stage).await.unwrap(), stage);
+            }
+            assert_eq!(port.screen_budget.used(), 0);
+            assert_eq!(fake.closes(), 1);
+            if broken {
+                session.stop();
+                assert_eq!(session.next(0).await.err(), Some(Gone::Closed));
+            } else {
+                ordered(&text(&session).await, &["row 20", "interrupted"]);
+            }
+            finish(&port, op(1), &session).await;
+        }
+    })
+    .await;
+}

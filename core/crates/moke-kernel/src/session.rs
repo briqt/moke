@@ -427,10 +427,11 @@ async fn run_screen(
 ) -> Option<()> {
     let sound = Sound(inbox.end.clone());
     let mut display = Display::new(&seed, port.clone(), changed).ok()?;
+    display.sound = Some(sound);
     display.pane = inbox.pane.clone();
     let result = operate(&mut display, &mut inbox, op, &port, &seed, connector).await;
     // After an error the display only shows what it still has.
-    let _sound = result.is_ok().then_some(sound);
+    let _sound = display.sound.take().filter(|_| result.is_ok());
     display.access = None;
     display.insert.take();
     display.claim.take();
@@ -468,6 +469,16 @@ struct Inbox {
     review: watch::Receiver<(u64, Option<bool>)>,
     settings: watch::Receiver<Option<Setting>>,
     forwards: Arc<crate::forward::Registry>,
+}
+
+/// Runs one turn. It reports an error only to its caller, so one that left
+/// the terminal unusable has to end the session here.
+fn perform(d: &mut Display, job: Job) -> moke_vt::Result<()> {
+    job(d);
+    if d.sound.is_none() {
+        return Err(moke_vt::Error::Native);
+    }
+    Ok(())
 }
 
 fn advance(
@@ -604,7 +615,7 @@ async fn establish(
         }
         tokio::select! {
             _=inbox.cancel.changed()=>return Ok(None),
-            Some(job)=inbox.rx.recv()=>{job(d);size.send_replace(d.size);},
+            Some(job)=inbox.rx.recv()=>{perform(d,job)?;size.send_replace(d.size);},
             Some(line)=messages.recv()=>advance(d,line,&mut reason)?,
             result=&mut opening=>break result.map(|live| (Closer(live.link.clone()), live)),
         }
@@ -810,7 +821,7 @@ async fn serve(
                 }
                 d.dirty();
             }
-            Some(job)=inbox.rx.recv()=>job(d),
+            Some(job)=inbox.rx.recv()=>perform(d,job)?,
             _=async {if let Some(left)=wait {tokio::time::sleep(left).await}else{std::future::pending().await}}=>{},
             result=async{writing.as_mut().unwrap().await}, if writing.is_some()=>{
                 writing=None;

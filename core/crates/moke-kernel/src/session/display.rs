@@ -161,6 +161,9 @@ pub struct Display {
     pub(super) mosh: Option<crate::udp::MoshHealth>,
     layout_epoch: u64,
     deferred_size: Option<Size>,
+    /// Given up when the terminal fails for good, which no caller of a turn
+    /// can repair. The session ends then.
+    pub(super) sound: Option<Sound>,
     pub(super) access: Option<super::borrow::Access>,
     pub(super) extension: Option<Arc<dyn std::any::Any + Send + Sync>>,
     pub(crate) terminal: Terminal,
@@ -214,6 +217,7 @@ impl Display {
             mosh: None,
             layout_epoch: 1,
             deferred_size: None,
+            sound: None,
             access: None,
             extension: None,
             root: spec.id.clone(),
@@ -312,7 +316,12 @@ impl Display {
     }
 
     fn mutate(&mut self, m: Mutation, replies: bool) -> moke_vt::Result<()> {
-        let mut update = self.terminal.apply_mutation(self.root.clone(), m)?;
+        let result = self.terminal.apply_mutation(self.root.clone(), m);
+        if matches!(result, Err(moke_vt::Error::Native)) {
+            // Recorded before any caller hears of it and can stop the session.
+            self.sound = None;
+        }
+        let mut update = result?;
         for event in update.events.drain(..) {
             if replies || !matches!(event.effect, EngineEffect::Reply(_)) {
                 self.event(event);
