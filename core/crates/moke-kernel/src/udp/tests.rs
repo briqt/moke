@@ -928,6 +928,103 @@ async fn a_permanent_admission_error_wakes_the_reader() {
     .await;
 }
 
+/// What the driver hands out with the next paint of `surface`.
+async fn target(
+    driver: &mut Driver,
+    client: &mut Client,
+    surface: &mut Option<Surface>,
+    layout: Layout,
+) -> Option<Target> {
+    let mut screen = surface.take().unwrap();
+    let paint = screen.prepare(layout, false);
+    let now = sample(&*driver.clock);
+    let drawn = Output::Drawn(screen, paint, layout, false);
+    assert!(driver.completed(now, drawn, true).unwrap().is_none());
+    *surface = driver.view.surface.take();
+    let Event::Paint(offer) = client.reader.next().await else {
+        panic!("missing paint")
+    };
+    let target = offer.target;
+    client.control.view(layout, None);
+    assert!(offer.present(layout, None, |_| Ok(())).unwrap());
+    let mut flight = driver.view.receipt.take().unwrap();
+    let receipt = (&mut flight.reply).await.unwrap();
+    surface.as_mut().unwrap().confirm(receipt).unwrap();
+    target
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_screen_brings_the_key_bytes_it_shows_and_the_control_those_taken() {
+    use moke_vt::replica::Operation::{Draw, Echo, Resize};
+    bounded(async {
+        let (_pools, _socket, mut driver, mut client, _) = setup(None).await;
+        let facts = *driver.ports.facts.borrow_and_update();
+        let writable = &driver.sockets.as_ref().unwrap().current;
+        writable.writable().await.unwrap();
+        // The first state is the size, the next two are keys.
+        driver.transmit(sample(&*driver.clock), facts).unwrap();
+        for (keys, taken) in [(&b"ab"[..], 2), (b"c", 3)] {
+            let (reply, done) = oneshot::channel();
+            let write = Write::Keys(Zeroizing::new(keys.to_vec()));
+            driver.write = Some(Entry { write, reply });
+            driver.admit(sample(&*driver.clock));
+            assert_eq!(
+                (done.await.unwrap(), client.control.taken()),
+                (Ok(()), taken)
+            );
+            advance(Duration::from_millis(500)).await;
+            driver.transmit(sample(&*driver.clock), facts).unwrap();
+        }
+        // A size is no key, and what has to wait is not taken yet.
+        for (write, taken) in [
+            (Write::Resize(Grid { cols: 9, rows: 4 }), Some(3)),
+            (
+                Write::Keys(Zeroizing::new(vec![0; (1 << 20) - 3])),
+                Some(1 << 20),
+            ),
+            (Write::Keys(Zeroizing::new(vec![0])), None),
+        ] {
+            let (reply, done) = oneshot::channel();
+            driver.write = Some(Entry { write, reply });
+            driver.admit(sample(&*driver.clock));
+            assert_eq!(driver.write.is_none(), taken.is_some());
+            assert_eq!(client.control.taken(), taken.unwrap_or(1 << 20));
+            drop(done);
+        }
+
+        let mut surface = driver.view.surface.take();
+        let shown = |echoed| {
+            Some(Target {
+                echoed,
+                interval_ms: 250,
+            })
+        };
+        let wide = Layout {
+            cols: 90,
+            epoch: 2,
+            ..GRID
+        };
+        for (number, layout, operations, expected) in [
+            (1, GRID, vec![Draw(b"$ "), Echo(1)], shown(Some(0))),
+            (2, GRID, vec![Echo(2)], shown(Some(2))),
+            // A title alone settles nothing, not even an impossible report.
+            (3, wide, vec![Draw(b"\x1b]2;A\x07"), Echo(99)], None),
+            (4, wide, vec![Resize(90, 24)], shown(None)),
+        ] {
+            let screen = surface.as_mut().unwrap();
+            let base = number - 1;
+            screen.commit(base, number, 0, None, operations).unwrap();
+            let found = target(&mut driver, &mut client, &mut surface, layout).await;
+            assert_eq!(found, expected, "screen {number}");
+        }
+        assert_eq!(
+            (driver.peer.phase(), driver.peer.fault()),
+            (Phase::Active, None)
+        );
+    })
+    .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn health_tracks_elapsed_progress_and_resume_even_without_a_paint_receipt() {
     use MoshStatus::*;

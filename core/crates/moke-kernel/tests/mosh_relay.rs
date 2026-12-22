@@ -92,10 +92,16 @@ impl Relay {
     }
 }
 
-async fn draw(reader: &mut Reader, screen: &mut Terminal, marker: Option<&str>) {
+/// `covered` follows the key bytes that the screens show the effect of.
+async fn draw(reader: &mut Reader, screen: &mut Terminal, covered: &mut u64, marker: Option<&str>) {
     loop {
         match reader.next().await {
             Event::Paint(offer) => {
+                if let Some(target) = offer.target {
+                    let keys = target.echoed.expect("an impossible echo report");
+                    assert!(*covered <= keys && [0, 6, 13].contains(&keys));
+                    *covered = keys;
+                }
                 assert!(
                     offer
                         .present(GRID, None, |d| screen.feed(&d.bytes).map(|_| ()))
@@ -165,14 +171,16 @@ async fn rust_client_round_trips_through_go_relay() {
         200,
     )
     .unwrap();
+    let mut covered = 0;
     tokio::time::timeout(Duration::from_secs(35), async {
-        draw(&mut client.reader, &mut screen, Some("READY")).await;
+        draw(&mut client.reader, &mut screen, &mut covered, Some("READY")).await;
         assert_eq!(relay.exchange(1), 1);
         client
             .writer
             .send(Write::Keys(Zeroizing::new(b"apply\r".to_vec())))
             .await
             .unwrap();
+        assert_eq!(client.control.taken(), 6);
         // The command has run on the original association, yet its output
         // and acknowledgment cannot return until the driver asks to refresh.
         let pid = server
@@ -188,18 +196,22 @@ async fn rust_client_round_trips_through_go_relay() {
         let backend = relay.exchange(refresh.request.id);
         assert_eq!(backend, 2);
         refresh.finish(true);
-        draw(
-            &mut client.reader,
-            &mut screen,
-            Some(&format!("APPLIED-{pid}")),
-        )
-        .await;
+        while covered != 6 {
+            draw(
+                &mut client.reader,
+                &mut screen,
+                &mut covered,
+                Some(&format!("APPLIED-{pid}")),
+            )
+            .await;
+        }
         client
             .writer
             .send(Write::Keys(Zeroizing::new(b"finish\r".to_vec())))
             .await
             .unwrap();
-        draw(&mut client.reader, &mut screen, None).await;
+        assert_eq!(client.control.taken(), 13);
+        draw(&mut client.reader, &mut screen, &mut covered, None).await;
         assert_eq!(
             screen
                 .search(screen.version(), &format!("DONE-{pid}-1-end"))

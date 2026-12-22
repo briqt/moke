@@ -9,7 +9,7 @@ mod cpu;
 mod path;
 mod relay;
 
-pub use controls::{Client, Control, Event, Offer, Reader, Refresh, Write, Writer};
+pub use controls::{Client, Control, Event, Offer, Reader, Refresh, Target, Write, Writer};
 pub use moke_mosh::Status as MoshStatus;
 pub use path::Request;
 pub use relay::LocalAuth;
@@ -309,10 +309,12 @@ impl Driver {
         match self.peer.input(now, input) {
             Err(Error::Busy) => self.write = Some(entry),
             result => {
-                if let Err(error) = result
-                    && self.peer.phase() == Phase::Active
-                {
-                    self.peer.interrupt(error);
+                match (result, &entry.write) {
+                    (Ok(()), Write::Keys(bytes)) => self.ports.take(bytes.len()),
+                    (Err(error), _) if self.peer.phase() == Phase::Active => {
+                        self.peer.interrupt(error);
+                    }
+                    _ => {}
                 }
                 let _ = entry.reply.send(result);
             }
@@ -459,7 +461,11 @@ impl Driver {
                             && !self.closing
                         {
                             let guard = self.owner.reserve_resource().ok_or(Error::Closed)?;
-                            self.view.receipt = Some(self.ports.offer(paint, last, guard)?);
+                            let target = paint.echo().map(|number| Target {
+                                echoed: self.peer.echoed(number),
+                                interval_ms: self.peer.interval_ms(),
+                            });
+                            self.view.receipt = Some(self.ports.offer(paint, target, last, guard)?);
                         }
                     }
                 }
@@ -832,7 +838,7 @@ pub(crate) fn offered(
     let (ports, mut client) = Ports::new(layout);
     client.control.view(layout, Some(epoch));
     let guard = Owner::default().reserve_resource().unwrap();
-    let mut flight = ports.offer(paint, false, guard).unwrap();
+    let mut flight = ports.offer(paint, None, false, guard).unwrap();
     let offer = client.reader.paint.try_recv().unwrap();
     (client.control, offer, async move {
         (&mut flight.reply).await.ok()

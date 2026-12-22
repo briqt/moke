@@ -5,7 +5,10 @@ use super::{MoshHealth, path::Request};
 use crate::executor::Guard;
 use moke_mosh::{Error, Grid, Status};
 use moke_vt::replica::{Confirmation, Delivery, Layout, Paint};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
+};
 use tokio::sync::{mpsc, oneshot, watch};
 use zeroize::Zeroizing;
 
@@ -56,11 +59,21 @@ pub(super) struct Facts {
 }
 
 #[derive(Clone)]
-pub struct Control(pub(super) watch::Sender<Facts>, watch::Receiver<MoshHealth>);
+pub struct Control(
+    pub(super) watch::Sender<Facts>,
+    watch::Receiver<MoshHealth>,
+    Arc<AtomicU64>,
+);
 
 impl Control {
     pub fn health(&self) -> watch::Receiver<MoshHealth> {
         self.1.clone()
+    }
+
+    /// Key bytes taken over for sending, counted before their write returns.
+    /// [Target::echoed] counts in the same bytes.
+    pub fn taken(&self) -> u64 {
+        self.2.load(Ordering::Acquire)
     }
 
     pub fn view(&self, layout: Layout, visible: Option<u64>) {
@@ -114,6 +127,18 @@ impl Refresh {
     }
 }
 
+/// What the peer says about the input a screen already shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Target {
+    /// Key bytes that had been with the program for some time when the peer
+    /// made this screen, counted from the start of the session. Never fewer
+    /// than on the screen before. None when the peer reported what no
+    /// correct peer does; nothing else about the session depends on it.
+    pub echoed: Option<u64>,
+    /// Pause between sends, in milliseconds: half the round trip.
+    pub interval_ms: u64,
+}
+
 type Slot = Arc<Mutex<Option<(Paint, Guard)>>>;
 
 /// Closing an abandoned reader cancels its offer even if the reader still
@@ -131,6 +156,9 @@ impl Drop for Flight {
 }
 
 pub struct Offer {
+    /// None for a title or a gap without a screen. It holds for a session
+    /// that has presented this offer, not before.
+    pub target: Option<Target>,
     slot: Slot,
     reply: oneshot::Sender<Confirmation>,
     facts: watch::Receiver<Facts>,
@@ -205,6 +233,7 @@ pub(super) struct Ports {
     pub writes: mpsc::Receiver<Entry>,
     pub facts: watch::Receiver<Facts>,
     pub status: watch::Sender<MoshHealth>,
+    taken: Arc<AtomicU64>,
     pub draining: Option<oneshot::Sender<()>>,
     pub paint: mpsc::Sender<Offer>,
     pub end: Option<oneshot::Sender<Result<(), Error>>>,
@@ -231,11 +260,13 @@ impl Ports {
             path: 0,
             resumes: 0,
         });
+        let taken = Arc::new(AtomicU64::new(0));
         (
             Self {
                 writes,
                 facts,
                 status,
+                taken: taken.clone(),
                 draining: Some(draining),
                 paint,
                 end: Some(end),
@@ -248,16 +279,27 @@ impl Ports {
                     paint: offers,
                     end: completion,
                 },
-                control: Control(control, health),
+                control: Control(control, health, taken),
             },
         )
     }
 
-    pub fn offer(&self, paint: Paint, last: bool, guard: Guard) -> Result<Flight, Error> {
+    pub fn take(&self, keys: usize) {
+        self.taken.fetch_add(keys as u64, Ordering::Release);
+    }
+
+    pub fn offer(
+        &self,
+        paint: Paint,
+        target: Option<Target>,
+        last: bool,
+        guard: Guard,
+    ) -> Result<Flight, Error> {
         let slot = Arc::new(Mutex::new(Some((paint, guard))));
         let (reply, rx) = oneshot::channel();
         self.paint
             .try_send(Offer {
+                target,
                 slot: slot.clone(),
                 reply,
                 facts: self.facts.clone(),
