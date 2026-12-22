@@ -110,15 +110,6 @@ impl NetCode {
     pub fn retryable(self) -> bool {
         self.recovery() == Some(Retry)
     }
-
-    /// The code a person is told about: running out of network instances
-    /// reads like a network that is still in use.
-    pub fn shown(self) -> Self {
-        match self {
-            Limit => Busy,
-            code => code,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -27,7 +27,8 @@ fun NetworkException.describe(context: Context): String {
         "PROXY_TLS" -> R.string.net_err_proxy_tls
         "PROXY_NO_UDP" -> R.string.net_err_proxy_no_udp
         "ROUTE_CHANGED" -> return context.localized(R.string.route_changed)
-        "BUSY", "LIMIT" -> R.string.net_err_busy
+        "BUSY" -> R.string.net_err_busy
+        "LIMIT" -> return context.localized(R.string.net_err_limit)
         "CONTROL_CHANGED" -> R.string.net_err_control_changed
         else -> return context.localized(R.string.net_err_internal, code)
     }

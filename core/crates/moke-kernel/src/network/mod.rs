@@ -1280,8 +1280,9 @@ impl Runtime {
                         continue 'submit;
                     }
                     UseReply::Limit => {
+                        // Stopping what was certainly idle made no room.
                         if reclaimed {
-                            return Err(NetCode::Busy);
+                            return Err(NetCode::Limit);
                         }
                         reclaimed = true;
                         reap::reclaim(self, &grant.network).await;

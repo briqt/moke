@@ -1592,14 +1592,14 @@ async fn b1_reclaim_never_lands_between_start_and_ticket() {
     assert!(rig.count(is("Leases")) >= 1);
     rig.bridge.reply(open, dial("p"));
     within(dialing).await.unwrap().unwrap().complete(true);
-    // `q` finds no room: the reclaim leaves `t` alone, and `q` is busy.
+    // `q` finds no room: the reclaim leaves `t` alone and frees nothing.
     rig.set_policy(|c| match c {
         NetCall::StartProxy { instance, .. } if instance.contains("-") => Some(NetReply::Error {
             raw: r#"{"code":"LIMIT","detail":"16"}"#.into(),
         }),
         c => waiting(c),
     });
-    assert_eq!(within(rig.dial("q", 11)).await.unwrap_err(), NetCode::Busy);
+    assert_eq!(within(rig.dial("q", 11)).await.unwrap_err(), NetCode::Limit);
     assert_eq!(
         rig.count(|c| matches!(c, NetCall::Stop { instance } if instance == "t")),
         0

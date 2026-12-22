@@ -86,10 +86,7 @@ fn every_code_has_one_recovery_and_retry_rule() {
         };
         assert_eq!(name, recovery, "{line}");
         assert_eq!(parsed.retryable(), retry == "1", "{line}");
-        let shown = if code == "LIMIT" { "BUSY" } else { code_name(code) };
-        assert_eq!(parsed.shown().as_str(), shown, "{line}");
     }
-    assert_eq!(NetCode::Limit.shown(), NetCode::Busy);
     // Made only by the kernel, so absent from the platform samples; it is
     // handled like a route that is no longer available.
     let route = NetCode::parse("ROUTE_CHANGED");

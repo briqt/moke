@@ -497,7 +497,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     private fun describeLogin(id: String, reason: NetworkLoginReason): String = when (reason) {
         is NetworkLoginReason.Store -> str(storeFailureMessage(reason.status.failure().reason))
         // 要先关掉使用它的会话；只有别的占用才是过一会儿就好。
-        NetworkLoginReason.InUse -> str(R.string.net_err_busy, networks.value.firstOrNull { it.id == id }?.name.orEmpty())
+        NetworkLoginReason.InUse -> str(R.string.net_err_in_use, networks.value.firstOrNull { it.id == id }?.name.orEmpty())
         is NetworkLoginReason.Network -> networks.value.firstOrNull { it.id == id }.let { entry ->
             if (reason.code == "BUSY" || entry == null) str(R.string.network_login_paused)
             else NetworkException(reason.code, entry, "").describe(getApplication())

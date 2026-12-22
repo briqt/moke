@@ -168,7 +168,7 @@ class NetworkLoginStateTest {
         until { vm.networkLive.value.phase(network.id) == TailnetPhase.ACTIVE }
         assertTrue(vm.loginTailnet(network, "key-1", editing = true) is Saved)
         until { vm.loginFlows.value[network.id]?.error != null }
-        assertEquals(app.localized(R.string.net_err_busy, network.name), vm.loginFlows.value[network.id]?.error)
+        assertEquals(app.localized(R.string.net_err_in_use, network.name), vm.loginFlows.value[network.id]?.error)
         vm.cancelLogin(network)
         until { vm.loginFlows.value.isEmpty() }
     }

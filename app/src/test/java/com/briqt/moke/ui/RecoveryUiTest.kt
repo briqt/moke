@@ -34,8 +34,10 @@ import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.StoreFailure
 import com.briqt.moke.data.StoreResult
 import com.briqt.moke.data.summary
+import com.briqt.moke.net.NetworkException
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
+import com.briqt.moke.net.describe
 import com.briqt.moke.terminal.HostTerminalSession
 import com.briqt.moke.terminal.PreviewTransport
 import com.briqt.moke.terminal.TerminalController
@@ -106,6 +108,13 @@ class RecoveryUiTest {
             activity.pause().stop().destroy()
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
         }
+    }
+
+    @Test fun aNetworkFailureSaysWhatMayHelp() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        fun text(code: String) = NetworkException(code, NetworkEntry(id = "n", name = "Home").summary(), "").describe(app)
+        assertEquals("“Home” is temporarily unavailable. Try again shortly.", text("BUSY"))
+        assertEquals("Too many networks are in use at once. Try again shortly or close some sessions.", text("LIMIT"))
     }
 
     @Test fun engineInitializationFailureRemainsVisibleWhenReturningToTheTerminal() {
