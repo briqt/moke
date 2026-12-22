@@ -57,4 +57,4 @@ See [CONTRIBUTING](CONTRIBUTING.md) for build instructions and contribution guid
 
 ## License
 
-The product layer (`app/`) is **GPL-3.0-or-later**; see [LICENSE](LICENSE) and [COPYRIGHT.md](COPYRIGHT.md). The vendored terminal modules are Apache-2.0, and the standalone mosh executable is GPLv3. Component sources, modifications and font licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Distributors must meet the applicable license and corresponding-source requirements.
+The product layer (`app/`) is **GPL-3.0-or-later**; see [LICENSE](LICENSE) and [COPYRIGHT.md](COPYRIGHT.md). The vendored terminal modules are Apache-2.0. Component sources, modifications and font licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Distributors must meet the applicable license and corresponding-source requirements.

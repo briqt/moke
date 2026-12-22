@@ -28,7 +28,7 @@ android {
         versionName = "0.2.7-rc.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
-        // mosh native 仅打包 arm64-v8a（scripts/build-mosh-native.sh）。
+        // 原生库只提供 arm64-v8a。
         ndk { abiFilters += "arm64-v8a" }
 
         // 可选崩溃上报端点：默认留空（源码自编译零外联），仅由官方构建期环境变量注入。
@@ -144,8 +144,10 @@ android {
             useLegacyPackaging = true
         }
         jniLibs {
-            // 必须解压 native 库到 nativeLibraryDir，才能作为独立进程 exec libmosh-client.so。
+            // 与 dex 同理：直接分发 APK，压缩原生库以减小下载体积，安装时再解压。
             useLegacyPackaging = true
+            // 旧构建在工作区留下的客户端程序：不再使用，也不打包。
+            excludes += "**/libmosh-client.so"
         }
         resources {
             excludes += setOf(

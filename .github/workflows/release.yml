@@ -32,8 +32,7 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      # mosh native 产物（GPLv3 二进制不入库）——发布包必须自行构建，否则 APK 缺 libmosh-client.so，
-      # 选 mosh 协议会因缺 native 库而不可用。见 scripts/build-mosh-native.sh。
+      # 原生库不入库，发布时从锁定输入构建。
       - name: Install NDK r30
         run: sdkmanager --install "ndk;30.0.16248370"
 
@@ -95,13 +94,6 @@ jobs:
           ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370" bash scripts/build-netbridge.sh
           git diff --exit-code HEAD -- netbridge/go.mod netbridge/go.sum
 
-      - name: Build mosh native (arm64-v8a)
-        run: |
-          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370"
-          grep -Fxq 'Pkg.Revision = 30.0.16248370' "$ANDROID_NDK_HOME/source.properties"
-          bash scripts/build-mosh-native.sh arm64-v8a
-          ls -lh app/src/main/jniLibs/arm64-v8a/
-
       - name: Decode signing keystore
         env:
           KS_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
@@ -132,7 +124,6 @@ jobs:
           APK=app/build/outputs/apk/release/app-release.apk
           version="$(apkanalyzer manifest version-name "$APK")"
           [[ "v$version" == "$GITHUB_REF_NAME" ]] || { echo "Packaged version does not match the tag" >&2; exit 1; }
-          unzip -l "$APK" | grep -q "lib/arm64-v8a/libmosh-client.so" || { echo "❌ $APK 缺 libmosh-client.so"; exit 1; }
           unzip -l "$APK" | grep -q "lib/arm64-v8a/libgojni.so" || { echo "❌ $APK 缺 libgojni.so"; exit 1; }
           unzip -l "$APK" | grep -q "lib/arm64-v8a/libmoke_core.so" || { echo "❌ $APK 缺 libmoke_core.so"; exit 1; }
           unzip -l "$APK" | grep -q "lib/arm64-v8a/libjnidispatch.so" || { echo "❌ $APK 缺 libjnidispatch.so"; exit 1; }

@@ -380,7 +380,13 @@ jobs:
         run: bash scripts/verify-bundled-fonts.sh apk app/build/outputs/apk/debug/app-debug.apk
 
       - name: Verify 16 KB ELF alignment
-        run: bash scripts/verify-elf-alignment.sh apk app/build/outputs/apk/debug/app-debug.apk
+        run: |
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          for lib in libmoke_core.so libgojni.so libjnidispatch.so; do
+            unzip -l "$APK" | grep -q "lib/arm64-v8a/$lib" || { echo "$APK is missing $lib"; exit 1; }
+          done
+          bash scripts/test-verify-elf-alignment.sh
+          bash scripts/verify-elf-alignment.sh apk "$APK"
 
       - name: Verify packaged core and notices
         run: |

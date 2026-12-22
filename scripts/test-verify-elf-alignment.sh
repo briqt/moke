@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 篡改回归测试：验证 verify-elf-alignment.sh 能准确拦截 4 KB (0x1000) 未对齐的 .so 与遗留 libtermux.so。
+# 篡改回归测试：验证 verify-elf-alignment.sh 能准确拦截 4 KB (0x1000) 未对齐的 .so 与已停用的原生库。
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -12,7 +12,8 @@ bash "$REPO_ROOT/scripts/verify-elf-alignment.sh" check >/dev/null
 # 2) 构造一个包含 p_align = 0x1000 (4 KB) PT_LOAD 段的伪 APK，断言 apk 模式拒绝且退出码非 0
 BAD_APK="$TMPD/bad.apk"
 GOOD_APK="$TMPD/good.apk"
-python3 - "$BAD_APK" "$GOOD_APK" <<'PY'
+OLD_APK="$TMPD/old.apk"
+python3 - "$BAD_APK" "$GOOD_APK" "$OLD_APK" <<'PY'
 import struct, sys, zipfile
 
 def make_elf64(p_align: int) -> bytes:
@@ -32,6 +33,10 @@ with zipfile.ZipFile(sys.argv[1], "w") as z:
 
 with zipfile.ZipFile(sys.argv[2], "w") as z:
     z.writestr("lib/arm64-v8a/libaligned.so", make_elf64(0x4000))
+
+with zipfile.ZipFile(sys.argv[3], "w") as z:
+    z.writestr("lib/arm64-v8a/libaligned.so", make_elf64(0x4000))
+    z.writestr("lib/arm64-v8a/libmosh-client.so", make_elf64(0x4000))
 PY
 
 if bash "$REPO_ROOT/scripts/verify-elf-alignment.sh" apk "$BAD_APK" >/dev/null 2>&1; then
@@ -40,4 +45,10 @@ if bash "$REPO_ROOT/scripts/verify-elf-alignment.sh" apk "$BAD_APK" >/dev/null 2
 fi
 
 bash "$REPO_ROOT/scripts/verify-elf-alignment.sh" apk "$GOOD_APK" >/dev/null
+
+# 3) 已停用的原生库即使对齐也不得进包
+if bash "$REPO_ROOT/scripts/verify-elf-alignment.sh" apk "$OLD_APK" >/dev/null 2>&1; then
+  echo "FAIL: verify-elf-alignment.sh accepted a retired library" >&2
+  exit 1
+fi
 echo "verify-elf-alignment tamper tests passed."

@@ -57,4 +57,4 @@ mosh 需要远端安装 `mosh-server`，且 UDP 数据通路可达。经代理�
 
 ## 许可
 
-产品层（`app/`）采用 **GPL-3.0-or-later**，见 [LICENSE](LICENSE) 与 [COPYRIGHT.md](COPYRIGHT.md)。内置的终端模块为 Apache-2.0，独立运行的 mosh 可执行文件为 GPLv3。组件来源、修改说明与字体许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。分发时须遵守各组件许可及对应源码提供义务。
+产品层（`app/`）采用 **GPL-3.0-or-later**，见 [LICENSE](LICENSE) 与 [COPYRIGHT.md](COPYRIGHT.md)。内置的终端模块为 Apache-2.0。组件来源、修改说明与字体许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。分发时须遵守各组件许可及对应源码提供义务。

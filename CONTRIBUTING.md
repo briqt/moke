@@ -29,7 +29,7 @@ export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370"
 # local.properties: sdk.dir=/path/to/Android/sdk
 ```
 
-All three native build scripts accept `ANDROID_NDK_HOME` or `ANDROID_NDK`; `ANDROID_NDK_HOME` takes precedence.
+Both native build scripts accept `ANDROID_NDK_HOME` or `ANDROID_NDK`; `ANDROID_NDK_HOME` takes precedence.
 
 ## Terminal engine inputs
 
@@ -68,18 +68,15 @@ bash scripts/verify-netbridge.sh check
 
 The builders create `app/libs/rust-core` and `app/libs/netbridge.aar` together with their content fingerprints. Each reuses a verified current artifact; otherwise it rebuilds with the locked inputs. Gradle checks production sources, dependency locks, build settings and artifact digests before building. Missing, stale or damaged artifacts must be rebuilt with the corresponding builder; Gradle does not rebuild them automatically. Do not copy build outputs without their generated fingerprints or edit fingerprints manually.
 
-The debug APK is written to `app/build/outputs/apk/debug/`. Debug builds can omit the mosh native artifacts; mosh is then unavailable. The primary font and symbol fallbacks are checked in. CJK uses system fonts by default; other fonts can be downloaded or imported through font management.
+The debug APK is written to `app/build/outputs/apk/debug/`. The primary font and symbol fallbacks are checked in. CJK uses system fonts by default; other fonts can be downloaded or imported through font management.
 
-## mosh native and release build
+## Release build
 
 ```bash
-bash scripts/build-mosh-native.sh arm64-v8a
 ./gradlew assembleRelease
 bash scripts/verify-bundled-fonts.sh apk app/build/outputs/apk/release/app-release.apk
 bash scripts/verify-core-distribution.sh apk app/build/outputs/apk/release/app-release.apk
 ```
-
-The mosh script builds `libmosh-client.so` (16 KB page-aligned) from mosh 1.4.0 sources plus the pinned rjyo/mosh-android prebuilt libraries and places it in `app/src/main/jniLibs/arm64-v8a/`. Rebuild it after changing the mosh native build inputs; the binary is not tracked in Git.
 
 The font verifier checks packaged font contents and rejects missing, extra or mismatched resources. The release APK is written to `app/build/outputs/apk/release/`. Configure `MOKE_KEYSTORE`, `MOKE_KEYSTORE_PASSWORD`, `MOKE_KEY_ALIAS` and `MOKE_KEY_PASSWORD` for release signing. Without signing configuration, a local release build uses the debug key and is not a replacement for the published stable-signature APK.
 
@@ -106,7 +103,7 @@ The Security Audit workflow checks Rust, Go and web viewer dependencies weekly a
 
 Run `python3 scripts/audit-vt.py` online to check upstream advisories for the native lock, including Zig packages and vendored C/C++. The security workflow runs the same check. Review new or changed advisories against the locked revisions and targets before updating `scripts/vt-advisories.json`. The feeds can be incomplete.
 
-The release workflow also builds mosh native artifacts, signs the APK and verifies packaged native libraries and fonts.
+The release workflow signs the APK and verifies the packaged native libraries and fonts.
 
 ## Code conventions
 

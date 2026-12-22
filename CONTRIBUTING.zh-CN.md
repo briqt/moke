@@ -29,7 +29,7 @@ export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370"
 # local.properties: sdk.dir=/path/to/Android/sdk
 ```
 
-三个 native 构建脚本均接受 `ANDROID_NDK_HOME` 或 `ANDROID_NDK`，前者优先。
+两个 native 构建脚本均接受 `ANDROID_NDK_HOME` 或 `ANDROID_NDK`，前者优先。
 
 ## 终端引擎构建输入
 
@@ -68,18 +68,15 @@ bash scripts/verify-netbridge.sh check
 
 上述脚本分别生成 `app/libs/rust-core` 与 `app/libs/netbridge.aar` 及其内容指纹。已验证且与当前输入一致的产物会直接复用，否则按锁定输入重新构建。Gradle 构建前核对生产源码、依赖锁、构建参数与产物摘要；产物缺失、陈旧或损坏时，须重新运行对应构建脚本，Gradle 不会自动重建。不要只复制产物而遗漏生成的指纹，也不要手工修改指纹。
 
-Debug APK 位于 `app/build/outputs/apk/debug/`。Debug 可以不准备 mosh native，此时 mosh 不可用。主字体与符号兜底资源已入库；中文默认使用系统字体，也可在字体管理中下载或导入其他字体。
+Debug APK 位于 `app/build/outputs/apk/debug/`。主字体与符号兜底资源已入库；中文默认使用系统字体，也可在字体管理中下载或导入其他字体。
 
-## mosh native 与 Release 构建
+## Release 构建
 
 ```bash
-bash scripts/build-mosh-native.sh arm64-v8a
 ./gradlew assembleRelease
 bash scripts/verify-bundled-fonts.sh apk app/build/outputs/apk/release/app-release.apk
 bash scripts/verify-core-distribution.sh apk app/build/outputs/apk/release/app-release.apk
 ```
-
-mosh 脚本从 mosh 1.4.0 源码及锁定的 rjyo/mosh-android 预编译库构建 16 KB 页对齐的 `libmosh-client.so`，输出到 `app/src/main/jniLibs/arm64-v8a/`。修改 mosh native 构建输入后须重建；二进制不入库。
 
 APK 字体校验按内容核对随包资源，拒绝缺失、额外或内容不符的字体。Release APK 位于 `app/build/outputs/apk/release/`。发布签名通过 `MOKE_KEYSTORE`、`MOKE_KEYSTORE_PASSWORD`、`MOKE_KEY_ALIAS`、`MOKE_KEY_PASSWORD` 配置；本地未配置签名时会使用 debug 密钥，不能替代固定签名的公开发布包。
 
@@ -106,7 +103,7 @@ CI 并行构建 Rust 核心和 Go 网络桥接，同时执行 Rust 测试与 Cli
 
 联网执行 `python3 scripts/audit-vt.py` 可核对原生依赖的上游通告，覆盖 Zig 包和内嵌 C/C++。安全巡检也会执行该命令。遇到新增或修订的通告，请按锁定版本和目标架构评估后再更新 `scripts/vt-advisories.json`。公开通告源可能不完整。
 
-发布工作流另行构建 mosh native、签名，并检查 APK 中的 native 库与字体。
+发布工作流会签名 APK，并检查包内原生库与字体。
 
 ## 代码约定
 

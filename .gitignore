@@ -13,7 +13,7 @@ captures/
 *.keystore
 *.jks
 
-# mosh native 产物：由 scripts/build-mosh-native.sh 生成（GPLv3 二进制不入库）
+# 旧构建遗留的原生二进制：不得入库，打包时也会排除
 app/src/main/jniLibs/**/*.so
 
 # 旧构建遗留的可下载字体：不得意外重新纳入随包资源

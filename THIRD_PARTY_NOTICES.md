@@ -89,8 +89,10 @@
 
 Android 依赖版本见 `gradle/libs.versions.toml`；内置文件查看器前端依赖与校验值见 `webviewer/package.json` 与 `webviewer/package-lock.json`；Rust 核心模块依赖与校验值见 `core/Cargo.toml` 与 `core/Cargo.lock`；Go 依赖的选定版本见 `netbridge/go.mod`，校验值见 `netbridge/go.sum`。其他 Go 模块保留各自许可，例如 `github.com/tailscale/wireguard-go` 为 MIT、`gvisor.dev/gvisor` 为 Apache-2.0。
 
-## mosh native 与分发义务
+## 分发义务
 
-`libmosh-client.so` 来自 [mobile-shell/mosh](https://github.com/mobile-shell/mosh) 1.4.0 前端与 [rjyo/mosh-android](https://github.com/rjyo/mosh-android) 预编译静态库，采用 **GPLv3**。它是通过 PTY 运行的独立可执行文件，不与应用产品层链接。构建入口为 `scripts/build-mosh-native.sh`，二进制不入库。
+当前源码构建的 APK 不含 `libmosh-client.so`，mosh 客户端由 `core/` 实现。
+
+此前发布的部分 APK 仍含该文件。它来自 [mobile-shell/mosh](https://github.com/mobile-shell/mosh) 1.4.0 前端与 [rjyo/mosh-android](https://github.com/rjyo/mosh-android) 预编译静态库，采用 **GPLv3**，是通过 PTY 运行的独立可执行文件，不与应用产品层链接。构建脚本及当时使用的输入说明见对应版本标签中的 `scripts/build-mosh-native.sh`。这些 APK 的许可与对应源码义务，不因后续版本移除该文件而改变。
 
 分发含 GPL 组件的 APK 或其他二进制时，须按适用 GPL 条款提供与所分发产物对应的完整源码，包括修改、必要构建脚本及 GPL 要求涵盖的链接依赖源码，并保留版权和许可通知。引用上游仓库或提供预编译库下载地址，不能代替对应源码义务；链接依赖仍须遵守各自许可。产品层的许可另见 [LICENSE](LICENSE) 与 [COPYRIGHT.md](COPYRIGHT.md)。

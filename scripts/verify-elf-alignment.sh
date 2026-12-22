@@ -108,6 +108,8 @@ if mode == "check":
             if so.name == "libtermux.so":
                 errors.append(f"{so.relative_to(repo_root)}: obsolete libtermux.so must not be present")
                 continue
+            if so.name == "libmosh-client.so":
+                continue  # 旧构建遗留，打包时排除；apk 模式会确认它不在包内
             try:
                 verify_elf_bytes(str(so.relative_to(repo_root)), so.read_bytes())
                 checked.append(str(so.relative_to(repo_root)))
@@ -123,8 +125,8 @@ elif mode == "apk":
         if not so_entries:
             errors.append(f"{arg}: APK contains no lib/**/*.so entries")
         for n in so_entries:
-            if n.endswith("/libtermux.so"):
-                errors.append(f"{arg}!/{n}: obsolete libtermux.so must not be packaged")
+            if n.endswith(("/libtermux.so", "/libmosh-client.so")):
+                errors.append(f"{arg}!/{n}: obsolete library must not be packaged")
                 continue
             label = f"{os.path.basename(arg)}!/{n}"
             try:

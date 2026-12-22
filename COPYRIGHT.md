@@ -24,6 +24,5 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 本仓库包含 vendored 的第三方组件，它们各自遵循其原始许可：
 
 - `terminal-view/` 源自 termux/termux-app，采用 **Apache License 2.0**（与 GPLv3 兼容）。全文见 [LICENSE-APACHE-2.0.txt](LICENSE-APACHE-2.0.txt)。
-- mosh native 组件为 **GPLv3**，以独立可执行文件形式随包分发。
 
 完整第三方清单见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
