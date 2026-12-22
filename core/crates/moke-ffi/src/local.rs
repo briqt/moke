@@ -104,8 +104,6 @@ mod tests {
                     normal: String::new(),
                     interrupted: String::new(),
                     command_exit: String::new(),
-                    ended_code: String::new(),
-                    ended_signal: String::new(),
                 },
                 size: VtSize {
                     columns: 20,

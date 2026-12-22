@@ -388,7 +388,7 @@ async fn exercise(case: Scenario) {
                 let cell = Arc::new(cell);
                 let launch = Launch {
                     endpoint: server.local_addr().unwrap(),
-                    setup: Some(setup),
+                    setup,
                     key: key(),
                     size: SIZE,
                 };
@@ -530,7 +530,7 @@ async fn exercise(case: Scenario) {
                 let cell = Arc::new(cell);
                 let launch = Launch {
                     endpoint: "127.0.0.1:1".parse().unwrap(),
-                    setup: Some(setup),
+                    setup,
                     key: key(),
                     size: SIZE,
                 };
@@ -731,7 +731,7 @@ async fn a_link_that_cannot_open_reports_its_own_reason() {
     assert!(held.is_ok());
     let launch = Launch {
         endpoint: "127.0.0.1:1".parse().unwrap(),
-        setup: Some(Setup::new(platform, Arc::default()).await.unwrap()),
+        setup: Setup::new(platform, Arc::default()).await.unwrap(),
         key: key(),
         size: SIZE,
     };

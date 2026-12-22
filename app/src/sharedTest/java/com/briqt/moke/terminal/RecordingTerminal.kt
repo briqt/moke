@@ -30,7 +30,7 @@ internal open class RecordingTerminal(context: Context) : KernelTerminal(context
     val typed: String get() = synchronized(typing) { typing.toString() }
 
     override val owner = KernelOwner()
-    override fun text() = TerminalText("", "", emptyMap(), "", "", "", "", "", "")
+    override fun text() = TerminalText("", "", emptyMap(), "", "", "", "")
     override suspend fun open(kernel: Kernel, op: OperationId, seed: KernelSeed): Admission = Admission.INVALID
     override fun start(session: HostTerminalSession) = Unit
     override fun control(kind: ScreenCommand, action: suspend (TerminalHandle) -> Unit) {

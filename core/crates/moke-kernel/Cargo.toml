@@ -14,7 +14,6 @@ moke-vt = { path = "../moke-vt", optional = true }
 moke-mosh = { path = "../moke-mosh", optional = true }
 getrandom.workspace = true
 moke-domain.workspace = true
-moke-pty.workspace = true
 moke-ssh.workspace = true
 moke-sync.workspace = true
 moke-telnet.workspace = true

@@ -20,7 +20,7 @@ pub(crate) enum Event {
     Ready,
     /// The attempt ended before the terminal became ready.
     Abandoned,
-    /// The client exited. Negative values are signals.
+    /// The client ended: zero normally, anything else after a failure.
     Exited(i32),
     /// Every local client resource is back.
     Reclaimed,

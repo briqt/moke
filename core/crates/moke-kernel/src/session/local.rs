@@ -132,8 +132,6 @@ mod tests {
             normal: "finished".into(),
             interrupted: String::new(),
             command_exit: String::new(),
-            ended_code: String::new(),
-            ended_signal: String::new(),
         };
         seed
     }

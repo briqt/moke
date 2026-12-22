@@ -471,7 +471,6 @@
     <string name="term_session_ended">[会话结束]</string>
     <string name="term_left_tmux">[已离开 tmux]</string>
     <string name="term_session_ended_code">[会话结束，退出码 %1$d]</string>
-    <string name="term_session_ended_signal">[会话结束，信号 %1$d]</string>
     <string name="font_no_url">该字体没有下载地址</string>
     <string name="font_checksum_failed">校验失败（sha256 不匹配）</string>
     <string name="font_zip_entry_missing">压缩包内未找到匹配 \'%1$s\' 的 ttf</string>

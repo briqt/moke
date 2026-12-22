@@ -59,7 +59,7 @@ internal class KernelTelnetTransport(
         val errors = (connection + jump).mapValues { TerminalStatusText.connectFailed(app, app.localized(it.value)) }
         return TerminalText(connecting, TerminalStatusText.connectFailed(app, app.localized(R.string.session_connect_failed)), errors,
             app.localized(R.string.telnet_connection_lost, app.localized(R.string.telnet_connection_closed)),
-            TerminalStatusText.sessionEnded(app, 0), TerminalStatusText.sessionEnded(app, 1), "", "", "")
+            TerminalStatusText.sessionEnded(app, 0), TerminalStatusText.sessionEnded(app, 1), "")
     }
 
     override fun setCharset(charset: TelnetCharset) {

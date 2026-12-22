@@ -45,10 +45,6 @@ pub struct Text {
     pub normal: String,
     pub interrupted: String,
     pub command_exit: String,
-    /// After a local client's nonzero exit; holds `{code}`.
-    pub ended_code: String,
-    /// After a local client ended by a signal; holds `{signal}`.
-    pub ended_signal: String,
 }
 /// What every terminal session needs, independent of its link.
 pub struct Seed {
@@ -547,28 +543,17 @@ async fn operate(
                     .replace("{command}", &command),
             )?;
         }
-        match d.client {
-            // A local client's status ends the session whatever it means remotely.
-            Some(0) => d.local(&seed.text.normal)?,
-            Some(code) if code > 0 => {
-                d.local(&seed.text.ended_code.replace("{code}", &code.to_string()))?
-            }
-            Some(signal) => d.local(
-                &seed
-                    .text
-                    .ended_signal
-                    .replace("{signal}", &signal.unsigned_abs().to_string()),
-            )?,
+        match d.display_code {
+            0 => d.local(&seed.text.normal)?,
             // The link came up but the connection failed. Say why, as before it came up.
-            None if d.display_code < 0 => {
+            ..0 => {
                 let line = seed.text.errors.get(&d.failure_key);
                 d.local(line.unwrap_or(&seed.text.failed))?;
             }
-            None if d.display_code != 0 => {
+            _ => {
                 d.local(&seed.text.disconnected)?;
                 d.local(&seed.text.interrupted)?;
             }
-            None => d.local(&seed.text.normal)?,
         }
         d.apply(Mutation::Eof)?;
     }
@@ -870,11 +855,8 @@ async fn serve(
                         if !absorb(d,live.origin,&mut live.login,chunk)? {break;}
                         tokio::task::yield_now().await;
                     }
-                    Ok(Received::Ended{exit,client})=>{
+                    Ok(Received::Ended{exit})=>{
                         d.exit=exit;
-                        d.client=client;
-                        // A signal is still an ended session, never a failed connection.
-                        if let Some(code)=client {d.display_code=if code>=0 {code} else {1};}
                         break;
                     }
                     Ok(Received::Unanswered) => {
@@ -954,8 +936,6 @@ mod tests {
                 normal: String::new(),
                 interrupted: String::new(),
                 command_exit: String::new(),
-                ended_code: String::new(),
-                ended_signal: String::new(),
             },
         }
     }

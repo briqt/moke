@@ -86,7 +86,7 @@ class TerminalSessionEndTest {
         }
 
         override val owner = KernelOwner()
-        override fun text() = TerminalText("", "", emptyMap(), "", "", "", "", "", "")
+        override fun text() = TerminalText("", "", emptyMap(), "", "", "", "")
         override suspend fun <T> admit(block: suspend (Kernel, OperationId) -> T): T =
             block(kernel, OperationId(ULong.MAX_VALUE, ULong.MAX_VALUE))
         override suspend fun open(kernel: Kernel, op: OperationId, seed: KernelSeed): Admission {

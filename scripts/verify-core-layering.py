@@ -10,7 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-FOUNDATION = {"moke-glyph", "moke-vt", "moke-text", "moke-mosh", "moke-pty", "moke-ssh", "moke-telnet", "moke-sync"}
+FOUNDATION = {"moke-glyph", "moke-vt", "moke-text", "moke-mosh", "moke-ssh", "moke-telnet", "moke-sync"}
 DOMAIN = {"moke-domain", "moke-kernel"}
 EXPORT = {"moke-ffi"}
 TOOLS = {"moke-bindgen"}

@@ -59,8 +59,6 @@ fn seed(target: &EffectiveTarget) -> Seed {
             normal: "finished".into(),
             interrupted: "interrupted".into(),
             command_exit: String::new(),
-            ended_code: String::new(),
-            ended_signal: String::new(),
         },
         size: SIZE,
         cursor: 0,

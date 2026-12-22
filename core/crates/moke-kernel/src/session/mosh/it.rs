@@ -49,8 +49,6 @@ fn seed(id: &str) -> Seed {
             normal: "finished".into(),
             interrupted: "interrupted".into(),
             command_exit: String::new(),
-            ended_code: "ended {code}".into(),
-            ended_signal: "signal {signal}".into(),
         },
         size: moke_vt::Size {
             cols: 80,
@@ -428,14 +426,14 @@ fn a_ready_client_shows_remote_output_and_ends_with_the_server() {
             // The marker is assembled remotely, so typed input cannot show it.
             type_line(&opened.session, "printf 'D%sNE\\n' O; exit").await;
             assert_eq!(host.ended(op).await, 1);
-            let (stage, code, client) = opened
+            let (stage, code, failure) = opened
                 .session
-                .turn(|d| (d.stage, d.display_code, d.client))
+                .turn(|d| (d.stage, d.display_code, d.failure()))
                 .await
                 .unwrap();
             assert_eq!(
-                (stage, code, client),
-                (Stage::Ended, 0, Some(0)),
+                (stage, code, failure),
+                (Stage::Ended, 0, None),
                 "{}",
                 text(&opened.session).await
             );
@@ -787,7 +785,7 @@ impl Launcher for Roaming {
         let inner = self.inner.clone();
         let mut swap = self.swap.clone();
         let impair = self.impair.clone();
-        let trace = launch.setup.as_ref().unwrap().hooks.trace.clone();
+        let trace = launch.setup.hooks.trace.clone();
         let (switched, traffic) = (self.switched.clone(), self.traffic.clone());
         Box::pin(async move {
             let server = launch.endpoint;
@@ -1136,8 +1134,8 @@ fn final_screen_precedes_eof_under_backpressure() {
                 assert_eq!(d.size.cols, 90);
                 assert_eq!(snap.routes[0], moke_vt::engine::VtScrollRoute::Local);
                 assert_eq!(
-                    (d.stage, d.client, d.rejected_writes),
-                    (Stage::Ended, Some(0), 0)
+                    (d.stage, d.display_code, d.rejected_writes),
+                    (Stage::Ended, 0, 0)
                 );
                 for binding in [1, 2] {
                     let frame = d

@@ -67,7 +67,7 @@ internal class KernelSshTransport(
         return TerminalText(connecting, TerminalStatusText.connectFailed(app, app.localized(R.string.session_connect_failed)), errors, app.sshDisconnectText(null),
             TerminalStatusText.sessionEnded(app, 0), TerminalStatusText.sessionEnded(app, 1),
             com.briqt.moke.LocaleManager.localizedContext(app).getString(R.string.startup_command_exited)
-                .replace("%1\$s", "{command}").replace("%2\$d", "{code}"), "", "")
+                .replace("%1\$s", "{command}").replace("%2\$d", "{code}"))
     }
 
     override fun onReady(snapshot: TerminalProjection) {

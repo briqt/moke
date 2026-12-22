@@ -17,7 +17,7 @@ internal open class PreviewTransport(context: Context, private val sample: ByteA
     KernelTerminal(context) {
     override val owner = KernelOwner()
 
-    override fun text() = TerminalText("", "", emptyMap(), "", "", "", "", "", "")
+    override fun text() = TerminalText("", "", emptyMap(), "", "", "", "")
 
     override suspend fun open(kernel: Kernel, op: OperationId, seed: KernelSeed): Admission =
         kernel.openLocal(op, LocalOpen(seed.id, LocalKind.Preview(sample), seed.text, seed.size, seed.cursor, seed.colors))

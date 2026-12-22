@@ -15,9 +15,7 @@ object TerminalStatusText {
         else context.localized(R.string.term_connect_failed, reason)
     }
 
-    fun sessionEnded(context: Context, exitCode: Int): String = when {
-        exitCode > 0 -> context.localized(R.string.term_session_ended_code, exitCode)
-        exitCode < 0 -> context.localized(R.string.term_session_ended_signal, -exitCode)
-        else -> context.localized(R.string.term_session_ended)
-    }
+    fun sessionEnded(context: Context, exitCode: Int): String =
+        if (exitCode == 0) context.localized(R.string.term_session_ended)
+        else context.localized(R.string.term_session_ended_code, exitCode)
 }

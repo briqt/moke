@@ -4,7 +4,7 @@
 //! Datagram client and lease owner. No display operation owns the driver.
 use super::{
     Cell, Hooks, HostAnswer, HostRequest, Platform, Session, SshError,
-    client::{Client, ClientError, ClientEvent, Launch, Launcher, Reclaim},
+    client::{Client, ClientError, Launch, Launcher, Reclaim},
 };
 use crate::{
     executor::Pools,
@@ -360,10 +360,10 @@ impl Drop for Running {
 }
 
 impl Client for Running {
-    fn presentation(&self) -> Option<udp::Control> {
-        Some(self.control.clone())
+    fn presentation(&self) -> udp::Control {
+        self.control.clone()
     }
-    fn next(self: Arc<Self>) -> Io<Result<ClientEvent, ClientError>> {
+    fn next(self: Arc<Self>) -> Io<Result<udp::Event, ClientError>> {
         Box::pin(async move {
             let event = self.reader.lock().await.next().await;
             #[cfg(test)]
@@ -376,7 +376,7 @@ impl Client for Running {
                 }
                 _ => {}
             };
-            Ok(ClientEvent::Presentation(event))
+            Ok(event)
         })
     }
     fn send(self: Arc<Self>, bytes: Vec<u8>) -> Io<Result<(), ClientError>> {
@@ -420,9 +420,7 @@ impl Launcher for Native {
         let (tx, rx) = oneshot::channel();
         // Even cancellation during CPU admission must not strand an open job.
         tokio::spawn(async move {
-            let Some(mut setup) = launch.setup else {
-                return;
-            };
+            let mut setup = launch.setup;
             // A direct link opens its socket below, so only later changes matter to it.
             let mut paths = match setup.relay {
                 Some(_) => setup.paths.take(),

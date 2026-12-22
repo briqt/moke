@@ -55,8 +55,6 @@ pub struct TerminalText {
     pub normal: String,
     pub interrupted: String,
     pub command_exit: String,
-    pub ended_code: String,
-    pub ended_signal: String,
 }
 
 #[derive(uniffi::Record)]

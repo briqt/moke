@@ -274,7 +274,6 @@ impl Link for Telnet {
                     // Telnet has no remote exit status.
                     return Ok(Received::Ended {
                         exit: None,
-                        client: None,
                     });
                 };
                 if let Some(coding) = chosen(&mut side.settings) {

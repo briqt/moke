@@ -93,7 +93,6 @@ impl Link for Shell {
                 }),
                 ChannelRead::Eof { exit_status } => Received::Ended {
                     exit: exit_status,
-                    client: None,
                 },
             })
         })

@@ -8,9 +8,6 @@ mod guard;
 #[cfg(all(test, unix))]
 mod it;
 mod native;
-/// The client process this link used to run. No production build has it.
-#[cfg(all(test, unix))]
-mod pty;
 mod remote;
 mod slot;
 #[cfg(test)]
@@ -19,7 +16,7 @@ mod tests;
 use super::*;
 use crate::executor::Pools;
 use crate::platform::{DialApproval, Progress};
-use client::{ClientError, ClientEvent, Launch, Launcher, Lifecycle, Reclaim};
+use client::{ClientError, Launch, Launcher, Lifecycle, Reclaim};
 use guard::{Effect, Event, Guard};
 use moke_domain::{tmux_capability, tmux_machine::TmuxReady, tmux_plan};
 use moke_ssh::{ConnectOptions, ExecOutcome, IoKind, SshConnect};
@@ -694,7 +691,7 @@ impl Start {
         self.cell.report(Event::Launching);
         let launch = Launch {
             endpoint,
-            setup: Some(setup),
+            setup,
             key: server.key,
             size: pty(*size.borrow()),
         };
@@ -750,31 +747,20 @@ struct Mosh {
 }
 impl Link for Mosh {
     fn presentation(&self) -> Option<crate::udp::Control> {
-        self.client.presentation()
+        Some(self.client.presentation())
     }
     fn read(self: Arc<Self>) -> Io<Result<Received, SshError>> {
         Box::pin(async move {
             match self.client.clone().next().await {
-                Ok(ClientEvent::Presentation(crate::udp::Event::Draining)) => {
-                    Ok(Received::Draining)
-                }
-                Ok(ClientEvent::Presentation(crate::udp::Event::Paint(offer))) => {
-                    Ok(Received::Paint(offer))
-                }
-                Ok(ClientEvent::Presentation(crate::udp::Event::Ended(result))) => match result {
-                    Ok(()) => Ok(Received::Ended {
-                        exit: None,
-                        client: Some(0),
-                    }),
+                Ok(crate::udp::Event::Draining) => Ok(Received::Draining),
+                Ok(crate::udp::Event::Paint(offer)) => Ok(Received::Paint(offer)),
+                Ok(crate::udp::Event::Ended(result)) => match result {
+                    Ok(()) => Ok(Received::Ended { exit: None }),
                     Err(moke_mosh::Error::NoAnswer) => Ok(Received::Unanswered),
                     Err(_) => Err(SshError::Io {
                         kind: IoKind::Other,
                     }),
                 },
-                #[cfg(test)]
-                Ok(ClientEvent::Output(_) | ClientEvent::Exited(_)) => {
-                    unreachable!("only a client process reports these")
-                }
                 Err(_) => {
                     self.client.quit();
                     Err(SshError::Io {

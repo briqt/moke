@@ -16,7 +16,7 @@ internal open class RefusedTransport(context: Context, reason: String) : KernelT
     private val line = TerminalStatusText.connectFailed(context, reason)
     override val owner = KernelOwner()
 
-    override fun text() = TerminalText("", line, emptyMap(), "", "", "", "", "", "")
+    override fun text() = TerminalText("", line, emptyMap(), "", "", "", "")
 
     override suspend fun open(kernel: Kernel, op: OperationId, seed: KernelSeed): Admission =
         kernel.openLocal(op, LocalOpen(seed.id, LocalKind.Refused, seed.text, seed.size, seed.cursor, seed.colors))

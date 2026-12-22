@@ -1424,7 +1424,6 @@ dependencies = [
  "libc",
  "moke-domain",
  "moke-mosh",
- "moke-pty",
  "moke-ssh",
  "moke-sync",
  "moke-telnet",
@@ -1444,13 +1443,6 @@ dependencies = [
  "ocb3",
  "prost",
  "zeroize",
-]
-
-[[package]]
-name = "moke-pty"
-version = "0.1.0"
-dependencies = [
- "libc",
 ]
 
 [[package]]

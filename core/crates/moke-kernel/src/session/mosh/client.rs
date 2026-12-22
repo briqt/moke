@@ -11,20 +11,9 @@ use std::sync::Arc;
 pub(crate) type Endpoint = std::net::SocketAddr;
 pub(crate) struct Launch {
     pub(crate) endpoint: Endpoint,
-    pub(super) setup: Option<super::native::Setup>,
+    pub(super) setup: super::native::Setup,
     pub(crate) key: MoshKey,
     pub(crate) size: Pty,
-}
-
-pub(crate) enum ClientEvent {
-    Presentation(crate::udp::Event),
-    /// What a client process drew.
-    #[cfg(test)]
-    Output(Vec<u8>),
-    /// A client process ended: once and last, after all output. Negative
-    /// values are signals.
-    #[cfg(test)]
-    Exited(i32),
 }
 
 /// Why a client failed, in words of its own: never remote text or key material.
@@ -63,12 +52,10 @@ impl Drop for Reclaim {
 /// never blocks and may be called more than once: it ends the client within
 /// a bounded time.
 pub(crate) trait Client: Send + Sync + 'static {
-    fn next(self: Arc<Self>) -> Io<Result<ClientEvent, ClientError>>;
+    fn next(self: Arc<Self>) -> Io<Result<crate::udp::Event, ClientError>>;
     fn send(self: Arc<Self>, bytes: Vec<u8>) -> Io<Result<(), ClientError>>;
     fn resize(self: Arc<Self>, size: Pty) -> Io<Result<(), ClientError>>;
-    fn presentation(&self) -> Option<crate::udp::Control> {
-        None
-    }
+    fn presentation(&self) -> crate::udp::Control;
     fn quit(&self);
 }
 

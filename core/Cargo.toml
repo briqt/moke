@@ -6,7 +6,6 @@ members = [
     "crates/moke-domain",
     "crates/moke-kernel",
     "crates/moke-mosh",
-    "crates/moke-pty",
     "crates/moke-ssh",
     "crates/moke-sync",
     "crates/moke-telnet",
@@ -29,7 +28,6 @@ encoding_rs = "0.8.44"
 getrandom = "0.2.15"
 libc = "0.2.172"
 moke-domain = { path = "crates/moke-domain" }
-moke-pty = { path = "crates/moke-pty" }
 moke-ssh = { path = "crates/moke-ssh" }
 moke-sync = { path = "crates/moke-sync" }
 moke-telnet = { path = "crates/moke-telnet" }

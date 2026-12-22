@@ -91,8 +91,7 @@ internal class KernelMoshTransport(
             UNANSWERED to R.string.mosh_no_answer,
         ).mapValues { TerminalStatusText.connectFailed(app, app.localized(it.value)) }
         return TerminalText("", TerminalStatusText.connectFailed(app, app.localized(R.string.session_connect_failed)), errors,
-            app.localized(R.string.mosh_interrupted), TerminalStatusText.sessionEnded(app, 0), TerminalStatusText.sessionEnded(app, 1), "",
-            template(R.string.term_session_ended_code, "{code}"), template(R.string.term_session_ended_signal, "{signal}"))
+            app.localized(R.string.mosh_interrupted), TerminalStatusText.sessionEnded(app, 0), TerminalStatusText.sessionEnded(app, 1), "")
     }
 
     override fun onReady(snapshot: TerminalProjection) {

@@ -1,8 +1,7 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Remote rules, the guard in every order, and the client process owner
-//! with real subprocesses.
+//! Remote rules, the guard in every order, and the control connection.
 use super::guard::{Effect, Event, Guard};
 use super::remote::*;
 
@@ -116,19 +115,6 @@ fn a_detached_server_is_reported_for_capture_whatever_the_bootstrap_status() {
     }
     assert!(matches!(finished(Some(0), connect, detached), (Booted::Server(_),Some(4321))));
     assert!(matches!(finished(Some(127), None, None), (Booted::Missing,None)));
-}
-
-#[cfg(unix)]
-#[test]
-fn a_client_program_gets_a_numeric_address_it_accepts() {
-    use super::pty::numeric;
-    use std::net::{SocketAddr, SocketAddrV6};
-    let parsed = |text: &str| numeric(text.parse::<SocketAddr>().unwrap());
-    assert_eq!(parsed("192.0.2.7:22"), "192.0.2.7");
-    assert_eq!(parsed("[2001:db8::1]:22"), "2001:db8::1");
-    assert_eq!(parsed("[::ffff:192.0.2.7]:22"), "192.0.2.7");
-    let scoped = SocketAddrV6::new("fe80::1".parse().unwrap(), 22, 0, 3);
-    assert_eq!(numeric(SocketAddr::V6(scoped)), "fe80::1%3");
 }
 
 #[tokio::test]
@@ -396,9 +382,9 @@ fn the_guard_cleans_up_at_most_once_and_settles_once_after_everything_is_back() 
             vec![Event::Committed, id(), Event::BootstrapDone, Event::Launching, Event::Ready, Event::Exited(0), Event::Reclaimed],
             0,
         ),
-        // A ready client failed or was killed.
+        // A ready client failed.
         (
-            vec![Event::Committed, id(), Event::BootstrapDone, Event::Launching, Event::Ready, Event::Exited(-9), Event::Reclaimed],
+            vec![Event::Committed, id(), Event::BootstrapDone, Event::Launching, Event::Ready, Event::Exited(1), Event::Reclaimed],
             1,
         ),
         // The client started but its launch failed before ready.
@@ -636,271 +622,6 @@ mod bootstrap {
         let gone = follow(Duration::from_secs(1), SLOW, true).await;
         assert_eq!(gone.identity, Some(proven()));
         assert_eq!(gone.ended, Duration::from_secs(1) + SLOW);
-    }
-}
-
-#[cfg(unix)]
-mod process {
-    use super::super::client::*;
-    use super::super::pty::*;
-    use std::sync::Arc;
-    use std::time::Duration;
-    use tokio::sync::watch;
-
-    #[derive(Debug, Clone, PartialEq)]
-    enum Life {
-        Spawned,
-        Exited(i32),
-        Reclaimed,
-    }
-    #[derive(Default)]
-    struct Record(watch::Sender<Vec<Life>>);
-    impl Lifecycle for Record {
-        fn spawned(&self) {
-            self.0.send_modify(|v| v.push(Life::Spawned));
-        }
-        fn exited(&self, status: i32) {
-            self.0.send_modify(|v| v.push(Life::Exited(status)));
-        }
-        fn reclaimed(&self) {
-            self.0.send_modify(|v| v.push(Life::Reclaimed));
-        }
-    }
-    impl Record {
-        async fn until(&self, life: Life) -> Vec<Life> {
-            let mut rx = self.0.subscribe();
-            tokio::time::timeout(Duration::from_secs(20), rx.wait_for(|v| v.contains(&life)))
-                .await
-                .expect("lifecycle deadline")
-                .unwrap()
-                .clone()
-        }
-    }
-
-    /// Stopping a child also hangs up its terminal; either signal may end it.
-    fn stopped(lives: &[Life]) -> bool {
-        matches!(lives, [Life::Spawned, Life::Exited(s), Life::Reclaimed] if *s < 0)
-    }
-
-    fn launcher(script: &str, grace: Duration, hooks: Hooks) -> PtyLauncher {
-        PtyLauncher::new(
-            Program {
-                path: "/bin/sh".into(),
-                cwd: "/".into(),
-                env: vec!["PATH=/usr/bin:/bin".into(), "MOSH_KEY=stale".into()],
-            },
-            tokio::runtime::Handle::current(),
-        )
-        .with(
-            grace,
-            Hooks {
-                script: Some(script.into()),
-                ..hooks
-            },
-        )
-    }
-    fn launch() -> Launch {
-        Launch {
-            endpoint: "127.0.0.1:1".parse::<Endpoint>().unwrap(),
-            setup: None,
-            key: super::super::remote::parse_connect("MOSH CONNECT 1 AAAAAAAAAAAAAAAAAAAAAA")
-                .unwrap()
-                .key,
-            size: moke_ssh::Pty {
-                cols: 80,
-                rows: 24,
-                px: 640,
-                py: 384,
-            },
-        }
-    }
-
-    #[tokio::test]
-    async fn a_failure_after_the_process_started_still_stops_and_reaps_it_once() {
-        let record = Arc::new(Record::default());
-        let hooks = Hooks {
-            fail_after_spawn: true,
-            ..Hooks::default()
-        };
-        let launcher = launcher("exec sleep 30", Duration::from_secs(5), hooks);
-        let result = launcher
-            .launch(launch(), Reclaim::new(record.clone()))
-            .await;
-        assert!(result.is_err());
-        let lives = record.until(Life::Reclaimed).await;
-        assert!(stopped(&lives), "{lives:?}");
-    }
-
-    #[tokio::test]
-    async fn an_abandoned_launch_stops_a_child_already_handed_over() {
-        let record = Arc::new(Record::default());
-        let (sent, handed) = std::sync::mpsc::channel();
-        let hooks = Hooks {
-            sent: std::sync::Mutex::new(Some(sent)),
-            ..Hooks::default()
-        };
-        let launcher = launcher("exec sleep 30", Duration::from_secs(5), hooks);
-        let pending = launcher.launch(launch(), Reclaim::new(record.clone()));
-        // The child is in the handoff and nobody has received it yet.
-        handed.recv_timeout(Duration::from_secs(20)).unwrap();
-        drop(pending);
-        let lives = record.until(Life::Reclaimed).await;
-        assert!(stopped(&lives), "{lives:?}");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn output_that_never_stops_cannot_hold_the_exit_past_its_drain_deadline() {
-        use tokio::time::Instant;
-        let drained = Instant::now() + Duration::from_secs(2);
-        let status = watch::Sender::new(Some(Exit { code: 3, drained }));
-        let always = || std::future::ready(Ok(Some(vec![b'x'])));
-        let mut outputs = 0;
-        loop {
-            match output(status.subscribe(), always()).await.unwrap() {
-                ClientEvent::Presentation(_) => unreachable!(),
-                ClientEvent::Output(_) => {
-                    outputs += 1;
-                    assert!(outputs <= 8, "the exit never came");
-                    tokio::time::advance(Duration::from_millis(500)).await;
-                }
-                ClientEvent::Exited(code) => {
-                    assert_eq!(code, 3);
-                    break;
-                }
-            }
-        }
-        assert!(Instant::now() >= drained);
-        // Before the deadline output still comes first, and an exit that
-        // arrives while nothing is readable waits out the rest of its bound.
-        let status = watch::Sender::new(None);
-        let pending = || std::future::pending::<Result<Option<Vec<u8>>, ClientError>>();
-        let start = Instant::now();
-        let waiting = tokio::spawn(output(status.subscribe(), pending()));
-        tokio::task::yield_now().await;
-        status.send_replace(Some(Exit {
-            code: -9,
-            drained: start + Duration::from_secs(2),
-        }));
-        assert!(matches!(waiting.await.unwrap(), Ok(ClientEvent::Exited(-9))));
-        assert_eq!(Instant::now(), start + Duration::from_secs(2));
-    }
-
-    #[tokio::test]
-    async fn every_byte_arrives_before_the_exit_it_preceded() {
-        let record = Arc::new(Record::default());
-        let launcher = launcher(
-            r"head -c 1048576 /dev/zero | tr '\000' x; exit 7",
-            Duration::from_secs(5),
-            Hooks::default(),
-        );
-        let client = launcher
-            .launch(launch(), Reclaim::new(record.clone()))
-            .await
-            .unwrap();
-        let mut total = 0;
-        let code = tokio::time::timeout(Duration::from_secs(30), async {
-            loop {
-                match client.clone().next().await.unwrap() {
-                    ClientEvent::Presentation(_) => unreachable!(),
-                    ClientEvent::Output(bytes) => {
-                        assert!(bytes.iter().all(|b| *b == b'x'));
-                        total += bytes.len();
-                    }
-                    ClientEvent::Exited(code) => break code,
-                }
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!((total, code), (1 << 20, 7));
-        drop(client);
-        assert_eq!(
-            record.until(Life::Reclaimed).await,
-            [Life::Spawned, Life::Exited(7), Life::Reclaimed]
-        );
-    }
-
-    /// A pending write that never yields would starve its own runtime, and
-    /// with it every bound inside the body, so the body runs on its own
-    /// thread and this waits for it with a bound of its own.
-    #[test]
-    fn quitting_a_client_that_ignores_it_kills_it_without_waiting_on_writes() {
-        let (done, finished) = std::sync::mpsc::channel();
-        let body = std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            runtime.block_on(quit_while_writing());
-            let _ = done.send(());
-        });
-        match finished.recv_timeout(Duration::from_secs(60)) {
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                panic!("the client's owner stopped making progress")
-            }
-            _ => {
-                if let Err(panic) = body.join() {
-                    std::panic::resume_unwind(panic);
-                }
-            }
-        }
-    }
-
-    async fn quit_while_writing() {
-        let record = Arc::new(Record::default());
-        // Like the packaged client, the child keeps its terminal raw and reads nothing.
-        let script = "stty raw -echo; printf R; exec sleep 30";
-        let launcher = launcher(script, Duration::from_millis(200), Hooks::default());
-        let client = launcher
-            .launch(launch(), Reclaim::new(record.clone()))
-            .await
-            .unwrap();
-        // Raw first: a canonical Linux terminal discards input past a full
-        // line, so a write there completes instead of staying pending.
-        let mut shown = Vec::new();
-        while !shown.contains(&b'R') {
-            match client.clone().next().await.unwrap() {
-                ClientEvent::Presentation(_) => unreachable!(),
-                ClientEvent::Output(bytes) => shown.extend(bytes),
-                ClientEvent::Exited(code) => panic!("the child exited with {code}"),
-            }
-        }
-        // A write that cannot drain stays pending while the client quits. Some
-        // systems block a full master even when it is nonblocking, so only
-        // Linux, where the product runs, holds one.
-        #[cfg(target_os = "linux")]
-        let writing = tokio::spawn(client.clone().send(vec![b'y'; 1 << 20]));
-        launcher.hooks.fail_resize.store(true, std::sync::atomic::Ordering::Release);
-        let size = moke_ssh::Pty {
-            cols: 100,
-            rows: 30,
-            px: 800,
-            py: 480,
-        };
-        assert!(client.clone().resize(size).await.is_err());
-        client.quit();
-        client.quit();
-        // Nobody reads, yet the exit still reaches the owner.
-        assert_eq!(
-            record.until(Life::Exited(-9)).await,
-            [Life::Spawned, Life::Exited(-9)]
-        );
-        // The descriptor stays open while the client is held.
-        assert!(!record.0.borrow().contains(&Life::Reclaimed));
-        // Killing the child closed the only slave, which fails the pending
-        // write rather than leaving it to hang.
-        #[cfg(target_os = "linux")]
-        {
-            let written = tokio::time::timeout(Duration::from_secs(20), writing)
-                .await
-                .expect("the pending write still hangs");
-            assert!(written.unwrap().is_err());
-        }
-        drop(client);
-        assert_eq!(
-            record.until(Life::Reclaimed).await,
-            [Life::Spawned, Life::Exited(-9), Life::Reclaimed]
-        );
     }
 }
 
