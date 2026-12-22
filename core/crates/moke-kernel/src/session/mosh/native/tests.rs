@@ -87,6 +87,13 @@ async fn an_invalid_relay_revokes_and_drops_queued_refreshes() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_network_refusal_is_explained_once_before_the_link_starts() {
+    for step in ["PROXY_NO_UDP", "PROXY_AUTH", "TIMEOUT"] {
+        exercise(Scenario::Refused(step)).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn unrelated_writes_recheck_without_restarting_or_losing_a_refresh() {
     exercise(Scenario::Stale).await;
 }
@@ -101,6 +108,8 @@ enum Scenario {
     Invalid,
     Abandon,
     Stale,
+    /// The proxy type, the relay's opening or its start is refused with this code.
+    Refused(&'static str),
 }
 
 fn refreshes(bridge: &FakeBridge) -> Vec<u64> {
@@ -150,7 +159,11 @@ async fn exercise(case: Scenario) {
             id: "proxy".into(),
             revision: 1,
             config: RouteNetworkConfig::Proxy {
-                proxy_type: "SOCKS5".into(),
+                proxy_type: match case {
+                    Scenario::Refused("PROXY_NO_UDP") => "HTTP",
+                    _ => "SOCKS5",
+                }
+                .into(),
                 host: "proxy.example".into(),
                 port: 1080,
             },
@@ -172,6 +185,14 @@ async fn exercise(case: Scenario) {
                             let reply=match call {
                                 NetCall::RetireList|NetCall::IdentityList=>NetReply::Ids(vec![]),
                                 NetCall::OpenRelay{..}|NetCall::CloseRelay{..} if case==Scenario::Abandon=>continue,
+                                NetCall::OpenRelay{..} if case==Scenario::Refused("PROXY_AUTH")=>{
+                                    assert!(bridge.error(serial,"PROXY_AUTH"));
+                                    continue;
+                                }
+                                NetCall::StartLocalRelay{..} if case==Scenario::Refused("TIMEOUT")=>{
+                                    assert!(bridge.error(serial,"TIMEOUT"));
+                                    continue;
+                                }
                                 NetCall::OpenRelay{target,..}=>{
                                     assert_eq!(target,"destination.example");
                                     NetReply::Port(40200)
@@ -207,6 +228,14 @@ async fn exercise(case: Scenario) {
                                     };
                                     physical.borrow_mut().push(name);
                                     port.host_answer(id, HostAnswer::Storage { reply }).await.unwrap();
+                                    continue;
+                                }
+                                if let HostRequest::Diagnostic { code, .. } = &request {
+                                    // As the application words it.
+                                    port.host_answer(id, HostAnswer::Failure {
+                                        message: format!("because {code}"),
+                                        code: Some(code.clone()),
+                                    }).await.unwrap();
                                     continue;
                                 }
                                 assert!(matches!(request, HostRequest::Route { jump: false, .. }));
@@ -262,12 +291,16 @@ async fn exercise(case: Scenario) {
             assert!(net.listed().await);
             let fake = fake::Fake::new();
             let session = fake::open(&port, op, fake.connector()).await;
+            let (notices, mut lines) = mpsc::channel(4);
+            if !matches!(case, Scenario::Refused(_)) {
+                lines.close();
+            }
             let platform = Arc::new(Platform {
                 port: port.clone(),
                 root: op,
                 target: Arc::new(target.clone()),
                 epoch: SessionNetworkEpoch(1),
-                notices: mpsc::channel(1).0,
+                notices,
                 approval: DialApproval::new(&port),
                 dial: crate::platform::NetworkDial::session(&port, op, op),
             });
@@ -344,6 +377,24 @@ async fn exercise(case: Scenario) {
                     1
                 );
                 session.stop();
+                assert!(net.finish(root).await);
+                return;
+            }
+            if let Scenario::Refused(step) = case {
+                let refused = match setup.open(&cell, "destination.example", 22).await {
+                    Ok(_) => setup.start(60001).await,
+                    Err(error) => Err(error),
+                };
+                assert!(matches!(refused, Err(SshError::Dial { code }) if code == step));
+                // The terminal shows this line and the host offers its way out.
+                let Ok(crate::platform::Progress::Failure(line)) = lines.try_recv() else {
+                    panic!("{step} was not explained");
+                };
+                assert_eq!(line, format!("because {step}"));
+                assert!(lines.try_recv().is_err());
+                drop(setup);
+                session.stop();
+                super::super::finish_guard(&port, guard, &cell).await;
                 assert!(net.finish(root).await);
                 return;
             }

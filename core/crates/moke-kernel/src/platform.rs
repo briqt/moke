@@ -648,7 +648,8 @@ impl Platform {
         }))
     }
 
-    async fn diagnosed<T>(&self, result: Result<T, NetCode>) -> Result<T, SshError> {
+    /// Lets the host word a network failure and note its way out.
+    pub(crate) async fn diagnosed<T>(&self, result: Result<T, NetCode>) -> Result<T, SshError> {
         match result {
             Ok(v) => Ok(v),
             Err(NetCode::Cancelled) => Err(SshError::Cancelled),

@@ -186,13 +186,17 @@ impl Setup {
         host: &str,
         port: u16,
     ) -> Result<Option<String>, SshError> {
-        let net = self.route.platform.port.network.clone();
-        let mut grant = self.route.review().await.map_err(dial)?;
+        let platform = self.route.platform.clone();
+        let net = platform.port.network.clone();
+        // The host already explained a route it refused. What is found here
+        // or in the network goes to it for its wording and the way out.
+        let mut grant = match self.route.review().await {
+            Err(NetCode::ProxyNoUdp) => platform.diagnosed(Err(NetCode::ProxyNoUdp)).await?,
+            grant => grant.map_err(dial)?,
+        };
         let literal = if matches!(grant.binding, Binding::Tailnet { .. }) {
-            let ip = net
-                .resolve(grant, host, port, &mut self.route)
-                .await
-                .map_err(dial)?;
+            let ip = net.resolve(grant, host, port, &mut self.route).await;
+            let ip = platform.diagnosed(ip).await?;
             grant = self.route.review().await.map_err(dial)?;
             Some(ip)
         } else {
@@ -210,11 +214,10 @@ impl Setup {
         };
         let target = literal.as_deref().unwrap_or(host);
         *cell.local_relay.lock().unwrap() = super::LocalRelay::Opening;
-        let lease = Arc::new(
-            net.open_relay(holder, grant, target.to_owned(), &mut self.route)
-                .await
-                .map_err(dial)?,
-        );
+        let lease = net
+            .open_relay(holder, grant, target.to_owned(), &mut self.route)
+            .await;
+        let lease = Arc::new(platform.diagnosed(lease).await?);
         *cell.local_relay.lock().unwrap() = super::LocalRelay::Held(lease.clone());
         self.relay = Some(lease);
         Ok(literal)
@@ -225,15 +228,15 @@ impl Setup {
             return Ok(());
         };
         let auth = udp::LocalAuth::generate().map_err(|_| SshError::Callback)?;
-        lease
+        let started = lease
             .start_local(
                 port,
                 RelayAuth::new(auth.expose().to_vec()),
                 self.session.relay_session(),
                 &mut self.route,
             )
-            .await
-            .map_err(dial)?;
+            .await;
+        self.route.platform.diagnosed(started).await?;
         self.auth = Some(auth);
         Ok(())
     }
