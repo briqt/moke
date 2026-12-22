@@ -4,6 +4,7 @@ import android.app.Instrumentation
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
@@ -64,6 +65,8 @@ internal class MokeActivityFixture private constructor(private val activity: Mai
             val uiAutomation = InstrumentationRegistry.getInstrumentation().uiAutomation
             val deadline = SystemClock.uptimeMillis() + timeoutMillis
             while (true) {
+                // The client's node cache can stay stale when an app update does not invalidate it, so read it afresh.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) uiAutomation.clearCache()
                 if (predicate()) return
                 val remaining = deadline - SystemClock.uptimeMillis()
                 if (remaining <= 0) {
