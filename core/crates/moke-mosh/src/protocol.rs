@@ -682,12 +682,23 @@ impl Peer {
                     };
                     return ack.min(at.saturating_add(backoff));
                 }
-                let wait = if self.input.pending() && !stalled {
-                    self.transport.rto_ms() + 100
+                let again = if !self.input.pending() || stalled {
+                    last.saturating_add(HEARTBEAT)
                 } else {
-                    HEARTBEAT
+                    // If any state was overdue at the last send, it is unknown
+                    // whether anything arrives. Input is then repeated at the
+                    // pace of new input. After a pause that state is the last
+                    // heartbeat or empty acknowledgment, which the peer does
+                    // not answer by itself.
+                    let pause = self.transport.rto_ms() + 100;
+                    let since = self.input.waiting_since().unwrap_or(last);
+                    last.saturating_add(if since.saturating_add(pause) <= last {
+                        self.transport.interval_ms()
+                    } else {
+                        pause
+                    })
                 };
-                ack.min(self.input_due()).min(last.saturating_add(wait))
+                ack.min(self.input_due()).min(again)
             }
             Phase::Draining if self.remote_deadline.is_some() => {
                 ack.min(last.saturating_add(HEARTBEAT))
@@ -809,7 +820,8 @@ impl Peer {
                     if self.probe.is_none() && (batch.probe || !self.input.has_sent()) {
                         self.first_on_path = batch.number();
                     }
-                    if self.input.sent(batch) {
+                    let at = self.last_send.unwrap_or(now.runnable);
+                    if self.input.sent(batch, at) {
                         self.last_input = self.last_send;
                     }
                     // A probe can replace the retry timer, never the
@@ -1384,5 +1396,135 @@ mod tests {
         let key = emit(&mut p, 301, SendResult::Sent);
         assert_eq!((key.new, key.old), (3, 2));
         assert_eq!(key.diff, [10, 5, 18, 3, 34, 1, b'A']);
+    }
+
+    /// Every send of an established peer as time and state, while keys are
+    /// typed at the given times. Sends are 250 ms apart and a state is
+    /// overdue after 1100 ms, as no round trip was measured. Only input is
+    /// answered, like by a server that has nothing to show.
+    fn traffic(typed: &[(u64, &[u8])], until: u64, answer: Option<u64>) -> (Peer, Vec<(u64, u64)>) {
+        let mut p = peer();
+        sent(&mut p, at(0));
+        p.accept(at(1), packet(0, 1, 1), &mut |_| Receipt::Stored)
+            .unwrap();
+        let (mut seen, mut acks) = (Vec::new(), std::collections::VecDeque::new());
+        for ms in 2..until {
+            for (_, keys) in typed.iter().filter(|(time, _)| *time == ms) {
+                p.input(at(ms), Input::Keys(keys)).unwrap();
+            }
+            while let Some((_, n)) = acks.pop_front_if(|(time, _)| *time <= ms) {
+                p.accept(at(ms), packet(0, 1, n), &mut |_| panic!())
+                    .unwrap();
+            }
+            if p.delay_ms(at(ms)) == Some(0) {
+                let number = emit(&mut p, ms, SendResult::Sent).new;
+                seen.push((ms, number));
+                acks.extend(
+                    answer
+                        .filter(|_| p.input.pending())
+                        .map(|wait| (ms + wait, number)),
+                );
+            }
+        }
+        (p, seen)
+    }
+
+    #[test]
+    fn input_is_repeated_soon_while_an_older_state_is_overdue() {
+        let key: &[u8] = b"A";
+        for (typed, answer, expected) in [
+            // The heartbeat sent at 3000 is overdue from 4100 on. It is
+            // unknown then whether anything arrives.
+            (4099, 600, vec![(4100, 3), (4350, 3), (4600, 3)]),
+            // It was not yet when the key was sent, only when it was repeated.
+            (4098, 9000, vec![(4099, 3), (5199, 3), (5449, 3)]),
+            // Nothing else is under way, neither at first nor later on.
+            (
+                500,
+                9000,
+                vec![(501, 2), (1601, 2), (2701, 2), (3801, 2), (4901, 2)],
+            ),
+        ] {
+            let (_, mut seen) = traffic(&[(typed, key)], 5600, Some(answer));
+            seen.retain(|(ms, _)| *ms > typed);
+            assert_eq!(seen, expected, "{typed} {answer}");
+        }
+        // A probe of another path is a state of its own. The input before it
+        // is no younger for that.
+        let (mut p, _) = traffic(&[(500, key)], 1500, None);
+        p.path_changed(at(1500));
+        for ms in [1500, 2600, 2850] {
+            assert_eq!(p.delay_ms(at(ms - 1)), Some(u64::from(ms != 1500)));
+            assert_eq!(emit(&mut p, ms, SendResult::Sent).new, 3);
+        }
+        // What follows goes along, and brings what the first packets lost.
+        let (mut p, seen) = traffic(&[(4200, key), (4210, key)], 5000, Some(600));
+        assert_eq!(seen[1..], [(4201, 3), (4451, 4), (4701, 4)]);
+        // A state that came more than once stands for the same keys.
+        for (number, keys) in [(3, 1), (3, 1), (4, 2), (4, 2)] {
+            assert_eq!(p.echoed(number), Some(keys));
+        }
+    }
+
+    #[test]
+    fn only_very_slow_typing_repeats_each_key() {
+        // The empty state that acknowledges a screen is sent 401 ms after the
+        // key, so it is overdue when the next key follows after 1501 ms.
+        for (gap, repeated) in [(1500, true), (1499, false), (800, false)] {
+            let (mut p, _) = traffic(&[], 3001, None);
+            let mut last = 0;
+            for n in 0..4 {
+                let start = 4200 + gap * n;
+                p.input(at(start), Input::Keys(b"A")).unwrap();
+                let key = emit(&mut p, start + 1, SendResult::Sent).new;
+                assert!(key > last);
+                if n == 0 || repeated {
+                    assert_eq!(emit(&mut p, start + 251, SendResult::Sent).new, key);
+                }
+                assert!(p.poll(at(start + 300), &[]).unwrap().is_none());
+                advance(&mut p, start + 301, n + 2, key);
+                last = emit(&mut p, start + 401, SendResult::Sent).new;
+                assert!(last > key && !p.input.pending());
+            }
+        }
+        // Without an answer the first state is overdue while typing goes on.
+        // A late answer leaves one that was not overdue at the last send.
+        let typed: Vec<_> = (0..30).map(|n| (500 + 60 * n, &b"A"[..])).collect();
+        let (mut p, seen) = traffic(&typed, 2510, None);
+        assert_eq!(seen[7..], [(2251, 9), (2501, 9)]);
+        assert_eq!(p.delay_ms(at(2510)), Some(241));
+        p.accept(at(2520), packet(0, 1, 5), &mut |_| panic!())
+            .unwrap();
+        assert_eq!(p.delay_ms(at(2520)), Some(1081));
+        p.accept(at(2530), packet(0, 1, 9), &mut |_| panic!())
+            .unwrap();
+        assert!(p.delay_ms(at(2530)).unwrap() > 2000);
+    }
+
+    #[test]
+    fn typing_a_paste_and_a_dead_link_keep_their_pace() {
+        let key: &[u8] = b"A";
+        let typed: Vec<_> = (0..100).map(|n| (4200 + 60 * n, key)).collect();
+        let (_, seen) = traffic(&typed, 13_000, Some(300));
+        let paced = |n: usize| (4201 + 250 * n as u64, 3 + n as u64);
+        assert_eq!(seen[1..], (0..25).map(paced).collect::<Vec<_>>());
+        // Only the first part of a paste follows a heartbeat.
+        let mut state = 1u32;
+        let noise: Vec<u8> = (0..40_000)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 24) as u8
+            })
+            .collect();
+        let (_, seen) = traffic(&[(4200, &noise)], 7000, Some(600));
+        let parts = [(4201, 3), (4451, 3), (4701, 3), (4802, 4), (5403, 5)];
+        assert_eq!(seen[1..], parts);
+        // Without any answer the pace ends with the retry budget, counted
+        // from the last answer. Later it goes out with each heartbeat.
+        let (_, seen) = traffic(&[(4200, key)], 30_000, None);
+        let mut due: Vec<_> = (0..24).map(|n| 4201 + 250 * n).collect();
+        due.extend((1..=6).map(|n| 9951 + HEARTBEAT * n));
+        let times: Vec<_> = seen[1..].iter().map(|(ms, _)| *ms).collect();
+        assert_eq!(times, due);
     }
 }

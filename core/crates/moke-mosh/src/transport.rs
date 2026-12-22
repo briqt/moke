@@ -450,19 +450,21 @@ impl Transport {
 
 #[cfg(test)]
 impl Transport {
-    // Read a single locally produced packet for wire-level assertions.
+    // Read a locally produced group for wire-level assertions.
     pub(super) fn inspect(&self, packets: &[Vec<u8>]) -> Instruction {
-        let [packet] = packets else {
-            panic!("expected a single packet")
-        };
-        let seq = u64::from_be_bytes(packet[..8].try_into().unwrap());
-        let plain = self
-            .cipher
-            .decrypt(&nonce(seq).into(), &packet[8..])
-            .unwrap();
-        assert_eq!(plain[12..14], [0x80, 0]);
+        let mut packed = Vec::new();
+        for (i, packet) in packets.iter().enumerate() {
+            let seq = u64::from_be_bytes(packet[..8].try_into().unwrap());
+            let plain = self
+                .cipher
+                .decrypt(&nonce(seq).into(), &packet[8..])
+                .unwrap();
+            let last = u16::from(i + 1 == packets.len()) << 15;
+            assert_eq!(plain[12..14], (last | i as u16).to_be_bytes());
+            packed.extend_from_slice(&plain[14..]);
+        }
         let mut data = Vec::new();
-        std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(&plain[14..]), &mut data)
+        std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(&packed[..]), &mut data)
             .unwrap();
         Instruction::decode(&data).unwrap()
     }

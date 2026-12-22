@@ -24,6 +24,8 @@ struct Prefix {
     end: u64,
     /// Key bytes among its units.
     keys: u64,
+    /// When it was sent last.
+    at: u64,
 }
 
 /// Prepared state is not an acknowledgment target until all packets have
@@ -247,7 +249,12 @@ impl Journal {
         };
         self.frozen = self.frozen.max(end);
         let reservation = Reservation {
-            prefix: Prefix { number, end, keys },
+            prefix: Prefix {
+                number,
+                end,
+                keys,
+                at: 0,
+            },
             probe: probe || retry.is_some_and(|r| r.probe),
             blocked_at: if extend {
                 (end < self.end).then_some(self.head.number)
@@ -267,9 +274,18 @@ impl Journal {
         ))
     }
 
+    /// When the oldest state without an acknowledgment was sent.
+    pub fn waiting_since(&self) -> Option<u64> {
+        self.sent.front().map(|p| p.at)
+    }
+
     /// Returns whether this send advanced the actual input position.
-    pub fn sent(&mut self, r: Reservation) -> bool {
+    pub fn sent(&mut self, mut r: Reservation, at: u64) -> bool {
+        r.prefix.at = at;
         if r.prefix.number <= self.tip.number {
+            if let Some(last) = self.sent.back_mut().filter(|p| p.number == r.prefix.number) {
+                last.at = at;
+            }
             return false;
         }
         let advanced = r.prefix.end > self.tip.end;
@@ -294,7 +310,7 @@ impl Journal {
     #[cfg(test)]
     fn frame(&mut self, ack: u64, allow_input: bool, probe: bool) -> Result<Instruction> {
         let (frame, r) = self.prepare(ack, allow_input, probe, None)?;
-        self.sent(r);
+        self.sent(r, 0);
         Ok(frame)
     }
 
@@ -416,7 +432,7 @@ mod tests {
         let passed = j.frame(0, true, true).unwrap().new;
         let (retry, batch) = j.prepare(0, true, false, Some(failed)).unwrap();
         assert!(first < probe && probe < resized && failed.number() < passed && passed < retry.new);
-        j.sent(batch);
+        j.sent(batch, 0);
         // Acknowledged input leaves the journal, not the count.
         assert!(j.acknowledge(resized));
         // The number the failed batch would have had says less, never more.
