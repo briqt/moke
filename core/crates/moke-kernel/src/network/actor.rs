@@ -502,6 +502,8 @@ pub(super) struct Pending {
     pub due: Option<u64>,
     ready: Option<Claim>,
     birth: Option<u64>,
+    /// The marker read that says whether a node may be started for it.
+    marker: Option<u64>,
     retried: bool,
 }
 
@@ -526,6 +528,8 @@ pub(super) enum Timer {
     Login,
     /// Samples for visible pages and an attempt waiting for the browser.
     Sampler,
+    /// The marker read has taken long enough.
+    MarkerRead,
 }
 
 /// Readiness polling of the tailnet instance.
@@ -1545,6 +1549,7 @@ impl Actor {
                 );
                 self.refresh_done(Claim { birth: 0, due });
                 self.marker_done(due);
+                self.marker_told(due);
             }
             Purpose::MarkerWrite { generation } => {
                 // A generation change already owns a retirement. Its drain
@@ -1874,6 +1879,7 @@ impl Actor {
             due: None,
             ready: None,
             birth: None,
+            marker: None,
             retried: false,
         };
         let op = u.op;
@@ -1946,6 +1952,9 @@ impl Actor {
                     }
                 }
             }
+        }
+        if target.is_none() && config.kind() == NetKind::Tailnet && !self.may_start(op, &config) {
+            return;
         }
         if !self.reserve(Channel::Normal, Intent::Use(op)) {
             return;
@@ -2022,6 +2031,47 @@ impl Actor {
         let p = self.uses.get_mut(&op).unwrap();
         p.due = Some(due);
         self.submit(due, call);
+    }
+
+    /// Whether the use may start the tailnet node: only once the network is
+    /// known to be logged in. A node without a login could only find out that
+    /// it needs one. Otherwise the use has ended, or waits for the marker.
+    fn may_start(&mut self, op: u64, config: &Config) -> bool {
+        if !self.adopt(config) {
+            self.finish_use(op, UseReply::Failed(NetCode::Busy));
+            return false;
+        }
+        let code = match self.m.marker {
+            machine::Marker::Present => return true,
+            // As the check before connecting puts it.
+            machine::Marker::Absent if self.m.expired => NetCode::LoginExpired,
+            machine::Marker::Absent => NetCode::NeedsLogin,
+            machine::Marker::Unread => {
+                // It waits for one read. One that told nothing ends it.
+                let asked = self.uses[&op].marker;
+                if asked.is_none() {
+                    self.load_marker(config, None);
+                }
+                let reading = self.marker_reading();
+                if reading.is_some() && asked.is_none_or(|due| Some(due) == reading) {
+                    self.uses.get_mut(&op).unwrap().marker = reading;
+                    self.waiting.push(op);
+                    return false;
+                }
+                NetCode::Busy
+            }
+        };
+        self.finish_use(op, UseReply::Failed(code));
+        false
+    }
+
+    /// The marker read `due` ended: uses that waited for it go on.
+    fn marker_told(&mut self, due: u64) {
+        for op in self.waiting.clone() {
+            if self.uses.get(&op).is_some_and(|p| p.marker == Some(due)) {
+                self.advance_use(op);
+            }
+        }
     }
 
     /// Uses waiting for readiness or a start fail if they no longer pass.
@@ -2329,19 +2379,43 @@ impl Actor {
         }
         self.transient = None;
         self.recheck_waiting();
+        if self.withdraw_call(c.due) && self.sampling.get(&self.id) == Some(&c) {
+            self.sampling.remove(&self.id);
+        }
+    }
+
+    /// Takes back a call that still waits for a slot.
+    fn withdraw_call(&mut self, due: u64) -> bool {
         let Some(id) = self
             .pending
             .iter()
-            .find_map(|(&id, i)| matches!(i,Intent::Background(d,_) if *d==c.due).then_some(id))
+            .find_map(|(&id, i)| matches!(i,Intent::Background(d,_) if *d==due).then_some(id))
         else {
-            return;
+            return false;
         };
         self.pending.remove(&id);
         self.rt.table.lock().unwrap().withdraw(id);
-        if self.sampling.get(&self.id) == Some(&c) {
-            self.sampling.remove(&self.id);
+        self.reject(due);
+        true
+    }
+
+    /// The marker read has taken long enough, waiting for a slot included.
+    /// It ends as any call does: never sent, or overdue. This bounds the
+    /// wait and is no exact time: a read just sent keeps the call's own
+    /// limit, and an answer that comes in first still counts.
+    fn marker_overdue(&mut self) {
+        let Some(due) = self.marker_reading() else {
+            return;
+        };
+        if !self.withdraw_call(due)
+            && let Some(serial) = self.records.get(&due).and_then(|rec| rec.r.call)
+        {
+            let _ = self.settle.send(Settled {
+                due,
+                serial,
+                settle: Settle::Overdue,
+            });
         }
-        self.reject(c.due);
     }
 
     fn sampled(
@@ -2929,23 +3003,12 @@ impl Actor {
         }
         if let Some(config) = &config {
             self.adopt(config);
-        }
-        let control = config.as_ref().and_then(|c| c.control()).map(str::to_owned);
-        if self.m.retire.is_none()
-            && self.m.kind == NetKind::Tailnet
-            && self.m.marker == machine::Marker::Unread
-            && let Some(control) = control
-        {
-            let due = self.call(
-                Purpose::MarkerRead {
-                    generation: self.m.generation,
-                    control,
-                },
-                NetCall::MarkerRead {
-                    network: self.id.clone(),
-                },
-            );
-            self.refresh_calls.insert(Claim { birth: 0, due });
+            self.load_marker(config, None);
+            if self.m.marker == machine::Marker::Unread
+                && let Some(due) = self.marker_reading()
+            {
+                self.refresh_calls.insert(Claim { birth: 0, due });
+            }
         }
         let running: Vec<_> = self
             .m
@@ -3174,6 +3237,7 @@ impl Actor {
                 Timer::Login => self.login_timer(),
                 Timer::LoginDeadline => self.login_deadline(),
                 Timer::Sampler => self.sampler(),
+                Timer::MarkerRead => self.marker_overdue(),
             }
         }
     }

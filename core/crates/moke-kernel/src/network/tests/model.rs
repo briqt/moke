@@ -12,7 +12,7 @@ use crate::network::{
 use crate::store::StoreStatus;
 use moke_domain::network::due::Stage;
 use moke_domain::network::login::{Attempt, Flow, LIFETIME, Stage as LoginStage};
-use moke_domain::network::machine::{NodeState, Phase};
+use moke_domain::network::machine::{Marker, NetKind, NodeState, Phase};
 use std::{
     cell::RefCell,
     future::Future,
@@ -92,11 +92,23 @@ struct Lab {
     completed: Option<u64>,
     /// An attempt logged its node out while it waited for the browser; one
     /// outlived its deadline until a resume settled it; one ended because an
-    /// edit stopped its node.
-    reached: [bool; 3],
+    /// edit stopped its node; a use started one.
+    reached: [bool; 4],
 }
 impl Lab {
+    /// Known to be logged in.
     fn new() -> Self {
+        let mut lab = Self::unread();
+        lab.log_in();
+        lab
+    }
+    fn log_in(&mut self) {
+        let a = &mut self.lanes[0].0;
+        assert!(a.select_kind(NetKind::Tailnet));
+        a.m.marker = Marker::Present;
+        a.publish();
+    }
+    fn unread() -> Self {
         let net = Network::with_scope(GoScope::new());
         let bridge = Arc::new(FakeBridge::new());
         let lineage = Arc::new(AtomicU64::new(1));
@@ -110,6 +122,7 @@ impl Lab {
             lineage: lineage.clone(),
             unreadable: Default::default(),
             meanwhile: Default::default(),
+            unsettled: Default::default(),
         });
         let clock = Arc::new(ModelClock::default());
         let (rt, _) = Runtime::build(
@@ -156,7 +169,7 @@ impl Lab {
             shown: None,
             deadlines: Rc::default(),
             completed: None,
-            reached: [false; 3],
+            reached: [false; 4],
             issued: vec![],
             returns: HashMap::new(),
         }
@@ -248,6 +261,12 @@ impl Lab {
             ) {
                 assert_eq!(a.gates.fences.load(Ordering::SeqCst), 0);
                 assert!(a.m.retire.is_none() && !a.m.fault && a.rt.admitting());
+            }
+            // Only a login and a cleanup start the node of a network that is
+            // not known to be logged in.
+            if is("StartNode")(&call) && a.m.retire.is_none() && !a.login_starts() {
+                assert_eq!(a.m.marker, Marker::Present);
+                self.reached[3] = true;
             }
             let serial = serial as u64;
             match call {
@@ -548,11 +567,11 @@ impl Lab {
         begin(async move { net.retire(STORE, "t", Some(tailnet("t")), 2, local).await })
     }
     fn running(&mut self) {
+        self.log_in();
         let mut d = self.dial("t");
         self.pump();
         self.ok("StartNode");
         self.reply("Status", running(0));
-        self.ok("MarkerWrite");
         self.reply("OpenDial", dial("held"));
         assert!(matches!(poll(&mut d), Poll::Ready(Ok(_))));
         self.pump();
@@ -615,6 +634,7 @@ async fn an_old_count_does_not_stop_a_replacement() {
         l.ok(name);
     }
     assert!(matches!(poll(&mut r), Poll::Ready(Retired::Cleared { .. })));
+    l.log_in();
     let d = l.dial("t");
     l.pump();
     l.ok("StartNode");
@@ -716,7 +736,7 @@ fn sampled(state: &str, leases: u32, serial: u64) -> NetReply {
 
 impl Walk {
     fn new() -> Self {
-        let lab = Lab::new();
+        let lab = Lab::unread();
         let sent = lab.bridge.subscribe();
         Self {
             steps: Steps::new(&lab.catalog, false),
@@ -787,6 +807,7 @@ impl Walk {
                         NetReply::Done
                     }
                     NetCall::StateExists { .. } if outcome == 7 => NetReply::Exists(true),
+                    NetCall::MarkerRead { .. } => NetReply::Exists(id.is_multiple_of(2)),
                     _ => routine(&call).unwrap(),
                 };
                 l.bridge.reply(id, reply)
@@ -1127,7 +1148,7 @@ async fn replay_bounded_walks() {
         // after a request that never ran, had its page opened by itself,
         // logged its node out late, outlived its deadline for a while, or
         // ended with a node an edit had stopped.
-        let mut hits = [0u32; 6];
+        let mut hits = [0u32; 7];
         for seed in 1..=2000u64 {
             let mut w = Walk::new();
             w.logins = seed.is_multiple_of(3);
@@ -1154,12 +1175,15 @@ async fn replay_bounded_walks() {
                 w.lab.reached[0],
                 w.lab.reached[1],
                 w.lab.reached[2],
+                w.lab.reached[3],
             ];
             for (hit, reached) in hits.iter_mut().zip(reached) {
                 *hit += u32::from(reached);
             }
         }
-        eprintln!("completed, asked again, opened, logged out, overdue, stopped: {hits:?}");
+        eprintln!(
+            "completed, asked again, opened, logged out, overdue, stopped, dialled: {hits:?}"
+        );
         assert!(hits.into_iter().all(|n| n > 0));
     })
     .await
@@ -1294,7 +1318,7 @@ async fn enumerate_mailbox_and_receipt_orders() {
     use Action::*;
     use Lane::*;
     tokio::task::unconstrained(async {
-        let mut hits = [0u32; 7];
+        let mut hits = [0u32; 8];
         for (start, (target, left, right)) in [
             (
                 (T, "Status", 1),
@@ -1331,6 +1355,11 @@ async fn enumerate_mailbox_and_receipt_orders() {
                 [Admit, Answer, Final, Own, PollJobs],
                 [Cancel, Retire, Inbox(T), Suspend(600), Inbox(T)],
             ),
+            (
+                (T, "MarkerRead", 0),
+                [Admit, Answer, Final, PollJobs, Inbox(T)],
+                [Fence(T), Inbox(T), Unfence, Retire, Inbox(T)],
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -1340,6 +1369,7 @@ async fn enumerate_mailbox_and_receipt_orders() {
                 let mut ticket = None;
                 match start {
                     0 => {
+                        w.lab.log_in();
                         let mut d = w.lab.dial("t");
                         w.lab.pump();
                         w.lab.ok("StartNode");
@@ -1375,6 +1405,7 @@ async fn enumerate_mailbox_and_receipt_orders() {
                             w.lab.reply("Status", node("NeedsLogin", false));
                         }
                     }
+                    7 => w.act(Dial(T), target),
                     _ => w.lab.running(),
                 }
                 w.lab.pump();
@@ -1406,13 +1437,42 @@ async fn enumerate_mailbox_and_receipt_orders() {
 /// facts are published before whoever waited is told.
 #[tokio::test(start_paused = true)]
 async fn a_marker_is_published_before_its_reader_wakes() {
-    let mut l = Lab::new();
+    let mut l = Lab::unread();
     let net = l.net.clone();
     let mut check = begin(async move { net.preflight("t").await.0 });
     l.pump();
     l.reply("MarkerRead", NetReply::Exists(true));
     let ok = moke_domain::network::view::Preflight::Ok;
     assert_eq!(poll(&mut check), Poll::Ready(ok));
+}
+
+/// The end of one marker read tells every use that waits for it.
+#[tokio::test(start_paused = true)]
+async fn one_marker_read_answers_every_use_waiting_for_it() {
+    for present in [true, false] {
+        let mut l = Lab::unread();
+        let net = l.net.clone();
+        let mut first = l.dial("t");
+        let mut second = begin(async move { net.devices("t").await });
+        l.pump();
+        assert_eq!(l.lanes[0].0.uses.len(), 2);
+        assert_eq!(l.count("MarkerRead"), 1);
+        l.reply("MarkerRead", NetReply::Exists(present));
+        // Only one of them can start the node; the other finds it starting.
+        let code = if present {
+            l.ok("StartNode");
+            l.reply("Status", running(0));
+            l.reply("OpenDial", dial("t"));
+            assert!(matches!(poll(&mut first), Poll::Ready(Ok(_))));
+            NetCode::Busy
+        } else {
+            let refused = Poll::Ready(Some(NetCode::NeedsLogin));
+            assert_eq!(poll(&mut first).map(Result::err), refused);
+            NetCode::NeedsLogin
+        };
+        assert_eq!(poll(&mut second).map(Result::err), Poll::Ready(Some(code)));
+        assert_eq!(l.count("MarkerRead"), 1);
+    }
 }
 
 /// An attempt whose number already ended never begins, and one whose task is
@@ -1797,14 +1857,11 @@ async fn deadlines_belong_to_individual_subscribers() {
 
 #[tokio::test(start_paused = true)]
 async fn file_mutations_wait_for_final_receipts() {
-    let mut l = Lab::new();
-    let d = l.dial("t");
+    let mut l = Lab::unread();
+    l.login(1, "");
     l.pump();
     l.ok("StartNode");
     l.reply("Status", running(0));
-    drop(d);
-    l.reply("OpenDial", dial("held"));
-    l.ok("CancelDial");
     let _r = l.retire(true);
     l.pump();
     l.ok("RetireWrite");
@@ -1880,7 +1937,7 @@ async fn recovery_transfers_or_ends_sample_claims() {
 #[tokio::test(start_paused = true)]
 async fn admission_failure_and_overflow_do_not_lose_revocation() {
     use crate::files::registry::{Kind, Registry, Stamp};
-    let mut l = Lab::new();
+    let mut l = Lab::unread();
     let files = Registry::with_network(l.net.clone());
     files.rebind(STORE);
     let pages = [98, 99].map(|epoch| {
@@ -2145,7 +2202,7 @@ mod grants {
 
     #[tokio::test]
     async fn switch_rechecks_registration_after_waiting_for_room() {
-        let mut l = Lab::new();
+        let mut l = Lab::unread();
         l.browser();
         l.change_control();
         l.login(2, "");
@@ -2493,7 +2550,6 @@ async fn a_submitted_diagnostic_belongs_to_its_instance() {
         l.pump();
         l.ok("StartNode");
         l.reply("Status", running(0));
-        l.ok("MarkerWrite");
         l.reply("OpenDial", dial("ticket"));
         let Poll::Ready(Ok(ticket)) = poll(&mut job) else {
             panic!()
@@ -2699,7 +2755,7 @@ async fn a_retirement_cuts_the_file_owners_of_its_network_in_the_same_turn() {
         ("q", false, false, 0, 1),
     ] {
         let case = (id, running, joining);
-        let mut l = Lab::new();
+        let mut l = Lab::unread();
         let files = Registry::with_network(l.net.clone());
         files.rebind(STORE);
         let (lane, other) = if id == "t" { (0, "q") } else { (1, "t") };

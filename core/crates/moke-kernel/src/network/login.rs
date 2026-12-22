@@ -106,6 +106,14 @@ impl LoginRun {
 }
 
 impl Actor {
+    /// The start of the node under way is the login's.
+    #[cfg(test)]
+    pub(super) fn login_starts(&self) -> bool {
+        self.login
+            .as_ref()
+            .is_some_and(|run| run.stage == Stage::Starting)
+    }
+
     pub(super) fn check_login_owner(&mut self) {
         if let Some(run) = self.login.as_ref()
             && (run.work.cancelled.load(std::sync::atomic::Ordering::SeqCst)

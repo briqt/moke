@@ -96,12 +96,12 @@ class KernelNetworkTest {
     }
 
     /**
-     * Both networks were logged in to before: file pages and transfers dial only then. They are stored by now, as the
-     * kernel clears what belongs to no stored network, and no page has asked about them yet.
+     * These networks were logged in to before: nothing dials through one that was not. They are stored by now, as the
+     * kernel clears what belongs to no stored network, and nobody has asked about them yet.
      */
-    private fun loggedIn() {
+    private fun loggedIn(vararg networks: NetworkEntry) {
         val markers = File(app.noBackupFilesDir, "tailnet-login").apply { mkdirs() }
-        for (each in listOf(network, sibling)) File(markers, each.id).writeText("1")
+        for (each in networks) File(markers, each.id).writeText("1")
     }
 
     private fun MokeViewModel.usedNetworks() = transfers.networks.value + setOfNotNull(filePageNetwork.value)
@@ -119,6 +119,7 @@ class KernelNetworkTest {
         host.netRequests = NetHost(app, host.scope, host::networkPathChanged, bridge = bridge,
             snapshot = { "{}" }, observe = {}, evicted = host::evicted)
         prepare()
+        loggedIn(network)
         val tab = app.sessions.open(target.summary(), network = network.summary(), networkEpoch = 0, ephemeral = true)
         tab.session.updateSize(160, 12, 8, 16)
         until { !tab.alive.value }
@@ -208,6 +209,7 @@ class KernelNetworkTest {
         val ssh = Host(label = "ssh", host = "target", username = "user", networkId = network.id)
         val mosh = Host(label = "mosh", host = "target", port = 24, username = "user", useMosh = true, networkId = network.id)
         assertTrue(app.kernelStores.putNetwork(network, false) is Saved)
+        loggedIn(network)
         val tabs = mutableListOf<TermSession>()
         fun listed(tab: TermSession) = app.sessions.get(tab.id) != null
         // The multiplexer hears of the new epoch through this queue. The kernel stops the terminals after this write.
@@ -318,7 +320,7 @@ class KernelNetworkTest {
         prepare()
         val neighbor = Host(host = target.host, username = target.username, networkId = sibling.id)
         assertTrue(app.kernelStores.putNetwork(sibling, false) is Saved)
-        loggedIn()
+        loggedIn(network, sibling)
         assertTrue(app.kernelStores.putHost(neighbor, false) is Saved)
 
         val (kernel, binding) = host.storeBinding()
@@ -424,7 +426,7 @@ class KernelNetworkTest {
             name = "documents.Provider"
         })
         assertTrue(app.kernelStores.putNetwork(sibling, false) is Saved)
-        loggedIn()
+        loggedIn(network, sibling)
         val vm = MokeViewModel(app)
         val transfers = app.transfers
         fun task(on: Host) = transfers.tasks.value.single { it.hostId == on.id }

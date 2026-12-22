@@ -1553,12 +1553,15 @@ async fn control_edits(case: ControlEdit) {
     let restart = case == ControlEdit::Restart;
     let running = !matches!(case, ControlEdit::Cold | ControlEdit::Restart);
     use crate::network::{
-        Bind,
-        bridge::{NetCall::*, NetReply},
+        Bind, LoginDraft,
+        bridge::{NetCall::*, NetReply, Secret},
         fake::FakeBridge,
     };
+    use moke_domain::network::login::Flow as Shown;
+    const A: &str = "https://a.example";
+    const B: &str = "https://b.example";
     let row = |control: &str| json!({"id":"x","kind":"TAILSCALE","name":"X","controlUrl":control});
-    let mut docs = json!([row("a")]);
+    let mut docs = json!([row(A)]);
     let mut state = true;
     let mut marker = false;
     for boot in 0..=usize::from(restart) {
@@ -1589,17 +1592,31 @@ async fn control_edits(case: ControlEdit) {
         let mut sent = bridge.subscribe();
         let mut seen = 0;
         for (serial, control) in if boot == 0 {
-            vec![(3, "a"), (4, "b")]
+            vec![(3, A), (4, B)]
         } else {
-            vec![(3, "b")]
+            vec![(3, B)]
         } {
             let saving = async {
                 assert!(net.listed().await);
-                if running && control == "b" {
-                    assert!(matches!(
-                        net.devices("x").await,
-                        Err(moke_domain::network::codes::NetCode::NeedsLogin)
-                    ));
+                if running && control == B {
+                    // A login that was given up leaves its node running.
+                    let draft = LoginDraft {
+                        entry: bytes(row(A)),
+                        editing: true,
+                        auth_key: Secret::default(),
+                    };
+                    let steps = store.login_steps().unwrap();
+                    assert_eq!(net.login(steps, draft).await.status, StoreStatus::Unchanged);
+                    let mut after = 0;
+                    loop {
+                        let changes = net.changes(after).await;
+                        after = changes.version;
+                        let login = changes.networks[0].login;
+                        if login.is_some_and(|l| matches!(l.flow, Shown::Browser { .. })) {
+                            break;
+                        }
+                    }
+                    net.cancel_login("x");
                 }
                 assert_eq!(
                     store.submit(
@@ -1633,6 +1650,7 @@ async fn control_edits(case: ControlEdit) {
                         Status { .. } if running => NetReply::Json(
                             r#"{"state":"NeedsLogin","haveNodeKey":false,"leases":0}"#.into(),
                         ),
+                        LoginUrl { .. } if running => NetReply::Text("page".into()),
                         Stop { .. } if running => {
                             assert!(net.fenced("x"));
                             let change = match case {
@@ -1642,7 +1660,7 @@ async fn control_edits(case: ControlEdit) {
                                 },
                                 ControlEdit::SameNetwork => StoreEdit::NetworkPut {
                                     entry: bytes(
-                                        json!({"id":"x","kind":"TAILSCALE","name":"new","controlUrl":"a"}),
+                                        json!({"id":"x","kind":"TAILSCALE","name":"new","controlUrl":A}),
                                     ),
                                     editing: true,
                                 },
@@ -1666,7 +1684,7 @@ async fn control_edits(case: ControlEdit) {
                         StateDelete { .. } if marker => {
                             assert_eq!(
                                 disk.lock().unwrap().docs[&Block::Networks][0]["controlUrl"],
-                                "a"
+                                A
                             );
                             assert!(net.fenced("x"));
                             state = false;
@@ -1683,11 +1701,11 @@ async fn control_edits(case: ControlEdit) {
                 }
             };
             docs = disk.lock().unwrap().docs[&Block::Networks].clone();
-            if running && control == "b" {
+            if running && control == B {
                 assert_eq!(bridge.find(|c| matches!(c, Stop { .. })).len(), 1);
                 if case != ControlEdit::OtherNetwork {
                     assert_eq!(result.status, StoreStatus::Conflict);
-                    assert_eq!(docs[0]["controlUrl"], "a");
+                    assert_eq!(docs[0]["controlUrl"], A);
                     assert!(state && !marker);
                     assert!(bridge.find(|c| matches!(c, RetireWrite { .. })).is_empty());
                     continue;
@@ -1701,8 +1719,8 @@ async fn control_edits(case: ControlEdit) {
             );
             assert_eq!(docs[0]["controlUrl"], control);
             assert!(!marker);
-            if !restart || boot == 1 || control == "a" {
-                assert_eq!(state, control == "a");
+            if !restart || boot == 1 || control == A {
+                assert_eq!(state, control == A);
             }
         }
         assert!(net.finish(root).await);

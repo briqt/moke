@@ -321,6 +321,8 @@ pub(super) struct TestCatalog {
     unreadable: AtomicUsize,
     /// Happens while the next list of networks is being read.
     meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// The stored networks wait for a write to be checked.
+    unsettled: AtomicBool,
 }
 
 impl Catalog for TestCatalog {
@@ -362,7 +364,11 @@ impl Catalog for TestCatalog {
         let failed = self.fails();
         let found = self.records.lock().unwrap().get(network).cloned();
         let lineage = self.lineage.load(Ordering::SeqCst);
+        let unsettled = self.unsettled.load(Ordering::SeqCst);
         Box::pin(async move {
+            if unsettled {
+                std::future::pending::<()>().await;
+            }
             if failed {
                 return Err(NetCode::Busy);
             }
@@ -463,7 +469,8 @@ fn routine(call: &NetCall) -> Option<NetReply> {
         Status { .. } => running(0),
         Leases { .. } => NetReply::Count(0),
         SweepTickets | Evicted { .. } | CancelDial { .. } | CloseRelay { .. } => NetReply::Done,
-        MarkerRead { .. } | StateExists { .. } => NetReply::Exists(false),
+        MarkerRead { .. } => NetReply::Exists(true),
+        StateExists { .. } => NetReply::Exists(false),
         MarkerWrite { .. } | MarkerClear { .. } | StateDelete { .. } => NetReply::Done,
         RetireWrite { .. } | RetireClear { .. } => NetReply::Done,
         RetireList | IdentityList => NetReply::Ids(vec![]),
@@ -516,6 +523,7 @@ impl Rig {
             lineage: lineage.clone(),
             unreadable: AtomicUsize::default(),
             meanwhile: Mutex::default(),
+            unsettled: AtomicBool::default(),
         });
         let clock = Arc::new(TestClock::new());
         let net = Network::with_scope(GoScope::new());
@@ -790,7 +798,10 @@ async fn a_ticket_goes_through_start_readiness_and_delivery() {
     rig.put(tailnet("t"));
     let dialing = rig.spawn_dial("t", 10);
     let open = rig.next(is("OpenDial")).await;
-    assert_eq!(trail(&rig, &NOISE), ["StartNode", "Status", "OpenDial"]);
+    assert_eq!(
+        trail(&rig, &NOISE),
+        ["MarkerRead", "StartNode", "Status", "OpenDial"]
+    );
     rig.bridge.reply(open, dial("ticket-1"));
     let lease = within(dialing).await.unwrap().unwrap();
     assert_eq!(
@@ -1108,6 +1119,7 @@ async fn e2_a_temporary_start_logs_out_once_and_stops_before_deleting() {
 async fn e15g_absent_networks_still_evict_old_tabs() {
     let rig = Rig::with(|c| match c {
         NetCall::Evicted { .. } => None,
+        NetCall::MarkerRead { .. } => Some(NetReply::Exists(false)),
         _ => routine(c),
     })
     .await;
@@ -1446,10 +1458,10 @@ async fn e8_a_held_fence_keeps_a_retired_network_from_restarting() {
     assert_eq!(within(rig.dial("t", 11)).await.unwrap_err(), NetCode::Busy);
     assert_eq!(rig.count(is("StartNode")), 1);
     drop(fence);
-    let dialing = rig.spawn_dial("t", 12);
-    let open = rig.next(is("OpenDial")).await;
-    rig.bridge.reply(open, dial("fresh"));
-    within(dialing).await.unwrap().unwrap();
+    let refused = within(rig.dial("t", 12)).await.unwrap_err();
+    assert_eq!(refused, NetCode::NeedsLogin);
+    assert_eq!(rig.count(is("StartNode")), 1);
+    assert_eq!(within(rig.log_in("t", "")).await, Ok(String::new()));
     assert_eq!(rig.count(is("StartNode")), 2);
     assert_eq!(rig.count(is("StateDelete")), 1);
 }
@@ -1719,6 +1731,7 @@ impl LedgerRig {
             lineage: port.lineage.clone(),
             unreadable: AtomicUsize::default(),
             meanwhile: Mutex::default(),
+            unsettled: AtomicBool::default(),
         });
         let net = Network::with_scope(GoScope::new());
         let opened = net.open_on(&port, NET_ROOT, "Phone".into(), catalog.clone());
@@ -2211,6 +2224,7 @@ async fn local_relay_control_stays_with_the_live_lease() {
         lineage: Arc::new(AtomicU64::new(1)),
         unreadable: Default::default(),
         meanwhile: Default::default(),
+        unsettled: Default::default(),
     });
     let sent = rig.count(is("RefreshLocalRelay"));
     assert_eq!(
@@ -2561,6 +2575,7 @@ async fn e15c_an_unmarked_stored_node_is_kept_unless_login_replaces_it() {
             let rig = Rig::with(|call| match call {
                 NetCall::RetireList => None,
                 NetCall::IdentityList => Some(NetReply::Ids(vec!["t".into()])),
+                NetCall::MarkerRead { .. } => Some(NetReply::Exists(false)),
                 _ => routine(call),
             })
             .await;
@@ -2724,7 +2739,9 @@ async fn e15f_after_restart_marked_identities_retry_deletion_before_any_start() 
             assert_eq!(rig.dial("x", 2).await.unwrap_err(), NetCode::Busy);
             rig.bridge.reply(clear, NetReply::Done);
             rig.settle().await;
-            drop(rig.dial("x", 3).await.unwrap());
+            // Its login went with the identity: only a new one starts it.
+            assert_eq!(rig.dial("x", 3).await.unwrap_err(), NetCode::NeedsLogin);
+            assert_eq!(rig.log_in("x", "").await, Ok(String::new()));
             assert_eq!(
                 steps(&rig),
                 [
@@ -2913,13 +2930,12 @@ async fn a_failed_route_review_returns_the_ticket_and_is_explained_once() {
 async fn control_edit_rechecks_registration_and_requires_a_confirmed_stop() {
     within(async {
         for case in ["registered", "in_use", "stop_busy", "available"] {
-            let r = Rig::with(|call| match call {
-                NetCall::Status { .. } => Some(node("NeedsLogin", false)),
-                _ => routine(call),
-            })
-            .await;
+            // A login that was given up leaves its node running.
+            let r = Rig::with(login::signed_out).await;
             r.put(tailnet("t"));
-            assert_eq!(r.dial("t", 3).await.unwrap_err(), NetCode::NeedsLogin);
+            assert_eq!(r.log_in("t", "").await, Ok(login::PAGE.into()));
+            r.net.cancel_login("t");
+            r.settle().await;
             let _fence = r.net.fence("t");
             r.set_policy(move |call| match call {
                 NetCall::Status { .. } if case == "registered" => Some(running(0)),
@@ -2930,6 +2946,7 @@ async fn control_edit_rechecks_registration_and_requires_a_confirmed_stop() {
                 NetCall::Stop { .. } if case == "stop_busy" => Some(NetReply::Error {
                     raw: r#"{"code":"BUSY"}"#.into(),
                 }),
+                NetCall::MarkerRead { .. } => Some(NetReply::Exists(false)),
                 _ => routine(call),
             });
             let checked = r

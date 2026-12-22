@@ -272,7 +272,7 @@ impl Actor {
     }
 
     /// Reads an unread marker, joining a read already under way.
-    fn load_marker(&mut self, config: &Config, reply: Option<oneshot::Sender<()>>) {
+    pub(super) fn load_marker(&mut self, config: &Config, reply: Option<oneshot::Sender<()>>) {
         self.shown.waiting.retain(|tx| !tx.is_closed());
         let control = config.control().map(str::to_owned);
         let unread = control.is_some()
@@ -282,15 +282,18 @@ impl Actor {
             && self.m.marker == Marker::Unread;
         if unread && self.shown.reading.is_none() {
             self.config = Some(config.clone());
+            let call = NetCall::MarkerRead {
+                network: self.id.clone(),
+            };
+            let limit = call.timeout();
             let due = self.call(
                 Purpose::MarkerRead {
                     generation: self.m.generation,
                     control: control.unwrap(),
                 },
-                NetCall::MarkerRead {
-                    network: self.id.clone(),
-                },
+                call,
             );
+            self.after(limit, Timer::MarkerRead);
             self.shown.reading = Some(due);
         }
         if let Some(reply) = reply {
@@ -300,6 +303,11 @@ impl Actor {
                 let _ = reply.send(());
             }
         }
+    }
+
+    /// The marker read under way.
+    pub(super) fn marker_reading(&self) -> Option<u64> {
+        self.shown.reading
     }
 
     /// A marker read ended, or is overdue: whoever waited looks again. The

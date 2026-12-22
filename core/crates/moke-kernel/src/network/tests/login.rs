@@ -178,6 +178,7 @@ pub(super) fn signed_out(call: &NetCall) -> Option<NetReply> {
     match call {
         NetCall::Status { .. } => Some(node("NeedsLogin", false)),
         NetCall::LoginUrl { .. } => Some(NetReply::Text(PAGE.into())),
+        NetCall::MarkerRead { .. } => Some(NetReply::Exists(false)),
         c => routine(c),
     }
 }
@@ -681,6 +682,7 @@ async fn e10_a_valid_sample_completes_the_login_whatever_the_page_does() {
     let page = rig.next(is("LoginUrl")).await;
     rig.set_policy(|c| match c {
         NetCall::LoginUrl { .. } => None,
+        NetCall::MarkerRead { .. } => Some(NetReply::Exists(false)),
         c => routine(c),
     });
     rig.net.watch(true).await;
@@ -1134,7 +1136,7 @@ async fn e11_a_subscriber_that_fell_behind_gets_only_the_latest() {
     rig.put(tailnet("a"));
     let first = within(rig.net.changes(0)).await;
     assert_eq!(first.networks.len(), 1);
-    rig.shown("a", |v| v.logged_in == Some(false)).await;
+    rig.shown("a", |v| v.logged_in == Some(true)).await;
     rig.settle().await;
     for id in ["b", "c", "d"] {
         rig.put(proxy(id, 1));
@@ -1293,18 +1295,37 @@ async fn e12_the_check_before_connecting_reads_an_unread_marker_first() {
         rig.bridge.settle(overdue, Settle::Overdue);
         assert_eq!(within(slow).await.unwrap(), Preflight::Checking);
 
-        // No answer at all: the wait has its own end.
+        // No answer at all: the read has its own end.
         let stuck = check(&rig);
         let last = rig.next(is("MarkerRead")).await;
         let from = Instant::now();
         assert_eq!(within(stuck).await.unwrap(), Preflight::Checking);
         assert!(from.elapsed() <= Duration::from_secs(30));
 
-        rig.bridge.reply(last, NetReply::Exists(present));
-        assert_eq!(within(check(&rig)).await.unwrap(), want);
-        assert_eq!(rig.count(is("MarkerRead")), 3);
+        // What it says after that is late.
+        rig.bridge.reply(last, NetReply::Exists(!present));
+        let fresh = check(&rig);
+        let read = rig.next(is("MarkerRead")).await;
+        rig.bridge.reply(read, NetReply::Exists(present));
+        assert_eq!(within(fresh).await.unwrap(), want);
+        assert_eq!(rig.count(is("MarkerRead")), 4);
         assert_eq!(rig.count(is("StartNode")), 0);
     }
+}
+
+/// The check ends though the stored network cannot be read meanwhile.
+#[tokio::test(start_paused = true)]
+async fn e12_the_check_does_not_wait_for_unsettled_storage() {
+    let rig = Rig::new().await;
+    rig.put(tailnet("t"));
+    rig.catalog.unsettled.store(true, Ordering::SeqCst);
+    let from = Instant::now();
+    let answer = within(rig.net.preflight("t")).await.0;
+    assert_eq!(answer, Preflight::Checking);
+    assert_eq!(from.elapsed(), Duration::from_secs(30));
+    assert_eq!(rig.count(is("MarkerRead")), 0);
+    rig.catalog.unsettled.store(false, Ordering::SeqCst);
+    assert_eq!(within(rig.net.preflight("t")).await.0, Preflight::Ok);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1339,6 +1360,246 @@ async fn e12_the_check_judges_the_route_and_the_login() {
     assert!(within(rig.net.finish(NET_ROOT)).await);
     let (answer, _) = within(rig.net.preflight("t")).await;
     assert_eq!(answer, Preflight::Refused(Recovery::Retry));
+}
+
+/// Outside a login a node starts only for a network known to be logged in.
+/// Whatever the marker says, a dial and the check before connecting agree on
+/// it, from one read.
+#[tokio::test(start_paused = true)]
+async fn e13_a_dial_starts_the_node_of_a_logged_in_network_only() {
+    let unread = |c: &NetCall| match c {
+        NetCall::MarkerRead { .. } => None,
+        NetCall::OpenDial { .. } => Some(dial("t")),
+        c => routine(c),
+    };
+    let logged_out = Preflight::NeedsLogin { expired: false };
+    let answered = |present| Settle::Answer(NetAnswer::Reply(NetReply::Exists(present)));
+    for (read, code, check, starts) in [
+        (answered(true), None, Preflight::Ok, 1),
+        (answered(false), Some(NetCode::NeedsLogin), logged_out, 0),
+        (
+            Settle::Answer(NetAnswer::Failed),
+            Some(NetCode::Busy),
+            Preflight::Checking,
+            0,
+        ),
+        (Settle::Overdue, Some(NetCode::Busy), Preflight::Checking, 0),
+    ] {
+        let rig = Rig::with(unread).await;
+        rig.put(tailnet("t"));
+        let dialing = rig.spawn_dial("t", 10);
+        let asked = rig.next(is("MarkerRead")).await;
+        let net = rig.net.clone();
+        let checking = tokio::spawn(async move { net.preflight("t").await.0 });
+        let net = rig.net.clone();
+        let listing = tokio::spawn(async move { net.devices("t").await });
+        rig.settle().await;
+        assert_eq!(rig.count(is("StartNode")), 0);
+        let from = Instant::now();
+        rig.bridge.settle(asked, read);
+        assert_eq!(within(dialing).await.unwrap().err(), code);
+        assert!(from.elapsed() < Duration::from_secs(1));
+        assert_eq!(within(checking).await.unwrap(), check);
+        if code.is_some() {
+            assert_eq!(within(listing).await.unwrap().err(), code);
+        }
+        assert_eq!(rig.count(is("MarkerRead")), 1);
+        assert_eq!(rig.count(is("StartNode")), starts);
+        if check == Preflight::Checking {
+            // Dialling again reads it again.
+            let again = rig.spawn_dial("t", 10);
+            let asked = rig.next(is("MarkerRead")).await;
+            rig.bridge.reply(asked, NetReply::Exists(false));
+            let refused = within(again).await.unwrap().unwrap_err();
+            assert_eq!(refused, NetCode::NeedsLogin);
+        }
+    }
+}
+
+/// More networks than reads at a time take turns; none is refused for that.
+#[tokio::test(start_paused = true)]
+async fn e13_reads_of_several_networks_take_turns() {
+    let rig = Rig::with(|c| match c {
+        NetCall::MarkerRead { .. } => None,
+        NetCall::OpenDial { .. } => Some(dial("t")),
+        c => routine(c),
+    })
+    .await;
+    let networks = ["a", "b", "c"];
+    let dialing = networks.map(|id| {
+        rig.put(tailnet(id));
+        rig.spawn_dial(id, 10)
+    });
+    let mut read = rig.next(is("MarkerRead")).await;
+    rig.settle().await;
+    assert_eq!(rig.count(is("MarkerRead")), 2);
+    for last in [false, false, true] {
+        rig.bridge.reply(read, NetReply::Exists(true));
+        if !last {
+            read = rig.next(is("MarkerRead")).await;
+        }
+    }
+    for dialing in dialing {
+        drop(within(dialing).await.unwrap().unwrap());
+    }
+}
+
+impl Rig {
+    /// Two reads of the marker of `t` are overdue. They keep every place
+    /// there is until they end.
+    async fn stuck_reads() -> (Self, [u64; 2]) {
+        let rig = Self::with(|c| match c {
+            NetCall::MarkerRead { .. } => None,
+            NetCall::OpenDial { .. } => Some(dial("t")),
+            c => routine(c),
+        })
+        .await;
+        rig.put(tailnet("t"));
+        let mut stuck = [0; 2];
+        for read in &mut stuck {
+            let dialing = rig.spawn_dial("t", 10);
+            *read = rig.next(is("MarkerRead")).await;
+            rig.bridge.settle(*read, Settle::Overdue);
+            let refused = within(dialing).await.unwrap().unwrap_err();
+            assert_eq!(refused, NetCode::Busy);
+        }
+        (rig, stuck)
+    }
+
+    /// Everything that holds up a read of `t` ended, and nothing came of it.
+    async fn nothing_started(&self) {
+        self.settle().await;
+        assert_eq!(self.count(is("StartNode")), 0);
+        let rt = self.net.runtime().unwrap();
+        assert_eq!(rt.table.lock().unwrap().used(Channel::File), 0);
+        let dialing = self.spawn_dial("t", 10);
+        let read = self.next(is("MarkerRead")).await;
+        self.bridge.reply(read, NetReply::Exists(true));
+        drop(within(dialing).await.unwrap().unwrap());
+    }
+}
+
+/// A read that never gets a place ends for everyone who waits for it, and
+/// does not stay in the queue.
+#[tokio::test(start_paused = true)]
+async fn e13_a_marker_read_without_a_place_ends_in_time() {
+    let (rig, stuck) = Rig::stuck_reads().await;
+    let from = Instant::now();
+    let mut dialing = Box::pin(rig.dial("t", 10));
+    assert!(once(dialing.as_mut()).is_pending());
+    rig.settle().await;
+    advance(Duration::from_secs(10)).await;
+    let lineage = rig.grant("t").lineage;
+    let ended = within(async {
+        tokio::join!(
+            async { (dialing.await.err(), from.elapsed()) },
+            async { (rig.net.devices("t").await.err(), from.elapsed()) },
+            async {
+                let edit = rig.net.prepare_control(tailnet("t"), lineage);
+                (edit.await.err(), from.elapsed())
+            },
+            async {
+                let live = rig.net.live(vec!["t".into()], true).await.remove(0);
+                (live.marker, from.elapsed())
+            },
+            async { (rig.net.preflight("t").await.0, from.elapsed()) },
+        )
+    })
+    .await;
+    let limit = Duration::from_secs(30);
+    let busy = (Some(NetCode::Busy), limit);
+    let unknown = ((Marker::Unread, limit), (Preflight::Checking, limit));
+    assert_eq!(ended, (busy, busy, busy, unknown.0, unknown.1));
+    for read in stuck {
+        rig.bridge.reply(read, NetReply::Exists(true));
+    }
+    rig.settle().await;
+    assert_eq!(rig.count(is("MarkerRead")), 2);
+    rig.nothing_started().await;
+}
+
+/// The wait for a place counts, and an answer after that time is late.
+#[tokio::test(start_paused = true)]
+async fn e13_a_marker_read_that_got_its_place_late_ends_in_time() {
+    let (rig, stuck) = Rig::stuck_reads().await;
+    let from = Instant::now();
+    let mut dialing = Box::pin(rig.dial("t", 10));
+    assert!(once(dialing.as_mut()).is_pending());
+    rig.settle().await;
+    advance(Duration::from_secs(20)).await;
+    rig.bridge.reply(stuck[0], NetReply::Exists(true));
+    let read = rig.next(is("MarkerRead")).await;
+    assert_eq!(within(dialing).await.unwrap_err(), NetCode::Busy);
+    assert_eq!(from.elapsed(), Duration::from_secs(30));
+    rig.bridge.settle(read, Settle::Overdue);
+    for read in [read, stuck[1]] {
+        rig.bridge.reply(read, NetReply::Exists(true));
+    }
+    rig.nothing_started().await;
+}
+
+/// A node that already runs is used, though its marker was not written.
+#[tokio::test(start_paused = true)]
+async fn e13_a_running_node_needs_no_marker() {
+    let rig = Rig::with(|c| match c {
+        NetCall::OpenDial { .. } => Some(dial("t")),
+        NetCall::MarkerRead { .. } => Some(NetReply::Exists(false)),
+        NetCall::MarkerWrite { .. } => None,
+        c => routine(c),
+    })
+    .await;
+    rig.put(tailnet("t"));
+    assert_eq!(within(rig.log_in("t", "")).await, Ok(String::new()));
+    let write = rig.next(is("MarkerWrite")).await;
+    rig.bridge.error(write, "INTERNAL");
+    assert_eq!(within(rig.net.preflight("t")).await.0, Preflight::Ok);
+    drop(within(rig.dial("t", 1)).await.unwrap());
+    assert_eq!(rig.live("t").marker, Marker::Absent);
+    assert_eq!(rig.count(is("StartNode")), 1);
+}
+
+/// What an executor of proxies knows says nothing about a tailnet that took
+/// over the record.
+#[tokio::test(start_paused = true)]
+async fn e13_a_tailnet_waits_for_the_proxies_before_it() {
+    let rig = Rig::with(|c| match c {
+        NetCall::OpenDial { .. } => Some(dial("t")),
+        c => routine(c),
+    })
+    .await;
+    rig.put(proxy("t", 1));
+    drop(within(rig.dial("t", 1)).await.unwrap());
+    let retired = within(rig.spawn_retire("t", true)).await.unwrap();
+    assert_eq!(retired, Retired::Cleared { logged_out: true });
+    drop(within(rig.dial("t", 1)).await.unwrap());
+    rig.put(Config {
+        revision: 2,
+        ..tailnet("t")
+    });
+    let refused = within(rig.dial("t", 2)).await.unwrap_err();
+    assert_eq!(refused, NetCode::Busy);
+    assert_eq!(rig.count(is("StartNode")), 0);
+}
+
+/// An expiry seen before the node stopped is what a dial names too.
+#[tokio::test(start_paused = true)]
+async fn e13_a_dial_names_the_expiry_the_check_names() {
+    let rig = Rig::with(|c| match c {
+        NetCall::Status { .. } => Some(node("NeedsLogin", true)),
+        c => signed_out(c),
+    })
+    .await;
+    rig.put(tailnet("t"));
+    assert_eq!(within(rig.log_in("t", "")).await, Ok(PAGE.into()));
+    rig.net.cancel_login("t");
+    rig.seen(1, is("Stop")).await;
+    rig.shown("t", |v| !v.running && v.logged_in == Some(false))
+        .await;
+    let check = within(rig.net.preflight("t")).await.0;
+    assert_eq!(check, Preflight::NeedsLogin { expired: true });
+    let refused = within(rig.dial("t", 7)).await.unwrap_err();
+    assert_eq!(refused, NetCode::LoginExpired);
+    assert_eq!(rig.count(is("StartNode")), 1);
 }
 
 /// A visible page and a login that waits for the browser share one sampler;
