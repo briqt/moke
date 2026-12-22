@@ -791,3 +791,102 @@ async fn revocation_excludes_installation_and_handoff_in_both_orders() {
     .await
     .unwrap();
 }
+
+/// Datagrams of a server for the test key. The first draws `A`, the others are
+/// the states it goes on sending every three seconds with nothing to show.
+/// Each acknowledges as many datagrams as came from the client before it.
+const QUIET: [&str; 21] = [
+    "80000000000000001197e0e2885a171275a68889756f507f38ce376afde2c9c05f50b0af0809b4690afecf651234ecdcafd4c93c8e4dbbd63f483dfde1fd4b28bb0356",
+    "80000000000000013e872d9e71ef44d1e01a1ba155ea8d21775424204ce126c7fafcd72f865b1bfd6c7d1469bb2b1bc2d0e037f6b90c1be20826762e",
+    "80000000000000023aec2856392ab87390f075b09560bd8bbaf9b6fa0c2762f707ebae228359f05e716375c46c5f123b53c5577911726d6faca9ecb9",
+    "8000000000000003485f486883334c4b375ae898f8b49d86092f2e50340d571635561c4aa3cb6c98ea7fb5a577f7c65c1fb1f671926fa4ae692fe689",
+    "800000000000000488f1c7c34b50e7796f4c582c47fc28903506e611c2aa155175f6f5f090e3cb3fc506b2c5f250cb2f672266970c48bdabe4280391",
+    "8000000000000005f717267101920a55b88fb72576c969b55e45e0c5adb1d6d20fec4131d2d4b3d9dc12f16a9da2e03f04aeafeff5e31c61c86424bf",
+    "80000000000000065e913994f51b10eb7e333e06ec010135a1d1226dff37be61623f0ef837e3b8a3f7f553f376355626fe32debc6325864ebfcbadd8",
+    "80000000000000072bc6b3eeda6ac8367ced9a6694d512bc37b306ad51b6c762515e068ad256f737eec4f52afd5970dfc1bf61d43205d1e041460865",
+    "8000000000000008d565fb9075684705d14d2a2c1974366cef7043305cf42bde49a06ea1060e0541de289db45bca0aa7dc9d4632ea0b56e1f2af0273",
+    "8000000000000009b44f6af3041d29d17f28f273f60db4d793484917ebe52f9b064d4b60ca9713b1526fb1c97ec99a67b0a5c9512b95f811d8aad360",
+    "800000000000000a12b03840226ebc56c8a4498385bd81937afee71db30d302aa7598280dc4b0268ff4ac62bd8c4c5d7a2b1df0110a4b93151fe2365",
+    "800000000000000b7d7a7671819883c3b7dae79628ca8e4149f4e4f9d05be6fe64e703b3e77bc3d00020118083c5c7b9636fa8d9b71de604e993d11e",
+    "800000000000000c72d5ff17816647c50242d49348d59e460b6f174536551702d21ef17a2cd0445289d594cc80df0876996c56eacab69668f4318004",
+    "800000000000000d8d1b4c6b72e17306b0ee1777cf604897f9fed745f7e8258d2b261650eede2c11991762bd9458af0f0a9846ec7d37eadf71722c15",
+    "800000000000000e97a34515981fbb8dd54b8ef025c1e870e493d18b2f65e1d98691a317d9be14075faccc254eb017e14f57330052051bc2a30ae262",
+    "800000000000000f311ee4188184f553b6852b6bff18f6928be5f1dfb2e6bd61c90374e746504e44451695afcbe8b73aa709315f791ba8f231d0aca3",
+    "80000000000000109b6fc85438f10dc8758585dee095acc1617c27e13ec29edc8b5a43e1c0aa8e8dc508888e49c651df5381b3e6c74888d075352fd3",
+    "8000000000000011d603da930495a6477f6308bc8660c189f43142c4a670fffbeb1fb6d06626686b948fd304c6d2d30e41b4a1bd6ffe194ab0c0049b",
+    "8000000000000012a448a25d49b3366fa93838fffbf326cf1abdc1dbf0d56c6ed82e830d4159f68fd6a782acc002e4996a7810500ae2d2c79315be41",
+    "80000000000000135769367879c71670a2e3fff7ea38497082285e41823d6fbff34ba6a1b16b327c4ba9a9bff7f9c98dcf72eb7caa022adf6e560444",
+    "800000000000001472d8a14545b3807f681e09b36b197cfac7766638133549a2d4ad99c087f0dcb509c5df914926830ee3ffb8892339de34fc4b3dd7",
+];
+
+/// Nothing changes on the screens, so the host has nothing to fetch.
+#[tokio::test(start_paused = true)]
+async fn quiet_sessions_leave_the_host_asleep() {
+    let quiet = async {
+        let port = fake::port();
+        let pools = crate::executor::Pools::new(tokio::runtime::Handle::current(), 2, 1, 1);
+        let mut sessions = Vec::new();
+        for serial in 1..=6 {
+            let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let config = udp::Config {
+                route: udp::Route::Direct(server.local_addr().unwrap()),
+                key: Zeroizing::new(vec![b'A'; 22]),
+                layout: moke_vt::replica::Layout {
+                    cols: 80,
+                    rows: 24,
+                    epoch: 1,
+                },
+                clock: port.clock.clone(),
+                budget: port.screen_budget.clone(),
+            };
+            let (driver, client) = udp::Driver::open(config, &pools).await.unwrap();
+            let pools = pools.clone();
+            tokio::spawn(async move { driver.run(&pools).await });
+            let mut live = fake::Fake::new().live();
+            live.origin = crate::session::link::Origin::Rendered;
+            live.link = Arc::new(super::super::Mosh {
+                client: Arc::new(Running {
+                    reader: Mutex::new(client.reader),
+                    writer: Mutex::new(client.writer),
+                    control: client.control,
+                    hooks: Arc::default(),
+                }),
+            });
+            let link = fake::connector(async move { Ok(live) });
+            sessions.push((server, fake::open(&port, fake::op(serial), link).await, 0));
+        }
+        for (n, state) in QUIET.iter().enumerate() {
+            let state: Vec<u8> = (0..state.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&state[i..i + 2], 16).unwrap())
+                .collect();
+            for (server, session, seen) in &mut sessions {
+                let (_, client) = server.recv_from(&mut [0; 2048]).await.unwrap();
+                server.send_to(&state, client).await.unwrap();
+                let due = move |d: &mut crate::session::Display| {
+                    let online = d.mosh.is_some_and(|m| m.status == udp::MoshStatus::Online);
+                    online && d.presented == n + 1
+                };
+                while !session.turn(due).await.unwrap() {}
+                if n == 0 {
+                    *seen = session.turn(|d| *d.changed.borrow()).await.unwrap();
+                }
+            }
+            tokio::time::advance(Duration::from_secs(3)).await;
+        }
+        for (_, session, seen) in &sessions {
+            assert_eq!(session.turn(|d| *d.changed.borrow()).await.unwrap(), *seen);
+        }
+    };
+    // Time moves only as told while sockets and workers take theirs.
+    let start = std::time::Instant::now();
+    tokio::select! {
+        biased;
+        () = quiet => {}
+        () = async {
+            while start.elapsed() < Duration::from_secs(20) {
+                tokio::task::yield_now().await;
+            }
+        } => panic!("the sessions stood still"),
+    }
+}

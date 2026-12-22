@@ -433,7 +433,10 @@ impl Terminal {
     /// as a whole: its cursor and its other rows show the same expectation.
     /// Such a frame fails with `Native` or `Limit`.
     pub fn shadowed(&self) -> bool {
-        self.frames.shadow.is_some()
+        self.shadow().is_some()
+    }
+    pub fn shadow(&self) -> Option<&Shadow> {
+        self.frames.shadow.as_ref()
     }
 
     pub fn frame_part(&mut self, request: VtFrameRequest) -> Result<Vec<u8>> {

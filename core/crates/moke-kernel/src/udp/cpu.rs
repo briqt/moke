@@ -23,7 +23,7 @@ pub(super) enum Output {
 }
 
 impl Job {
-    fn run(self) -> Output {
+    pub(super) fn run(self) -> Output {
         match self {
             Self::Open(budget) => {
                 let grid = moke_mosh::Grid::INITIAL;

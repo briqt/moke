@@ -709,6 +709,15 @@ impl Surface {
         self.accepted = None;
     }
 
+    /// Whether the terminal has the screen of the latest state already, which
+    /// makes the next paint a matter of no time. Only a state without any
+    /// output shares the screen of the one before it.
+    pub fn settled(&self, layout: Layout) -> bool {
+        let latest = &self.states[&self.latest];
+        let shown = |a: &Accepted| a.layout == layout && Arc::ptr_eq(&a.grid, &latest.grid);
+        self.accepted.as_ref().is_some_and(shown)
+    }
+
     /// At most one live offer. A declined or abandoned offer forces a full
     /// repaint and never transfers its transient effects to the next batch.
     pub fn prepare(&mut self, layout: Layout, final_screen: bool) -> Result<Option<Paint>> {
@@ -986,6 +995,48 @@ mod tests {
             assert_eq!((paint.echo(), paint.bytes.is_empty()), expected);
             assert!(s.deliver(paint, layout, None, |_| Ok(())).unwrap());
         }
+    }
+
+    #[test]
+    fn only_a_state_without_any_output_leaves_the_screen_settled() {
+        let mut surface = Surface::new(Default::default(), 8, 4).unwrap();
+        let mut terminal = term();
+        let mut n = 0;
+        let mut show = |surface: &mut Surface, operations: Vec<Operation>, settled| {
+            surface.commit(n, n + 1, n, Some(1), operations).unwrap();
+            n += 1;
+            assert_eq!(surface.settled(GRID), settled, "{n}");
+            // Whoever shows the screen in another size has none of it.
+            assert!(!surface.settled(Layout { epoch: 2, ..GRID }));
+            let paint = surface.prepare(GRID, false).unwrap().unwrap();
+            assert!(!settled || paint.bytes.is_empty() && paint.missed.is_none());
+            let echo = paint.echo();
+            let apply = |d| {
+                submit(&mut terminal, d);
+                Ok(())
+            };
+            assert!(surface.deliver(paint, GRID, Some(1), apply).unwrap());
+            echo
+        };
+        show(&mut surface, vec![Draw(b"text")], false);
+        for output in [
+            &b"\x1b]2;title\x07"[..],
+            b"\x1b[2;2H",
+            b"\x1b[?25l",
+            b"\x1b[?2004h",
+            b"\x1b[1m",
+            b"\x07",
+            b"\x1b]52;c;eA==\x07",
+            b"\r\n\r\n\r\n\r\n",
+            // Even when all is as it was in the end.
+            b"x\x08 \x08",
+            b"",
+        ] {
+            show(&mut surface, vec![Draw(output)], false);
+            assert_eq!(show(&mut surface, vec![], true), Some(0));
+        }
+        assert_eq!(show(&mut surface, vec![Echo(7)], true), Some(7));
+        assert_eq!(show(&mut surface, vec![], true), Some(7));
     }
 
     #[test]

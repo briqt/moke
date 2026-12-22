@@ -1215,7 +1215,14 @@ async fn reaches(session: &Session, what: &str, holds: impl Fn(&mut Display) -> 
 
 /// A presented screen covers the last byte that was typed.
 async fn settled(session: &Session) {
-    reaches(session, "input was never settled", |d| d.covered == d.handed).await;
+    // The host does not hear of a report that comes after its screen.
+    let wait = async {
+        while session.turn(|d| d.covered != d.handed).await.unwrap() {
+            tokio::task::yield_now().await;
+        }
+    };
+    let covered = tokio::time::timeout(Duration::from_secs(20), wait).await;
+    assert!(covered.is_ok(), "input was never settled: {}", text(session).await);
 }
 
 /// A server that stands still answers nothing, so whatever shows meanwhile

@@ -1866,7 +1866,7 @@ impl Peer {
     ) -> bool {
         let layout = self.1;
         let base = self.0.latest();
-        let operations = [moke_vt::replica::Operation::Draw(bytes)];
+        let operations = (!bytes.is_empty()).then_some(moke_vt::replica::Operation::Draw(bytes));
         self.0.commit(base, base + 1, base, None, operations).unwrap();
         let paint = self.0.prepare(layout, false).unwrap().unwrap();
         let (_control, mut offer, receipt) = crate::udp::offered(paint, layout, 0);
@@ -2111,6 +2111,52 @@ async fn only_a_presented_screen_settles_guesses_and_another_pane_has_to_prove_i
         assert!(waits().await.unwrap());
         session.turn(|d| d.control(Mutation::Reset)).await.unwrap().unwrap();
         assert!(!waits().await.unwrap());
+        fake.end(None);
+        until(&port, op(1), terminal(op(1))).await;
+        finish(&port, op(1), &session).await;
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_state_without_output_still_settles_guesses_but_wakes_no_host_for_nothing() {
+    bounded(async {
+        let port = port();
+        let (fake, session, mut peer) = proven(&port, 1, 90).await;
+        let link = (&*fake, &session);
+        assert!(peer.draw(link, b"b", Some((Some(2), 90))).await);
+        let told = || session.turn(|d| *d.changed.borrow());
+        // The round trip changes meanwhile, and the next key goes by it.
+        let mut before = told().await.unwrap();
+        assert!(peer.draw(link, b"", Some((Some(2), 20))).await);
+        assert_eq!(told().await.unwrap(), before);
+        type_key(&fake, &session, 'c').await;
+        assert!(shows(&session, "ab").await);
+        assert!(peer.draw(link, b"c", Some((Some(3), 20))).await);
+        before = told().await.unwrap();
+        assert!(peer.draw(link, b"", Some((Some(3), 90))).await);
+        assert_eq!(told().await.unwrap(), before);
+        type_key(&fake, &session, 'd').await;
+        assert!(shows(&session, "abcd").await);
+
+        // It goes on showing while nothing decides about it. That is no news.
+        before = told().await.unwrap();
+        assert!(peer.draw(link, b"", Some((Some(3), 90))).await);
+        assert_eq!(told().await.unwrap(), before);
+        assert!(shows(&session, "abcd").await);
+        // The program took the key without showing it.
+        assert!(peer.draw(link, b"", Some((Some(4), 90))).await);
+        assert!(shows(&session, "abc").await);
+        assert!(told().await.unwrap() > before);
+
+        // Nothing to draw either, but news.
+        before = told().await.unwrap();
+        let at = Some((Some(4), 90));
+        assert!(peer.draw(link, b"\x1b]2;T\x07", at).await);
+        let named = session.next(before).await.unwrap();
+        assert_eq!((named.title.as_str(), named.gap), ("T", false));
+        assert!(peer.draw(link, b"\x1b]52;c;eA==\x07", at).await);
+        assert!(session.next(named.through).await.unwrap().gap);
         fake.end(None);
         until(&port, op(1), terminal(op(1))).await;
         finish(&port, op(1), &session).await;

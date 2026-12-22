@@ -45,8 +45,8 @@ use controls::{Entry, Facts, Flight, Ports};
 use cpu::{Job, Output, Task};
 use moke_domain::local_relay;
 use moke_mosh::{
-    Assembly, Error, Grid, Input, Peer, Pending, Phase, Receipt, SendResult, Time, Transport,
-    Visibility,
+    Assembly, Change, Error, Grid, Input, Peer, Pending, Phase, Receipt, SendResult, Time,
+    Transport, Visibility,
 };
 use moke_vt::replica::{Budget, Layout, Surface};
 use path::{INTERVAL, Sockets};
@@ -525,6 +525,25 @@ impl Driver {
             && self.view.retry.is_none_or(|(_, at)| now.runnable >= at)
     }
 
+    /// The next step for a state that leaves the screen as it is, like the
+    /// regular ones of a quiet server. It is over at once: no worker is woken.
+    fn light(&mut self, restore: &mut Option<(Pending, u64)>, draw: bool) -> Option<Job> {
+        let surface = &mut self.view.surface;
+        if let Some((work, _)) = restore {
+            let plain = |change: &Change| matches!(change, Change::Echo(_));
+            if !work.changes().iter().all(plain) {
+                return None;
+            }
+            let (work, origin) = restore.take()?;
+            return Some(Job::Restore(surface.take()?, work, origin));
+        }
+        if !draw || !surface.as_ref()?.settled(self.layout) {
+            return None;
+        }
+        self.view.dirty = false;
+        Some(Job::Draw(surface.take()?, self.layout, false))
+    }
+
     // Hold the view observation only across the nonblocking read. In
     // particular, a focus change cannot move an already read fragment
     // into the new visibility epoch.
@@ -760,6 +779,13 @@ impl Driver {
                 changed
             });
             let draw = self.wants_draw(now, final_screen);
+            if task.is_none()
+                && !final_screen
+                && let Some(job) = self.light(&mut restore, draw)
+            {
+                completed = Some(job.run());
+                continue;
+            }
             // Keep one queued decode and one receive slot. Both groups
             // stay charged while a worker or its permit is outstanding.
             if task.is_none() && restore.is_none() && !draw && decode.is_none() {

@@ -168,6 +168,9 @@ pub struct Display {
     /// The input that the last presented screen covers.
     #[cfg(test)]
     pub(super) covered: u64,
+    /// The states presented so far, drawn or not.
+    #[cfg(test)]
+    pub(super) presented: usize,
     /// Everything that was ever shown over the screen, however briefly.
     #[cfg(test)]
     pub(super) shadows: Vec<Shadow>,
@@ -233,6 +236,8 @@ impl Display {
             handed: 0,
             #[cfg(test)]
             covered: 0,
+            #[cfg(test)]
+            presented: 0,
             #[cfg(test)]
             shadows: Vec::new(),
             followed: 0,
@@ -400,6 +405,10 @@ impl Display {
     pub(super) fn paint(&mut self, offer: crate::udp::Offer) -> moke_vt::Result<()> {
         let target = offer.target;
         let presented = offer.present(self.layout(), self.visible(), |delivery| {
+            // A quiet server still sends states. The host need not hear of them.
+            if delivery.bytes.is_empty() && delivery.title.is_none() && delivery.missed.is_none() {
+                return Ok(());
+            }
             if let Some(title) = delivery.title
                 && title.revision > self.drawn_title
             {
@@ -415,6 +424,7 @@ impl Display {
             #[cfg(test)]
             {
                 self.covered = target.echoed.unwrap_or(self.covered);
+                self.presented += 1;
             }
             self.follow_pane();
             match target.echoed {
@@ -492,7 +502,7 @@ impl Display {
     fn cast(&mut self, shadow: Option<Shadow>) {
         #[cfg(test)]
         self.shadows.extend(shadow.clone());
-        if shadow.is_some() || self.terminal.shadowed() {
+        if self.terminal.shadow() != shadow.as_ref() {
             // This fails only without a terminal, and then nothing shows.
             let _ = self.apply(Mutation::Shadow(shadow));
         }
