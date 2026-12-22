@@ -1168,3 +1168,157 @@ fn final_screen_precedes_eof_under_backpressure() {
         })
     });
 }
+
+/// Types, and waits until the keys have left for the link. The predictor
+/// knows them then, even if nothing on the screen says so.
+async fn press(session: &Session, keys: &str) {
+    use moke_vt::engine::VtInput;
+    let end = session.turn(|d| d.handed).await.unwrap() + keys.len() as u64;
+    for key in keys.chars() {
+        let input = match key {
+            '\r' => VtInput::Physical {
+                key: "ENTER".into(),
+                modifiers: 0,
+            },
+            _ => VtInput::Character {
+                scalar: key.into(),
+                physical: false,
+                modifiers: 0,
+            },
+        };
+        let sent = session.turn(|d| d.input(Input::Encode(input, 1), Source::User));
+        assert_eq!(sent.await.unwrap(), InputResult::Accepted);
+    }
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while session.turn(|d| d.handed).await.unwrap() < end {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("keys never left");
+}
+
+/// Waits for something in the session, looking whenever it changes.
+async fn reaches(session: &Session, what: &str, holds: impl Fn(&mut Display) -> bool + Clone + Send + 'static) {
+    let wait = async {
+        loop {
+            let seen = session.turn(|d| *d.changed.borrow()).await.unwrap();
+            if session.turn(holds.clone()).await.unwrap() {
+                return;
+            }
+            session.next(seen).await.unwrap();
+        }
+    };
+    let reached = tokio::time::timeout(Duration::from_secs(20), wait).await;
+    assert!(reached.is_ok(), "{what}: {}", text(session).await);
+}
+
+/// A presented screen covers the last byte that was typed.
+async fn settled(session: &Session) {
+    reaches(session, "input was never settled", |d| d.covered == d.handed).await;
+}
+
+/// A server that stands still answers nothing, so whatever shows meanwhile
+/// is a guess. No timing decides what this sees.
+#[test]
+#[ignore = "requires a mosh server container"]
+fn keys_show_early_at_a_prompt_that_echoes_and_never_at_one_that_hides() {
+    run(|kernel| {
+        Box::pin(async move {
+            use crate::session::fake::drawn_text;
+            let host = Host::start(&kernel.port);
+            let (op, _, hooks) = open(&kernel, 1, direct(&kernel), Hooks::default()).await;
+            let opened = ready(&kernel, op, &hooks).await;
+            let s = &opened.session;
+            let signal = async |name: &str| {
+                let script = format!("pkill -{name} -x mosh-server && printf done");
+                assert_eq!(opened.slot.run(script).await.as_deref(), Some("done"));
+            };
+            // The peer is late, so guesses that may be shown are shown now. The
+            // session waits for that itself, and then for a much later time.
+            let late = async || loop {
+                let left = s.turn(|d| d.prediction_due().map(|due| due.saturating_sub(d.now())));
+                let left = left.await.unwrap().expect("nothing is waited for");
+                if left > Duration::from_secs(1) {
+                    break;
+                }
+                tokio::time::sleep(left).await;
+            };
+            // Every command fits in the row of its prompt.
+            let ask = "python3 -c \"from getpass import*;print('<%s>'%getpass())\"";
+            for (secret, command, prompt, blind) in [
+                ("Qread", "read -s x; echo \"<$x>\"", None, false),
+                // The return and the secret, before anything is seen of either.
+                ("Wblind", "read -s y; echo \"<$y>\"", None, true),
+                ("Jasked", ask, Some("\nPassword:"), false),
+            ] {
+                // Keys typed ahead of the prompt would prove nothing.
+                reaches(s, "no prompt", |d| {
+                    let rows = d.size.rows.into();
+                    let t = d.terminal();
+                    let screen = t.read_rows(t.version(), 0, rows).unwrap();
+                    let row = &screen.rows[screen.cursor.row as usize];
+                    let before = row.cells[..screen.cursor.col.into()].iter();
+                    before.map(|c| c.text.as_str()).collect::<String>().ends_with("$ ")
+                })
+                .await;
+                let (most, last) = command.split_at(command.len() - 1);
+                press(s, most).await;
+                settled(s).await;
+                screen_shows(s, most).await;
+                signal("STOP").await;
+                press(s, last).await;
+                late().await;
+                // So far the program echoed, and it is taken to go on.
+                assert!(drawn_text(s, command).await);
+                assert!(!text(s).await.contains(command));
+                if !blind {
+                    signal("CONT").await;
+                    screen_shows(s, command).await;
+                    settled(s).await;
+                    press(s, "\r").await;
+                    match prompt {
+                        Some(prompt) => screen_shows(s, prompt).await,
+                        None => {
+                            reaches(s, "the command never ran", |d| {
+                                let t = d.terminal();
+                                t.read_rows(t.version(), 0, 1).unwrap().cursor.col == 0
+                            })
+                            .await;
+                        }
+                    }
+                    settled(s).await;
+                    signal("STOP").await;
+                }
+                // No screen in between may show a key of the secret either,
+                // so look at everything that is shown from here on.
+                s.turn(|d| d.shadows.clear()).await.unwrap();
+                if blind {
+                    press(s, "\r").await;
+                }
+                let (first, rest) = secret.split_at(3);
+                press(s, first).await;
+                late().await;
+                signal("CONT").await;
+                settled(s).await;
+                // The server judges each of these on its own.
+                for n in 0..rest.len() {
+                    press(s, &rest[n..=n]).await;
+                    settled(s).await;
+                }
+                press(s, "\r").await;
+                screen_shows(s, &format!("<{secret}>")).await;
+                settled(s).await;
+                let shadows = s.turn(|d| std::mem::take(&mut d.shadows)).await.unwrap();
+                let cells = shadows.iter().flat_map(|shadow| &shadow.cells);
+                let guessed: String = cells.filter_map(|cell| cell.text).collect();
+                assert!(!guessed.contains(|c| secret.contains(c)), "{secret}: {guessed}");
+                let shown = text(s).await;
+                assert_eq!(shown.matches(secret).count(), 1, "{shown}");
+            }
+            assert!(s.turn(|d| d.predictor.is_some()).await.unwrap());
+            press(s, "exit\r").await;
+            complete(&kernel, &host, &opened, &hooks).await;
+        })
+    });
+}

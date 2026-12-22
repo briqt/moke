@@ -164,7 +164,13 @@ pub struct Display {
     /// None shows only what the peer sent, for the rest of the session.
     pub(super) predictor: Option<Predictor>,
     /// The bytes of all input that left the queue for the link.
-    handed: u64,
+    pub(super) handed: u64,
+    /// The input that the last presented screen covers.
+    #[cfg(test)]
+    pub(super) covered: u64,
+    /// Everything that was ever shown over the screen, however briefly.
+    #[cfg(test)]
+    pub(super) shadows: Vec<Shadow>,
     /// The pane that the last input or screen belonged to.
     followed: u64,
     layout_epoch: u64,
@@ -225,6 +231,10 @@ impl Display {
             mosh: None,
             predictor: None,
             handed: 0,
+            #[cfg(test)]
+            covered: 0,
+            #[cfg(test)]
+            shadows: Vec::new(),
             followed: 0,
             layout_epoch: 1,
             deferred_size: None,
@@ -402,6 +412,10 @@ impl Display {
             self.render(delivery.bytes, delivery.visibility)
         })?;
         if let Some(target) = target.filter(|_| presented) {
+            #[cfg(test)]
+            {
+                self.covered = target.echoed.unwrap_or(self.covered);
+            }
             self.follow_pane();
             match target.echoed {
                 Some(echoed) => {
@@ -476,6 +490,8 @@ impl Display {
 
     /// Replaces what is shown over the screen.
     fn cast(&mut self, shadow: Option<Shadow>) {
+        #[cfg(test)]
+        self.shadows.extend(shadow.clone());
         if shadow.is_some() || self.terminal.shadowed() {
             // This fails only without a terminal, and then nothing shows.
             let _ = self.apply(Mutation::Shadow(shadow));
