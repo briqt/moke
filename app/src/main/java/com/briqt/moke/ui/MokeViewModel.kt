@@ -11,6 +11,7 @@ import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
 import com.briqt.moke.localized
 import com.briqt.moke.terminal.sftp.EnqueueResult
+import com.briqt.moke.terminal.sftp.TransferTask
 import com.briqt.moke.terminal.sftp.fileRoute
 import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.KeySummary
@@ -1251,6 +1252,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+    internal suspend fun transferFileName(task: TransferTask): String? = transfers.fileName(task)
     fun clearFinishedTransfers() = transfers.clearFinished()
 
     /** 把远端路径写进终端输入行（已 shell 转义），省掉在手机上手打长路径。 */

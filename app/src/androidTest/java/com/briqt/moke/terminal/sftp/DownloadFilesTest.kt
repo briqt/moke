@@ -48,10 +48,16 @@ class DownloadFilesTest {
         download("download-${UUID.randomUUID()}.log") { uri ->
             // The queue recognizes a file it may delete by this prefix.
             assertTrue(uri.toString().startsWith(TransferDocuments.systemDownloads()))
-            checkNotNull(resolver.openOutputStream(uri)).use { it.write(ByteArray(3)) }
-            assertEquals(HostAnswer.Stat(null, null, 3uL), documents.measure(uri.toString()))
+            // The provider renames the second of two equal names, and a deletion must name the right one.
+            val name = documents.displayName(uri)!!
+            download(name) { second ->
+                assertNotEquals(name, documents.displayName(second))
+                checkNotNull(resolver.openOutputStream(second)).use { it.write(ByteArray(3)) }
+                assertEquals(HostAnswer.Stat(null, null, 3uL), documents.measure(second.toString()))
+            }
             assertTrue(documents.discard(uri.toString()))
             assertEquals(HostAnswer.Refused(LocalRefusal.MISSING), documents.measure(uri.toString()))
+            assertNull(documents.displayName(uri))
             assertEquals(0, resolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.count } ?: 0)
             assertTrue(documents.discard(uri.toString()))
         }

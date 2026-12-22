@@ -101,6 +101,12 @@ internal class TransferDocuments(
         resolver.query(target, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.count > 0 }
     }.getOrNull()
 
+    /** The name a document is stored under, which its provider may have changed. Never a guess. */
+    fun displayName(uri: Uri): String? = runCatching {
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+    }.getOrNull()?.takeIf { it.isNotBlank() }
+
     /** 从 SAF URI 取显示名与大小；取不到大小返回 -1（进度显示为不确定）。 */
     fun queryNameSize(uri: Uri): Pair<String, Long> {
         val fallback = uri.lastPathSegment?.substringAfterLast('/') ?: "file"

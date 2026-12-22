@@ -104,11 +104,14 @@ class KernelFilesLifecycleTest {
                 assertEquals(setOf(TransferLeftover.OWNED), queue.snapshot()!!.leftovers.values.toSet())
                 // A withdrawn request deletes nothing.
                 assertEquals(HostAnswer.Failed, transfers.answer(TransferCall.Discard(partial.toString()), { false }) {})
+                // The provider chose another name than the one asked for.
+                assertEquals("partial.bin", documents.displayName(partial))
                 assertEquals(TransferDiscard.DELETED, queue.discard("partial"))
                 assertEquals(TransferDiscard.KEPT, queue.discard("complete"))
                 assertTrue(queue.snapshot()!!.rows.isEmpty())
             }
             assertEquals(0, app.contentResolver.query(partial, null, null, null, null)?.use { it.count })
+            assertEquals(null, documents.displayName(partial))
             assertEquals(4, app.contentResolver.openInputStream(complete)?.use { it.readBytes().size })
         } finally {
             try {

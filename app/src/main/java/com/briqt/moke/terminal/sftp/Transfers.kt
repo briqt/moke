@@ -35,5 +35,7 @@ internal interface Transfers {
     /** Deletes the partial file a failed download created, then removes the task.
      * It may wait long for the provider, without delaying other commands. */
     suspend fun discard(id: String): TransferDiscard
+    /** The name the local file of [task] is stored under, or null when it cannot be read. */
+    suspend fun fileName(task: TransferTask): String?
     fun clearFinished()
 }

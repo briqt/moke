@@ -1004,6 +1004,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                 onTaskCancel = { vm.cancelTransfer(it) },
                 onTaskRemove = { vm.removeTransfer(it) },
                 onTaskDiscard = { vm.discardTransfer(it) },
+                taskFileName = vm::transferFileName,
                 onClearFinished = { vm.clearFinishedTransfers() },
                 onBack = {
                     vm.closeFiles()

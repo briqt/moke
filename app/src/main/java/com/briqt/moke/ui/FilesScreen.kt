@@ -166,6 +166,8 @@ fun FilesScreen(
     onTaskCancel: (String) -> Unit,
     onTaskRemove: (String) -> Unit,
     onTaskDiscard: (String) -> Unit,
+    /** The name a task's local file is stored under, or null when it cannot be read. */
+    taskFileName: suspend (TransferTask) -> String?,
     onClearFinished: () -> Unit,
     onBack: () -> Unit,
     onRecover: (NetworkRecovery) -> Unit = { recovery ->
@@ -658,11 +660,15 @@ fun FilesScreen(
         }
         removal?.takeIf { it in tasks }?.let { task ->
             val delete = task.leftover == TransferLeftover.OWNED
+            // The remote name may be that of another, complete file. A deletion names its own file or none.
+            var name by remember(task) { mutableStateOf(task.name.takeUnless { delete }) }
+            LaunchedEffect(task) { if (delete) name = taskFileName(task) }
             ConfirmDialog(
                 title = stringResource(R.string.transfer_remove),
-                message = task.name + "\n" + stringResource(
-                    if (delete) R.string.transfer_remove_delete else R.string.transfer_remove_keep,
-                ),
+                message = listOfNotNull(
+                    name,
+                    stringResource(if (delete) R.string.transfer_remove_delete else R.string.transfer_remove_keep),
+                ).joinToString("\n"),
                 confirmLabel = stringResource(R.string.files_transfer_remove),
                 destructive = delete,
                 onConfirm = {

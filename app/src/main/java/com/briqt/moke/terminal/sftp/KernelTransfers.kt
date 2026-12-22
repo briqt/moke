@@ -230,6 +230,9 @@ internal class KernelTransfers(
         commands.call(detached = true) { queue -> outcome = queue.discard(id) }
         return outcome
     }
+    override suspend fun fileName(task: TransferTask): String? = withContext(Dispatchers.IO) {
+        documents.displayName(Uri.parse(task.localUri))
+    }
     override fun cancel(id: String) = commands.post(TransferCommand.Cancel(id))
     override fun interruptActive() = commands.post(TransferCommand.Interrupt)
     override fun remove(id: String) = commands.post(TransferCommand.Remove(id))
