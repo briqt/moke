@@ -407,21 +407,19 @@ impl Ledger {
         }
         decision
     }
-    /// Ends a request whose offer is still open. Returns whether `consumed`
-    /// moved the resource to the kernel; otherwise the close releases it.
-    pub(crate) fn finish_ticket(&mut self, op: OperationId, consumed: bool) -> bool {
+    /// Ends a request whose offer is still open and moves the resource to the
+    /// kernel. Returns whether it did.
+    pub(crate) fn finish_ticket(&mut self, op: OperationId) -> bool {
         let Some(e) = self.entries.get_mut(&op) else {
             return false;
         };
         if e.closed || !matches!(e.report, Some(PlatformReply::Offer { .. })) || e.call.is_none() {
             return false;
         }
-        if consumed {
-            // The gateway took responsibility. No Release is due.
-            e.report = Some(PlatformReply::Permission { granted: true });
-        }
+        // The kernel took responsibility. No Release is due.
+        e.report = Some(PlatformReply::Permission { granted: true });
         self.close(op, Outcome::Succeeded);
-        consumed
+        true
     }
 
     /// Converts the open offer of `op` only if it offers `resource`.
@@ -429,7 +427,7 @@ impl Ledger {
         self.entries
             .get(&op)
             .is_some_and(|e| e.report == Some(PlatformReply::Offer { resource }))
-            && self.finish_ticket(op, true)
+            && self.finish_ticket(op)
     }
 
     #[cfg(test)]
@@ -939,17 +937,17 @@ mod tests {
             (op, id)
         };
         let (op, id) = ask(&mut l);
-        assert!(!l.finish_ticket(op, true));
+        assert!(!l.finish_ticket(op));
         assert_eq!(l.reply(id, PlatformReply::Offer { resource: 3 }), Decision::Accepted);
-        assert!(l.finish_ticket(op, true));
-        assert!(!l.finish_ticket(op, true));
+        assert!(l.finish_ticket(op));
+        assert!(!l.finish_ticket(op));
         let (op, id) = ask(&mut l);
         assert_eq!(l.reply(id, PlatformReply::Offer { resource: 4 }), Decision::Accepted);
-        assert!(!l.finish_ticket(op, false));
+        l.close(op, Outcome::Succeeded);
         let (op, id) = ask(&mut l);
         assert_eq!(l.reply(id, PlatformReply::Offer { resource: 5 }), Decision::Accepted);
         l.cancel(op);
-        assert!(!l.finish_ticket(op, true));
+        assert!(!l.finish_ticket(op));
         let mut releases: Vec<_> = drain(&mut l)
             .into_iter()
             .filter_map(|n| match n {
