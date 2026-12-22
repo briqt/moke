@@ -11,7 +11,7 @@ use crate::network::{
 };
 use crate::store::StoreStatus;
 use moke_domain::network::due::Stage;
-use moke_domain::network::login::{Flow, LIFETIME, Stage as LoginStage};
+use moke_domain::network::login::{Attempt, Flow, LIFETIME, Stage as LoginStage};
 use moke_domain::network::machine::{NodeState, Phase};
 use std::{
     cell::RefCell,
@@ -67,7 +67,9 @@ struct Lab {
     returns: HashMap<u64, usize>,
     sent: tokio::sync::watch::Receiver<usize>,
     stages: HashMap<u64, u8>,
-    /// Attempts the kernel owns, and the page requests of each.
+    /// Tasks of logins whose storage steps succeed at once.
+    tasks: Vec<Job<()>>,
+    /// The login attempts, and the page requests of each.
     owned: HashMap<u64, Vec<u64>>,
     /// Requests that certainly never ran.
     unran: HashSet<u64>,
@@ -79,6 +81,8 @@ struct Lab {
     barred: HashSet<u64>,
     /// The first sample after the logout of a login, and that login.
     judged: HashMap<u64, u64>,
+    /// The logouts asked for by a login, and that login.
+    logouts: HashMap<u64, u64>,
     /// The login whose logout ended, until the node is sampled again.
     logged_out: Option<u64>,
     /// What the open attempt showed after the step before.
@@ -141,11 +145,13 @@ impl Lab {
             processed: HashSet::new(),
             clock,
             stages: HashMap::new(),
+            tasks: vec![],
             owned: HashMap::new(),
             unran: HashSet::new(),
             sampled: HashMap::new(),
             barred: HashSet::new(),
             judged: HashMap::new(),
+            logouts: HashMap::new(),
             logged_out: None,
             shown: None,
             deadlines: Rc::default(),
@@ -174,9 +180,8 @@ impl Lab {
             let serial = msg.serial;
             let admitted = msg.settle == Settle::Admitted;
             let answer = matches!(msg.settle, Settle::Answer(_));
-            let logout = self.bridge.call(serial).is_some_and(|c| is("Logout")(&c));
-            if lane == 0 && answer && logout {
-                self.logged_out = a.login.as_ref().map(|r| r.attempt);
+            if answer && let Some(attempt) = self.logouts.remove(&serial) {
+                self.logged_out = Some(attempt);
             }
             a.receive(Ok(msg));
             if admitted {
@@ -272,6 +277,10 @@ impl Lab {
                     // Looking again at a node never starts another one.
                     assert!(!again || is("Logout")(&call));
                     self.reached[0] |= again;
+                    if is("Logout")(&call) {
+                        let by = a.login.as_ref().unwrap().attempt;
+                        self.logouts.insert(serial, by);
+                    }
                 }
                 // An attempt asks for its page again only if the request
                 // before certainly never ran.
@@ -436,15 +445,17 @@ impl Lab {
     }
     fn pump(&mut self) {
         for _ in 0..512 {
-            if !(self.step(0, false)
-                || self.step(1, false)
-                || self.step(0, true)
-                || self.step(1, true))
-            {
-                return;
+            if !self.step_any() {
+                self.tasks.retain_mut(|t| poll(t).is_pending());
+                if !self.step_any() {
+                    return;
+                }
             }
         }
         panic!("executor did not yield");
+    }
+    fn step_any(&mut self) -> bool {
+        self.step(0, false) || self.step(1, false) || self.step(0, true) || self.step(1, true)
     }
     fn next(&self, name: &str) -> u64 {
         self.bridge
@@ -489,10 +500,48 @@ impl Lab {
         let (net, mut r, h) = (self.net.clone(), self.route(id), self.holder());
         begin(async move { net.open_dial(h, r.grant.clone(), None, &mut r).await })
     }
-    fn login(&self, n: u64, key: &str) -> Job<Result<String, NetCode>> {
-        let (net, key) = (self.net.clone(), Secret::new(key));
-        let p = self.catalog.records.lock().unwrap()["t"].prepared();
-        begin(async move { net.login_begin("t", n, p, key).await })
+    /// Login `n`, whose storage steps succeed at once, up to where its start
+    /// steps are on their way to the executor.
+    fn login(&mut self, n: u64, key: &str) {
+        let rt = self.lanes[0].0.rt.clone();
+        rt.board.number_from(n);
+        let draft = LoginDraft {
+            auth_key: Secret::new(key),
+            ..draft("t")
+        };
+        let begun = rt.begin_attempt(Steps::new(&self.catalog, true), draft);
+        let (_, task) = begun.ok().unwrap();
+        let mut task: Job<()> = task;
+        self.owned.insert(n, vec![]);
+        while poll(&mut task).is_pending() {
+            let state = self.lanes[0].0.attempt.as_ref().map(|o| o.state());
+            let ready =
+                |s: &&Attempt<_>| s.attempt() == n && s.stage() == Some(LoginStage::Starting);
+            if state.filter(ready).is_some() || !self.step(0, false) {
+                self.tasks.push(task);
+                return;
+            }
+        }
+    }
+    /// What the start steps of login `n` came to: the page, nothing when it
+    /// logged in, or why it ended. `None` while it goes on.
+    fn came_to(&self, n: u64) -> Option<Result<String, NetCode>> {
+        let a = &self.lanes[0].0;
+        let Some(state) = a
+            .attempt
+            .as_ref()
+            .map(|o| o.state())
+            .filter(|s| s.attempt() == n)
+        else {
+            let done = a.m.completed.as_ref().is_some_and(|c| c.attempt == n);
+            return Some(done.then(String::new).ok_or(NetCode::Cancelled));
+        };
+        match state.failure() {
+            Some(LoginError::Net(code)) => Some(Err(*code)),
+            Some(LoginError::InUse) => Some(Err(NetCode::Busy)),
+            Some(LoginError::Store(status)) => panic!("{status:?}"),
+            None => state.url(n, false, a.elapsed()).map(Ok),
+        }
     }
     fn retire(&self, local: bool) -> Job<Retired> {
         let net = self.net.clone();
@@ -584,7 +633,7 @@ async fn a_switch_rechecks_authority_when_granted_room() {
     let mut l = Lab::new();
     l.running();
     let _full = l.full();
-    let mut change = l.login(1, "key");
+    l.login(1, "key");
     l.pump();
     l.catalog
         .records
@@ -596,22 +645,8 @@ async fn a_switch_rechecks_authority_when_granted_room() {
     l.catalog.lineage.fetch_add(1, Ordering::SeqCst);
     l.reply("OpenDial", dial("free"));
     assert_eq!(l.count("Stop"), 0);
-    assert!(poll(&mut change).is_pending());
     l.pump();
-    assert_eq!(poll(&mut change), Poll::Ready(Err(NetCode::RouteChanged)));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_late_login_cannot_replace_a_newer_waiter() {
-    let mut l = Lab::new();
-    l.net.login_end("t", 1);
-    let _active = l.login(2, "");
-    l.pump();
-    let mut newer = l.login(3, "");
-    let mut old = l.login(1, "");
-    l.pump();
-    assert!(poll(&mut newer).is_pending());
-    assert_eq!(poll(&mut old), Poll::Ready(Err(NetCode::Cancelled)));
+    assert_eq!(l.came_to(1), Some(Err(NetCode::RouteChanged)));
 }
 
 #[tokio::test(start_paused = true)]
@@ -639,24 +674,11 @@ async fn a_guard_cannot_start_a_revoked_relay() {
     assert_eq!(poll(&mut start), Poll::Ready(Err(NetCode::Busy)));
 }
 
-#[tokio::test(start_paused = true)]
-async fn an_expired_login_cannot_complete() {
-    let mut l = Lab::new();
-    let mut a = l.login(1, "");
-    l.pump();
-    l.ok("StartNode");
-    l.clock.set(20);
-    l.reply("Status", running(0));
-    assert_eq!(poll(&mut a), Poll::Ready(Err(NetCode::NotReady)));
-    assert!(l.lanes[0].0.m.completed.is_none());
-}
-
 // Every step is synchronous. The only source of choices is the replay word.
 struct Walk {
     lab: Lab,
     jobs: Vec<Job<()>>,
     late: HashSet<u64>,
-    failed: Arc<Mutex<HashSet<u64>>>,
     fences: Vec<crate::network::Fence>,
     attempt: u64,
     trace: Vec<u8>,
@@ -707,7 +729,6 @@ impl Walk {
             sent,
             jobs: vec![],
             late: HashSet::new(),
-            failed: Arc::default(),
             fences: vec![],
             attempt: 0,
             trace: vec![],
@@ -877,20 +898,12 @@ impl Walk {
                     let _ = net.resolve(r.grant.clone(), "target", 22, &mut r).await;
                 });
             }
-            // The kernel may run the logins of this walk already.
-            24 if self.jobs.len() < 12 && rt.owns_logins(crate::network::LoginOwner::Host) => {
+            24 if self.jobs.len() < 12 => {
                 self.attempt += 1;
-                let a = self.attempt;
-                let failed = self.failed.clone();
-                let key = if lane == 0 { "" } else { "key" };
-                let mut job = self.lab.login(a, key);
-                self.add(async move {
-                    if job.as_mut().await.is_err() {
-                        failed.lock().unwrap().insert(a);
-                    }
-                });
+                self.lab
+                    .login(self.attempt, if lane == 0 { "" } else { "key" });
             }
-            25 => net.login_end("t", self.attempt),
+            25 => net.cancel_attempt("t", self.attempt),
             26 => self.fences.push(net.fence(id)),
             27 => {
                 self.fences.pop();
@@ -1039,11 +1052,6 @@ impl Walk {
                 assert!(asked.iter().any(own), "{page} is not of {attempt}");
             }
         }
-        for (a, _) in &self.lab.lanes {
-            if let Some(c) = &a.m.completed {
-                assert!(!self.failed.lock().unwrap().contains(&c.attempt));
-            }
-        }
     }
     fn finish(&mut self) {
         self.node = "Running";
@@ -1054,7 +1062,7 @@ impl Walk {
             self.lab.net.stored();
             self.lab.pump();
             self.jobs.retain_mut(|f| poll(f).is_pending());
-            if self.jobs.is_empty() {
+            if self.jobs.is_empty() && self.lab.tasks.is_empty() {
                 break;
             }
             self.lab.pump();
@@ -1074,7 +1082,6 @@ impl Walk {
         );
         self.fences.clear();
         self.lab.net.cancel_login("t");
-        self.lab.net.login_end("t", self.attempt);
         let net = self.lab.net.clone();
         self.add(async move { net.watch(false).await });
         for _ in 0..96 {
@@ -1174,13 +1181,13 @@ impl Lane {
 #[derive(Clone, Copy, Debug)]
 enum Action {
     Dial(Lane),
+    /// A login whose storage steps succeed at once.
     Login(&'static str),
-    /// A login the kernel owns.
+    /// One whose storage steps wait.
     Own,
     /// A storage step of it ends well.
     Store(&'static str),
     Cancel,
-    End,
     Retire,
     Fence(Lane),
     Unfence,
@@ -1219,17 +1226,13 @@ impl Walk {
             }
             Login(key) => {
                 self.attempt += 1;
-                let job = self.lab.login(self.attempt, key);
-                self.add(async move {
-                    let _ = job.await;
-                });
+                self.lab.login(self.attempt, key);
             }
             Own => self.own_login(true),
             Store(name) => {
                 self.answer_step(name, 0);
             }
             Cancel => net.cancel_login("t"),
-            End => net.login_end("t", self.attempt),
             Retire => {
                 let job = self.lab.retire(true);
                 self.add(async move {
@@ -1305,12 +1308,12 @@ async fn enumerate_mailbox_and_receipt_orders() {
             ),
             (
                 (Q, "OpenDial", 0),
-                [Login("key"), Inbox(T), Revise, End, Pump],
+                [Login("key"), Inbox(T), Revise, Cancel, Pump],
                 [Admit, Answer, Final, Inbox(T), PollJobs],
             ),
             (
                 (T, "StartNode", 0),
-                [Login(""), Inbox(T), End, Login(""), Pump],
+                [Login(""), Inbox(T), Cancel, Login(""), Pump],
                 [Admit, Answer, Final, Advance(20), PollJobs],
             ),
             (
@@ -1770,7 +1773,7 @@ async fn deadlines_belong_to_individual_subscribers() {
         Poll::Ready(Err(NetCode::NotReady))
     ));
     assert!(poll(&mut second).is_pending());
-    let _login = l.login(1, "key");
+    l.login(1, "key");
     l.pump();
     assert!(matches!(poll(&mut second), Poll::Ready(Err(NetCode::Busy))));
     assert!(l.lanes[0].0.m.instance("t").unwrap().unsettled());
@@ -1779,17 +1782,17 @@ async fn deadlines_belong_to_individual_subscribers() {
     let mut retire = l.retire(true);
     l.pump();
     l.ok("RetireWrite");
-    let _old = l.login(2, "");
+    l.login(2, "");
     l.pump();
     l.advance_clock(4);
-    l.net.login_end("t", 2);
-    let mut new = l.login(3, "");
+    l.login(3, "");
     l.pump();
+    assert_eq!(l.came_to(2), Some(Err(NetCode::Cancelled)));
     l.advance_clock(1);
     assert_eq!(poll(&mut retire), Poll::Ready(Retired::Unfinished));
-    assert!(poll(&mut new).is_pending());
+    assert_eq!(l.came_to(3), None);
     l.advance_clock(4);
-    assert_eq!(poll(&mut new), Poll::Ready(Err(NetCode::Busy)));
+    assert_eq!(l.came_to(3), Some(Err(NetCode::Busy)));
 }
 
 #[tokio::test(start_paused = true)]
@@ -1829,21 +1832,18 @@ async fn file_mutations_wait_for_final_receipts() {
 #[tokio::test(start_paused = true)]
 async fn reviews_and_url_replies_keep_their_owner() {
     let mut l = Lab::new();
-    let mut a = l.login(1, "");
+    l.login(1, "");
     l.pump();
     l.catalog.lineage.fetch_add(1, Ordering::SeqCst);
     l.ok("StartNode");
-    assert!(poll(&mut a).is_pending());
-    l.pump();
     l.reply("Status", node("NeedsLogin", false));
-    l.net.login_end("t", 1);
-    let mut b = l.login(2, "");
+    l.login(2, "");
     l.pump();
     l.reply("Status", node("NeedsLogin", false));
     l.reply("LoginUrl", NetReply::Text("first".into()));
-    assert!(poll(&mut b).is_pending());
+    assert_eq!(l.came_to(2), None);
     l.reply("LoginUrl", NetReply::Text("second".into()));
-    assert_eq!(poll(&mut b), Poll::Ready(Ok("second".into())));
+    assert_eq!(l.came_to(2), Some(Ok("second".into())));
 }
 
 #[tokio::test(start_paused = true)]
@@ -1861,7 +1861,9 @@ async fn recovery_transfers_or_ends_sample_claims() {
         let net = l.net.clone();
         let mut resume = begin(async move { net.resumed(vec!["t".into()]).await });
         l.pump();
-        let _login = switch.then(|| l.login(1, "key"));
+        if switch {
+            l.login(1, "key");
+        }
         l.pump();
         l.reply("Status", running(0));
         if !switch {
@@ -1894,24 +1896,16 @@ async fn admission_failure_and_overflow_do_not_lose_revocation() {
         files.admit(root, Kind::Page, Some(stamp)).unwrap();
         root
     });
-    let mut a = l.login(1, "");
+    l.login(1, "");
     l.pump();
-    for _ in 0..2 {
+    for end in [None, Some(Err(NetCode::Busy))] {
         let id = l.next("StartNode");
         l.answered.insert(id);
         l.bridge.error(id, "LIMIT");
         l.pump();
-        if let Poll::Ready(r) = poll(&mut a) {
-            assert_eq!(r, Err(NetCode::Busy));
-            break;
-        }
-        l.pump();
-        assert!(poll(&mut a).is_pending());
-        l.pump();
+        assert_eq!(l.came_to(1), end);
     }
     assert_eq!(l.count("StartNode"), 2);
-    drop(a);
-    l.pump();
     for _ in 0..actor::MAILBOX {
         drop(l.retire(true));
     }
@@ -1943,10 +1937,10 @@ async fn startup_fault_and_closing_are_barriers() {
     assert_eq!(poll(&mut r), Poll::Ready(Retired::Unfinished));
     assert_eq!(l.count("StateExists"), 0);
     rt.listed.send_replace(crate::network::Listing::Ready);
-    let mut login = l.login(1, "");
+    l.login(1, "");
     l.pump();
     l.reply("StartNode", NetReply::Count(0));
-    assert_eq!(poll(&mut login), Poll::Ready(Err(NetCode::Internal)));
+    assert_eq!(l.came_to(1), Some(Err(NetCode::Internal)));
     rt.closing.store(true, Ordering::SeqCst);
     assert!(rt.actor("t").is_err());
     assert_eq!(l.retire_now(), Poll::Ready(Retired::Unfinished));
@@ -2123,13 +2117,12 @@ mod grants {
 
     impl Lab {
         fn browser(&mut self) {
-            let mut job = self.login(1, "");
+            self.login(1, "");
             self.pump();
             self.ok("StartNode");
             self.reply("Status", node("NeedsLogin", false));
             self.reply("LoginUrl", NetReply::Text("url".into()));
-            assert_eq!(poll(&mut job), Poll::Ready(Ok("url".into())));
-            self.pump();
+            assert_eq!(self.came_to(1), Some(Ok("url".into())));
         }
         fn refresh(&self) -> Job<Vec<crate::network::Live>> {
             let net = self.net.clone();
@@ -2155,7 +2148,7 @@ mod grants {
         let mut l = Lab::new();
         l.browser();
         l.change_control();
-        let mut change = l.login(2, "");
+        l.login(2, "");
         l.pump();
         l.reply("Status", node("NeedsLogin", false));
         let _full = l.full();
@@ -2169,31 +2162,31 @@ mod grants {
         l.reply("OpenDial", dial("two"));
         assert_eq!(l.count("Stop"), 0);
         assert_eq!(l.count("StateDelete"), 0);
-        assert_eq!(poll(&mut change), Poll::Ready(Err(NetCode::ControlChanged)));
+        assert_eq!(l.came_to(2), Some(Err(NetCode::ControlChanged)));
     }
 
     #[tokio::test]
     async fn a_resume_sample_never_belongs_to_a_successor() {
         for reply in [expired(), running(0)] {
             let mut l = Lab::new();
-            let _first = l.login(1, "");
+            l.login(1, "");
             l.pump();
             l.catalog.lineage.fetch_add(1, Ordering::SeqCst);
             l.ok("StartNode");
-            let mut next = l.login(2, "");
+            l.login(2, "");
             l.pump();
-            l.clock.set(599);
+            l.clock.set(5);
             let net = l.net.clone();
             let _resume = begin(async move { net.resumed(vec!["t".into()]).await });
             l.pump();
-            l.clock.set(601);
+            l.clock.set(7);
             l.reply("Status", reply);
             assert_eq!(l.count("Status"), 2);
             assert_eq!(l.count("Logout") + l.count("LoginUrl"), 0);
-            assert!(poll(&mut next).is_pending());
+            assert_eq!(l.came_to(2), None);
             l.reply("Status", node("NeedsLogin", false));
             l.reply("LoginUrl", NetReply::Text("new".into()));
-            assert_eq!(poll(&mut next), Poll::Ready(Ok("new".into())));
+            assert_eq!(l.came_to(2), Some(Ok("new".into())));
         }
     }
 
@@ -2234,19 +2227,20 @@ mod grants {
             let mut l = Lab::new();
             l.browser();
             l.clock.set(7);
-            l.net.login_end("t", 1);
+            l.net.cancel_attempt("t", 1);
             if split {
                 l.pump();
             }
-            l.net.login_end("t", 2);
+            l.login(2, "");
+            l.net.cancel_attempt("t", 2);
             l.pump();
             let m = &l.lanes[0].0.m;
             assert!(m.hold.is_none());
             assert_eq!(m.login_floor, 2);
             assert_eq!(m.instance("t").unwrap().busy_at, Duration::from_secs(7));
-            let _new = l.login(3, "");
+            l.login(3, "");
             l.pump();
-            l.net.login_end("t", 2);
+            l.net.cancel_attempt("t", 2);
             l.pump();
             assert!(l.lanes[0].0.m.login_current(3));
         }
@@ -2275,7 +2269,7 @@ mod grants {
             };
             let mut early = submitted.then(|| start(l.net.clone()));
             l.pump();
-            let _change = l.login(1, "key");
+            l.login(1, "key");
             l.pump();
             let mut job = early.take().unwrap_or_else(|| start(l.net.clone()));
             l.pump();
@@ -2323,7 +2317,7 @@ mod grants {
     async fn a_new_sample_replaces_both_login_decisions() {
         for initial in [expired(), node("NeedsLogin", false)] {
             let mut l = Lab::new();
-            let mut login = l.login(1, "");
+            l.login(1, "");
             l.pump();
             l.ok("StartNode");
             let _full = l.full();
@@ -2332,7 +2326,7 @@ mod grants {
             l.reply("OpenDial", dial("free"));
             l.reply("Status", running(0));
             assert_eq!(l.count("LoginUrl") + l.count("Logout"), 0);
-            assert_eq!(poll(&mut login), Poll::Ready(Ok(String::new())));
+            assert_eq!(l.came_to(1), Some(Ok(String::new())));
         }
     }
 
@@ -2378,7 +2372,7 @@ async fn reviewed_peers_cannot_follow_a_replaced_identity() {
     l.pump();
     l.catalog.lineage.fetch_add(1, Ordering::SeqCst);
     l.reply("Status", running(0));
-    let mut login = l.login(1, "key");
+    l.login(1, "key");
     l.pump();
     for call in [
         "Stop",
@@ -2391,7 +2385,7 @@ async fn reviewed_peers_cannot_follow_a_replaced_identity() {
         l.ok(call);
     }
     l.reply("Status", running(0));
-    assert_eq!(poll(&mut login), Poll::Ready(Ok(String::new())));
+    assert_eq!(l.came_to(1), Some(Ok(String::new())));
     let before = l.count("Status");
     assert!(poll(&mut peers).is_pending());
     l.pump();

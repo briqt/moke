@@ -174,7 +174,7 @@ pub(super) fn draft(id: &str) -> LoginDraft {
 }
 
 /// A node that needs a browser login.
-fn signed_out(call: &NetCall) -> Option<NetReply> {
+pub(super) fn signed_out(call: &NetCall) -> Option<NetReply> {
     match call {
         NetCall::Status { .. } => Some(node("NeedsLogin", false)),
         NetCall::LoginUrl { .. } => Some(NetReply::Text(PAGE.into())),
@@ -188,6 +188,34 @@ impl Rig {
     fn login(&self, steps: &Arc<Steps>, id: &str) -> tokio::task::JoinHandle<StoreStatus> {
         let (net, steps, draft) = (self.net.clone(), steps.clone(), draft(id));
         tokio::spawn(async move { net.login(steps, draft).await.status })
+    }
+
+    /// Logs in to `id`, every storage step succeeding at once: the page to
+    /// open, nothing when the node just runs, or why it failed.
+    pub(super) async fn log_in(&self, id: &str, key: &str) -> Result<String, NetCode> {
+        let draft = LoginDraft {
+            auth_key: Secret::new(key),
+            ..draft(id)
+        };
+        let saved = self.net.login(Steps::new(&self.catalog, true), draft).await;
+        assert_eq!(saved.status, StoreStatus::Saved);
+        let mut live = self.net.runtime().unwrap().actor(id).unwrap().live;
+        loop {
+            let seen = live.borrow_and_update().clone();
+            let Some(login) = seen.login else {
+                assert!(seen.completed.is_some());
+                return Ok(String::new());
+            };
+            match (login.flow, login.failure) {
+                (Flow::Browser { .. }, _) => {
+                    let page = self.net.login_url(id, login.attempt, false).await;
+                    return Ok(page.unwrap());
+                }
+                (_, Some(LoginError::Net(code))) => return Err(code),
+                (_, Some(error)) => panic!("{error:?}"),
+                _ => live.changed().await.unwrap(),
+            }
+        }
     }
 
     /// What the executor of `id` published last.
@@ -340,32 +368,6 @@ async fn e10_only_a_page_request_that_never_ran_is_made_again() {
     assert_eq!(rig.live("t").login, None);
 }
 
-/// The host's own logins count their attempts by themselves. Whoever comes
-/// second on a binding is refused before anything is saved, and a number of
-/// one cannot end a login of the other.
-#[tokio::test(start_paused = true)]
-async fn one_side_runs_the_logins_of_a_binding() {
-    let (rig, steps) = Rig::browsing().await;
-    let begin = |rig: &Rig| {
-        let (net, prepared) = (rig.net.clone(), tailnet("t").prepared());
-        async move { net.login_begin("t", 9, prepared, Secret::default()).await }
-    };
-    assert_eq!(within(begin(&rig)).await, Err(NetCode::Busy));
-    rig.net.login_end("t", 9);
-    rig.settle().await;
-    assert_eq!(rig.flow("t"), BROWSER);
-    assert_eq!(steps.asked("save"), 1);
-
-    let rig = Rig::with(signed_out).await;
-    rig.put(tailnet("t"));
-    let page = within(begin(&rig)).await;
-    assert_eq!(page.as_deref(), Ok(PAGE));
-    let steps = Steps::new(&rig.catalog, true);
-    let refused = within(rig.login(&steps, "t")).await.unwrap();
-    assert_eq!(refused, StoreStatus::Busy);
-    assert_eq!(steps.asked("save"), 0);
-}
-
 /// A failed step after the save ends the attempt and says why; a failed
 /// save is the form's to report and shows no attempt.
 #[tokio::test(start_paused = true)]
@@ -424,6 +426,16 @@ async fn e10_each_failed_step_ends_the_attempt_with_its_reason() {
     })
     .await;
     assert_eq!(failure(&rig), changed);
+
+    // One that was cancelled while it prepared failed at nothing.
+    rig.put(tailnet("t"));
+    let form = rig.login(&steps, "t");
+    let _ = steps.next("save").await.send(Steps::saved("t"));
+    within(form).await.unwrap();
+    let prepare = steps.next("prepare").await;
+    assert_eq!(rig.flow("t"), Some(Flow::Busy));
+    let _ = prepare.send(StoreStatus::Cancelled.into());
+    rig.shown("t", |v| v.login.is_none()).await;
     assert_eq!(rig.count(is("StartNode")), 0);
 
     // Busy with something that passes: nobody is told to end a session.
@@ -443,7 +455,7 @@ async fn e10_each_failed_step_ends_the_attempt_with_its_reason() {
         .send(Steps::prepared(&tailnet("t")));
     rig.shown("t", |v| {
         v.login
-            .is_some_and(|l| l.attempt == 5 && l.flow == Flow::Failed)
+            .is_some_and(|l| l.attempt == 6 && l.flow == Flow::Failed)
     })
     .await;
     assert_eq!(failure(&rig), Some(LoginError::Net(NetCode::Busy)));
@@ -452,7 +464,7 @@ async fn e10_each_failed_step_ends_the_attempt_with_its_reason() {
     rig.put(proxy("p", 1));
     let result = within(rig.login(&steps, "p")).await.unwrap();
     assert_eq!(result, StoreStatus::Invalid);
-    assert_eq!(steps.asked("save"), 5);
+    assert_eq!(steps.asked("save"), 6);
 }
 
 /// A new key replaces the node, which whatever still uses it holds up. Only

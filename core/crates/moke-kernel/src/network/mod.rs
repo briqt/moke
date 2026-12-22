@@ -33,7 +33,9 @@ use bridge::{NetBridge, Secret};
 use moke_domain::RouteDecision;
 use moke_domain::network::codes::{NetCode, NetError};
 use moke_domain::network::devices::{Device, parse_devices};
-use moke_domain::network::machine::{Completion, Marker, NetKind, NodeState, Prepared};
+#[cfg(test)]
+use moke_domain::network::machine::Completion;
+use moke_domain::network::machine::{Marker, NetKind, Prepared};
 use moke_domain::network::view::Facts;
 use scope::{GoScope, ScopeHold};
 use std::collections::HashMap;
@@ -310,15 +312,13 @@ pub struct Live {
     pub network: String,
     pub running: bool,
     pub marker: Marker,
-    pub expired: bool,
     pub leases: u32,
     /// Running proxies, including revisions that still carry older sockets.
     pub proxies: HashMap<i32, u32>,
-    pub state: Option<NodeState>,
     pub details: NodeDetails,
     pub control: Option<String>,
-    pub fault: bool,
     pub retiring: bool,
+    #[cfg(test)]
     pub completed: Option<Completion>,
     /// What views and checks are judged by; the fields above also cover
     /// instances of an earlier identity that are still to be stopped.
@@ -332,14 +332,12 @@ impl Live {
             network: network.into(),
             running: false,
             marker: Marker::Unread,
-            expired: false,
             leases: 0,
             proxies: HashMap::new(),
-            state: None,
             details: NodeDetails::default(),
             control: None,
-            fault: false,
             retiring: false,
+            #[cfg(test)]
             completed: None,
             facts: Facts {
                 running: false,
@@ -565,33 +563,6 @@ impl Network {
     /// The devices a tailnet node sees.
     pub async fn devices(&self, id: &str) -> Result<Vec<Device>, NetCode> {
         self.runtime().ok_or(NetCode::Internal)?.devices(id).await
-    }
-
-    /// Starts a login attempt prepared by the storage step whose result was
-    /// `prepared`; the URL to open, empty when there is none.
-    pub async fn login_begin(
-        &self,
-        id: &str,
-        attempt: u64,
-        prepared: Prepared,
-        auth_key: Secret,
-    ) -> Result<String, NetCode> {
-        let rt = self.runtime().ok_or(NetCode::Internal)?;
-        if !rt.owns_logins(LoginOwner::Host) {
-            return Err(NetCode::Busy);
-        }
-        rt.login_begin(id, attempt, prepared, auth_key).await
-    }
-
-    /// Ends login attempt `attempt` and every earlier one. Need not wait.
-    pub fn login_end(&self, id: &str, attempt: u64) {
-        if let Some(rt) = self.runtime()
-            && rt.owns_logins(LoginOwner::Host)
-            && let Ok(actor) = rt.actor(id)
-        {
-            actor.gates.ended.fetch_max(attempt, Ordering::SeqCst);
-            let _ = actor.now.send(Now::LoginEnd);
-        }
     }
 
     /// Revokes the network and retires its identity: `local_only` skips the
@@ -899,7 +870,6 @@ pub(crate) struct Runtime {
     pub(crate) table: Mutex<Table>,
     actors: Mutex<HashMap<String, ActorRef>>,
     board: Arc<view::Board>,
-    logins: OnceLock<LoginOwner>,
     due: AtomicU64,
     op: AtomicU64,
     /// The retire directory has been listed since binding.
@@ -917,22 +887,8 @@ pub(crate) struct Runtime {
 
 use due::{Gates, Table, Work};
 
-/// Who numbers the logins of a binding. The first to begin or end one keeps
-/// them: the two count separately, so a number of one means nothing to the
-/// other, and whoever comes second is refused before it changes anything.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LoginOwner {
-    Host,
-    Kernel,
-}
-
 impl Runtime {
-    fn start(
-        bind: Bind,
-        hold: ScopeHold,
-        files: FileOwners,
-        board: Arc<view::Board>,
-    ) -> Arc<Self> {
+    fn start(bind: Bind, hold: ScopeHold, files: FileOwners, board: Arc<view::Board>) -> Arc<Self> {
         let (rt, hub_rx) = Self::build(bind, hold, files, board);
         let task = rt.handle.spawn(reap::hub(rt.clone(), hub_rx));
         rt.tasks.lock().unwrap().push(task);
@@ -958,7 +914,6 @@ impl Runtime {
             table: Mutex::new(Table::default()),
             actors: Mutex::new(HashMap::new()),
             board,
-            logins: OnceLock::new(),
             due: AtomicU64::new(1),
             op: AtomicU64::new(1),
             listed: watch::Sender::new(Listing::Pending),
@@ -982,10 +937,6 @@ impl Runtime {
         if let Some(files) = self.files.get().and_then(Weak::upgrade) {
             files.interrupt_network(cut);
         }
-    }
-
-    fn owns_logins(&self, by: LoginOwner) -> bool {
-        *self.logins.get_or_init(|| by) == by
     }
 
     pub(crate) fn next_due(&self) -> u64 {
@@ -1188,7 +1139,7 @@ impl Runtime {
         attempt: u64,
         prepared: Prepared,
         auth_key: Secret,
-    ) -> Result<String, NetCode> {
+    ) -> Result<(), NetCode> {
         let actor = self.actor(id)?;
         let caller = self.caller(&actor, None)?;
         let mut reviews = 0;

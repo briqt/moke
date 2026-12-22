@@ -18,8 +18,8 @@ use crate::files::registry::StoreBinding;
 use moke_domain::network::codes::{NetCode, NetError};
 use moke_domain::network::due::{self, Channel, Event, Kind, Record, Settlement, Stage, Verdict};
 use moke_domain::network::machine::{
-    self, Candidate, Check, Gate, IDLE_STOP, Machine, NetKind, NodeState, NodeStatus, Phase,
-    READY_BUDGET, Ready, Sample, Start, Stop,
+    self, Candidate, Check, Gate, IDLE_STOP, Machine, NetKind, NodeStatus, Phase, READY_BUDGET,
+    Ready, Sample, Start, Stop,
 };
 use moke_domain::network::names::default_device_name;
 use std::collections::{HashMap, HashSet};
@@ -569,7 +569,6 @@ pub(crate) struct Actor {
     pub(super) ready: Option<ReadyPoll>,
     pub(super) retire: RetireRun,
     pub(super) login: Option<LoginRun>,
-    pub(super) parked: Option<LoginOp>,
     pub(super) attempt: Option<super::attempt::Owned>,
     pub(super) shown: super::view::Shown,
     /// The latest stored record an operation brought.
@@ -588,7 +587,6 @@ pub(crate) struct Actor {
     reclaim_sample: Option<Claim>,
     refreshes: Vec<oneshot::Sender<Live>>,
     refresh_calls: HashSet<Claim>,
-    pub(super) state: Option<NodeState>,
     pub(super) details: super::NodeDetails,
     pub(super) evict: Option<(u64, u32)>,
 }
@@ -634,7 +632,6 @@ pub(super) fn build(rt: Arc<Runtime>, id: String) -> (Actor, ActorRef, Inbox) {
         ready: None,
         retire: RetireRun::default(),
         login: None,
-        parked: None,
         attempt: None,
         shown: Default::default(),
         config: None,
@@ -649,7 +646,6 @@ pub(super) fn build(rt: Arc<Runtime>, id: String) -> (Actor, ActorRef, Inbox) {
         reclaim_sample: None,
         refreshes: Vec::new(),
         refresh_calls: HashSet::new(),
-        state: None,
         details: Default::default(),
         evict: None,
     };
@@ -683,7 +679,6 @@ impl Actor {
                 && self.uses.is_empty()
                 && self.pending.is_empty()
                 && self.login.is_none()
-                && self.parked.is_none()
                 && self.attempt.is_none()
                 && self.round.is_none()
                 && self.refreshes.is_empty()
@@ -786,7 +781,6 @@ impl Actor {
             network: self.id.clone(),
             running: self.m.instances.iter().any(|i| i.phase == Phase::Running),
             marker: self.m.marker,
-            expired: self.m.expired,
             leases,
             proxies: self
                 .m
@@ -795,11 +789,10 @@ impl Actor {
                 .filter(|i| self.m.kind == NetKind::Proxy && self.current(i))
                 .map(|i| (i.revision, displayed(i)))
                 .collect(),
-            state: self.state,
             control: self.m.control.clone(),
             details: self.details.clone(),
-            fault: self.m.fault,
             retiring: self.m.retire.is_some(),
+            #[cfg(test)]
             completed: self.m.completed.clone(),
             facts: self.facts(),
             login: self.attempt.as_ref().and_then(|o| o.view()),
@@ -957,7 +950,6 @@ impl Actor {
             && self.waiting.is_empty()
             && self.uses.is_empty()
             && self.login.is_none()
-            && self.parked.is_none()
             && self.attempt.is_none()
             && self.shown.idle()
             && self.reclaims.is_empty()
@@ -2242,7 +2234,6 @@ impl Actor {
             self.attempt_stranded();
         }
         if result == Stop::Stopped && self.m.kind == NetKind::Tailnet {
-            self.state = None;
             self.details = Default::default();
         }
         match result {
@@ -2425,7 +2416,6 @@ impl Actor {
                 );
             }
             if generation == self.m.generation {
-                self.state = Some(s.state);
                 self.details = details.unwrap_or_default();
                 self.see(claim.birth, generation, *s);
             }

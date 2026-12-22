@@ -279,7 +279,6 @@ async fn the_ledger_settles_each_network_request_once_steps() {
 
 use super::{Bind, Catalog, Config, Grant, Holder, HolderKind, Network, Retired, Review, Setup};
 use crate::network::scope::GoScope;
-use moke_domain::network::machine::Prepared;
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -777,6 +776,14 @@ fn manual_open(call: &NetCall) -> Option<NetReply> {
     }
 }
 
+/// The same, with a node that needs a browser login.
+fn waiting(call: &NetCall) -> Option<NetReply> {
+    match call {
+        NetCall::OpenDial { .. } | NetCall::OpenRelay { .. } => None,
+        c => login::signed_out(c),
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_ticket_goes_through_start_readiness_and_delivery() {
     let rig = Rig::with(manual_open).await;
@@ -1127,24 +1134,17 @@ async fn e15g_absent_networks_still_evict_old_tabs() {
     assert_eq!(steps(&rig), ["StateExists"]);
 }
 
-fn prepared_of(config: &Config) -> Prepared {
-    config.prepared()
-}
-
 /// E5: after a resume every running instance is sampled once in one round
 /// shared by every caller; a failed sample is not a lease count of zero; a
 /// login hold that expired during the suspend ends once; missed ticks are
 /// not replayed.
 #[tokio::test(start_paused = true)]
 async fn e5_a_resume_samples_once_per_round_and_settles_after_checking() {
-    let rig = Rig::with(manual_open).await;
+    let rig = Rig::with(waiting).await;
     rig.put(tailnet("a"));
     rig.put(proxy("b", 1));
     // `a` runs for a login that holds it; `b` runs for a ticket.
-    let url = rig
-        .net
-        .login_begin("a", 1, prepared_of(&tailnet("a")), Secret::default());
-    assert_eq!(within(url).await, Ok(String::new()));
+    assert_eq!(within(rig.log_in("a", "")).await, Ok(login::PAGE.into()));
     let dialing = rig.spawn_dial("b", 10);
     let open = rig.next(is("OpenDial")).await;
     rig.bridge.reply(open, dial("b"));
@@ -1155,7 +1155,7 @@ async fn e5_a_resume_samples_once_per_round_and_settles_after_checking() {
         NetCall::Leases { .. } => Some(NetReply::Error {
             raw: r#"{"code":"NOT_STARTED","detail":""}"#.into(),
         }),
-        c => manual_open(c),
+        c => waiting(c),
     });
     rig.clock.jump(Duration::from_secs(30 * 60));
     let ids = vec!["a".to_string(), "b".to_string(), "c".to_string()];
@@ -1173,7 +1173,7 @@ async fn e5_a_resume_samples_once_per_round_and_settles_after_checking() {
     // `b` was not judged idle on a failed sample; `a` just lost its hold
     // and gets the full idle time before it stops, once.
     assert_eq!(rig.count(is("Stop")), 0);
-    rig.set_policy(manual_open);
+    rig.set_policy(waiting);
     tokio::time::advance(Duration::from_secs(45)).await;
     rig.seen(status_before + 2, is("Status")).await;
     assert_eq!(
@@ -1464,16 +1464,10 @@ async fn a_key_switch_stops_the_old_node_in_one_step() {
         c => manual_open(c),
     })
     .await;
-    let config = tailnet("t");
-    rig.put(config.clone());
-    let first = rig
-        .net
-        .login_begin("t", 1, config.prepared(), Secret::default());
-    assert_eq!(within(first).await, Ok(String::new()));
-    let net = rig.net.clone();
-    let prepared = config.prepared();
-    let switching =
-        tokio::spawn(async move { net.login_begin("t", 2, prepared, Secret::new("key")).await });
+    rig.put(tailnet("t"));
+    assert_eq!(within(rig.log_in("t", "")).await, Ok(String::new()));
+    let mut switching = Box::pin(rig.log_in("t", "key"));
+    races::pending(switching.as_mut());
     let stop = rig.next(is("Stop")).await;
     assert_eq!(within(rig.dial("t", 77)).await.unwrap_err(), NetCode::Busy);
     tokio::time::advance(Duration::from_secs(120)).await;
@@ -1490,7 +1484,7 @@ async fn a_key_switch_stops_the_old_node_in_one_step() {
     assert_eq!(rig.count(is("Stop")), 1);
     assert_eq!(steps(&rig), ["StartNode", "Stop"]);
     rig.bridge.reply(stop, NetReply::Done);
-    assert_eq!(within(switching).await.unwrap(), Ok(String::new()));
+    assert_eq!(within(switching).await, Ok(String::new()));
     assert_eq!(
         steps(&rig),
         [
@@ -1515,55 +1509,19 @@ async fn a_key_switch_stops_the_old_node_in_one_step() {
     assert_eq!(keys, ["", "key"]);
 }
 
-/// A login queued behind another records its generation when its turn
-/// comes, so a switch made by the attempt before it does not cancel it.
-#[tokio::test(start_paused = true)]
-async fn a_queued_login_records_its_generation_when_its_turn_comes() {
-    let rig = Rig::with(|c| match c {
-        NetCall::Stop { .. } => None,
-        c => manual_open(c),
-    })
-    .await;
-    let config = tailnet("t");
-    rig.put(config.clone());
-    let first = rig
-        .net
-        .login_begin("t", 1, config.prepared(), Secret::default());
-    assert_eq!(within(first).await, Ok(String::new()));
-    let login = |attempt, key: &str| {
-        let net = rig.net.clone();
-        let prepared = config.prepared();
-        let key = Secret::new(key);
-        tokio::spawn(async move { net.login_begin("t", attempt, prepared, key).await })
-    };
-    let switching = login(2, "key");
-    let stop = rig.next(is("Stop")).await;
-    let next = login(3, "");
-    rig.settle().await;
-    rig.bridge.reply(stop, NetReply::Done);
-    assert_eq!(within(switching).await.unwrap(), Ok(String::new()));
-    assert_eq!(within(next).await.unwrap(), Ok(String::new()));
-    // An attempt that already ended is cancelled at its turn.
-    rig.net.login_end("t", 4);
-    assert_eq!(within(login(4, "")).await.unwrap(), Err(NetCode::Cancelled));
-}
-
 /// The login fetches a URL once the node needs one, and logs an expired
 /// node out before asking again.
 #[tokio::test(start_paused = true)]
 async fn a_login_fetches_its_url_or_logs_an_expired_node_out_first() {
     let rig = Rig::new().await;
-    let config = tailnet("t");
-    rig.put(config.clone());
+    rig.put(tailnet("t"));
     rig.set_policy(|c| match c {
         NetCall::Status { .. } => Some(node("NeedsLogin", false)),
         NetCall::LoginUrl { .. } => Some(NetReply::Text("https://login.example/a".into())),
         c => routine(c),
     });
-    let url = rig
-        .net
-        .login_begin("t", 1, config.prepared(), Secret::default());
-    assert_eq!(within(url).await, Ok("https://login.example/a".into()));
+    let page = within(rig.log_in("t", "")).await;
+    assert_eq!(page, Ok("https://login.example/a".into()));
     // Running with a key already past its expiry.
     let statuses = Arc::new(AtomicUsize::new(0));
     let seen = statuses.clone();
@@ -1576,20 +1534,10 @@ async fn a_login_fetches_its_url_or_logs_an_expired_node_out_first() {
         NetCall::LoginUrl { .. } => Some(NetReply::Text("https://login.example/b".into())),
         c => routine(c),
     });
-    let url = rig
-        .net
-        .login_begin("t", 2, config.prepared(), Secret::default());
-    assert_eq!(within(url).await, Ok("https://login.example/b".into()));
+    let page = within(rig.log_in("t", "")).await;
+    assert_eq!(page, Ok("https://login.example/b".into()));
     assert_eq!(rig.count(is("Logout")), 1);
     assert_eq!(rig.count(is("LoginUrl")), 2);
-    // A stored record that no longer matches what was prepared is refused.
-    let mut moved = config.clone();
-    moved.revision = 2;
-    rig.put(moved);
-    let url = rig
-        .net
-        .login_begin("t", 3, config.prepared(), Secret::default());
-    assert_eq!(within(url).await, Err(NetCode::RouteChanged));
 }
 
 /// B1: starting and opening a ticket are never split by an idle stop: a
@@ -1600,18 +1548,14 @@ async fn a_login_fetches_its_url_or_logs_an_expired_node_out_first() {
 async fn b1_reclaim_never_lands_between_start_and_ticket() {
     let rig = Rig::with(|c| match c {
         NetCall::StartProxy { .. } => None,
-        c => manual_open(c),
+        c => waiting(c),
     })
     .await;
-    let config = tailnet("t");
-    rig.put(config.clone());
+    rig.put(tailnet("t"));
     rig.put(proxy("p", 1));
     rig.put(proxy("q", 1));
     // `t` waits for its browser login.
-    let url = rig
-        .net
-        .login_begin("t", 1, config.prepared(), Secret::default());
-    assert_eq!(within(url).await, Ok(String::new()));
+    assert_eq!(within(rig.log_in("t", "")).await, Ok(login::PAGE.into()));
     let reclaim = |rig: &Rig| {
         let rt = rig.net.runtime().unwrap();
         for actor in rt.actors() {
@@ -1641,7 +1585,7 @@ async fn b1_reclaim_never_lands_between_start_and_ticket() {
         NetCall::StartProxy { instance, .. } if instance.contains("-") => Some(NetReply::Error {
             raw: r#"{"code":"LIMIT","detail":"16"}"#.into(),
         }),
-        c => manual_open(c),
+        c => waiting(c),
     });
     assert_eq!(within(rig.dial("q", 11)).await.unwrap_err(), NetCode::Busy);
     assert_eq!(
@@ -1714,14 +1658,7 @@ async fn e6_held_resources_take_no_slot_and_returns_have_their_own() {
     }
     let started = within(rig.net.start_relay(&relays[8], 60001, Secret::new("k"))).await;
     rig.put(tailnet("other"));
-    assert_eq!(
-        within(
-            rig.net
-                .login_begin("other", 1, tailnet("other").prepared(), Secret::default())
-        )
-        .await,
-        Ok(String::new())
-    );
+    assert_eq!(within(rig.log_in("other", "")).await, Ok(String::new()));
     rig.seen(1, is("Status")).await;
     assert_eq!(started, Ok(()));
     // Every normal slot taken by tickets being opened.
@@ -2580,12 +2517,7 @@ async fn e15a_unowned_identities_are_marked_before_any_file_is_removed() {
             );
             rig.put(tailnet(id));
             assert_eq!(rig.dial(id, 3).await.unwrap_err(), NetCode::Busy);
-            assert_eq!(
-                rig.net
-                    .login_begin(id, 1, tailnet(id).prepared(), Secret::default())
-                    .await,
-                Err(NetCode::Busy)
-            );
+            assert_eq!(rig.log_in(id, "").await, Err(NetCode::Busy));
             rig.bridge.reply(clear, NetReply::Done);
         }
         for c in ["StartNode", "Logout", "Stop"] {
@@ -2640,20 +2572,14 @@ async fn e15c_an_unmarked_stored_node_is_kept_unless_login_replaces_it() {
             assert_eq!(live.marker, super::Marker::Absent);
             assert!(!live.running);
             assert!(steps(&rig).is_empty());
-            let prepared = tailnet("t").prepared();
-            assert_eq!(
-                rig.net
-                    .login_begin("t", 17, prepared.clone(), Secret::new(key))
-                    .await,
-                Ok(String::new())
-            );
+            assert_eq!(rig.log_in("t", key).await, Ok(String::new()));
             rig.seen(1, is("MarkerWrite")).await;
             let live = rig.net.live(vec!["t".into()], false).await.remove(0);
             assert_eq!(
                 live.completed,
                 Some(super::Completion {
-                    attempt: 17,
-                    prepared
+                    attempt: 1,
+                    prepared: tailnet("t").prepared(),
                 })
             );
             assert_eq!(live.marker, super::Marker::Present);
@@ -2826,12 +2752,13 @@ async fn a_failed_sample_keeps_the_last_complete_display() {
         let _lease = running_tailnet(&rig).await;
         let before = rig.net.live(vec!["t".into()], false).await.remove(0);
         assert_eq!(before.leases, 3);
+        assert!(before.facts.status.is_some());
         rig.set_policy(|c| match c {
             NetCall::Status { .. } => Some(NetReply::Error { raw: "{}".into() }),
             _ => manual_open(c),
         });
         let after = rig.net.live(vec!["t".into()], true).await.remove(0);
-        assert_eq!(after.state, before.state);
+        assert_eq!(after.facts.status, before.facts.status);
         assert_eq!(after.details, before.details);
         assert_eq!(after.leases, before.leases);
     })

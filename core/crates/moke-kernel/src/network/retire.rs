@@ -417,7 +417,6 @@ impl Actor {
                     self.retire.state = None;
                     self.m.marker = Marker::Absent;
                     self.m.expired = false;
-                    self.state = None;
                     self.details = Default::default();
                     self.retire.zero = false;
                     self.retire.draining = false;
