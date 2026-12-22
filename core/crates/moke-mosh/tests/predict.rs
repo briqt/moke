@@ -285,6 +285,25 @@ fn a_new_line_starts_below_and_proves_itself() {
 }
 
 #[test]
+fn the_cursor_goes_with_the_peer_to_another_row() {
+    // Below for output, above once the screen is cleared.
+    for row in [2, 0] {
+        let mut d = Desk::new(20, 4);
+        d.page.cursor = at(1, 0);
+        d.echo("a");
+        d.each("bc\r");
+        assert_eq!(d.line(1), "abc|", "it waits there for the return");
+        d.page.print("bc");
+        assert_eq!(d.shadow().cursor, None, "it is there already");
+        // The screen has it all. The report comes later.
+        d.page.cursor = at(row, 4);
+        d.shown(d.typed - 2);
+        assert!(d.predictor.waits());
+        assert_eq!((d.line(1), d.shadow().cursor), ("abc".into(), None));
+    }
+}
+
+#[test]
 fn any_other_key_starts_a_new_run() {
     let others: [&[u8]; 14] = [
         b"\t",
@@ -1113,7 +1132,7 @@ fn a_row_moves_only_if_it_was_at_rest() {
     d.page.set(at(1, 0), 'q', 0);
     d.page.cursor = at(1, 0);
     d.shown(1);
-    assert_eq!((d.shadow().cells, d.line(0)), (Vec::new(), "$ noq|".into()));
+    assert_eq!((d.shadow().cells, d.line(0)), (Vec::new(), "$ noq".into()));
 }
 
 #[test]

@@ -443,12 +443,14 @@ impl<S: Copy + PartialEq> Predictor<S> {
             );
         }
         shadow.cells.sort_unstable_by_key(|cell| cell.at);
+        // On another row, the peer has all keys of the one that it left.
+        let peer = screen.cursor();
         shadow.cursor = self
             .cursors
             .iter()
             .rfind(|cursor| cursor.run <= self.proven)
             .map(|cursor| cursor.at)
-            .filter(|at| *at != screen.cursor());
+            .filter(|at| at.row == peer.row && at.col != peer.col);
         shadow
     }
 
