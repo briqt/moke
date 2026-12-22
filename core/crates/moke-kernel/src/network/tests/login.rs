@@ -340,6 +340,32 @@ async fn e10_only_a_page_request_that_never_ran_is_made_again() {
     assert_eq!(rig.live("t").login, None);
 }
 
+/// The host's own logins count their attempts by themselves. Whoever comes
+/// second on a binding is refused before anything is saved, and a number of
+/// one cannot end a login of the other.
+#[tokio::test(start_paused = true)]
+async fn one_side_runs_the_logins_of_a_binding() {
+    let (rig, steps) = Rig::browsing().await;
+    let begin = |rig: &Rig| {
+        let (net, prepared) = (rig.net.clone(), tailnet("t").prepared());
+        async move { net.login_begin("t", 9, prepared, Secret::default()).await }
+    };
+    assert_eq!(within(begin(&rig)).await, Err(NetCode::Busy));
+    rig.net.login_end("t", 9);
+    rig.settle().await;
+    assert_eq!(rig.flow("t"), BROWSER);
+    assert_eq!(steps.asked("save"), 1);
+
+    let rig = Rig::with(signed_out).await;
+    rig.put(tailnet("t"));
+    let page = within(begin(&rig)).await;
+    assert_eq!(page.as_deref(), Ok(PAGE));
+    let steps = Steps::new(&rig.catalog, true);
+    let refused = within(rig.login(&steps, "t")).await.unwrap();
+    assert_eq!(refused, StoreStatus::Busy);
+    assert_eq!(steps.asked("save"), 0);
+}
+
 /// A failed step after the save ends the attempt and says why; a failed
 /// save is the form's to report and shows no attempt.
 #[tokio::test(start_paused = true)]
@@ -547,6 +573,121 @@ async fn e10_a_resume_looks_before_it_lets_an_attempt_expire() {
     }
 }
 
+/// A valid sample of the attempt's own node completes it in that step. The
+/// page request still under way answers for its call only, not for the login.
+#[tokio::test(start_paused = true)]
+async fn e10_a_valid_sample_completes_the_login_whatever_the_page_does() {
+    let rig = Rig::with(|c| match c {
+        NetCall::LoginUrl { .. } => None,
+        c => signed_out(c),
+    })
+    .await;
+    rig.put(tailnet("t"));
+    let steps = Steps::new(&rig.catalog, true);
+    within(rig.login(&steps, "t")).await.unwrap();
+    let page = rig.next(is("LoginUrl")).await;
+    rig.set_policy(|c| match c {
+        NetCall::LoginUrl { .. } => None,
+        c => routine(c),
+    });
+    rig.net.watch(true).await;
+    rig.seen(1, is("MarkerWrite")).await;
+    rig.settle().await;
+    let done = |rig: &Rig| {
+        let live = rig.live("t");
+        (live.login, live.completed.map(|c| c.attempt))
+    };
+    assert_eq!(done(&rig), (None, Some(1)));
+    rig.bridge.error(page, "CONTROL_UNREACHABLE");
+    rig.settle().await;
+    assert_eq!(done(&rig), (None, Some(1)));
+}
+
+/// Only what the attempt's own samples found asks for a page: not what the
+/// attempt before it saw of the same node, and not an older sample after a
+/// newer one failed.
+#[tokio::test(start_paused = true)]
+async fn e10_only_the_attempts_own_latest_sample_asks_for_a_page() {
+    let (rig, steps) = Rig::browsing().await;
+    rig.net.cancel_login("t");
+    rig.settle().await;
+    rig.set_policy(|c| match c {
+        NetCall::Status { .. } | NetCall::LoginUrl { .. } => None,
+        c => signed_out(c),
+    });
+    within(rig.login(&steps, "t")).await.unwrap();
+    let slow = rig.next(is("Status")).await;
+    advance(Duration::from_secs(21)).await;
+    rig.settle().await;
+    assert_eq!(rig.count(is("LoginUrl")), 1);
+    // It turns out to wait for approval, which is no reason to ask either.
+    rig.bridge.reply(slow, node("NeedsMachineAuth", false));
+    let status = rig.next(is("Status")).await;
+    assert_eq!(rig.count(is("LoginUrl")), 1);
+    rig.bridge.reply(status, node("NeedsLogin", false));
+    rig.set_policy(|c| match c {
+        NetCall::LoginUrl { .. } => None,
+        c => signed_out(c),
+    });
+    let asked = rig.next(is("LoginUrl")).await;
+    // It never ran, and then the node cannot be sampled: nothing to go by.
+    rig.set_policy(|c| match c {
+        NetCall::LoginUrl { .. } => None,
+        NetCall::Status { .. } => Some(NetReply::Error {
+            raw: r#"{"code":"INTERNAL"}"#.into(),
+        }),
+        c => signed_out(c),
+    });
+    rig.bridge.reply(asked, NetReply::NotExecuted);
+    let n = rig.count(is("Status"));
+    rig.seen(n + 3, is("Status")).await;
+    rig.settle().await;
+    assert_eq!(rig.count(is("LoginUrl")), 2);
+    rig.set_policy(signed_out);
+    rig.shown("t", |v| v.login.is_some_and(|l| Some(l.flow) == BROWSER))
+        .await;
+    assert_eq!(rig.count(is("LoginUrl")), 3);
+}
+
+/// A login that expired is only found out after the start steps' budget:
+/// the node is still logged out first and then asked for its page.
+#[tokio::test(start_paused = true)]
+async fn e10_an_expiry_found_late_still_logs_the_node_out_first() {
+    let rig = Rig::new().await;
+    rig.put(tailnet("t"));
+    let stage = Arc::new(AtomicUsize::new(0));
+    let now = stage.clone();
+    rig.set_policy(move |c| match (c, now.load(Ordering::SeqCst)) {
+        (NetCall::Logout { .. }, _) => {
+            now.store(2, Ordering::SeqCst);
+            Some(NetReply::Done)
+        }
+        (NetCall::Status { .. }, 0) => Some(node("Starting", true)),
+        (NetCall::Status { .. }, 1) => Some(NetReply::Json(
+            r#"{"state":"Running","keyExpiry":1,"haveNodeKey":true}"#.into(),
+        )),
+        (NetCall::Status { .. }, _) => Some(node("NeedsLogin", true)),
+        (NetCall::LoginUrl { .. }, _) => Some(NetReply::Text(PAGE.into())),
+        (c, _) => routine(c),
+    });
+    let steps = Steps::new(&rig.catalog, true);
+    within(rig.login(&steps, "t")).await.unwrap();
+    rig.seen(1, is("Status")).await;
+    let from = Instant::now();
+    while from.elapsed() < Duration::from_secs(30) {
+        let n = rig.count(is("Status"));
+        rig.seen(n + 1, is("Status")).await;
+    }
+    assert_eq!(rig.count(is("Logout")), 0);
+    stage.store(1, Ordering::SeqCst);
+    let view = rig
+        .shown("t", |v| v.login.is_some_and(|l| l.flow != Flow::Busy))
+        .await;
+    assert_eq!(view.login.map(|l| l.flow), BROWSER);
+    assert_eq!(rig.count(is("Logout")), 1);
+    assert_eq!(rig.count(is("LoginUrl")), 1);
+}
+
 /// The page request waits for a slot and is judged again when it gets one;
 /// a route that moved is read again first, and only a changed record ends
 /// the attempt.
@@ -611,7 +752,26 @@ async fn e10_an_unreadable_record_does_not_end_the_attempt() {
     assert_eq!(rig.flow("t"), BROWSER);
 }
 
-/// The auth key loses the white space pasted around it.
+/// A page that arrives is the attempt's, whether or not anything may be sent
+/// just then: whatever takes the network's identity away ends the attempt.
+#[tokio::test(start_paused = true)]
+async fn e10_a_page_reaches_its_attempt_behind_a_fence() {
+    let rig = Rig::with(|c| match c {
+        NetCall::LoginUrl { .. } => None,
+        c => signed_out(c),
+    })
+    .await;
+    rig.put(tailnet("t"));
+    let steps = Steps::new(&rig.catalog, true);
+    within(rig.login(&steps, "t")).await.unwrap();
+    let asked = rig.next(is("LoginUrl")).await;
+    let _fence = rig.net.fence("t");
+    rig.bridge.reply(asked, NetReply::Text(PAGE.into()));
+    rig.settle().await;
+    assert_eq!(rig.flow("t"), BROWSER);
+}
+
+/// The auth key loses the white space pasted around it, and nothing else.
 #[tokio::test(start_paused = true)]
 async fn e10_a_pasted_auth_key_is_trimmed() {
     let rig = Rig::new().await;
@@ -626,6 +786,15 @@ async fn e10_a_pasted_auth_key_is_trimmed() {
         panic!()
     };
     assert_eq!(auth_key.expose(), "key-1");
+    // One that cannot be a key is refused before anything is saved.
+    let steps = Steps::new(&rig.catalog, true);
+    let bad = LoginDraft {
+        auth_key: Secret::new("key 1"),
+        ..super::login::draft("t")
+    };
+    let refused = within(rig.net.login(steps.clone(), bad)).await;
+    assert_eq!(refused.status, StoreStatus::Invalid);
+    assert_eq!(steps.asked("save"), 0);
 }
 
 // ---- E11
@@ -762,7 +931,7 @@ async fn e11_a_newer_attempt_replaces_the_one_before() {
     let _ = save.send(Steps::saved("t"));
     within(form).await.unwrap();
     let prepare = steps.next("prepare").await;
-    rig.net.login_end("t", 1);
+    rig.net.cancel_attempt("t", 1);
     rig.settle().await;
     let login = rig.live("t").login.unwrap();
     assert_eq!((login.attempt, login.flow), (2, Flow::Busy));
@@ -774,6 +943,14 @@ async fn e11_a_newer_attempt_replaces_the_one_before() {
     assert_eq!(view.login.unwrap().attempt, 2);
     assert_eq!(rig.net.login_url("t", 1, true).await, None);
     assert_eq!(rig.net.login_url("t", 2, true).await.as_deref(), Some(PAGE));
+    // Its own number ends it, and says nothing about whichever begins next.
+    rig.net.cancel_attempt("t", 9);
+    rig.settle().await;
+    assert_eq!(rig.live("t").login, None);
+    let steps = Steps::new(&rig.catalog, true);
+    within(rig.login(&steps, "t")).await.unwrap();
+    rig.shown("t", |v| v.login.is_some_and(|l| l.attempt == 3))
+        .await;
 }
 
 /// The page an earlier attempt's sampler asked for is not the page of the
@@ -801,6 +978,29 @@ async fn e11_a_late_page_does_not_reach_the_next_attempt() {
     rig.bridge.reply(asked[1], NetReply::Text(PAGE.into()));
     rig.settle().await;
     assert_eq!(rig.net.login_url("t", 2, true).await.as_deref(), Some(PAGE));
+}
+
+/// An attempt replaced while it starts takes nothing of the next one with it,
+/// though its own start steps end only then.
+#[tokio::test(start_paused = true)]
+async fn e11_an_attempt_replaced_while_it_starts_ends_alone() {
+    let rig = Rig::with(|c| match c {
+        NetCall::Status { .. } => None,
+        c => signed_out(c),
+    })
+    .await;
+    rig.put(tailnet("t"));
+    let steps = Steps::new(&rig.catalog, true);
+    within(rig.login(&steps, "t")).await.unwrap();
+    let sample = rig.next(is("Status")).await;
+    within(rig.login(&steps, "t")).await.unwrap();
+    rig.settle().await;
+    rig.set_policy(signed_out);
+    rig.bridge.reply(sample, node("NeedsLogin", false));
+    let view = rig
+        .shown("t", |v| v.login.is_some_and(|l| Some(l.flow) == BROWSER))
+        .await;
+    assert_eq!(view.login.unwrap().attempt, 2);
 }
 
 /// Revoking the network's identity ends an attempt that has one. An attempt
@@ -929,6 +1129,7 @@ async fn e11_closing_ends_an_attempt_wherever_it_waits() {
         NetCall::Stop { .. } => None,
         c => signed_out(c),
     });
+    rig.net.watch(true).await;
     let net = rig.net.clone();
     let closing = tokio::spawn(async move { net.finish(NET_ROOT).await });
     let stop = rig.next(is("Stop")).await;
@@ -937,6 +1138,8 @@ async fn e11_closing_ends_an_attempt_wherever_it_waits() {
     assert_eq!(actor.live.borrow().login, None);
     rig.bridge.reply(stop, NetReply::Done);
     assert!(within(closing).await.unwrap());
+    // The next binding does not start out with a page visible.
+    assert!(!rig.net.hub.board.watching());
 
     for step in ["save", "prepare"] {
         let rig = Rig::with(signed_out).await;
@@ -1157,6 +1360,34 @@ async fn revoked_facts_are_never_shown_or_judged() {
     assert_eq!(within(rig.net.preflight("t")).await.0, logged_out);
     rig.bridge.reply(stop, NetReply::Done);
     within(retiring).await.unwrap();
+}
+
+/// Revoking a proxy in use leaves its instances and leases out of the view
+/// in that same step, though the stored record is still there.
+#[tokio::test(start_paused = true)]
+async fn a_revoked_proxy_is_not_shown_running() {
+    let rig = Rig::with(|c| match c {
+        NetCall::Leases { .. } => Some(NetReply::Count(2)),
+        c => manual_open(c),
+    })
+    .await;
+    rig.put(proxy("p", 1));
+    let dialing = rig.spawn_dial("p", 7);
+    let open = rig.next(is("OpenDial")).await;
+    rig.bridge.reply(open, dial("p"));
+    let _ticket = within(dialing).await.unwrap().unwrap();
+    let _ = within(rig.net.resumed(vec!["p".into()])).await;
+    let view = rig.shown("p", |_| true).await;
+    assert_eq!((view.running, view.leases), (true, 2));
+    rig.set_policy(|c| match c {
+        NetCall::Leases { .. } | NetCall::Stop { .. } => None,
+        c => manual_open(c),
+    });
+    let _retiring = rig.spawn_retire("p", true);
+    rig.next(is("Leases")).await;
+    rig.settle().await;
+    let view = rig.shown("p", |_| true).await;
+    assert_eq!((view.running, view.leases), (false, 0));
 }
 
 /// A restarted node shows nothing of the one before it until it is sampled.

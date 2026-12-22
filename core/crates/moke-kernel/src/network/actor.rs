@@ -395,8 +395,6 @@ impl ActorRef {
 enum Intent {
     Use(u64),
     Login(u64),
-    /// The login page of an attempt that waits for the browser.
-    Page(u64),
     Borrow(Box<Op>),
     Maintenance {
         instance: String,
@@ -449,10 +447,6 @@ pub(super) enum Purpose {
         op: u64,
     },
     LoginUrl,
-    /// The page an attempt's sampler asked for.
-    PageUrl {
-        attempt: u64,
-    },
     MarkerRead {
         generation: u64,
         control: String,
@@ -798,7 +792,7 @@ impl Actor {
                 .m
                 .instances
                 .iter()
-                .filter(|i| self.m.kind == NetKind::Proxy && i.phase == Phase::Running)
+                .filter(|i| self.m.kind == NetKind::Proxy && self.current(i))
                 .map(|i| (i.revision, displayed(i)))
                 .collect(),
             state: self.state,
@@ -917,7 +911,6 @@ impl Actor {
             match intent {
                 Intent::Use(op) => assert!(self.uses.contains_key(op)),
                 Intent::Login(_) => assert!(self.login.is_some()),
-                Intent::Page(attempt) => assert!(self.owns_attempt(*attempt)),
                 Intent::Background(due, _) => assert!(self.records.contains_key(due)),
                 Intent::Maintenance { .. } | Intent::Borrow(_) => {}
             }
@@ -925,10 +918,7 @@ impl Actor {
         assert!(
             self.pending
                 .values()
-                .filter(|i| !matches!(
-                    i,
-                    Intent::Background(..) | Intent::Maintenance { .. } | Intent::Page(_)
-                ))
+                .filter(|i| !matches!(i, Intent::Background(..) | Intent::Maintenance { .. }))
                 .count()
                 <= MAILBOX
         );
@@ -1006,22 +996,6 @@ impl Actor {
         self.reserve(channel, Intent::Login(op))
     }
 
-    /// A slot for the page request of `attempt`, or its place in the queue.
-    pub(super) fn page_slot(&mut self, attempt: u64) -> bool {
-        if self.pending.values().any(|i| matches!(i, Intent::Page(_))) {
-            return false;
-        }
-        self.reserve(Channel::Normal, Intent::Page(attempt))
-    }
-
-    pub(super) fn withdraw_page(&mut self) {
-        let page = |(&id, i): (&u64, &Intent)| matches!(i, Intent::Page(_)).then_some(id);
-        if let Some(id) = self.pending.iter().find_map(page) {
-            self.pending.remove(&id);
-            self.rt.table.lock().unwrap().withdraw(id);
-        }
-    }
-
     pub(super) fn recheck_pending(&mut self) {
         let reservations: Vec<_> = self
             .pending
@@ -1051,11 +1025,6 @@ impl Actor {
         match intent {
             Intent::Use(op) => self.advance_use(op),
             Intent::Login(op) => self.resume_login(op),
-            Intent::Page(attempt) => {
-                if self.owns_attempt(attempt) {
-                    self.attempt_page()
-                }
-            }
             Intent::Borrow(op) => self.on_op(*op),
             Intent::Maintenance {
                 instance,
@@ -1118,7 +1087,6 @@ impl Actor {
                 Purpose::LocalRelay { .. }
                 | Purpose::DialError { .. }
                 | Purpose::StartRelay { .. }
-                | Purpose::PageUrl { .. }
                 | Purpose::LoginUrl => false,
             });
         if needed {
@@ -1569,11 +1537,6 @@ impl Actor {
                     self.login_url(due, how, reply)
                 }
             }
-            Purpose::PageUrl { attempt } => {
-                if !discard {
-                    self.attempt_paged(attempt, how, reply)
-                }
-            }
             Purpose::MarkerRead {
                 generation,
                 control,
@@ -1866,20 +1829,13 @@ impl Actor {
     }
 
     pub(super) fn gate(&self, work: &Work, check: Check<'_>, access: Access) -> Gate {
-        self.gate_for(Some(work), check, access)
-    }
-
-    /// The one gate. Without `work` the executor acts for itself: nobody
-    /// waits who could have left.
-    pub(super) fn gate_for(&self, work: Option<&Work>, check: Check<'_>, access: Access) -> Gate {
         if !self.rt.admitting() || !check.listed {
             return Gate::Refuse(NetCode::Busy);
         }
-        if let Some(work) = work
-            && (work.cancelled.load(Ordering::SeqCst)
-                || work
-                    .root
-                    .is_some_and(|r| self.rt.table.lock().unwrap().sealed(r)))
+        if work.cancelled.load(Ordering::SeqCst)
+            || work
+                .root
+                .is_some_and(|r| self.rt.table.lock().unwrap().sealed(r))
         {
             return Gate::Refuse(NetCode::Cancelled);
         }
@@ -2338,7 +2294,8 @@ impl Actor {
             instance: instance.into(),
             generation: inst.generation,
             round: self.round.as_ref().map_or(0, |r| r.round),
-            ticket: if tailnet {
+            // What a node about to be logged out still says decides nothing.
+            ticket: if tailnet && !inst.logout {
                 self.m.sample_ticket()
             } else {
                 None
@@ -2500,7 +2457,9 @@ impl Actor {
         {
             self.ready_eval(status.as_ref(), how);
             self.login_sampled_status(claim, status.as_ref(), how);
-            self.attempt_page();
+            if let Some(s) = &status {
+                self.attempt_sampled(ticket, s, unix);
+            }
         }
         self.reclaim_eval(instance, claim, leases);
         self.refresh_done(claim);
@@ -3279,7 +3238,6 @@ fn take_purpose(p: &mut Purpose) -> Purpose {
         },
         Purpose::Use { op } => Purpose::Use { op: *op },
         Purpose::LoginUrl => Purpose::LoginUrl,
-        Purpose::PageUrl { attempt } => Purpose::PageUrl { attempt: *attempt },
         Purpose::MarkerRead {
             generation,
             control,

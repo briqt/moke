@@ -506,6 +506,7 @@ impl Network {
         }
         drop(bound);
         rt.release();
+        self.hub.board.unwatch();
         self.hub.board.changed();
         true
     }
@@ -574,15 +575,17 @@ impl Network {
         prepared: Prepared,
         auth_key: Secret,
     ) -> Result<String, NetCode> {
-        self.runtime()
-            .ok_or(NetCode::Internal)?
-            .login_begin(id, attempt, prepared, auth_key)
-            .await
+        let rt = self.runtime().ok_or(NetCode::Internal)?;
+        if !rt.owns_logins(LoginOwner::Host) {
+            return Err(NetCode::Busy);
+        }
+        rt.login_begin(id, attempt, prepared, auth_key).await
     }
 
     /// Ends login attempt `attempt` and every earlier one. Need not wait.
     pub fn login_end(&self, id: &str, attempt: u64) {
         if let Some(rt) = self.runtime()
+            && rt.owns_logins(LoginOwner::Host)
             && let Ok(actor) = rt.actor(id)
         {
             actor.gates.ended.fetch_max(attempt, Ordering::SeqCst);
@@ -895,6 +898,7 @@ pub(crate) struct Runtime {
     pub(crate) table: Mutex<Table>,
     actors: Mutex<HashMap<String, ActorRef>>,
     board: Arc<view::Board>,
+    logins: OnceLock<LoginOwner>,
     due: AtomicU64,
     op: AtomicU64,
     /// The retire directory has been listed since binding.
@@ -911,6 +915,15 @@ pub(crate) struct Runtime {
 }
 
 use due::{Gates, Table, Work};
+
+/// Who numbers the logins of a binding. The first to begin or end one keeps
+/// them: the two count separately, so a number of one means nothing to the
+/// other, and whoever comes second is refused before it changes anything.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoginOwner {
+    Host,
+    Kernel,
+}
 
 impl Runtime {
     fn start(
@@ -944,6 +957,7 @@ impl Runtime {
             table: Mutex::new(Table::default()),
             actors: Mutex::new(HashMap::new()),
             board,
+            logins: OnceLock::new(),
             due: AtomicU64::new(1),
             op: AtomicU64::new(1),
             listed: watch::Sender::new(Listing::Pending),
@@ -967,6 +981,10 @@ impl Runtime {
         if let Some(files) = self.files.get().and_then(Weak::upgrade) {
             files.interrupt_network(cut);
         }
+    }
+
+    fn owns_logins(&self, by: LoginOwner) -> bool {
+        *self.logins.get_or_init(|| by) == by
     }
 
     pub(crate) fn next_due(&self) -> u64 {

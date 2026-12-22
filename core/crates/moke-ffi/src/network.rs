@@ -584,7 +584,7 @@ impl Kernel {
     /// Ends login `attempt` of `id` and every earlier one at once, or
     /// dismisses its failure. A later login is not affected.
     pub fn network_login_cancel(&self, id: String, attempt: u64) {
-        network().login_end(&id, attempt)
+        network().cancel_attempt(&id, attempt)
     }
     /// The page of login `attempt` while it waits for the browser. With
     /// `auto` each page is given once, to whoever asks first.

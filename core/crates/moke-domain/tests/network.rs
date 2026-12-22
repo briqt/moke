@@ -1741,12 +1741,14 @@ enum L {
     Shows(Option<Flow>),
     Reason(Option<NetCode>),
     Samples(bool),
-    /// A status sample: whether the sampler asks for a page now.
+    /// A status sample: whether it calls for a page now.
     Fetch(NodeStatus, bool),
-    /// The same question without asking.
-    Wants(NodeStatus, bool),
-    /// `take_url(attempt, auto)`.
+    /// The page is offered for opening unasked, but does not arrive.
+    Lost(u64, Option<&'static str>),
+    /// The page handed out for this attempt, unasked or not.
     Take(u64, bool, Option<&'static str>),
+    /// The deadline passed and nobody told the attempt yet.
+    Frozen,
 }
 
 fn drive(name: &str, ops: &[L]) -> Login {
@@ -1760,10 +1762,24 @@ fn drive(name: &str, ops: &[L]) -> Login {
             L::Shows(want) => assert_eq!(a.flow(), *want, "{at}"),
             L::Reason(want) => assert_eq!(a.failure(), want.as_ref(), "{at}"),
             L::Samples(want) => assert_eq!(a.samples(), *want, "{at}"),
-            L::Fetch(status, want) => assert_eq!(a.fetch_url(status), *want, "{at}"),
-            L::Wants(status, want) => assert_eq!(a.wants_page(status), *want, "{at}"),
+            L::Fetch(status, want) => assert_eq!(a.ask(status, NOW, BEGUN), *want, "{at}"),
+            L::Lost(attempt, want) => {
+                assert_eq!(a.url(*attempt, true, BEGUN).as_deref(), *want, "{at}");
+            }
             L::Take(attempt, auto, want) => {
-                assert_eq!(a.take_url(*attempt, *auto).as_deref(), *want, "{at}")
+                let url = a.url(*attempt, *auto, BEGUN);
+                assert_eq!(url.as_deref(), *want, "{at}");
+                if *auto && url.is_some() {
+                    a.given();
+                }
+            }
+            L::Frozen => {
+                let late = BEGUN + LIFETIME;
+                assert!(!a.overdue(late - Duration::from_nanos(1)), "{at}");
+                assert!(a.overdue(late), "{at}");
+                assert!(!a.ask(&NEEDS_LOGIN, NOW, late), "{at}");
+                assert_eq!(a.url(1, true, late), None, "{at}");
+                assert_eq!(a.url(1, false, late), None, "{at}");
             }
         }
     }
@@ -1842,19 +1858,18 @@ fn u5_a_login_attempt_saves_prepares_starts_and_waits_for_the_browser() {
                 At(Some(Browser)),
                 Shows(Some(Flow::Busy)),
                 Take(1, false, None),
-                Step(E::Url(page(PAGE)), Change::Ignored),
+                Step(E::Started(Some(page(PAGE))), Change::Ignored),
                 Step(E::Failed(NetCode::Internal), Change::Ignored),
                 Fetch(STARTING, false),
                 Fetch(APPROVAL, false),
                 Fetch(RUNNING, false),
-                Fetch(EXPIRED, false),
                 Fetch(LOGGED_OUT, true),
                 Fetch(NEEDS_LOGIN, false),
                 Shows(Some(Flow::Busy)),
-                Step(E::Url(page(PAGE)), Change::Moved),
+                Step(E::Started(Some(page(PAGE))), Change::Moved),
                 Shows(browser),
                 Fetch(NEEDS_LOGIN, false),
-                Step(E::Url(page("https://login.example/b")), Change::Ignored),
+                Step(E::Started(Some(page("https://login.example/b"))), Change::Ignored),
                 Take(1, true, Some(PAGE)),
                 Take(1, true, None),
                 Take(1, false, Some(PAGE)),
@@ -1870,7 +1885,7 @@ fn u5_a_login_attempt_saves_prepares_starts_and_waits_for_the_browser() {
                 Fetch(NEEDS_LOGIN, false),
                 Fetch(LOGGED_OUT, false),
                 Take(1, false, None),
-                Step(E::Url(page(PAGE)), Change::Ignored),
+                Step(E::Started(Some(page(PAGE))), Change::Ignored),
                 Step(E::Failed(NetCode::Internal), Change::Ignored),
                 Step(E::Completed(completion(1)), Change::Ended),
                 Ends(Some(End::Completed)),
@@ -1880,7 +1895,7 @@ fn u5_a_login_attempt_saves_prepares_starts_and_waits_for_the_browser() {
             &to_browser(None),
             &[
                 Fetch(NEEDS_LOGIN, true),
-                Step(E::Url(page("")), Change::Moved),
+                Step(E::Started(Some(page(""))), Change::Moved),
                 Shows(Some(Flow::Busy)),
                 Fetch(NEEDS_LOGIN, false),
                 Take(1, false, None),
@@ -1890,20 +1905,49 @@ fn u5_a_login_attempt_saves_prepares_starts_and_waits_for_the_browser() {
         ("a request for a page that certainly never ran is made again", lseq(&[
             &to_browser(None),
             &[
-                Step(E::NotAsked, Change::Ignored),
-                Wants(NEEDS_LOGIN, true),
-                Wants(RUNNING, false),
+                Step(E::Started(None), Change::Ignored),
                 Fetch(NEEDS_LOGIN, true),
-                Wants(NEEDS_LOGIN, false),
-                Step(E::NotAsked, Change::Moved),
+                Fetch(NEEDS_LOGIN, false),
+                Step(E::Started(None), Change::Moved),
                 At(Some(Browser)),
                 Shows(Some(Flow::Busy)),
                 Fetch(NEEDS_LOGIN, true),
-                Step(E::Url(page(PAGE)), Change::Moved),
+                Step(E::Started(Some(page(PAGE))), Change::Moved),
                 Shows(browser),
-                Step(E::NotAsked, Change::Ignored),
-                Wants(NEEDS_LOGIN, false),
+                Step(E::Started(None), Change::Ignored),
+                Fetch(NEEDS_LOGIN, false),
                 Take(1, true, Some(PAGE)),
+            ],
+        ])),
+        ("an expiry found out while waiting calls for a page too, by way of a logout", lseq(&[
+            &to_browser(None),
+            &[
+                Fetch(EXPIRED, true),
+                Fetch(EXPIRED, false),
+                Step(E::Started(Some(page(PAGE))), Change::Moved),
+                Shows(browser),
+                Fetch(EXPIRED, false),
+            ],
+        ])),
+        ("a page that did not reach whoever opens it by itself is still to be given", lseq(&[
+            &to_browser(Some(PAGE)),
+            &[
+                Lost(1, Some(PAGE)),
+                Take(1, true, Some(PAGE)),
+                Lost(1, None),
+                Take(1, false, Some(PAGE)),
+            ],
+        ])),
+        ("past the deadline nothing is asked or handed out, but a completion counts", lseq(&[
+            &to_browser(None),
+            &[
+                Frozen,
+                Fetch(NEEDS_LOGIN, true),
+                Step(E::Started(Some(page(PAGE))), Change::Moved),
+                Frozen,
+                Take(1, true, Some(PAGE)),
+                Step(E::Completed(completion(1)), Change::Ended),
+                Ends(Some(End::Completed)),
             ],
         ])),
         ("a node that already runs completes the attempt while it starts", lseq(&[
@@ -1938,6 +1982,28 @@ fn u5_an_auth_key_loses_the_space_pasted_around_it() {
 }
 
 #[test]
+fn u5_only_what_the_network_bridge_accepts_starts_a_node() {
+    let long = |n: usize| "a".repeat(n);
+    for (name, key, ok) in [
+        ("", "", true),
+        ("  ", "key-1", true),
+        ("moke-phone", "", true),
+        (&*long(63), &*long(4096), true),
+        (&long(64), "", false),
+        ("my phone", "", false),
+        ("a.b", "", false),
+        ("a/b", "", false),
+        ("a\\b", "", false),
+        ("a\n", "", false),
+        ("", "key 1", false),
+        ("", "key\0", false),
+        ("", &long(4097), false),
+    ] {
+        assert_eq!(login::startable(name, key), ok, "{name:?} {key:?}");
+    }
+}
+
+#[test]
 fn u5_a_login_attempt_ends_in_one_of_four_ways_or_by_a_failure() {
     use L::*;
     use login::Event as E;
@@ -1958,11 +2024,10 @@ fn u5_a_login_attempt_ends_in_one_of_four_ways_or_by_a_failure() {
             Step(E::SaveFailed, Change::Ignored),
             Step(E::Prepared(prepared()), Change::Ignored),
             Step(E::Started(Some(page(PAGE))), Change::Ignored),
-            Step(E::Url(page(PAGE)), Change::Ignored),
-            Step(E::NotAsked, Change::Ignored),
+            Step(E::Started(None), Change::Ignored),
             Step(E::Failed(NetCode::Internal), Change::Ignored),
             Step(E::Completed(completion(1)), Change::Ignored),
-            Wants(NEEDS_LOGIN, false),
+            Fetch(NEEDS_LOGIN, false),
             Take(1, false, None),
             Samples(false),
         ]
@@ -2116,7 +2181,6 @@ fn u5_late_foreign_and_out_of_turn_results_change_nothing() {
         ("results out of turn", vec![
             Step(E::Prepared(prepared()), Change::Ignored),
             Step(E::Started(Some(page(PAGE))), Change::Ignored),
-            Step(E::Url(page(PAGE)), Change::Ignored),
             At(Some(login::Stage::Saving)),
             Step(saved(), Change::Moved),
             Step(saved(), Change::Ignored),
@@ -2124,7 +2188,6 @@ fn u5_late_foreign_and_out_of_turn_results_change_nothing() {
             At(Some(login::Stage::Preparing)),
             Step(E::Prepared(prepared()), Change::Moved),
             Step(E::Prepared(prepared()), Change::Ignored),
-            Step(E::Url(page(PAGE)), Change::Ignored),
             At(Some(login::Stage::Starting)),
             Step(E::Started(Some(page(PAGE))), Change::Moved),
             Step(E::Started(Some(page("https://login.example/b"))), Change::Ignored),
@@ -2167,7 +2230,7 @@ fn u5_a_failure_stays_shown_until_dismissed_and_the_page_never_prints() {
     for printed in [
         format!("{waiting:?}"),
         format!("{:?}", LoginEvent::Started(Some(page(PAGE)))),
-        format!("{:?}", LoginEvent::Url(page(PAGE))),
+        format!("{:?}", LoginEvent::Started(Some(page(PAGE)))),
     ] {
         assert!(!printed.contains("login.example"), "{printed}");
     }

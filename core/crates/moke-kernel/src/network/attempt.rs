@@ -9,15 +9,14 @@
 //! attempt drops its cues, which ends the task wherever it waits, so a
 //! cancel waits for neither the task nor a storage flow ahead of it.
 
-use super::actor::{Access, Actor, ActorRef, Now, Purpose};
-use super::bridge::{NetCall, NetReply, Secret};
-use super::{Boxed, Network, Runtime};
+use super::actor::{Actor, ActorRef, Now};
+use super::bridge::Secret;
+use super::{Boxed, LoginOwner, Network, Runtime};
 use crate::store::{StoreBytes, StoreResult, StoreStatus};
 use moke_domain::RouteNetwork;
 use moke_domain::network::codes::NetCode;
-use moke_domain::network::due::Settlement;
 use moke_domain::network::login::{self, Attempt, LoginUrl, Stage};
-use moke_domain::network::machine::{Check, Completion, Gate, Prepared, check_prepared};
+use moke_domain::network::machine::{Completion, NodeStatus, Prepared};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use tokio::sync::{mpsc, oneshot};
@@ -48,8 +47,8 @@ pub struct LoginDraft {
 
 /// The storage steps of a login. Dropping a step before it ends cancels it.
 pub trait LoginSteps: Send + Sync + 'static {
-    /// The tailnet a record describes; `None` for any other record and for
-    /// a control server that may not be used.
+    /// The tailnet a record describes; `None` for any other record, and for
+    /// one no node could be started from.
     fn tailnet(&self, entry: &StoreBytes) -> Option<RouteNetwork>;
     fn save(&self, entry: StoreBytes, editing: bool) -> Boxed<'_, StoreResult>;
     /// Advances the network's identity; the result carries what it prepared.
@@ -59,9 +58,8 @@ pub trait LoginSteps: Send + Sync + 'static {
 /// The I/O an attempt's task does next.
 pub(crate) enum Cue {
     Prepare,
+    /// The start steps, once more whenever a sample calls for the page.
     Start(Prepared),
-    /// The route lineage moved: read the stored record again and compare.
-    Review,
 }
 
 pub(crate) enum Msg {
@@ -73,10 +71,6 @@ pub(crate) enum Msg {
     Step { attempt: u64, event: Event },
     /// The start steps ended without ever running in the executor.
     Unstarted { attempt: u64, code: NetCode },
-    Reviewed {
-        attempt: u64,
-        fresh: Result<u64, NetCode>,
-    },
     TakeUrl {
         attempt: u64,
         auto: bool,
@@ -90,10 +84,6 @@ pub(super) struct Owned {
     a: Attempt<LoginError>,
     /// Gone once the attempt ended.
     cues: Option<mpsc::UnboundedSender<Cue>>,
-    /// The authority its start steps ended with.
-    generation: u64,
-    lineage: u64,
-    reviewing: bool,
 }
 
 impl Owned {
@@ -133,27 +123,25 @@ impl Actor {
                     self.attempt_step(event);
                 }
             }
-            Msg::Unstarted { attempt, code } => {
-                let starting = self.attempt.as_ref().is_some_and(|o| {
-                    o.a.attempt() == attempt && o.a.stage() == Some(Stage::Starting)
-                });
-                if starting && !self.starting_login(attempt) {
-                    self.attempt_failed(code);
-                }
-            }
-            Msg::Reviewed { attempt, fresh } => self.attempt_reviewed(attempt, fresh),
+            Msg::Unstarted { attempt, code } => self.attempt_started(attempt, Err(code), false),
             Msg::TakeUrl {
                 attempt,
                 auto,
                 reply,
             } => {
-                // A caller that left must not use up the automatic opening.
-                if !reply.is_closed() {
-                    let url = self
-                        .attempt
-                        .as_mut()
-                        .and_then(|o| o.a.take_url(attempt, auto));
-                    let _ = reply.send(url);
+                let now = self.elapsed();
+                let url = self
+                    .attempt
+                    .as_ref()
+                    .and_then(|o| o.a.url(attempt, auto, now));
+                // Only a page that reached its caller uses up the automatic
+                // opening.
+                let given = auto && url.is_some();
+                if reply.send(url).is_ok()
+                    && given
+                    && let Some(owned) = &mut self.attempt
+                {
+                    owned.a.given();
                 }
             }
         }
@@ -163,6 +151,23 @@ impl Actor {
         self.attempt
             .as_ref()
             .is_some_and(|o| o.a.attempt() == attempt)
+    }
+
+    /// `attempt` waits for its page and may look at its node again.
+    pub(super) fn attempt_asks(&self, attempt: u64) -> bool {
+        self.m.login_current(attempt)
+            && self
+                .attempt
+                .as_ref()
+                .is_some_and(|o| o.a.attempt() == attempt && o.a.samples())
+    }
+
+    /// The deadline of `attempt` passed while a resume still samples.
+    pub(super) fn attempt_overdue(&self, attempt: u64) -> bool {
+        let now = self.elapsed();
+        self.attempt
+            .as_ref()
+            .is_some_and(|o| o.a.attempt() == attempt && o.a.overdue(now))
     }
 
     /// A later attempt replaces the one before it; an earlier or already
@@ -181,9 +186,6 @@ impl Actor {
         self.attempt = Some(Owned {
             a: Attempt::new(self.id.clone(), attempt, self.elapsed()),
             cues: Some(cues),
-            generation: 0,
-            lineage: 0,
-            reviewing: false,
         });
     }
 
@@ -208,9 +210,7 @@ impl Actor {
                 Some(Stage::Browser) => self.arm_sampler(),
                 None => {
                     owned.cues = None;
-                    owned.reviewing = false;
                     let attempt = owned.a.attempt();
-                    self.withdraw_page();
                     self.login_end_event(attempt);
                 }
             }
@@ -224,31 +224,12 @@ impl Actor {
         }
     }
 
-    fn attempt_failed(&mut self, code: NetCode) {
-        self.attempt_step(match code {
-            NetCode::Cancelled => Event::Cancel,
-            code => Event::Failed(LoginError::Net(code)),
-        });
-    }
-
     /// Facts read at the start of every step: an explicit cancel, which
     /// also dismisses a failure, and a task that is gone.
     pub(super) fn attempt_due(&mut self, ended: u64) {
         if self.attempt.as_ref().is_some_and(|o| {
             o.a.attempt() <= ended || o.cues.as_ref().is_some_and(|c| c.is_closed())
         }) {
-            self.attempt_step(Event::Cancel);
-        }
-    }
-
-    /// Login `by` took the hold over: an earlier attempt still under way
-    /// ends with it.
-    pub(super) fn attempt_replaced(&mut self, by: u64) {
-        if self
-            .attempt
-            .as_ref()
-            .is_some_and(|o| o.a.attempt() < by && o.a.stage().is_some())
-        {
             self.attempt_step(Event::Cancel);
         }
     }
@@ -274,31 +255,34 @@ impl Actor {
     }
 
     /// The start steps of `attempt` ended in this step. `Ok(None)`: they
-    /// never asked for a login page.
+    /// never asked for a login page. `acted`: they logged the node out or
+    /// asked for the page.
     pub(super) fn attempt_started(
         &mut self,
         attempt: u64,
-        generation: u64,
-        lineage: u64,
         result: Result<Option<LoginUrl>, NetCode>,
+        acted: bool,
     ) {
         // An attempt that already ended keeps the end it had.
-        let Some(owned) = self
+        let Some(stage) = self
             .attempt
-            .as_mut()
-            .filter(|o| o.a.attempt() == attempt && o.a.stage().is_some())
+            .as_ref()
+            .filter(|o| o.a.attempt() == attempt)
+            .and_then(|o| o.a.stage())
         else {
             return;
         };
-        match result {
-            Ok(url) => {
-                owned.generation = generation;
-                owned.lineage = lineage;
-                self.attempt_step(Event::Started(url));
-                self.attempt_page();
+        self.attempt_step(match result {
+            Ok(url) => Event::Started(url),
+            Err(NetCode::Cancelled) => Event::Cancel,
+            // Looking again at a node that started. Whatever refuses it for
+            // now leaves the attempt to its next sample; only a record that
+            // is gone or differs ends it.
+            Err(code) if stage == Stage::Browser && !acted && code != NetCode::RouteChanged => {
+                Event::Started(None)
             }
-            Err(code) => self.attempt_failed(code),
-        }
+            Err(code) => Event::Failed(LoginError::Net(code)),
+        });
     }
 
     /// The state machine recorded a completion from a sample of this attempt.
@@ -310,81 +294,20 @@ impl Actor {
         }
     }
 
-    /// Asks for the login page once the attempt's own node needs login. The
-    /// request is an irreversible step: the slot comes first, then every
-    /// check on current facts, then the request, all in one step. Whatever
-    /// refuses it for now leaves the attempt to its next sample.
-    pub(super) fn attempt_page(&mut self) {
-        let Some(owned) = &self.attempt else { return };
-        let Some(status) = self.facts().status else {
-            return;
-        };
-        if owned.reviewing || !owned.a.wants_page(&status) {
-            return;
-        }
-        let attempt = owned.a.attempt();
-        let check = Check {
-            listed: self.rt.listed(),
-            lineage: self.rt.lineage(),
-            grant: owned.lineage,
-            generation: owned.generation,
-            control: owned.a.prepared().map(|p| p.control.as_str()),
-            instance: Some(&self.id),
-        };
-        match self.gate_for(None, check, Access::Use) {
-            Gate::Refuse(_) => return,
-            Gate::Stale => {
-                let owned = self.attempt.as_mut().unwrap();
-                owned.reviewing = owned.a.fetch_url(&status);
-                owned.cue(Cue::Review);
-                return;
-            }
-            Gate::Pass => {}
-        }
-        if !self.page_slot(attempt) {
-            return;
-        }
-        if self.attempt.as_mut().unwrap().a.fetch_url(&status) {
-            self.foreground(
-                Purpose::PageUrl { attempt },
-                NetCall::LoginUrl {
-                    instance: self.id.clone(),
-                },
-            );
-        }
-    }
-
-    /// Only a record that is gone or differs ends the attempt; a read that
-    /// failed is tried again with the next sample.
-    fn attempt_reviewed(&mut self, attempt: u64, fresh: Result<u64, NetCode>) {
-        let Some(owned) = self
+    /// A sample sent for attempt `ticket` returned. When it calls for the
+    /// login page the start steps run once more: they look for themselves,
+    /// log an expired node out first, and check everything before each step.
+    pub(super) fn attempt_sampled(&mut self, ticket: Option<u64>, status: &NodeStatus, unix: i64) {
+        let now = self.elapsed();
+        if let Some(owned) = self
             .attempt
             .as_mut()
-            .filter(|o| o.a.attempt() == attempt && o.reviewing)
-        else {
-            return;
-        };
-        owned.reviewing = false;
-        match fresh {
-            Ok(lineage) => {
-                owned.lineage = lineage;
-                self.attempt_step(Event::NotAsked);
-                self.attempt_page();
-            }
-            Err(NetCode::RouteChanged) => self.attempt_failed(NetCode::RouteChanged),
-            Err(_) => self.attempt_step(Event::NotAsked),
+            .filter(|o| Some(o.a.attempt()) == ticket)
+            && owned.a.ask(status, unix, now)
+            && let Some(prepared) = owned.a.prepared()
+        {
+            owned.cue(Cue::Start(prepared.clone()));
         }
-    }
-
-    pub(super) fn attempt_paged(&mut self, attempt: u64, how: Settlement, reply: Option<NetReply>) {
-        if !self.owns_attempt(attempt) {
-            return;
-        }
-        self.attempt_step(match (how, reply) {
-            (Settlement::Done(_), Some(NetReply::Text(url))) => Event::Url(LoginUrl::new(url)),
-            (Settlement::NotExecuted, _) => Event::NotAsked,
-            (how, _) => Event::Failed(LoginError::Net(super::actor::failure(how))),
-        });
     }
 }
 
@@ -456,16 +379,17 @@ impl Task {
             (StoreStatus::Saved, None) => Event::Failed(LoginError::Store(StoreStatus::Io)),
             (status, _) => Event::Failed(LoginError::Store(status)),
         });
-        let Some(Cue::Start(prepared)) = self.cues.recv().await else {
-            return;
-        };
-        let rt = self.rt.clone();
-        let network = self.network.clone();
-        let mut next = None;
-        let started = {
-            let begin = rt.login_begin(&network, self.attempt, prepared.clone(), auth_key);
+        let mut cue = self.cues.recv().await;
+        let mut auth_key = auth_key;
+        while let Some(Cue::Start(prepared)) = cue {
+            // A key is used once: looking again is no reason to start over.
+            let key = std::mem::take(&mut auth_key);
+            let begin = self
+                .rt
+                .login_begin(&self.network, self.attempt, prepared, key);
             tokio::pin!(begin);
-            loop {
+            let mut next = None;
+            let started = loop {
                 tokio::select! {
                     biased;
                     result = &mut begin => break result,
@@ -474,42 +398,20 @@ impl Task {
                         None => return,
                     }
                 }
+            };
+            // The executor already took over whatever its own steps returned.
+            if let Err(code) = started {
+                self.tell(Msg::Unstarted {
+                    attempt: self.attempt,
+                    code,
+                });
             }
-        };
-        // The executor already took over whatever its own steps returned.
-        if let Err(code) = started {
-            self.tell(Msg::Unstarted {
-                attempt: self.attempt,
-                code,
-            });
-        }
-        loop {
-            let cue = match next.take() {
+            cue = match next {
                 Some(cue) => Some(cue),
                 None => self.cues.recv().await,
             };
-            let Some(Cue::Review) = cue else { return };
-            let fresh = tokio::select! {
-                biased;
-                _ = self.cues.recv() => return,
-                fresh = review(&rt, &prepared) => fresh,
-            };
-            self.tell(Msg::Reviewed {
-                attempt: self.attempt,
-                fresh,
-            });
         }
     }
-}
-
-async fn review(rt: &Runtime, prepared: &Prepared) -> Result<u64, NetCode> {
-    let (config, lineage) = rt
-        .catalog
-        .read(&prepared.network)
-        .await?
-        .ok_or(NetCode::RouteChanged)?;
-    check_prepared(prepared, &config.prepared())?;
-    Ok(lineage)
 }
 
 type Begun = (oneshot::Receiver<StoreResult>, Boxed<'static, ()>);
@@ -523,8 +425,14 @@ impl Runtime {
         draft: LoginDraft,
     ) -> Result<Begun, StoreStatus> {
         let network = steps.tailnet(&draft.entry).ok_or(StoreStatus::Invalid)?.id;
+        if !login::startable("", login::auth_key(draft.auth_key.expose())) {
+            return Err(StoreStatus::Invalid);
+        }
         if !self.admitting() {
             return Err(StoreStatus::Cancelled);
+        }
+        if !self.owns_logins(LoginOwner::Kernel) {
+            return Err(StoreStatus::Busy);
         }
         let actor = self.actor(&network).map_err(|code| match code {
             NetCode::InvalidArgument => StoreStatus::Invalid,
@@ -571,11 +479,17 @@ impl Network {
     /// Ends whatever login of `id` began before this call, or dismisses its
     /// failure. Waits for nothing.
     pub fn cancel_login(&self, id: &str) {
+        self.cancel_attempt(id, u64::MAX);
+    }
+
+    /// The same for attempt `attempt` and earlier ones: a later one goes on.
+    pub fn cancel_attempt(&self, id: &str, attempt: u64) {
         let Some(rt) = self.runtime() else { return };
         let actor = rt.actors.lock().unwrap().get(id).cloned();
         if let Some(actor) = actor {
-            let latest = actor.gates.latest.load(Ordering::SeqCst);
-            actor.gates.ended.fetch_max(latest, Ordering::SeqCst);
+            let begun = actor.gates.latest.load(Ordering::SeqCst);
+            let ended = attempt.min(begun);
+            actor.gates.ended.fetch_max(ended, Ordering::SeqCst);
             let _ = actor.now.send(Now::LoginEnd);
         }
     }

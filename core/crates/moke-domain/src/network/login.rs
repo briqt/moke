@@ -13,7 +13,8 @@
 //! save leaves no attempt to show, the form reports it.
 
 use super::codes::NetCode;
-use super::machine::{Completion, LOGIN_HOLD, NodeState, NodeStatus, Prepared};
+use super::machine::{Completion, LOGIN_HOLD, LoginStep, NodeStatus, Prepared, login_step};
+use super::names::DEVICE_NAME_BYTES;
 use std::fmt;
 use std::time::Duration;
 
@@ -50,6 +51,20 @@ impl fmt::Debug for LoginUrl {
 /// The key as entered, without the white space pasted around it.
 pub fn auth_key(entered: &str) -> &str {
     entered.trim_matches(crate::whitespace)
+}
+
+/// The longest auth key the network bridge accepts, in UTF-8 bytes.
+pub const AUTH_KEY_BYTES: usize = 4096;
+
+/// Whether the network bridge starts a node with this device name, blank for
+/// the default one, and this [auth_key]. What it refuses is not saved first.
+pub fn startable(device_name: &str, auth_key: &str) -> bool {
+    let control = |c: char| matches!(c, '\0' | '\r' | '\n' | '\t' | ' ');
+    let name = |c: char| control(c) || matches!(c, '.' | '/' | '\\');
+    (device_name.trim().is_empty()
+        || device_name.len() <= DEVICE_NAME_BYTES && !device_name.contains(name))
+        && auth_key.len() <= AUTH_KEY_BYTES
+        && !auth_key.contains(control)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,13 +110,7 @@ pub enum Event<E> {
     /// may be empty when the node stopped needing login meanwhile; this
     /// attempt does not ask again.
     Started(Option<LoginUrl>),
-    /// The page the sampler asked for ([Attempt::fetch_url]); empty when
-    /// there was nothing to open.
-    Url(LoginUrl),
-    /// The request for a page certainly never ran: it may be made again.
-    NotAsked,
-    /// The step in progress failed: preparing, starting, or the sampler's
-    /// request for a page.
+    /// The step in progress failed: preparing or starting.
     Failed(E),
     /// The network state machine recorded a completion.
     Completed(Completion),
@@ -133,7 +142,7 @@ pub enum Flow {
     Busy,
     /// Waiting for the browser with a page to open. `auto_open` counts the
     /// pages offered for opening without being asked; a new value is
-    /// handed out once ([Attempt::take_url]).
+    /// handed out once ([Attempt::url]).
     Browser { auto_open: u64 },
     /// Ended by a failure: its reason stays shown until it is dismissed.
     Failed,
@@ -148,7 +157,7 @@ enum State<E> {
 /// The page of an attempt that is waiting for the browser.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Page {
-    /// Never asked for: the sampler may ask once.
+    /// Never asked for: a sample may call for it once.
     Unasked,
     Asking,
     /// Asked for; there was nothing to open.
@@ -229,40 +238,52 @@ impl<E> Attempt<E> {
         self.stage() == Some(Stage::Browser)
     }
 
-    /// Whether a sample of the attempt's node calls for a page.
-    pub fn wants_page(&self, status: &NodeStatus) -> bool {
-        self.samples() && self.page == Page::Unasked && status.state == NodeState::NeedsLogin
+    /// The deadline passed at `now`, suspend included. Until it is settled
+    /// ([Event::Tick]) nothing new is sent and no page handed out; only a
+    /// completion still counts.
+    pub fn overdue(&self, now: Duration) -> bool {
+        self.stage().is_some() && now >= self.deadline
     }
 
-    /// A sample of the attempt's node. The first time one needs login while
-    /// the attempt has never asked for a page, it asks; `true` means ask now.
-    /// An attempt asks at most once, whether its start or its sampler asked;
-    /// only a request that never ran ([Event::NotAsked]) does not count.
-    pub fn fetch_url(&mut self, status: &NodeStatus) -> bool {
-        let ask = self.wants_page(status);
+    /// A sample taken for this attempt while it waits for the browser at
+    /// `now`. The first that needs login, or whose login has expired at
+    /// `unix`, calls for a page: `true` means run the start steps again from
+    /// there, which log an expired node out first. They end with
+    /// [Event::Started] once more. An attempt asks for a page at most once;
+    /// steps that end without having asked do not count.
+    pub fn ask(&mut self, status: &NodeStatus, unix: i64, now: Duration) -> bool {
+        let step = login_step(Some(status), unix);
+        let ask = self.samples()
+            && !self.overdue(now)
+            && self.page == Page::Unasked
+            && matches!(step, LoginStep::FetchUrl | LoginStep::Relogin);
         if ask {
             self.page = Page::Asking;
         }
         ask
     }
 
-    /// The page to open for `attempt`, while it waits for the browser.
-    /// Opening without being asked (`auto`) gets each offered page once;
-    /// reopening gets it as long as the attempt waits.
-    pub fn take_url(&mut self, attempt: u64, auto: bool) -> Option<String> {
-        if attempt != self.attempt || self.stage() != Some(Stage::Browser) {
-            return None;
-        }
-        let Page::Open(url) = &self.page else {
-            return None;
-        };
-        if auto {
-            if self.taken >= self.offered {
-                return None;
+    /// The page to open for `attempt`, while it waits for the browser at
+    /// `now`. With `auto`, for opening without being asked, only one not
+    /// [given](Self::given) yet; reopening gets it as long as the attempt
+    /// waits.
+    pub fn url(&self, attempt: u64, auto: bool, now: Duration) -> Option<String> {
+        match &self.page {
+            Page::Open(url)
+                if attempt == self.attempt
+                    && self.samples()
+                    && !self.overdue(now)
+                    && !(auto && self.taken >= self.offered) =>
+            {
+                Some(url.0.clone())
             }
-            self.taken = self.offered;
+            _ => None,
         }
-        Some(url.0.clone())
+    }
+
+    /// The page offered last reached whoever opens it without being asked.
+    pub fn given(&mut self) {
+        self.taken = self.offered;
     }
 
     /// `None` when nothing is shown: saving, or ended other than by a
@@ -350,21 +371,17 @@ impl<E: From<NetCode>> Attempt<E> {
                 }
             }
             (Preparing | Starting, Event::Failed(e)) => self.finish(End::Failed(e)),
-            (Starting, Event::Started(url)) => {
+            (Starting | Browser, Event::Started(url))
+                if stage == Starting || self.page == Page::Asking =>
+            {
                 self.state = State::Live(Browser);
-                if let Some(url) = url {
-                    self.page = Page::Empty;
-                    self.open(url);
+                match url {
+                    Some(url) => {
+                        self.page = Page::Empty;
+                        self.open(url);
+                    }
+                    None => self.page = Page::Unasked,
                 }
-                Change::Moved
-            }
-            (Browser, Event::Url(url)) if self.page == Page::Asking => {
-                self.page = Page::Empty;
-                self.open(url);
-                Change::Moved
-            }
-            (Browser, Event::NotAsked) if self.page == Page::Asking => {
-                self.page = Page::Unasked;
                 Change::Moved
             }
             (Browser, Event::Failed(e)) if self.page == Page::Asking => self.finish(End::Failed(e)),

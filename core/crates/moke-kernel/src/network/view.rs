@@ -15,7 +15,7 @@ use moke_domain::RouteDecision;
 use moke_domain::network::codes::Recovery;
 use moke_domain::network::due::return_delay;
 use moke_domain::network::login::{Flow, SAMPLE_EVERY};
-use moke_domain::network::machine::{Marker, NetKind, NodeState, NodeStatus, Phase};
+use moke_domain::network::machine::{Instance, Marker, NetKind, NodeState, NodeStatus, Phase};
 use moke_domain::network::view::{self, Facts, Preflight, TailnetPhase};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -115,6 +115,11 @@ impl Board {
         self.watching.load(Ordering::SeqCst)
     }
 
+    /// The binding whose pages were visible is gone.
+    pub(super) fn unwatch(&self) {
+        self.watching.store(false, Ordering::SeqCst);
+    }
+
     pub(super) fn next_attempt(&self) -> u64 {
         self.attempts.fetch_add(1, Ordering::SeqCst) + 1
     }
@@ -187,12 +192,7 @@ impl Actor {
         let birth = self
             .m
             .instance(&self.id)
-            .filter(|i| {
-                self.m.kind == NetKind::Tailnet
-                    && self.m.retire.is_none()
-                    && i.phase == Phase::Running
-                    && i.generation == self.m.generation
-            })
+            .filter(|i| self.m.kind == NetKind::Tailnet && self.current(i))
             .and_then(|i| self.births.get(&i.id).copied());
         Facts {
             running: birth.is_some(),
@@ -205,6 +205,11 @@ impl Actor {
             marker: self.m.marker,
             elsewhere: false,
         }
+    }
+
+    /// Running for the current identity, which is not being retired.
+    pub(super) fn current(&self, i: &Instance) -> bool {
+        self.m.retire.is_none() && i.phase == Phase::Running && i.generation == self.m.generation
     }
 
     pub(super) fn see(&mut self, birth: u64, generation: u64, status: NodeStatus) {

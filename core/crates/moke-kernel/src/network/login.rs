@@ -92,6 +92,8 @@ pub(super) struct LoginRun {
     asked: bool,
     /// The login page was asked for.
     paged: bool,
+    /// Logged the node out or asked for the page.
+    acted: bool,
     reclaimed: bool,
     subscription: Option<Subscription>,
     result: Option<String>,
@@ -131,12 +133,13 @@ impl Actor {
     }
 
     pub(super) fn begin_login(&mut self, op: LoginOp) {
-        if op.attempt <= self.m.login_floor
-            || op.attempt <= self.m.login_seen
-            || self
-                .parked
-                .as_ref()
-                .is_some_and(|p| op.attempt <= p.attempt)
+        if !self.attempt_asks(op.attempt)
+            && (op.attempt <= self.m.login_floor
+                || op.attempt <= self.m.login_seen
+                || self
+                    .parked
+                    .as_ref()
+                    .is_some_and(|p| op.attempt <= p.attempt))
         {
             let _ = op
                 .reply
@@ -177,12 +180,12 @@ impl Actor {
         }
         self.m.kind = NetKind::Tailnet;
         self.config = Some(op.config.clone());
+        // Looking again keeps the hold, and with it the deadline.
+        let again = self.attempt_asks(op.attempt);
         let now = self.elapsed();
-        if let Err(code) = self.m.login_begin(op.attempt, op.prepared.clone(), now) {
+        if !again && let Err(code) = self.m.login_begin(op.attempt, op.prepared.clone(), now) {
             return done(code);
         }
-        // Whoever held the login before lost it to this attempt.
-        self.attempt_replaced(op.attempt);
         self.login = Some(LoginRun {
             work: op.work,
             attempt: op.attempt,
@@ -192,7 +195,7 @@ impl Actor {
             config: op.config,
             auth_key: op.auth_key,
             reply: op.reply,
-            stage: Stage::Retire,
+            stage: if again { Stage::Start } else { Stage::Retire },
             paused: false,
             since: Duration::ZERO,
             switched: false,
@@ -202,6 +205,7 @@ impl Actor {
             marker: None,
             asked: false,
             paged: false,
+            acted: false,
             reclaimed: false,
             subscription: None,
             result: None,
@@ -210,10 +214,12 @@ impl Actor {
         self.login_advance();
     }
 
-    // A status can arrive while the attempt is still waiting for a URL
-    // or a fresh catalog view. Do not publish success before that decision.
+    // A sample decides at once whether an attempt the kernel owns completed,
+    // whatever its start steps wait for. The host is told how its own ended
+    // by the call that began it: do not publish success before that returns.
     pub(super) fn observe_login(&mut self, ticket: Option<u64>, status: &NodeStatus, unix: i64) {
-        if let Some(run) = self.login.as_mut() {
+        let owned = ticket.is_some_and(|t| self.owns_attempt(t));
+        if !owned && let Some(run) = self.login.as_mut() {
             if ticket == Some(run.attempt)
                 && machine::login_step(Some(status), unix) == machine::LoginStep::Done
             {
@@ -230,22 +236,20 @@ impl Actor {
             self.retire.waiters.retain(
                 |(w, _)| !matches!(w, super::retire::Waiter::Login(a) if *a == run.attempt),
             );
-            if result.is_err() {
-                self.m.login_end(run.attempt, self.elapsed());
-            }
-            let page = match &result {
-                Ok(url) => Ok(run.paged.then(|| LoginUrl::new(url.as_str()))),
-                Err(code) => Err(*code),
+            let result = if self.owns_attempt(run.attempt) {
+                // The attempt takes the result over; its task learns nothing.
+                let page = result.map(|url| run.paged.then(|| LoginUrl::new(url)));
+                self.attempt_started(run.attempt, page, run.acted);
+                Ok(String::new())
+            } else {
+                if result.is_err() {
+                    self.m.login_end(run.attempt, self.elapsed());
+                } else if let Some(status) = run.completion {
+                    self.m
+                        .login_sampled(Some(run.attempt), &status, Self::unix_now());
+                }
+                result
             };
-            self.attempt_started(run.attempt, run.generation, run.lineage, page);
-            if result.is_ok()
-                && let Some(status) = run.completion
-                && self
-                    .m
-                    .login_sampled(Some(run.attempt), &status, Self::unix_now())
-            {
-                self.attempt_completed();
-            }
             let _ = run.reply.send(run.work.terminal(LoginReply::Done(result)));
         }
         if let Some(next) = self.parked.take() {
@@ -265,6 +269,11 @@ impl Actor {
         }
         if !self.m.login_current(run.attempt) {
             self.login_finish(Err(NetCode::Cancelled));
+            return false;
+        }
+        // What the resume finds settles an attempt out of time. Until then
+        // it takes no further step.
+        if self.attempt_overdue(run.attempt) {
             return false;
         }
         match self.login_access(&run.work, run.lineage, run.generation) {
@@ -519,6 +528,7 @@ impl Actor {
                     run.due = Some(due);
                     run.stage = stage;
                     run.paged |= url;
+                    run.acted = true;
                     return;
                 }
                 Stage::Deliver => {
@@ -600,9 +610,9 @@ impl Actor {
     }
 
     /// The node said nothing useful within the start steps' budget. An
-    /// attempt the kernel owns goes on waiting, and its sampler asks for the
-    /// page whenever the node needs login; after logging an expired node
-    /// out it must have needed login by now.
+    /// attempt the kernel owns goes on waiting, and they run again once a
+    /// sample calls for the page; after logging an expired node out it must
+    /// have needed login by now.
     fn login_overdue(&mut self) {
         let waits = self.login.as_ref().is_some_and(|run| {
             matches!(run.stage, Stage::Sampling | Stage::Decide) && self.owns_attempt(run.attempt)
@@ -612,12 +622,6 @@ impl Actor {
         } else {
             Err(NetCode::NotReady)
         });
-    }
-
-    /// The start steps of `attempt` are under way or queued.
-    pub(super) fn starting_login(&self, attempt: u64) -> bool {
-        self.login.as_ref().is_some_and(|r| r.attempt == attempt)
-            || self.parked.as_ref().is_some_and(|p| p.attempt == attempt)
     }
 
     pub(super) fn login_timer(&mut self) {
@@ -783,8 +787,12 @@ impl Actor {
             .as_ref()
             .is_some_and(|run| self.owns_attempt(run.attempt));
         match (how, reply) {
+            // The page is the attempt's: losing its identity ends it anyway.
+            (Settlement::Done(_), Some(NetReply::Text(url))) if waits => {
+                self.login_finish(Ok(url));
+            }
             (Settlement::Done(_), Some(NetReply::Text(url))) => self.login_success(url),
-            // It certainly never ran: the attempt's sampler asks instead.
+            // It certainly never ran: the attempt's next sample decides.
             (Settlement::NotExecuted, _) if waits => {
                 self.login.as_mut().unwrap().paged = false;
                 self.login_finish(Ok(String::new()));
