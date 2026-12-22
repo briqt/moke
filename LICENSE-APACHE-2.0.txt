@@ -2,7 +2,7 @@
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
 
-   本文件为 vendored 的 `terminal-emulator` / `terminal-view` 模块所适用的
+   本文件为 vendored 的 `terminal-view` 模块所适用的
    Apache License 2.0 全文。moke 产品层代码的许可见根目录 LICENSE。
 
    TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION

@@ -4,9 +4,9 @@
 
 ## 内置终端源码
 
-`terminal-emulator/` 与 `terminal-view/` 来自 [termux/termux-app](https://github.com/termux/termux-app)，源自 [Android Terminal Emulator](https://github.com/jackpal/Android-Terminal-Emulator)（Jack Palevich 等），采用 **Apache License 2.0**，全文见 [LICENSE-APACHE-2.0.txt](LICENSE-APACHE-2.0.txt)。
+`terminal-view/` 来自 [termux/termux-app](https://github.com/termux/termux-app)，源自 [Android Terminal Emulator](https://github.com/jackpal/Android-Terminal-Emulator)（Jack Palevich 等），采用 **Apache License 2.0**，全文见 [LICENSE-APACHE-2.0.txt](LICENSE-APACHE-2.0.txt)。
 
-本项目保留了会话、队列、配色和视图代码，修改了传输、输入、通知、排版与滚动处理。终端解析、缓冲和搜索由原生内核负责。具体修改见 [terminal-emulator/README.md](terminal-emulator/README.md) 与 [terminal-view/README.md](terminal-view/README.md)。
+本项目保留了视图代码，修改了输入、排版、绘制与滚动处理。会话由应用实现，终端解析、缓冲和搜索由原生内核负责。具体修改见 [terminal-view/README.md](terminal-view/README.md)。
 
 ## 原生终端引擎
 

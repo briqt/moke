@@ -67,7 +67,7 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.gradle/caches/build-cache-1
-          key: ci-gradle-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}-${{ hashFiles('gradle/libs.versions.toml', 'gradle/verification-metadata.xml', 'gradle.properties', 'settings.gradle.kts', '**/build.gradle.kts', 'app/src/**', 'terminal-emulator/src/**', 'terminal-view/src/**') }}
+          key: ci-gradle-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}-${{ hashFiles('gradle/libs.versions.toml', 'gradle/verification-metadata.xml', 'gradle.properties', 'settings.gradle.kts', '**/build.gradle.kts', 'app/src/**', 'terminal-view/src/**') }}
           restore-keys: ci-gradle-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}-
 
       - name: Enable KVM permissions

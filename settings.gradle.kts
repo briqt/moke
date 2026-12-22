@@ -29,5 +29,4 @@ dependencyResolutionManagement {
 rootProject.name = "moke"
 
 include(":app")
-include(":terminal-emulator")
 include(":terminal-view")

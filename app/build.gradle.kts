@@ -164,7 +164,6 @@ android {
 
 dependencies {
     implementation(project(":terminal-view"))
-    implementation(project(":terminal-emulator"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
