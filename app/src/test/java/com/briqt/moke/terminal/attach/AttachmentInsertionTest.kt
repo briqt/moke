@@ -425,10 +425,13 @@ class AttachmentInsertionTest {
         }
     }
 
+    private val lifecycleOwners = mutableListOf<LifecycleOwner>()
+
     private fun testLifecycle(): LifecycleRegistry {
         val owner = object : LifecycleOwner {
             override val lifecycle = LifecycleRegistry(this)
         }
+        lifecycleOwners += owner // LifecycleRegistry only holds its owner weakly.
         return owner.lifecycle.apply { currentState = Lifecycle.State.RESUMED }
     }
 
