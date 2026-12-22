@@ -75,6 +75,8 @@ use std::sync::atomic::Ordering;
 struct Route {
     platform: Arc<Platform>,
     background: bool,
+    /// The host refused the latest read and already said why on the terminal.
+    explained: bool,
 }
 
 impl Review for Route {
@@ -85,23 +87,25 @@ impl Review for Route {
                 jump: false,
                 approval: None,
             };
-            // Refresh outlives the connection progress reader. Only the
-            // request and the session determine whether it was cancelled.
-            let (answer, _) = if self.background {
-                p.port.ask(p.root, request).await
-            } else {
-                p.exchange(request).await
-            }
-            .map_err(crate::platform::review_error)?;
+            self.explained = false;
+            let answer = p.port.ask(p.root, request).await;
+            let (answer, _) = answer.map_err(crate::platform::review_error)?;
             let (target, epoch, lineage) = match answer {
                 HostAnswer::Route {
                     target,
                     epoch,
                     lineage,
                 } => (target, epoch, lineage),
-                HostAnswer::Failure {
-                    code: Some(code), ..
-                } => return Err(NetCode::parse(&code)),
+                HostAnswer::Failure { message, code } => {
+                    // Refresh outlives the connection progress reader. Only the
+                    // request and the session determine whether it was cancelled.
+                    if !self.background {
+                        let line = crate::platform::Progress::Failure(message);
+                        p.notices.send(line).await.map_err(|_| NetCode::Cancelled)?;
+                        self.explained = true;
+                    }
+                    return Err(code.map_or(NetCode::Internal, |code| NetCode::parse(&code)));
+                }
                 _ => return Err(NetCode::Internal),
             };
             if !current_route(&p.target, p.epoch, &target, SessionNetworkEpoch(epoch)) {
@@ -139,9 +143,17 @@ impl Review for Route {
     }
 }
 
-fn dial(code: NetCode) -> SshError {
-    SshError::Dial {
-        code: code.as_str().into(),
+impl Route {
+    /// The outcome of one step of opening the link. A refusal the host gave
+    /// with a line of its own keeps that line; any other failure goes to the
+    /// host for its wording and the way out.
+    async fn explain<T>(&self, result: Result<T, NetCode>) -> Result<T, SshError> {
+        match result {
+            Err(code) if self.explained => Err(SshError::Dial {
+                code: code.as_str().into(),
+            }),
+            result => self.platform.diagnosed(result).await,
+        }
     }
 }
 
@@ -168,6 +180,7 @@ impl Setup {
             route: Route {
                 platform,
                 background: false,
+                explained: false,
             },
             relay: None,
             auth: None,
@@ -186,18 +199,14 @@ impl Setup {
         host: &str,
         port: u16,
     ) -> Result<Option<String>, SshError> {
-        let platform = self.route.platform.clone();
-        let net = platform.port.network.clone();
-        // The host already explained a route it refused. What is found here
-        // or in the network goes to it for its wording and the way out.
-        let mut grant = match self.route.review().await {
-            Err(NetCode::ProxyNoUdp) => platform.diagnosed(Err(NetCode::ProxyNoUdp)).await?,
-            grant => grant.map_err(dial)?,
-        };
+        let net = self.route.platform.port.network.clone();
+        let grant = self.route.review().await;
+        let mut grant = self.route.explain(grant).await?;
         let literal = if matches!(grant.binding, Binding::Tailnet { .. }) {
             let ip = net.resolve(grant, host, port, &mut self.route).await;
-            let ip = platform.diagnosed(ip).await?;
-            grant = self.route.review().await.map_err(dial)?;
+            let ip = self.route.explain(ip).await?;
+            let fresh = self.route.review().await;
+            grant = self.route.explain(fresh).await?;
             Some(ip)
         } else {
             None
@@ -217,7 +226,7 @@ impl Setup {
         let lease = net
             .open_relay(holder, grant, target.to_owned(), &mut self.route)
             .await;
-        let lease = Arc::new(platform.diagnosed(lease).await?);
+        let lease = Arc::new(self.route.explain(lease).await?);
         *cell.local_relay.lock().unwrap() = super::LocalRelay::Held(lease.clone());
         self.relay = Some(lease);
         Ok(literal)
@@ -236,7 +245,7 @@ impl Setup {
                 &mut self.route,
             )
             .await;
-        self.route.platform.diagnosed(started).await?;
+        self.route.explain(started).await?;
         self.auth = Some(auth);
         Ok(())
     }

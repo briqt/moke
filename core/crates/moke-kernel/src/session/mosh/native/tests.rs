@@ -94,6 +94,15 @@ async fn a_network_refusal_is_explained_once_before_the_link_starts() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_route_the_host_refused_keeps_the_words_of_the_host() {
+    // The first read of the route, the one before the relay starts, and one
+    // repeated while the relay opens because the stored view moved on.
+    for (read, moved) in [(1, false), (2, false), (2, true)] {
+        exercise(Scenario::HostRefused { read, moved }).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_unfinished_review_cannot_keep_the_relay_past_the_deadline() {
     exercise(Scenario::Unreviewed).await;
 }
@@ -114,6 +123,12 @@ enum Scenario {
     Abandon,
     Stale,
     Unreviewed,
+    /// The host refuses this read of the route with a line of its own. With
+    /// `moved` the first read is outdated as soon as it is answered.
+    HostRefused {
+        read: usize,
+        moved: bool,
+    },
     /// The proxy type, the relay's opening or its start is refused with this code.
     Refused(&'static str),
 }
@@ -189,6 +204,7 @@ async fn exercise(case: Scenario) {
         let mut updates = bridge.subscribe();
         let (terminal, mut ended) = mpsc::unbounded_channel();
         let checks = std::cell::Cell::new(0);
+        let reads = std::cell::Cell::new(0);
         let store = Storage::default();
         assert_eq!(store.open(&port, fake::op(4)), Admission::Accepted);
         let physical = std::cell::RefCell::new(Vec::new());
@@ -247,6 +263,24 @@ async fn exercise(case: Scenario) {
                                     physical.borrow_mut().push(name);
                                     port.host_answer(id, HostAnswer::Storage { reply }).await.unwrap();
                                     continue;
+                                }
+                                if matches!(request, HostRequest::Route { .. }) {
+                                    reads.set(reads.get() + 1);
+                                    if matches!(case, Scenario::HostRefused { read, .. } if read == reads.get()) {
+                                        port.host_answer(id, HostAnswer::Failure {
+                                            message: "the networks cannot be read".into(),
+                                            code: Some("INTERNAL".into()),
+                                        }).await.unwrap();
+                                        continue;
+                                    }
+                                    if matches!(case, Scenario::HostRefused { moved: true, .. }) {
+                                        port.host_answer(id, HostAnswer::Route {
+                                            target: target.clone(),
+                                            epoch: 1,
+                                            lineage: port.lineage.fetch_add(1, Ordering::SeqCst),
+                                        }).await.unwrap();
+                                        continue;
+                                    }
                                 }
                                 if let HostRequest::Diagnostic { code, .. } = &request {
                                     // As the application words it.
@@ -310,7 +344,7 @@ async fn exercise(case: Scenario) {
             let fake = fake::Fake::new();
             let session = fake::open(&port, op, fake.connector()).await;
             let (notices, mut lines) = mpsc::channel(4);
-            if !matches!(case, Scenario::Refused(_)) {
+            if !matches!(case, Scenario::Refused(_) | Scenario::HostRefused { .. }) {
                 lines.close();
             }
             let platform = Arc::new(Platform {
@@ -398,17 +432,28 @@ async fn exercise(case: Scenario) {
                 assert!(net.finish(root).await);
                 return;
             }
-            if let Scenario::Refused(step) = case {
+            if let Scenario::Refused(_) | Scenario::HostRefused { .. } = case {
+                let (step, expected) = match case {
+                    Scenario::Refused(step) => (step, format!("because {step}")),
+                    _ => ("INTERNAL", "the networks cannot be read".into()),
+                };
+                let mut opened = false;
                 let refused = match setup.open(&cell, "destination.example", 22).await {
-                    Ok(_) => setup.start(60001).await,
+                    Ok(_) => {
+                        opened = true;
+                        setup.start(60001).await
+                    }
                     Err(error) => Err(error),
                 };
+                if let Scenario::HostRefused { read, moved } = case {
+                    assert_eq!((reads.get(), opened), (read, read == 2 && !moved));
+                }
                 assert!(matches!(refused, Err(SshError::Dial { code }) if code == step));
                 // The terminal shows this line and the host offers its way out.
                 let Ok(crate::platform::Progress::Failure(line)) = lines.try_recv() else {
                     panic!("{step} was not explained");
                 };
-                assert_eq!(line, format!("because {step}"));
+                assert_eq!(line, expected);
                 assert!(lines.try_recv().is_err());
                 drop(setup);
                 session.stop();
