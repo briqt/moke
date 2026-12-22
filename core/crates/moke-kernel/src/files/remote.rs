@@ -14,15 +14,19 @@ use crate::{
 };
 use moke_domain::{EffectiveTarget, RouteHost};
 use moke_ssh::{
-    ConnectOptions, ExecOutcome, SftpAttrs, SftpClient, SftpEntry, SftpFile, SshConnect, SshError,
-    SshSession, TailscaleAuthKind, Target,
+    ConnectOptions, ExecOutcome, HostKeys, SftpAttrs, SftpClient, SftpEntry, SftpFile, SshConnect,
+    SshError, SshSession, TailscaleAuthKind, Target,
+    hooks::{AsyncHooks, Expecting},
     runtime::SshExecutor,
     save::{SaveEvidence, SaveRequest, SaveResult},
 };
 use std::{
     future::Future,
     ops::Deref,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 use tokio::sync::{mpsc, watch};
@@ -80,6 +84,8 @@ pub trait Remote: Send + Sync + 'static {
     /// Standard output of a command that exits with status zero.
     fn exec(&self, command: &str) -> impl Future<Output = Option<String>> + Send;
     fn alive(&self) -> bool;
+    /// The host keys this connection was verified with.
+    fn host_keys(&self) -> HostKeys;
     /// Signals the route to end without waiting for it.
     fn abort(&self);
 }
@@ -134,13 +140,18 @@ impl UploadProof {
 }
 
 /// An established connection, aborted exactly once when dropped.
-pub struct Connection<R: Remote>(Arc<R>);
+pub struct Connection<R: Remote>(Arc<R>, u64);
 impl<R: Remote> Connection<R> {
     pub fn new(remote: R) -> Self {
-        Self(Arc::new(remote))
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        Self(Arc::new(remote), LAST.fetch_add(1, Ordering::Relaxed) + 1)
     }
     pub fn remote(&self) -> Arc<R> {
         self.0.clone()
+    }
+    /// Never the number of another connection of this process, nor zero.
+    pub fn number(&self) -> u64 {
+        self.1
     }
 }
 impl<R: Remote> Deref for Connection<R> {
@@ -178,13 +189,15 @@ impl Stop {
 
 /// Dials one connection. Revoking `owner` or `stop` asks the dial to stop;
 /// it still returns, possibly with a connection that was already
-/// established.
+/// established. With `server`, it ends at the first hop that shows another
+/// key, before anything is asked or sent there.
 pub trait Connector: Send + Sync + 'static {
     type Remote: Remote;
     fn connect(
         &self,
         owner: Owner,
         stop: Stop,
+        server: Option<&HostKeys>,
     ) -> impl Future<Output = Result<Self::Remote, Dialed>> + Send;
 }
 
@@ -196,6 +209,16 @@ pub async fn connect_owned<C: Connector>(
     connector: &C,
     stop: &Stop,
 ) -> Result<Connection<C::Remote>, Dialed> {
+    connect_expecting(owner, connector, stop, None).await
+}
+
+/// [connect_owned], only to `server` when there is one.
+pub async fn connect_expecting<C: Connector>(
+    owner: &Owner,
+    connector: &C,
+    stop: &Stop,
+    server: Option<&HostKeys>,
+) -> Result<Connection<C::Remote>, Dialed> {
     let cancelled = || Dialed {
         error: SshError::Cancelled,
         host: false,
@@ -204,7 +227,8 @@ pub async fn connect_owned<C: Connector>(
     let Some(_worker) = owner.enter() else {
         return Err(cancelled());
     };
-    let connection = Connection::new(connector.connect(owner.clone(), stop.clone()).await?);
+    let dialed = connector.connect(owner.clone(), stop.clone(), server);
+    let connection = Connection::new(dialed.await?);
     if owner.phase() != Phase::Open || stop.requested() {
         drop(connection);
         return Err(cancelled());
@@ -221,6 +245,7 @@ pub trait Handshake: Send + Sync + 'static {
     fn connect(
         &self,
         platform: Arc<Platform>,
+        server: Option<HostKeys>,
         trust_wait: bool,
         halt: watch::Receiver<bool>,
     ) -> impl Future<Output = Result<Self::Route, SshError>> + Send;
@@ -247,7 +272,12 @@ async fn halted(mut halt: watch::Receiver<bool>) {
 }
 
 impl<H: Handshake> Dialer<H> {
-    async fn dial(&self, owner: Owner, stop: Stop) -> Result<H::Remote, Dialed> {
+    async fn dial(
+        &self,
+        owner: Owner,
+        stop: Stop,
+        server: Option<HostKeys>,
+    ) -> Result<H::Remote, Dialed> {
         let (notices, mut progress) = mpsc::channel(4);
         let approval = DialApproval::new(&self.port);
         let platform = Arc::new(Platform {
@@ -286,7 +316,7 @@ impl<H: Handshake> Dialer<H> {
                 };
                 let route = self
                     .handshake
-                    .connect(platform.clone(), trust_wait, halting.clone())
+                    .connect(platform.clone(), server, trust_wait, halting.clone())
                     .await?;
                 tokio::select! {
                     answer = platform.ask(platform.authenticated()) => { answer?; }
@@ -345,8 +375,13 @@ impl<H: Handshake> Dialer<H> {
 
 impl<H: Handshake> Connector for Dialer<H> {
     type Remote = H::Remote;
-    async fn connect(&self, owner: Owner, stop: Stop) -> Result<H::Remote, Dialed> {
-        self.dial(owner, stop).await
+    async fn connect(
+        &self,
+        owner: Owner,
+        stop: Stop,
+        server: Option<&HostKeys>,
+    ) -> Result<H::Remote, Dialed> {
+        self.dial(owner, stop, server.cloned()).await
     }
 }
 
@@ -374,6 +409,7 @@ impl Handshake for SshHandshake {
     async fn connect(
         &self,
         platform: Arc<Platform>,
+        server: Option<HostKeys>,
         trust_wait: bool,
         halt: watch::Receiver<bool>,
     ) -> Result<Arc<SshSession>, SshError> {
@@ -383,7 +419,14 @@ impl Handshake for SshHandshake {
             keepalive: true,
             trust_wait,
         };
-        let connect = SshConnect::with_provider(target, jump, options, platform);
+        let hooks: Arc<dyn AsyncHooks> = match server {
+            Some(server) => Arc::new(Expecting {
+                server,
+                hooks: platform,
+            }),
+            None => platform,
+        };
+        let connect = SshConnect::with_provider(target, jump, options, hooks);
         let dial = connect.connect(self.executor.clone());
         tokio::pin!(dial);
         let route = tokio::select! {
@@ -500,6 +543,9 @@ impl Remote for Sftp {
     fn alive(&self) -> bool {
         self.route.alive()
     }
+    fn host_keys(&self) -> HostKeys {
+        self.route.host_keys()
+    }
     fn abort(&self) {
         self.client.abort();
         self.route.close();
@@ -541,7 +587,7 @@ mod tests {
     use crate::control::{Notice, RequestId};
     use crate::files::fake::{FakeRemote, Fs};
     use crate::port::SystemClock;
-    use moke_ssh::{Hop, hooks::AsyncHooks};
+    use moke_ssh::Hop;
 
     #[tokio::test(start_paused = true)]
     async fn closing_during_connect_closes_a_late_connection_once() {
@@ -615,6 +661,7 @@ mod tests {
         async fn connect(
             &self,
             platform: Arc<Platform>,
+            _: Option<HostKeys>,
             _: bool,
             mut halt: watch::Receiver<bool>,
         ) -> Result<(), SshError> {
@@ -634,7 +681,7 @@ mod tests {
         async fn open(&self, _: (), _: watch::Receiver<bool>) -> Result<FakeRemote, SshError> {
             self.fs
                 .connector()
-                .connect(Owner::default(), Stop::default())
+                .connect(Owner::default(), Stop::default(), None)
                 .await
                 .map_err(|d| d.error)
         }
@@ -853,7 +900,7 @@ mod tests {
 
         // A dial that showed a prompt and failed dismisses that prompt.
         let failed = dialer(AfterPrompt::Fail)
-            .connect(Owner::default(), Stop::default())
+            .connect(Owner::default(), Stop::default(), None)
             .await
             .err()
             .unwrap();
@@ -879,7 +926,7 @@ mod tests {
             let dialer = dialer(AfterPrompt::Wait(shown.clone()));
             async move {
                 dialer
-                    .connect(Owner::default(), Stop::default())
+                    .connect(Owner::default(), Stop::default(), None)
                     .await
                     .err()
             }
@@ -906,7 +953,12 @@ mod tests {
         let (leave, left) = watch::channel(false);
         let leaving = tokio::spawn({
             let dialer = dialer(AfterPrompt::Wait(shown.clone()));
-            async move { dialer.connect(Owner::default(), Stop::on(left)).await.err() }
+            async move {
+                dialer
+                    .connect(Owner::default(), Stop::on(left), None)
+                    .await
+                    .err()
+            }
         });
         shown.notified().await;
         leave.send_replace(true);
@@ -926,7 +978,7 @@ mod tests {
         let host = Arc::new(Mutex::new(Host::default()));
         let server = tokio::spawn(serve(port.clone(), host.clone(), true));
         let refused = dialer(AfterPrompt::Fail)
-            .connect(Owner::default(), Stop::default())
+            .connect(Owner::default(), Stop::default(), None)
             .await
             .err()
             .unwrap();
@@ -973,7 +1025,7 @@ mod tests {
             "table never refused a request"
         );
         let refused = dialer(AfterPrompt::Fail)
-            .connect(Owner::default(), Stop::default())
+            .connect(Owner::default(), Stop::default(), None)
             .await
             .err()
             .unwrap();

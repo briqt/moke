@@ -10,7 +10,7 @@ use super::remote::{Connector, Remote, RemoteFile, Stop};
 use super::targets::UploadProof;
 use crate::executor::Owner;
 use moke_ssh::{
-    IoKind, SftpAttrs, SftpEntry, SshError,
+    HostKeys, IoKind, SftpAttrs, SftpEntry, SshError,
     save::{SaveEvidence, SaveLink, SaveReason, SaveRequest, SaveResult, SaveStage},
 };
 use std::{
@@ -61,6 +61,8 @@ struct State {
     saves: VecDeque<SaveResult>,
     aborted_save: VecDeque<SaveResult>,
     exec: Option<String>,
+    /// The keys the address shows to new connections.
+    host_keys: Option<HostKeys>,
     log: Vec<String>,
 }
 
@@ -161,6 +163,10 @@ impl Fs {
     }
     pub(crate) fn exec_output(&self, output: Option<&str>) {
         self.state.lock().unwrap().exec = output.map(Into::into);
+    }
+    /// Another server answers at the address from now on.
+    pub(crate) fn host_keys(&self, keys: HostKeys) {
+        self.state.lock().unwrap().host_keys = Some(keys);
     }
     /// Operations named `op` wait at a barrier until released.
     pub(crate) fn hold(&self, op: &'static str) {
@@ -263,14 +269,32 @@ pub(crate) struct FakeConnector(Arc<Fs>);
 impl Connector for FakeConnector {
     type Remote = FakeRemote;
     /// Completes whether or not the owner was revoked meanwhile.
-    async fn connect(&self, _: Owner, _: Stop) -> Result<FakeRemote, Dialed> {
+    async fn connect(
+        &self,
+        _: Owner,
+        _: Stop,
+        server: Option<&HostKeys>,
+    ) -> Result<FakeRemote, Dialed> {
         self.0.barrier("connect", None).await;
         let scripted = self.0.state.lock().unwrap().dials.pop_front();
         if let Some(Err(failure)) = scripted {
             return Err(failure);
         }
-        self.0.state.lock().unwrap().connections += 1;
+        let mut state = self.0.state.lock().unwrap();
+        let host_keys = state.host_keys.clone().unwrap_or(HostKeys {
+            target: "first".into(),
+            jump: None,
+        });
+        if server.is_some_and(|s| !s.same_servers(&host_keys)) {
+            return Err(Dialed {
+                error: SshError::OtherHostKey,
+                host: false,
+                dial: None,
+            });
+        }
+        state.connections += 1;
         Ok(FakeRemote {
+            host_keys,
             fs: self.0.clone(),
             dead: Arc::new(watch::Sender::new(false)),
             aborted: AtomicBool::new(false),
@@ -280,6 +304,7 @@ impl Connector for FakeConnector {
 
 pub(crate) struct FakeRemote {
     fs: Arc<Fs>,
+    host_keys: HostKeys,
     dead: Arc<watch::Sender<bool>>,
     aborted: AtomicBool,
 }
@@ -569,6 +594,9 @@ impl Remote for FakeRemote {
     }
     fn alive(&self) -> bool {
         !*self.dead.borrow()
+    }
+    fn host_keys(&self) -> HostKeys {
+        self.host_keys.clone()
     }
     fn abort(&self) {
         if !self.aborted.swap(true, Ordering::AcqRel) {

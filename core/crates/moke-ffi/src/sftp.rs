@@ -1,7 +1,13 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use moke_ssh::{SftpAttrs, save::*};
+use moke_ssh::{HostKeys, SftpAttrs, save::*};
+
+#[uniffi::remote(Record)]
+pub struct HostKeys {
+    pub target: String,
+    pub jump: Option<String>,
+}
 
 #[uniffi::remote(Record)]
 pub struct SftpAttrs {

@@ -5,6 +5,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.EffectiveTarget
+import com.briqt.moke.core.uniffi.HostKeys
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.StoreResult.Saved
@@ -12,6 +13,7 @@ import com.briqt.moke.data.summary
 import com.briqt.moke.localized
 import com.briqt.moke.terminal.sftp.DecodedText
 import com.briqt.moke.terminal.sftp.FileEvidence
+import com.briqt.moke.terminal.sftp.FileOrigin
 import com.briqt.moke.terminal.sftp.KernelFiles
 import com.briqt.moke.terminal.sftp.LineEnding
 import com.briqt.moke.terminal.sftp.RemoteEntry
@@ -74,9 +76,9 @@ internal class NotedFiles {
             RemoteEntry("sub", "/sub", true, false, 0, 1, "", target), RemoteEntry("doc", "/doc", false, false, 2, 1, "", target),
         )
     }
-    @Implementation suspend fun createEmptyFile(dirPath: String, rawName: String): RemoteFileSnapshot {
+    @Implementation suspend fun createEmptyFile(dirPath: String, rawName: String): Pair<RemoteFileSnapshot, FileOrigin> {
         note("create $rawName")
-        return RemoteFileSnapshot("/$rawName", rawName, 0, 1, false, false, 0, "")
+        return RemoteFileSnapshot("/$rawName", rawName, 0, 1, false, false, 0, "") to FileOrigin(target, HostKeys("SHA256:any", null))
     }
     @Implementation suspend fun canonicalize(path: String): String {
         note("resolve $path")

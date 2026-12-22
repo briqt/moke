@@ -11,7 +11,7 @@ use super::{
     fault::{Dialed, FileError},
     local::{CreateKind, Lane, Local, Opened},
     registry::{Claim, Retained},
-    remote::{Connection, Connector, Remote, RemoteFile, Stop, connect_owned},
+    remote::{Connection, Connector, Remote, RemoteFile, Stop, connect_expecting},
 };
 use crate::executor::{Owner, Phase, Pools, Rejection, Work};
 use moke_domain::{
@@ -20,7 +20,7 @@ use moke_domain::{
     valid_entry_name,
 };
 use moke_ssh::{
-    IoKind, SftpAttrs, SshError,
+    HostKeys, IoKind, SftpAttrs, SshError,
     save::{SaveEvidence, SaveRequest, SaveResult},
 };
 use std::{
@@ -111,12 +111,14 @@ pub enum Preview {
     Binary {
         snapshot: Snapshot,
     },
-    /// Editable text, read into memory; `size` is the length read.
+    /// Editable text, read into memory; `size` is the length read and
+    /// `server` who it was read from.
     Text {
         snapshot: Snapshot,
         format: PreviewFormat,
         size: i64,
         bytes: Vec<u8>,
+        server: HostKeys,
     },
     /// A private copy the host receives by `token`.
     Stored {
@@ -164,6 +166,11 @@ pub enum Change {
     },
     Save {
         request: SaveRequest,
+        /// Who the text came from. It is sent to nobody else.
+        server: HostKeys,
+        /// The connection of the question this save answers. It is sent
+        /// over no other, and none is made for it.
+        answers: Option<u64>,
     },
 }
 
@@ -172,7 +179,10 @@ pub enum Changed {
     Done,
     /// The entry's path after a rename.
     Path(String),
-    Created(Snapshot),
+    Created {
+        snapshot: Snapshot,
+        server: HostKeys,
+    },
     Exists,
     /// A typed name failed validation before any request.
     Invalid,
@@ -181,6 +191,8 @@ pub enum Changed {
         /// The digest of the file a check found, for the question that
         /// follows. A save that writes never reads the file.
         content: Option<[u8; 32]>,
+        /// The connection it ran on, for the answer to its question.
+        connection: u64,
     },
 }
 
@@ -508,25 +520,53 @@ impl<C: Connector, L: Local> Actor<C, L> {
     /// asked to end is cancelled, and a connection it made is closed before
     /// it is installed.
     async fn client(&self, stop: &Stop) -> Result<Arc<C::Remote>, FileError> {
+        self.client_of(stop, None).await
+    }
+
+    /// [Self::client], leading to `server` when there is one. A dial made
+    /// here turns away from any other before it logs in. What is connected
+    /// already was perhaps dialed for another job, so the connection is
+    /// asked in any case, and one that leads elsewhere is let go: the next
+    /// dial may find the right server at the address again.
+    async fn client_of(
+        &self,
+        stop: &Stop,
+        server: Option<&HostKeys>,
+    ) -> Result<Arc<C::Remote>, FileError> {
         if !self.open() {
             return Err(FileError::Gone);
         }
-        if let Some(link) = self.link.lock().unwrap().as_ref() {
-            return Ok(link.remote());
+        let held = self.link.lock().unwrap().as_ref().map(Connection::remote);
+        let remote = match held {
+            Some(remote) => remote,
+            None => match connect_expecting(&self.owner, &self.connector, stop, server).await {
+                Err(_) if stop.requested() => return Err(FileError::Cancelled),
+                Ok(connection) => {
+                    self.dial_host.store(false, Ordering::Release);
+                    let remote = connection.remote();
+                    *self.link.lock().unwrap() = Some(connection);
+                    remote
+                }
+                Err(Dialed {
+                    error: SshError::OtherHostKey,
+                    ..
+                }) => return Err(FileError::OtherServer),
+                Err(Dialed { error, host, dial }) => {
+                    self.dial_host.store(host, Ordering::Release);
+                    return Err(FileError::Connect { error, dial });
+                }
+            },
+        };
+        if server.is_some_and(|s| !s.same_servers(&remote.host_keys())) {
+            self.retire();
+            return Err(FileError::OtherServer);
         }
-        match connect_owned(&self.owner, &self.connector, stop).await {
-            Err(_) if stop.requested() => Err(FileError::Cancelled),
-            Ok(connection) => {
-                self.dial_host.store(false, Ordering::Release);
-                let remote = connection.remote();
-                *self.link.lock().unwrap() = Some(connection);
-                Ok(remote)
-            }
-            Err(Dialed { error, host, dial }) => {
-                self.dial_host.store(host, Ordering::Release);
-                Err(FileError::Connect { error, dial })
-            }
-        }
+        Ok(remote)
+    }
+
+    /// The connection the next job would use without dialing.
+    fn connected(&self) -> Option<u64> {
+        self.link.lock().unwrap().as_ref().map(Connection::number)
     }
 
     fn retryable(&self, error: &FileError, active: &(dyn Fn() -> bool + Sync)) -> bool {
@@ -566,17 +606,28 @@ impl<C: Connector, L: Local> Actor<C, L> {
 
     /// A read-only precheck that may reconnect once, then `mutate` once
     /// with what the precheck saw. Only the precheck is ever given up: it
-    /// can be asked again elsewhere, whatever becomes of it.
-    async fn change<T, V, P, PF, M, MF>(&self, precheck: P, mutate: M) -> Result<T, FileError>
+    /// can be asked again elsewhere, whatever becomes of it. An answer to a
+    /// question asked on connection `answers` goes over that one or not at
+    /// all, and a change meant for `server` to no other.
+    async fn change<T, V, P, PF, M, MF>(
+        &self,
+        answers: Option<u64>,
+        server: Option<&HostKeys>,
+        precheck: P,
+        mutate: M,
+    ) -> Result<T, FileError>
     where
         P: Fn(Arc<C::Remote>) -> PF,
         PF: Future<Output = Result<V, FileError>>,
         M: FnOnce(Arc<C::Remote>, V) -> MF,
         MF: Future<Output = Result<T, FileError>>,
     {
+        if answers.is_some() && answers != self.connected() {
+            return Err(FileError::OtherConnection);
+        }
         let checked = async {
-            let reused = self.link.lock().unwrap().is_some();
-            let remote = self.client(&Stop::default()).await?;
+            let reused = self.connected().is_some();
+            let remote = self.client_of(&Stop::default(), server).await?;
             let check = precheck(remote.clone());
             let seen = if reused {
                 let late = SshError::Io {
@@ -593,7 +644,10 @@ impl<C: Connector, L: Local> Actor<C, L> {
             Ok(checked) => checked,
             Err(error) if self.retryable(&error, &|| true) => {
                 self.retire();
-                let remote = self.client(&Stop::default()).await?;
+                if answers.is_some() {
+                    return Err(FileError::OtherConnection);
+                }
+                let remote = self.client_of(&Stop::default(), server).await?;
                 let seen = precheck(remote.clone()).await?;
                 (remote, seen)
             }
@@ -716,6 +770,8 @@ impl<C: Connector, L: Local> Actor<C, L> {
                     ".".into()
                 };
                 self.change(
+                    None,
+                    None,
                     |r| {
                         let parent = parent.clone();
                         async move { r.lstat(&parent).await.map(|_| ()).map_err(operation) }
@@ -733,6 +789,8 @@ impl<C: Connector, L: Local> Actor<C, L> {
                 }
                 let name = trim_entry_name(&name).to_owned();
                 self.change(
+                    None,
+                    None,
                     |r| {
                         let dir = dir.clone();
                         async move { r.lstat(&dir).await.map(|_| ()).map_err(operation) }
@@ -760,6 +818,8 @@ impl<C: Connector, L: Local> Actor<C, L> {
                 }
                 let source = old.clone();
                 self.change(
+                    None,
+                    None,
                     move |r| {
                         let old = source.clone();
                         async move { r.lstat(&old).await.map(|_| ()).map_err(operation) }
@@ -778,6 +838,8 @@ impl<C: Connector, L: Local> Actor<C, L> {
             } => {
                 let target = path.clone();
                 self.change(
+                    None,
+                    None,
                     move |r| {
                         let path = target.clone();
                         async move { r.lstat(&path).await.map_err(operation) }
@@ -798,14 +860,21 @@ impl<C: Connector, L: Local> Actor<C, L> {
                 )
                 .await
             }
-            Change::Save { request } => {
+            Change::Save {
+                request,
+                server,
+                answers,
+            } => {
                 let path = request.path.clone();
                 self.change(
+                    answers,
+                    Some(&server),
                     |r| {
                         let path = path.clone();
                         async move { lstat_or_none(&*r, &path).await.map(|_| ()) }
                     },
                     |r, _| async move {
+                        let connection = self.connected().unwrap_or_default();
                         let review = request.review_only;
                         let result = r.save_text(request).await;
                         let content = match &result {
@@ -814,7 +883,11 @@ impl<C: Connector, L: Local> Actor<C, L> {
                             }
                             _ => None,
                         };
-                        Ok(Changed::Saved { result, content })
+                        Ok(Changed::Saved {
+                            result,
+                            content,
+                            connection,
+                        })
                     },
                 )
                 .await
@@ -869,10 +942,10 @@ impl<C: Connector, L: Local> Actor<C, L> {
                 let probed = self
                     .browse(&active, &stop, |r| {
                         let snapshot = snapshot.clone();
-                        let name = name.clone();
+                        let server = r.host_keys();
                         async move {
                             with_file(&*r, path, |file| {
-                                probe_text(file, snapshot, name, confirmed, read, self, leave)
+                                probe_text(file, server, snapshot, confirmed, read, self, leave)
                             })
                             .await
                         }
@@ -1107,13 +1180,14 @@ async fn content_digest<R: Remote>(remote: &R, observed: &SaveEvidence) -> Optio
 /// `None` switches to a private copy, also when the file grew meanwhile.
 async fn probe_text<F: RemoteFile, C: Connector, L: Local>(
     file: Arc<F>,
+    server: HostKeys,
     snapshot: Snapshot,
-    name: String,
     confirmed: bool,
     read: u64,
     actor: &Actor<C, L>,
     leave: &Leave<'_>,
 ) -> Result<Option<Preview>, FileError> {
+    let name = remote_name(&snapshot.path);
     let size = snapshot.size();
     let first = plan_preview(&name, size, confirmed, None);
     let probe_bytes = first.probe_bytes as usize;
@@ -1184,6 +1258,7 @@ async fn probe_text<F: RemoteFile, C: Connector, L: Local>(
         format: plan.format,
         size: position,
         bytes,
+        server,
     }))
 }
 
@@ -1360,7 +1435,10 @@ async fn create<R: Remote>(remote: Arc<R>, path: String) -> Result<Changed, File
         }
         Err(error) => return Err(operation(error)),
     }
-    Ok(Changed::Created(snapshot(remote, path).await?))
+    Ok(Changed::Created {
+        server: remote.host_keys(),
+        snapshot: snapshot(remote, path).await?,
+    })
 }
 
 /// Deletes a real directory post-order. Children are typed by the listing
@@ -1502,6 +1580,20 @@ mod tests {
     }
     fn status(status: u32) -> SshError {
         SshError::Sftp { status }
+    }
+    fn server(key: &str) -> HostKeys {
+        HostKeys {
+            target: key.into(),
+            jump: None,
+        }
+    }
+    /// A save of text the fake's usual server gave.
+    fn save(request: SaveRequest) -> Change {
+        Change::Save {
+            request,
+            server: server("first"),
+            answers: None,
+        }
     }
     /// Polls once so the job is queued, then leaves.
     fn leave<F: Future>(future: F) {
@@ -1787,7 +1879,7 @@ mod tests {
             };
             let saving = tokio::spawn({
                 let page = page.clone();
-                async move { page.change(1, Change::Save { request }).await }
+                async move { page.change(1, save(request)).await }
             });
             fs.entered("save", 1).await;
             let queued = tokio::spawn({
@@ -1827,6 +1919,157 @@ mod tests {
         }
     }
 
+    fn draft(path: &str) -> SaveRequest {
+        SaveRequest {
+            path: path.into(),
+            expected: SaveEvidence {
+                path: path.into(),
+                attrs: None,
+                link: None,
+                recreate_mask: None,
+            },
+            bytes: b"draft".to_vec(),
+            review_only: false,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_draft_goes_only_to_the_server_its_text_came_from() {
+        crate::files::fake::bounded(keep_to_the_server()).await;
+    }
+
+    async fn keep_to_the_server() {
+        let keys = |target: &str, jump: &str| HostKeys {
+            target: target.into(),
+            jump: Some(jump.into()),
+        };
+        // The target is another machine, or only the jump host is.
+        for other in [keys("second", "gateway"), keys("first", "another gateway")] {
+            let Harness { fs, page, .. } = harness();
+            let path = "/home/u/t.txt";
+            fs.file(path, b"text");
+            fs.host_keys(keys("first", "gateway"));
+            let Preview::Text { server, .. } = page.preview(path.into(), false, 1).await.unwrap()
+            else {
+                panic!("not text")
+            };
+            // The connection breaks under a listing. Its requester leaves
+            // while the address is dialed again, where other keys are shown
+            // by now, and the save is asked for before anybody knows.
+            fs.host_keys(other);
+            fs.fail("opendir", reset());
+            fs.hold("connect");
+            let listing = tokio::spawn({
+                let page = page.clone();
+                async move { page.list(HOME.into()).await }
+            });
+            fs.entered("connect", 2).await;
+            listing.abort();
+            let _ = listing.await;
+            let send = |serial| {
+                let page = page.clone();
+                let change = Change::Save {
+                    request: draft(path),
+                    server: server.clone(),
+                    answers: None,
+                };
+                tokio::spawn(async move { page.change(serial, change).await })
+            };
+            let sent = send(1);
+            tokio::task::yield_now().await;
+            fs.release("connect");
+            let kept = sent.await.unwrap().unwrap();
+            assert!(matches!(*kept, Err(FileError::OtherServer)), "{kept:?}");
+            assert_eq!((fs.connections(), fs.calls("save")), (2, 0));
+            // Its own dial says what it expects and comes to no connection,
+            // nor does the one after a check that failed.
+            let kept = send(2).await.unwrap().unwrap();
+            assert!(matches!(*kept, Err(FileError::OtherServer)));
+            assert_eq!((fs.calls("connect"), fs.connections()), (3, 2));
+            page.list(HOME.into()).await.unwrap();
+            let kept = {
+                // Only what is connected already is right.
+                fs.host_keys(keys("first", "gateway"));
+                fs.fail("opendir", reset());
+                page.list(HOME.into()).await.unwrap();
+                fs.host_keys(keys("second", "another gateway"));
+                fs.fail("lstat", reset());
+                send(3).await.unwrap().unwrap()
+            };
+            assert!(matches!(*kept, Err(FileError::OtherServer)));
+            assert_eq!((fs.connections(), fs.calls("save")), (4, 0));
+            // The right servers are back.
+            fs.host_keys(keys("first", "gateway"));
+            let kept = send(4).await.unwrap().unwrap();
+            assert!(matches!(*kept, Ok(Changed::Saved { .. })), "{kept:?}");
+            assert_eq!((fs.connections(), fs.calls("save")), (5, 1));
+        }
+        assert!(!HostKeys::default().same_servers(&HostKeys::default()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_stays_on_the_connection_of_its_question() {
+        crate::files::fake::bounded(answer_questions()).await;
+    }
+
+    async fn answer_questions() {
+        let Harness { fs, page, .. } = harness();
+        let path = "/home/u/t.txt";
+        fs.file(path, b"text");
+        let serial = AtomicU64::new(0);
+        let send = |answers| {
+            let page = page.clone();
+            let serial = serial.fetch_add(1, Ordering::AcqRel) + 1;
+            let change = Change::Save {
+                request: draft(path),
+                server: server("first"),
+                answers,
+            };
+            tokio::spawn(async move { page.change(serial, change).await.unwrap() })
+        };
+        let ask = async || {
+            fs.save_result(SaveResult::Conflict {
+                observed: draft(path).expected,
+                temporary_left: false,
+            });
+            let kept = send(None).await.unwrap();
+            let Ok(Changed::Saved { connection, .. }) = *kept else {
+                panic!("{kept:?}")
+            };
+            Some(connection)
+        };
+        // Found broken, silent, or replaced for another job meanwhile.
+        for ended in ["broken", "silent", "replaced"] {
+            let question = ask().await;
+            let (connections, saves) = (fs.connections(), fs.calls("save"));
+            match ended {
+                "broken" => fs.fail("lstat", reset()),
+                "silent" => fs.hold("lstat"),
+                _ => {
+                    fs.fail("opendir", reset());
+                    page.list(HOME.into()).await.unwrap();
+                }
+            }
+            let dialed = fs.connections();
+            let kept = send(question).await.unwrap();
+            assert!(
+                matches!(*kept, Err(FileError::OtherConnection)),
+                "{ended}: {kept:?}"
+            );
+            assert_eq!((fs.connections(), fs.calls("save")), (dialed, saves));
+            assert_eq!(dialed - connections, usize::from(ended == "replaced"));
+            fs.release("lstat");
+        }
+        // The question asked again can be answered.
+        let question = ask().await;
+        let connections = fs.connections();
+        let kept = send(question).await.unwrap();
+        assert!(
+            matches!(*kept, Ok(Changed::Saved { connection, .. }) if Some(connection) == question)
+        );
+        assert_eq!(fs.connections(), connections);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn only_a_check_reads_the_file_it_found() {
         crate::files::fake::bounded(check_found_content()).await;
@@ -1837,7 +2080,7 @@ mod tests {
         let path = "/home/u/t.txt";
         let limit = plan_preview("t.txt", 0, false, None).editable_text_bytes as u64;
         let serial = AtomicU64::new(0);
-        let save = async |review_only, size: Option<u64>| {
+        let check = async |review_only, size: Option<u64>| {
             let evidence = SaveEvidence {
                 path: path.into(),
                 attrs: size.map(|size| SftpAttrs {
@@ -1861,10 +2104,11 @@ mod tests {
                 review_only,
             };
             let serial = serial.fetch_add(1, Ordering::AcqRel) + 1;
-            let kept = page.change(serial, Change::Save { request }).await.unwrap();
+            let kept = page.change(serial, save(request)).await.unwrap();
             let Ok(Changed::Saved {
                 result: SaveResult::Conflict { .. },
                 content,
+                ..
             }) = &*kept
             else {
                 panic!("{kept:?}")
@@ -1877,20 +2121,20 @@ mod tests {
         let mut whole = TransferDigest::default();
         whole.update(&bytes);
         let size = Some(bytes.len() as u64);
-        assert_eq!(save(true, size).await, Some(whole.finish()));
+        assert_eq!(check(true, size).await, Some(whole.finish()));
         let reads = fs.calls("read");
-        assert_eq!(save(false, size).await, None);
-        assert_eq!(save(true, Some(limit + 1)).await, None);
-        assert_eq!(save(true, None).await, None);
+        assert_eq!(check(false, size).await, None);
+        assert_eq!(check(true, Some(limit + 1)).await, None);
+        assert_eq!(check(true, None).await, None);
         assert_eq!(fs.calls("read"), reads);
         // The question is asked even when nothing can be said about the file.
         fs.fail("read", reset());
-        assert_eq!(save(true, size).await, None);
+        assert_eq!(check(true, size).await, None);
         // Another length than the one the question shows: it says nothing.
-        assert_eq!(save(true, size.map(|n| n + 1)).await, None);
-        assert_eq!(save(true, size.map(|n| n - 1)).await, None);
+        assert_eq!(check(true, size.map(|n| n + 1)).await, None);
+        assert_eq!(check(true, size.map(|n| n - 1)).await, None);
         fs.file(path, b"");
-        assert_eq!(save(true, size).await, None);
+        assert_eq!(check(true, size).await, None);
         let (opened, closed) = fs.handles();
         assert_eq!(opened, closed);
     }
@@ -2026,7 +2270,7 @@ mod tests {
         assert!(matches!(*create(6, "a/b").await, Ok(Changed::Invalid)));
         fs.file("/home/u/e", b"");
         assert!(matches!(*create(7, "e").await, Ok(Changed::Exists)));
-        let Ok(Changed::Created(snapshot)) = &*create(8, " n ").await else {
+        let Ok(Changed::Created { snapshot, .. }) = &*create(8, " n ").await else {
             panic!()
         };
         assert_eq!(snapshot.path, "/home/u/n");
@@ -2384,7 +2628,7 @@ mod tests {
         // The listing itself is ready at once; each pending poll is one yield.
         let remote = Arc::new(
             fs.connector()
-                .connect(Owner::default(), Stop::default())
+                .connect(Owner::default(), Stop::default(), None)
                 .await
                 .unwrap(),
         );

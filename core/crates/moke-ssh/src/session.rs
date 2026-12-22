@@ -20,7 +20,7 @@ use tokio::sync::watch;
 use tokio::time::timeout;
 
 use crate::dial::{self, CONNECT_TIMEOUT};
-use crate::{ExecChannel, Hop, HostKeyInfo, HostKeyVerdict, SshError, auth};
+use crate::{ExecChannel, Hop, HostKeyInfo, HostKeyVerdict, HostKeys, SshError, auth};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 const TRUST_TIMEOUT: Duration = Duration::from_secs(150);
@@ -152,6 +152,8 @@ struct ClientHandler {
     approval: Arc<AtomicBool>,
     banner_failed: Arc<AtomicBool>,
     kex: Arc<OnceLock<String>>,
+    /// The key the host trusted.
+    host_key: Arc<OnceLock<String>>,
 }
 
 impl Drop for ClientHandler {
@@ -169,13 +171,17 @@ impl client::Handler for ClientHandler {
         let info = HostKeyInfo::from_server_key(key);
         let hooks = self.hooks.clone();
         let hop = self.hop;
+        let fingerprint = info.fingerprint();
         let verdict = tokio::select! {
             biased;
             _ = self.stop.cancelled() => return Err(SshError::Cancelled),
             result = hooks.verify_host_key(hop,info) => result?,
         };
         match verdict {
-            HostKeyVerdict::Trust => Ok(true),
+            HostKeyVerdict::Trust => {
+                self.host_key.get_or_init(|| fingerprint);
+                Ok(true)
+            }
             HostKeyVerdict::Reject => Err(SshError::HostKeyRejected),
             HostKeyVerdict::Changed => Err(SshError::HostKeyChanged),
         }
@@ -364,6 +370,7 @@ impl SshConnect {
             ..Default::default()
         });
         let kex = Arc::new(OnceLock::new());
+        let host_key = Arc::new(OnceLock::new());
         let approval = Arc::new(AtomicBool::new(false));
         let banner_failed = Arc::new(AtomicBool::new(false));
         let handler = ClientHandler {
@@ -374,6 +381,7 @@ impl SshConnect {
             approval: approval.clone(),
             banner_failed: banner_failed.clone(),
             kex: kex.clone(),
+            host_key: host_key.clone(),
         };
         let limit = if self.options.trust_wait {
             TRUST_TIMEOUT
@@ -407,6 +415,7 @@ impl SshConnect {
             received,
             handle: Arc::new(handle),
             kex,
+            host_key,
         })
     }
 }
@@ -415,6 +424,8 @@ struct Link {
     received: Arc<AtomicU64>,
     handle: Arc<Handle<ClientHandler>>,
     kex: Arc<OnceLock<String>>,
+    /// The key the host trusted.
+    host_key: Arc<OnceLock<String>>,
 }
 
 pub struct SshSession {
@@ -476,6 +487,16 @@ impl SshSession {
     /// Name of the initial key exchange negotiated with the final endpoint.
     pub fn kex_algorithm(&self) -> Option<&str> {
         self.target.kex.get().map(String::as_str)
+    }
+
+    /// The keys this very connection was verified with, whatever the host
+    /// trusts by now.
+    pub fn host_keys(&self) -> HostKeys {
+        let key = |link: &Link| link.host_key.get().cloned().unwrap_or_default();
+        HostKeys {
+            target: key(&self.target),
+            jump: self.jump.as_ref().map(key),
+        }
     }
 
     pub async fn open_exec(&self) -> Result<ExecChannel, SshError> {

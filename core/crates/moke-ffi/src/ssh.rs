@@ -67,7 +67,8 @@ impl From<ssh::SshError> for SshError {
                     I::Other => SshIoKind::Other,
                 },
             },
-            E::HostKeyRejected => Self::HostKeyRejected,
+            // A file page reports it as another server before it gets here.
+            E::HostKeyRejected | E::OtherHostKey => Self::HostKeyRejected,
             E::HostKeyChanged => Self::HostKeyChanged,
             E::AuthFailed => Self::AuthFailed,
             E::TailscaleAuth { kind, detail } => Self::TailscaleAuth {

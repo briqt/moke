@@ -4,7 +4,7 @@
 //! The platform owns routes, trust decisions and credentials. The transport only asks for
 //! authentication material after verifying the server key for the corresponding hop.
 
-use crate::{Credential, HostKeyInfo, HostKeyVerdict, SshError};
+use crate::{Credential, HostKeyInfo, HostKeyVerdict, HostKeys, SshError};
 use std::{pin::Pin, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -59,4 +59,35 @@ pub trait AsyncHooks: Send + Sync + 'static {
     fn verify_host_key(&self, hop: Hop, key: HostKeyInfo) -> Hook<HostKeyVerdict>;
     fn credentials(&self, hop: Hop, cancelled: Box<dyn Fn() -> bool + Send>) -> Hook<Credential>;
     fn auth_banner(&self, hop: Hop, text: String) -> Hook<()>;
+}
+
+/// Keeps a route to the servers it is for. A hop that shows another key ends
+/// it before the host is asked to trust that key or for anything to
+/// authenticate with.
+pub struct Expecting {
+    pub server: HostKeys,
+    pub hooks: Arc<dyn AsyncHooks>,
+}
+impl AsyncHooks for Expecting {
+    fn verify_host_key(&self, hop: Hop, key: HostKeyInfo) -> Hook<HostKeyVerdict> {
+        if !self.server.shown_by(hop, &key.fingerprint()) {
+            return Box::pin(async { Err(SshError::OtherHostKey) });
+        }
+        self.hooks.verify_host_key(hop, key)
+    }
+    fn before_dial(&self, hop: Hop) -> Hook<()> {
+        self.hooks.before_dial(hop)
+    }
+    fn open_dial(&self, hop: Hop) -> Hook<Option<GatewayLease>> {
+        self.hooks.open_dial(hop)
+    }
+    fn dial_error(&self, ticket: Arc<DialTicket>) -> Hook<Option<String>> {
+        self.hooks.dial_error(ticket)
+    }
+    fn credentials(&self, hop: Hop, cancelled: Box<dyn Fn() -> bool + Send>) -> Hook<Credential> {
+        self.hooks.credentials(hop, cancelled)
+    }
+    fn auth_banner(&self, hop: Hop, text: String) -> Hook<()> {
+        self.hooks.auth_banner(hop, text)
+    }
 }

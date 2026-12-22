@@ -38,6 +38,12 @@ pub enum FileError {
     Busy,
     /// The owner is closed or unknown.
     Gone,
+    /// The connection leads to another server than the text came from.
+    /// Nothing was sent to it.
+    OtherServer,
+    /// The connection a question was asked on ended, and its answer with
+    /// it. Nothing was sent.
+    OtherConnection,
     Cancelled,
 }
 
@@ -64,6 +70,7 @@ pub fn browse_retry(error: &SshError, host_reported: bool) -> bool {
         SshError::Cancelled
         | SshError::HostKeyRejected
         | SshError::HostKeyChanged
+        | SshError::OtherHostKey
         | SshError::AuthFailed
         | SshError::TailscaleAuth { .. } => false,
         SshError::Dial { code } => NetCode::parse(code).retryable(),
@@ -80,7 +87,12 @@ impl FileError {
             Self::Connect { error, .. } => browse_retry(error, host_reported),
             Self::Operation { error } => browse_retry(error, false),
             Self::Local { .. } => true,
-            Self::Directory | Self::Busy | Self::Gone | Self::Cancelled => false,
+            Self::Directory
+            | Self::Busy
+            | Self::Gone
+            | Self::OtherServer
+            | Self::OtherConnection
+            | Self::Cancelled => false,
         }
     }
     pub fn operation(error: SshError) -> Self {

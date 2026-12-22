@@ -13,7 +13,7 @@ use russh::keys::ssh_key::sha2::{Digest, Sha256};
 use russh::keys::{HashAlg, PublicKey, PublicKeyOrCertificate};
 use russh::{cipher, kex, mac};
 
-use crate::error::SshError;
+use crate::{error::SshError, hooks::Hop};
 
 /// Retain the existing preference for larger ECDSA curves on hosts with several keys.
 /// Certificate trust is pinned to the enclosed host key as for an ordinary key.
@@ -97,6 +97,31 @@ impl HostKeyInfo {
     /// The fingerprint in OpenSSH display form, `SHA256:<base64 without padding>`.
     pub fn fingerprint(&self) -> String {
         Fingerprint::Sha256(self.sha256).to_string()
+    }
+}
+
+/// The fingerprint each hop of a connection was verified with.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostKeys {
+    pub target: String,
+    pub jump: Option<String>,
+}
+impl HostKeys {
+    /// Whether `hop` showed `fingerprint`. An unknown key matches nothing.
+    pub fn shown_by(&self, hop: Hop, fingerprint: &str) -> bool {
+        let known = match hop {
+            Hop::Target => Some(self.target.as_str()),
+            Hop::Jump => self.jump.as_deref(),
+        };
+        !fingerprint.is_empty() && known == Some(fingerprint)
+    }
+    /// Whether both lead to the same servers over the same hops.
+    pub fn same_servers(&self, other: &Self) -> bool {
+        self.shown_by(Hop::Target, &other.target)
+            && match &other.jump {
+                Some(key) => self.shown_by(Hop::Jump, key),
+                None => self.jump.is_none(),
+            }
     }
 }
 

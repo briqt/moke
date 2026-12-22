@@ -40,6 +40,8 @@ pub enum SshError {
     HostKeyRejected,
     /// The host key differs from the one recorded for this host.
     HostKeyChanged,
+    /// The host key is not one this route is for. The host was not asked.
+    OtherHostKey,
     /// The server refused every offered credential.
     AuthFailed,
     /// Approval-based authentication failed. `detail` never contains server-provided text.
@@ -63,6 +65,7 @@ impl fmt::Display for SshError {
             Self::Dial { code } => write!(f, "network dial failed: {code}"),
             Self::Io { kind } => write!(f, "connection error: {kind:?}"),
             Self::HostKeyRejected => f.write_str("host key rejected"),
+            Self::OtherHostKey => f.write_str("another host key than expected"),
             Self::HostKeyChanged => f.write_str("host key changed"),
             Self::AuthFailed => f.write_str("authentication failed"),
             Self::TailscaleAuth { kind, .. } => write!(f, "approval authentication: {kind:?}"),

@@ -17,7 +17,7 @@ use moke_kernel::{
     },
 };
 use moke_ssh::{
-    SftpAttrs,
+    HostKeys, SftpAttrs,
     save::{SaveEvidence, SaveRequest, SaveResult},
 };
 use std::sync::{Arc, Mutex};
@@ -41,6 +41,11 @@ pub enum FileError {
     Directory,
     Busy,
     Gone,
+    /// Not the server the text came from. Nothing was sent.
+    OtherServer,
+    /// The connection the answered question was asked on ended. Nothing was
+    /// sent.
+    OtherConnection,
     Cancelled,
 }
 impl std::fmt::Display for FileError {
@@ -64,6 +69,8 @@ impl From<files::FileError> for FileError {
             E::Directory => Self::Directory,
             E::Busy => Self::Busy,
             E::Gone => Self::Gone,
+            E::OtherServer => Self::OtherServer,
+            E::OtherConnection => Self::OtherConnection,
             E::Cancelled => Self::Cancelled,
         }
     }
@@ -130,6 +137,8 @@ pub enum PagePreview {
         format: PreviewFormat,
         size: i64,
         bytes: Vec<u8>,
+        /// Who the text was read from.
+        server: HostKeys,
     },
     /// A private copy the host receives by `token`.
     Stored {
@@ -176,6 +185,11 @@ pub enum PageChange {
     },
     Save {
         request: SaveRequest,
+        /// Who the text came from. It is sent to nobody else.
+        server: HostKeys,
+        /// The connection of the question this save answers, which it stays
+        /// on.
+        answers: Option<u64>,
     },
 }
 
@@ -183,13 +197,18 @@ pub enum PageChange {
 pub enum PageChanged {
     Done,
     Path { path: String },
-    Created { snapshot: PageSnapshot },
+    Created {
+        snapshot: PageSnapshot,
+        server: HostKeys,
+    },
     Exists,
     Invalid,
     Saved {
         result: SaveResult,
         /// The SHA-256 of the file a check found, if it could be read.
         content: Option<Vec<u8>>,
+        /// The connection it ran on.
+        connection: u64,
     },
 }
 
@@ -233,14 +252,20 @@ fn kept(kept: &kernel_page::Kept) -> Result<PageChanged, FileError> {
     match kept.as_ref() {
         Ok(C::Done) => Ok(PageChanged::Done),
         Ok(C::Path(path)) => Ok(PageChanged::Path { path: path.clone() }),
-        Ok(C::Created(snapshot)) => Ok(PageChanged::Created {
+        Ok(C::Created { snapshot, server }) => Ok(PageChanged::Created {
             snapshot: snapshot.clone().into(),
+            server: server.clone(),
         }),
         Ok(C::Exists) => Ok(PageChanged::Exists),
         Ok(C::Invalid) => Ok(PageChanged::Invalid),
-        Ok(C::Saved { result, content }) => Ok(PageChanged::Saved {
+        Ok(C::Saved {
+            result,
+            content,
+            connection,
+        }) => Ok(PageChanged::Saved {
             result: copied(result),
             content: content.map(|digest| digest.to_vec()),
+            connection: *connection,
         }),
         Err(error) => Err(error.clone().into()),
     }
@@ -379,11 +404,13 @@ impl FilePage {
                 format,
                 size,
                 bytes,
+                server,
             } => PagePreview::Text {
                 snapshot: snapshot.into(),
                 format,
                 size,
                 bytes,
+                server,
             },
             P::Stored {
                 snapshot,
@@ -442,7 +469,15 @@ impl FilePage {
                 is_dir,
                 is_link,
             },
-            PageChange::Save { request } => C::Save { request },
+            PageChange::Save {
+                request,
+                server,
+                answers,
+            } => C::Save {
+                request,
+                server,
+                answers,
+            },
         };
         kept(&self.0.change(serial, change).await?)
     }

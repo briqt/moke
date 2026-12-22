@@ -52,6 +52,8 @@ sealed interface RemoteFileContent {
         override val snapshot: RemoteFileSnapshot,
         val format: ViewerFormat,
         val decoded: DecodedText,
+        /** The only place the text may be saved to. */
+        val origin: FileOrigin? = null,
     ) : RemoteFileContent
 
     data class TailText(

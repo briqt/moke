@@ -29,7 +29,7 @@ pub use channel::{ByteStream, ChannelRead, Pty, ShellChannel};
 pub use error::{IoKind, SshError, TailscaleAuthKind};
 pub use exec::{ExecChannel, ExecOutcome};
 pub use hooks::{DialTicket, Hop};
-pub use hostkey::{HostKeyInfo, HostKeyVerdict};
+pub use hostkey::{HostKeyInfo, HostKeyVerdict, HostKeys};
 pub use session::{ConnectOptions, Credential, SshConnect, SshSession, Target};
 
 pub use sftp::save;

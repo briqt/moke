@@ -118,11 +118,11 @@ class SftpTransferIntegrationTest {
                 provider.input.writeBytes(ByteArray(524_305) { (it % 251).toByte() })
                 KernelFiles(host.summary(), null, app).use { peer ->
                     val dir = peer.homePath()
-                    val empty = peer.createEmptyFile(dir, name)
+                    val (empty, origin) = peer.createEmptyFile(dir, name)
                     val path = empty.path
                     try {
                         val stale = checkNotNull(peer.inspectUpload(path))
-                        peer.saveTextFile(path, checkNotNull(empty.evidence), "x", DecodedText("", TextCharset.UTF_8, false, LineEnding.LF), false)
+                        peer.saveTextFile(path, checkNotNull(empty.evidence), "x", DecodedText("", TextCharset.UTF_8, false, LineEnding.LF), false, origin.server)
                         assertEquals(1L, peer.inspectUpload(path)?.size)
                         assertEquals(EnqueueResult.Added, queue.enqueueUpload(
                             host.summary(), listOf(Uri.parse(provider.upload)), dir, listOf(name), target, mapOf(name to stale),

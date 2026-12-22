@@ -47,23 +47,24 @@ class SftpSaveStateTest {
         }
     }
 
-    @Test fun dialogsBelongToOneOperationAndOneDraft() {
+    @Test fun dialogsBelongToOneConnectionAndOneDraft() {
         val conflict = SaveResult.Conflict(wire, false)
-        val shown = current.finishSave(request, SaveReply(conflict), "")
+        val shown = current.finishSave(request, SaveReply(conflict, connection = 5uL), "")
         wire.attrs?.mtime = 9u
         wire.link?.raw = "other"
-        val pending = checkNotNull(shown.confirmation(7, 7))
+        val pending = checkNotNull(shown.confirmation(7))
+        assertEquals(5uL, pending.asked)
         assertEquals(0L, pending.expected.attributes?.mtime)
         assertEquals("file", pending.expected.rawLink)
         assertEquals(request.body, pending.body)
-        assertNull(shown.confirmation(6, 7))
-        assertNull(shown.confirmation(7, 8))
-        assertNull(shown.confirmation(7, null))
-        assertNull(shown.copy(pendingSave = null).confirmation(7, 7))
-        assertNull(shown.copy(savingId = 8, pendingSave = null).confirmation(7, 8))
-        assertNull(shown.copy(path = "/other").confirmation(7, 7))
-        assertNull(shown.copy(documentRevision = 3).confirmation(7, 7))
-        assertNull(shown.editorChanged(0, true, true, false).confirmation(7, 7))
+        assertNull(shown.confirmation(6))
+        assertNull(shown.copy(pendingSave = null).confirmation(7))
+        assertNull(shown.copy(savingId = 8, pendingSave = null).confirmation(7))
+        assertNull(shown.copy(path = "/other").confirmation(7))
+        assertNull(shown.copy(documentRevision = 3).confirmation(7))
+        assertNull(shown.editorChanged(0, true, true, false).confirmation(7))
+        // Without a connection to answer on there is nothing an answer could be sent over.
+        assertNull(current.finishSave(request, SaveReply(conflict), "").confirmation(7))
         val edited = current.editorChanged(0, true, true, false).finishSave(request, SaveReply(conflict), "", again = "changed")
         assertNull(edited.pendingSave)
         assertEquals("changed", edited.saveError)
@@ -97,6 +98,22 @@ class SftpSaveStateTest {
             assertFalse(shown.saving || shown.unsaved)
             assertEquals(if (result is SaveResult.Committed) "" else "refresh", shown.saveError)
         }
+    }
+
+    @Test fun givingUpNamesTheLastSaveForWhatItWas() {
+        // B was written but could not be read back, and C was typed meanwhile. Until then the file is known to hold B.
+        val ahead = current.editorChanged(0, true, true, false)
+            .finishSave(request, SaveReply(SaveResult.CommittedNeedsRefresh(SaveReason.Failed)), "")
+        assertEquals("saved", ahead.leaveEditor(DocViewMode.SOURCE, "saved", "look").saveError)
+        // C was confirmed and may have been cut short. The text shown is B, the file may hold neither.
+        val second = EditorSave(8, request.path, 2, ahead.editRevision, "c\n", request.expected, false)
+        for (result in listOf(SaveResult.PossiblyPartial(SaveStage.WRITE), SaveResult.Unknown(SaveStage.RENAME, true))) {
+            val left = ahead.copy(savingId = 8).finishSave(second, SaveReply(result), "").leaveEditor(DocViewMode.SOURCE, "saved", "look")
+            assertEquals("look", left.saveError)
+            assertFalse(left.unsaved)
+            assertNull(checkNotNull(left.content).snapshot.evidence)
+        }
+        assertEquals("", current.leaveEditor(DocViewMode.SOURCE, "saved", "look").saveError)
     }
 
     @Test fun aCrashedEditorGivesNothingUp() {
@@ -161,11 +178,11 @@ class SftpSaveStateTest {
         val work = FilesWork<Closeable>()
         val old = work.attach(Closeable {})
         work.detach()
-        val next = work.attach(Closeable {})
+        work.attach(Closeable {})
         assertFalse(work.commit(old) { error("stale publication") })
-        val shown = current.finishSave(request, SaveReply(SaveResult.Conflict(wire, false)), "")
-        assertNull(shown.confirmation(request.id, next.operation))
-        val other = current.copy(savingId = next.operation)
+        val asked = SaveReply(SaveResult.Conflict(wire, false), connection = 5uL)
+        assertNull(current.finishSave(request, asked, "", attached = false).pendingSave)
+        val other = current.copy(savingId = request.id + 1)
         assertSame(other, other.finishSave(request, SaveReply(SaveResult.Committed(wire)), ""))
     }
 }

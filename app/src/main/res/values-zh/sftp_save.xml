@@ -28,4 +28,12 @@
     <string name="sftp_save_link">是否覆盖此链接当前指向的文件？</string>
     <string name="sftp_save_again">未保存，请再次保存以核对远端文件。</string>
     <string name="sftp_save_ahead">较早的版本已保存，之后的修改还没有。再次保存会先核对。</string>
+    <string name="sftp_save_stopped">未保存。%1$s</string>
+    <string name="sftp_save_other_target">这台主机的连接配置在打开文件后已更改或删除，草稿无法存回原处。请复制需要的内容，再重新打开文件。</string>
+    <string name="sftp_save_other_key">服务器的主机密钥与打开文件时不同，可能不是同一台机器。请复制需要的内容，再重新打开文件。</string>
+    <string name="sftp_save_answer_stale">确认之后草稿或连接有变化，请再次保存。</string>
+    <string name="sftp_save_unchecked">%1$s这次未能核对远端文件。%2$s</string>
+    <string name="sftp_save_unwritten">%1$s这次没有写入。%2$s</string>
+    <string name="sftp_save_recheck">%1$s再点一次「保存」可重新核对。</string>
+    <string name="sftp_save_look">上次的保存结果不明，请刷新查看远端文件现在的内容。</string>
 </resources>

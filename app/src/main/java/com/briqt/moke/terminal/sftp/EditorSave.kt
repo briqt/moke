@@ -1,5 +1,7 @@
 package com.briqt.moke.terminal.sftp
 
+import com.briqt.moke.core.uniffi.EffectiveTarget
+import com.briqt.moke.core.uniffi.HostKeys
 import com.briqt.moke.core.uniffi.SaveEvidence
 import com.briqt.moke.core.uniffi.SaveLink
 import com.briqt.moke.core.uniffi.SaveRequest
@@ -7,9 +9,14 @@ import com.briqt.moke.core.uniffi.SaveResult
 
 /**
  * How a save ended, with the SHA-256 of the text it was given and, after a check, of the file it found. The digests
- * only word a question and never decide whether to write.
+ * only word a question and never decide whether to write. [connection] is the one it ran on, for the answer to it.
  */
-internal class SaveReply(val result: SaveResult, val draft: ByteArray? = null, val file: ByteArray? = null)
+internal class SaveReply(
+    val result: SaveResult, val draft: ByteArray? = null, val file: ByteArray? = null, val connection: ULong? = null,
+)
+
+/** Where a file was read: the connection as it was configured then, and the host keys it was made with. */
+class FileOrigin internal constructor(internal val target: EffectiveTarget, internal val server: HostKeys)
 
 /** Keep mutable binding records out of the viewer and its confirmation state. */
 @ConsistentCopyVisibility

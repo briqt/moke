@@ -6,6 +6,7 @@ import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.EffectiveTarget
 import com.briqt.moke.core.uniffi.FileException
 import com.briqt.moke.core.uniffi.FilePage
+import com.briqt.moke.core.uniffi.HostKeys
 import com.briqt.moke.core.uniffi.InternalException
 import com.briqt.moke.core.uniffi.PageChange
 import com.briqt.moke.core.uniffi.PageChanged
@@ -129,6 +130,8 @@ internal class KernelFiles(
     }
 
     private fun translate(failure: FileException): Throwable {
+        if (failure is FileException.OtherServer) return IOException(app.localized(R.string.sftp_save_other_key))
+        if (failure is FileException.OtherConnection) return IOException(app.localized(R.string.sftp_save_answer_stale))
         val recorded = (failure as? FileException.Connect)?.dial?.let { attempt.dialRecord(it) }
         return fileFailure(failure, recorded, app.localized(R.string.sftp_operation_failed)) {
             app.sshFailure(it, binding.route.network)
@@ -169,9 +172,9 @@ internal class KernelFiles(
     }
 
     /** Creates an empty file exclusively, failing on any existing entry. */
-    suspend fun createEmptyFile(dirPath: String, rawName: String): RemoteFileSnapshot =
+    suspend fun createEmptyFile(dirPath: String, rawName: String): Pair<RemoteFileSnapshot, FileOrigin> =
         when (val created = change(PageChange.Create(dirPath, rawName))) {
-            is PageChanged.Created -> created.snapshot.remote()
+            is PageChanged.Created -> created.snapshot.remote() to FileOrigin(target, created.server)
             PageChanged.Exists -> throw SftpEntryExistsException(app.localized(R.string.files_create_exists))
             else -> throw IllegalArgumentException("Invalid entry name")
         }
@@ -188,20 +191,26 @@ internal class KernelFiles(
         change(PageChange.Delete(path, isDir, isLink))
     }
 
-    /** Throws only when nothing was written: once the write began the kernel always answers with how it ended. */
+    /**
+     * Sends [content] to [server] and nobody else. An answer to a question goes over the connection it was asked on,
+     * [answers], or not at all. Throws only when nothing was written: once the write began the kernel always answers
+     * with how it ended.
+     */
     suspend fun saveTextFile(
         path: String,
         expected: FileEvidence,
         content: String,
         decodedMeta: DecodedText,
         reviewOnly: Boolean,
+        server: HostKeys,
+        answers: ULong? = null,
     ): SaveReply {
         require(decodedMeta.canEdit)
         val bytes = TextCodec.encodeText(content, decodedMeta.charset, decodedMeta.hasBom, decodedMeta.lineEnding)
         val draft = MessageDigest.getInstance("SHA-256").digest(bytes)
         return try {
-            val saved = change(PageChange.Save(expected.request(path, bytes, reviewOnly))) as PageChanged.Saved
-            SaveReply(saved.result, draft, saved.content)
+            val saved = change(PageChange.Save(expected.request(path, bytes, reviewOnly), server, answers)) as PageChanged.Saved
+            SaveReply(saved.result, draft, saved.content, saved.connection)
         } catch (_: InternalException) {
             // The answer itself was lost. A check cannot have written anything.
             SaveReply(
@@ -232,6 +241,7 @@ internal class KernelFiles(
                 is PagePreview.Binary -> RemoteFileContent.Binary(preview.snapshot.remote())
                 is PagePreview.Text -> RemoteFileContent.Text(
                     preview.snapshot.remote().copy(size = preview.size), preview.format, TextCodec.decodeText(preview.bytes),
+                    FileOrigin(target, preview.server),
                 )
                 is PagePreview.Stored -> {
                     val file = checkNotNull(viewer.accept(checkNotNull(root).serial, read, preview.token))
@@ -367,7 +377,8 @@ internal fun fileFailure(
     is FileException.Operation -> translate(failure.error)
     is FileException.Directory -> DirectoryPreviewException()
     is FileException.Cancelled -> CancellationException()
-    is FileException.Local, is FileException.Busy, is FileException.Gone -> IOException(localMessage)
+    is FileException.Local, is FileException.Busy, is FileException.Gone, is FileException.OtherServer,
+    is FileException.OtherConnection -> IOException(localMessage)
 }
 
 /** A link its server cannot resolve for saving still previews, without evidence. */

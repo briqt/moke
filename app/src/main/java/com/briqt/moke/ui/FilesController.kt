@@ -19,6 +19,7 @@ import com.briqt.moke.data.FilesSort
 import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.Route
+import com.briqt.moke.data.RouteUnavailable
 import com.briqt.moke.data.TmuxTargetStamp
 import com.briqt.moke.data.routeSpec
 import com.briqt.moke.net.NetworkCuts
@@ -42,6 +43,7 @@ import com.briqt.moke.terminal.TmuxUiState
 import com.briqt.moke.terminal.sameInstance
 import com.briqt.moke.terminal.sftp.DecodedText
 import com.briqt.moke.terminal.sftp.DirectoryPreviewException
+import com.briqt.moke.terminal.sftp.FileRoute
 import com.briqt.moke.terminal.sftp.LineEnding
 import com.briqt.moke.terminal.sftp.RemoteEntry
 import com.briqt.moke.terminal.sftp.RemoteFileContent
@@ -52,13 +54,16 @@ import com.briqt.moke.terminal.sftp.KernelFiles
 import com.briqt.moke.terminal.sftp.TextCharset
 import com.briqt.moke.terminal.sftp.UploadDestination
 import com.briqt.moke.terminal.sftp.ViewerFormat
+import com.briqt.moke.terminal.sftp.fileRoute
 import com.briqt.moke.terminal.sftp.isLiveServerSftpStatus
 import com.briqt.moke.terminal.sftp.isMissingSftpPath
 import com.briqt.moke.terminal.sftp.isValidEntryName
 import com.briqt.moke.terminal.sftp.validateEntryRename
 import com.briqt.moke.MokeApplication
 import java.io.File
+import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -167,6 +172,7 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
     private val sharedCopies = mutableListOf<Pair<KernelFiles, File>>()
     private var job: Job? = null
     private var viewerJob: Job? = null
+    private val saves = AtomicLong()
     private data class Configuration(
         val host: HostSummary,
         val jump: HostSummary?,
@@ -179,6 +185,11 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
         val destination = UploadDestination.from(host, jump, network)
         val target = EffectiveTarget(host.routeSpec(), jump?.routeSpec(), network?.routeSpec())
         val targetStamp: String = TmuxTargetStamp.of(host, jump, network)
+
+        /** Whether a page attached with this is what [saved] would be attached with now. */
+        fun reaches(saved: FileRoute): Boolean = refusal == null && networkEpoch == saved.epoch &&
+            (network == null || binding == saved.root) && saved.target != null &&
+            sameConnectionTarget(target, saved.target)
     }
     private var configuration: Configuration? = null
     var terminalPreviewSessionId: String? = null
@@ -337,10 +348,10 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
         val dir = _state.value.path.ifBlank { return false }
         val ticket = beginOperation(origin) ?: return false
         return try {
-            val (snapshot, listing) = withContext(Dispatchers.IO) {
+            val (snapshot, from, listing) = withContext(Dispatchers.IO) {
                 work.execute(ticket) { s ->
-                    val created = s.createEmptyFile(dir, cleaned)
-                    created to runCatching { s.list(dir) }
+                    val (created, from) = s.createEmptyFile(dir, cleaned)
+                    Triple(created, from, runCatching { s.list(dir) })
                 }
             }
             val editableFormat = editableFormatForNewFile(cleaned)
@@ -369,6 +380,7 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
                             snapshot = snapshot,
                             format = editableFormat,
                             decoded = DecodedText("", TextCharset.UTF_8, hasBom = false, lineEnding = LineEnding.LF),
+                            origin = from,
                         )
                         _viewerState.value = FileViewerUiState(
                             active = true,
@@ -782,7 +794,9 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
             ) return@update prev
             val beforeEdit = if (mode == DocViewMode.EDIT && prev.docMode != DocViewMode.EDIT) prev.docMode else prev.modeBeforeEdit
             // The editor is left for another mode only once its edits were given up.
-            if (mode != DocViewMode.EDIT) prev.leaveEditor(mode, appContext.localized(R.string.sftp_save_refresh))
+            if (mode != DocViewMode.EDIT) prev.leaveEditor(
+                mode, appContext.localized(R.string.sftp_save_refresh), appContext.localized(R.string.sftp_save_look),
+            )
             else prev.copy(docMode = mode, modeBeforeEdit = beforeEdit, saveError = "", pendingSave = null)
         }
     }
@@ -811,7 +825,7 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
     }
 
     fun confirmViewerConflictOverwrite(requestId: Long) {
-        val pending = _viewerState.value.confirmation(requestId, work.snapshot()?.operation) ?: return
+        val pending = _viewerState.value.confirmation(requestId) ?: return
         submitSave(pending.body, pending)
     }
 
@@ -824,15 +838,12 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
             cur.docMode != DocViewMode.EDIT || !text.decoded.canEdit || cur.pendingSave !== confirmation
         ) return
         val evidence = confirmation?.expected ?: cur.unsettled?.expected ?: text.snapshot.evidence ?: return
-        val ticket = begin(cur.origin)
-        if (ticket == null) {
-            _viewerState.update { it.copy(pendingSave = null, saveError = it.error.ifBlank { appContext.localized(R.string.session_connect_failed) }) }
-            return
-        }
+        val origin = text.origin ?: return
         val request = EditorSave(
-            ticket.operation, cur.path, cur.documentRevision, cur.editRevision, body, evidence,
+            saves.incrementAndGet(), cur.path, cur.documentRevision, cur.editRevision, body, evidence,
             reviewOnly = confirmation == null && cur.unsettled != null,
         )
+        // Claimed before anything is waited for: a second tap finds the first save under way.
         if (!_viewerState.compareAndSet(cur, cur.copy(savingId = request.id, saveError = "", pendingSave = null))) return
         viewerJob?.cancel()
         job?.cancel()
@@ -840,43 +851,74 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
         viewerJob = scope.launch {
             val self = kotlin.coroutines.coroutineContext[Job]
             try {
+                var ticket: FilesWork.Ticket<KernelFiles>? = null
+                var stopped: Exception? = null
                 val reply = try {
+                    val page = pageFor(origin.target, confirmation).also { ticket = it }
                     withContext(Dispatchers.IO) {
-                        work.execute(ticket) { s ->
-                            s.saveTextFile(request.path, evidence, body, text.decoded, request.reviewOnly)
+                        work.execute(page) { s ->
+                            s.saveTextFile(
+                                request.path, evidence, body, text.decoded, request.reviewOnly, origin.server, confirmation?.asked,
+                            )
                         }
                     }
-                } catch (_: Exception) {
+                } catch (failure: Exception) {
                     // Nothing was written. A cancelled job means the document is gone, not that the page ended.
                     currentCoroutineContext().ensureActive()
+                    stopped = failure
                     SaveReply(SaveResult.NotWritten(SaveStage.VERIFY, SaveReason.Failed, false))
                 }
                 val result = reply.result
+                val message = appContext.saveMessage(result, stopped, cur.unsettled, request.reviewOnly)
                 fun FileViewerUiState.finish(attached: Boolean) = finishSave(
-                    request, reply, appContext.saveMessage(result), attached,
-                    appContext.localized(R.string.sftp_save_again), appContext.localized(R.string.sftp_save_ahead),
+                    request, reply, message, attached,
+                    appContext.saveAgain(cur.unsettled, R.string.sftp_save_again), appContext.localized(R.string.sftp_save_ahead),
                 )
                 var refresh = false
-                val attached = work.commit(ticket) {
-                    val before = _viewerState.value
-                    val after = before.finish(attached = true)
-                    _viewerState.value = after
-                    refresh = after.savedCount != before.savedCount
-                    if (refresh && result is SaveResult.Committed) {
-                        val snap = checkNotNull(after.content).snapshot
-                        _state.update { directory ->
-                            directory.copy(entries = directory.entries.map {
-                                if (it.path == snap.path) it.copy(size = snap.size, mtime = snap.mtime) else it
-                            })
+                val attached = ticket?.let { page ->
+                    work.commit(page) {
+                        val before = _viewerState.value
+                        val after = before.finish(attached = true)
+                        _viewerState.value = after
+                        refresh = after.savedCount != before.savedCount
+                        if (refresh && result is SaveResult.Committed) {
+                            val snap = checkNotNull(after.content).snapshot
+                            _state.update { directory ->
+                                directory.copy(entries = directory.entries.map {
+                                    if (it.path == snap.path) it.copy(size = snap.size, mtime = snap.mtime) else it
+                                })
+                            }
                         }
                     }
-                }
+                } == true
                 if (!attached) _viewerState.update { it.finish(attached = false) }
                 if (refresh && _state.value.path.isNotBlank()) refreshDirectorySilently(_state.value.path)
             } finally {
                 if (viewerJob === self) viewerJob = null
             }
         }
+    }
+
+    /**
+     * The page a save of a document read from [target] goes to. One that ended, or whose network was logged out or in
+     * since, is replaced where it is: the document and the listing stay. [answer] is what the user said to a question,
+     * which a new page cannot take, nor one that is asked about another draft. Nothing is dialed here.
+     */
+    private suspend fun pageFor(target: EffectiveTarget, answer: EditorSave?): FilesWork.Ticket<KernelFiles> {
+        val saved = (appContext as MokeApplication).fileRoute(target.host.id)
+        currentCoroutineContext().ensureActive()
+        val route = saved.route
+        if (route == Route.Loading || route is Route.Unreadable) throw RouteUnavailable(target.host.id, route)
+        if (route !is Route.Ok || !sameConnectionTarget(target, checkNotNull(saved.target))) {
+            throw IOException(appContext.localized(R.string.sftp_save_other_target))
+        }
+        val current = work.isAttached() && configuration?.reaches(saved) == true
+        if (answer != null && (!current || _viewerState.value.editRevision != answer.editRevision)) throw IOException(appContext.localized(R.string.sftp_save_answer_stale))
+        if (!current) {
+            disconnect()
+            bind(Configuration(route.host, route.jump, route.network, null, null, saved.epoch, saved.root), _state.value, loading = false)
+        }
+        return begin(target) ?: throw IOException(appContext.localized(R.string.session_connect_failed))
     }
 
     suspend fun downloadForExternalApp(remotePath: String, fileName: String, origin: EffectiveTarget?): File? =
@@ -1047,7 +1089,8 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
     private fun detach(): FilesWork.Page<KernelFiles>? {
         job?.cancel()
         job = null
-        // A save under way ends with its page, and only its own result says whether the file was written.
+        // A save under way may be replacing the page itself. Otherwise it ends with it, and only its own result says
+        // whether the file was written.
         if (!_viewerState.value.saving) {
             viewerJob?.cancel()
             viewerJob = null

@@ -334,7 +334,11 @@ fn page_lists_previews_renames_and_deletes() {
             )
             .await
             .unwrap();
-        let Changed::Created(created) = done(&kept) else {
+        let Changed::Created {
+            snapshot: created,
+            server,
+        } = done(&kept)
+        else {
             panic!("not created")
         };
         let path = created.path.clone();
@@ -348,6 +352,8 @@ fn page_lists_previews_renames_and_deletes() {
                         bytes: b"hello\n".to_vec(),
                         review_only: false,
                     },
+                    server: server.clone(),
+                    answers: None,
                 },
             )
             .await
@@ -450,7 +456,11 @@ fn a_conflicting_save_is_not_written() {
             )
             .await
             .unwrap();
-        let Changed::Created(created) = done(&kept) else {
+        let Changed::Created {
+            snapshot: created,
+            server,
+        } = done(&kept)
+        else {
             panic!("not created")
         };
         let path = created.path.clone();
@@ -465,6 +475,8 @@ fn a_conflicting_save_is_not_written() {
                         bytes: bytes.to_vec(),
                         review_only: false,
                     },
+                    server: server.clone(),
+                    answers: None,
                 },
             )
         };

@@ -3,9 +3,12 @@ package com.briqt.moke.ui
 import com.briqt.moke.data.StoreResult.Saved
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
+import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.HostKeys
 import com.briqt.moke.core.uniffi.SaveResult
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.summary
+import com.briqt.moke.localized
 import com.briqt.moke.terminal.KnownHosts
 import com.briqt.moke.terminal.withTrustedHostKey
 import com.briqt.moke.terminal.sftp.RemoteFileContent
@@ -17,6 +20,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -54,8 +58,11 @@ class SftpSaveIntegrationTest {
                 // A second writer is a page the kernel runs.
                 KernelFiles(host.summary(), null, app).use { other ->
                     suspend fun replace(body: String) {
-                        val expected = checkNotNull(other.inspectSnapshot(path).evidence)
-                        val result = other.saveTextFile(path, expected, body, TextCodec.decodeText(byteArrayOf()), false)
+                        val now = other.inspectAndRead(path) as RemoteFileContent.Text
+                        val expected = checkNotNull(now.snapshot.evidence)
+                        val result = other.saveTextFile(
+                            path, expected, body, TextCodec.decodeText(byteArrayOf()), false, checkNotNull(now.origin).server,
+                        )
                         assertTrue(result.result is SaveResult.Committed)
                     }
                     suspend fun settled() = withTimeout(15_000) { files.viewerState.first { !it.saving } }
@@ -82,12 +89,50 @@ class SftpSaveIntegrationTest {
                         assertEquals("draft\n", (loaded as RemoteFileContent.Text).decoded.text)
                         // A check reads what the file holds, asks in any case and writes nothing.
                         val evidence = checkNotNull(loaded.snapshot.evidence)
+                        val server = checkNotNull(loaded.origin).server
                         for ((text, same) in listOf("draft\n" to true, "other\n" to false)) {
-                            val check = other.saveTextFile(path, evidence, text, loaded.decoded, reviewOnly = true)
+                            val check = other.saveTextFile(path, evidence, text, loaded.decoded, reviewOnly = true, server)
                             assertTrue(check.result is SaveResult.Conflict)
                             assertEquals(same, checkNotNull(check.file).contentEquals(check.draft))
                         }
                         assertEquals(evidence, other.inspectSnapshot(path).evidence)
+                        // Text from another server is not written, neither over a connection that is there nor over one
+                        // made for it.
+                        suspend fun KernelFiles.send(text: String, to: HostKeys = server, answers: ULong? = null) =
+                            runCatching { saveTextFile(path, evidence, text, loaded.decoded, false, to, answers) }
+                        KernelFiles(host.summary(), null, app).use { fresh ->
+                            // With nothing recorded any key would be trusted on first use. The dial of a save asks nobody.
+                            val id = KnownHosts.idOf(host.host, host.port)
+                            val record = checkNotNull(app.knownHosts.stored(id))
+                            assertEquals(KnownHosts.Commit.Written, app.kernelStores.fingerprint(id, record))
+                            assertTrue(fresh.send("other\n", server.copy(target = "SHA256:another")).isFailure)
+                            assertNull(app.knownHosts.stored(id))
+                            fresh.ensureConnected()
+                            assertEquals(record, app.knownHosts.stored(id))
+                            for (page in listOf(other, fresh)) assertEquals(
+                                app.localized(R.string.sftp_save_other_key),
+                                page.send("other\n", server.copy(target = "SHA256:another")).exceptionOrNull()?.message,
+                            )
+                            // Nor is an answer once the connection its question was asked on is gone.
+                            val question = other.saveTextFile(path, evidence, "other\n", loaded.decoded, true, server)
+                            other.probe("kill -9 \$PPID")
+                            assertEquals(
+                                app.localized(R.string.sftp_save_answer_stale),
+                                other.send("other\n", answers = checkNotNull(question.connection)).exceptionOrNull()?.message,
+                            )
+                            assertEquals(evidence, fresh.inspectSnapshot(path).evidence)
+                            // An ordinary save connects again.
+                            assertTrue(other.send("someone\n").getOrThrow().result is SaveResult.Committed)
+                        }
+                        // The page of the document ended. The next save connects again, and still asks before it replaces
+                        // what was written meanwhile.
+                        files.setViewerDocMode(DocViewMode.EDIT)
+                        files.updateViewerEditorState(files.viewerState.value.savedCount, true, true, false)
+                        assertTrue(files.pauseForRecovery())
+                        files.saveViewerText("mine\n")
+                        files.confirmViewerConflictOverwrite(checkNotNull(settled().pendingSave).id)
+                        assertEquals(2, settled().savedCount)
+                        assertEquals("mine\n", (other.inspectAndRead(path) as RemoteFileContent.Text).decoded.text)
                     } finally {
                         assertTrue(files.delete(files.state.value.entries.single { it.path == path }))
                     }

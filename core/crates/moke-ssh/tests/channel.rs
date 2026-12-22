@@ -6,15 +6,15 @@
 mod common;
 use common::block_on;
 use moke_ssh::DialTicket;
-use moke_ssh::hooks::{AsyncHooks, GatewayLease, Hook};
+use moke_ssh::hooks::{AsyncHooks, Expecting, GatewayLease, Hook};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use moke_ssh::{
-    ChannelRead, ConnectOptions, Credential, Hop, HostKeyInfo, HostKeyVerdict, IoKind, Pty,
-    SshConnect, SshError, SshSession, Target,
+    ChannelRead, ConnectOptions, Credential, Hop, HostKeyInfo, HostKeyVerdict, HostKeys, IoKind,
+    Pty, SshConnect, SshError, SshSession, Target,
 };
 use russh::{Channel, ChannelId, keys::ssh_key::private::Ed25519Keypair, server};
 use tokio::time::timeout;
@@ -849,6 +849,134 @@ async fn with_jump(
     })
     .await
     .unwrap();
+}
+
+/// Answers `verdict` about every key and notes what was asked of each hop.
+struct Asked {
+    verdict: HostKeyVerdict,
+    log: Mutex<Vec<(Hop, &'static str)>>,
+}
+impl Asked {
+    fn note(&self, hop: Hop, what: &'static str) {
+        self.log.lock().unwrap().push((hop, what));
+    }
+}
+impl AsyncHooks for Asked {
+    fn before_dial(&self, hop: Hop) -> Hook<()> {
+        Peer.before_dial(hop)
+    }
+    fn open_dial(&self, hop: Hop) -> Hook<Option<GatewayLease>> {
+        Peer.open_dial(hop)
+    }
+    fn dial_error(&self, ticket: Arc<DialTicket>) -> Hook<Option<String>> {
+        Peer.dial_error(ticket)
+    }
+    fn verify_host_key(&self, hop: Hop, _: HostKeyInfo) -> Hook<HostKeyVerdict> {
+        self.note(hop, "trust");
+        // The jump host is the expected one wherever the target is asked for.
+        let verdict = match hop {
+            Hop::Jump => HostKeyVerdict::Trust,
+            Hop::Target => self.verdict,
+        };
+        Box::pin(async move { Ok(verdict) })
+    }
+    fn credentials(&self, hop: Hop, cancelled: Box<dyn Fn() -> bool + Send>) -> Hook<Credential> {
+        self.note(hop, "credentials");
+        Peer.credentials(hop, cancelled)
+    }
+    fn auth_banner(&self, hop: Hop, text: String) -> Hook<()> {
+        Peer.auth_banner(hop, text)
+    }
+}
+
+/// Dials the target through the jump host, both showing the same key.
+async fn dial_two_hops(server: HostKeys, asked: &Arc<Asked>) -> Result<HostKeys, SshError> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hop = Target {
+        host: "127.0.0.1".into(),
+        port: listener.local_addr().unwrap().port(),
+        user: "user".into(),
+    };
+    let (ready, _target) = tokio::sync::oneshot::channel();
+    let serving = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let jump = Jump {
+            ready: Some(ready),
+            fragmented: false,
+            controls: None,
+            delay_grant: false,
+        };
+        if let Ok(session) = server::run_stream(peer_config(), socket, jump).await {
+            let _ = session.await;
+        }
+    });
+    let hooks = Arc::new(Expecting {
+        server,
+        hooks: asked.clone(),
+    });
+    let connect =
+        SshConnect::with_provider(hop.clone(), Some(hop), ConnectOptions::default(), hooks);
+    let route = connect.connect(common::executor()).await;
+    let keys = route.as_ref().map(SshSession::host_keys);
+    let ended = keys.map_err(Clone::clone);
+    drop(route);
+    serving.abort();
+    ended
+}
+
+#[test]
+fn a_hop_with_another_key_is_asked_for_nothing() {
+    block_on(async {
+        timeout(Duration::from_secs(30), async {
+            let mut both = None;
+            with_jump(false, None, async |session, jump, _| {
+                both = Some(session.host_keys());
+                session.close();
+                let _ = jump
+                    .disconnect(
+                        russh::Disconnect::ByApplication,
+                        String::new(),
+                        String::new(),
+                    )
+                    .await;
+            })
+            .await;
+            let both = both.unwrap();
+            assert_eq!(both.jump.as_ref(), Some(&both.target));
+            let target = HostKeys {
+                target: "SHA256:another".into(),
+                ..both.clone()
+            };
+            let jump = HostKeys {
+                jump: Some("SHA256:another".into()),
+                ..both.clone()
+            };
+            let first = [(Hop::Jump, "trust"), (Hop::Jump, "credentials")];
+            // Nothing recorded, so the host would trust it on first use, or
+            // another key recorded, so it would say that it changed.
+            for verdict in [HostKeyVerdict::Trust, HostKeyVerdict::Changed] {
+                for (server, before) in [(&target, first.as_slice()), (&jump, &[])] {
+                    let asked = Arc::new(Asked {
+                        verdict,
+                        log: Mutex::default(),
+                    });
+                    let ended = dial_two_hops(server.clone(), &asked).await;
+                    assert_eq!(ended, Err(SshError::OtherHostKey));
+                    assert_eq!(*asked.log.lock().unwrap(), before);
+                }
+            }
+            // The expected keys leave everything to the host as before.
+            let asked = Arc::new(Asked {
+                verdict: HostKeyVerdict::Trust,
+                log: Mutex::default(),
+            });
+            assert_eq!(dial_two_hops(both.clone(), &asked).await, Ok(both));
+            let second = [(Hop::Target, "trust"), (Hop::Target, "credentials")];
+            assert_eq!(*asked.log.lock().unwrap(), [first, second].concat());
+        })
+        .await
+        .unwrap();
+    });
 }
 
 #[test]

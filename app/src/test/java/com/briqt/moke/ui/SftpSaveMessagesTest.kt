@@ -3,13 +3,17 @@ package com.briqt.moke.ui
 import android.app.Application
 import android.content.res.Configuration
 import androidx.test.core.app.ApplicationProvider
+import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.SaveEvidence
 import com.briqt.moke.core.uniffi.SaveField
 import com.briqt.moke.core.uniffi.SaveReason
 import com.briqt.moke.core.uniffi.SaveResult
 import com.briqt.moke.core.uniffi.SaveStage
+import com.briqt.moke.terminal.sftp.FileEvidence
+import java.io.IOException
 import java.util.Locale
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -49,6 +53,28 @@ class SftpSaveMessagesTest {
                 val message = context.saveMessage(result)
                 assertTrue(message, word in message && evidence.path !in message)
             }
+            // With an earlier save in doubt, the text may be in the file. Nothing claims that it is not.
+            val stopped = SaveResult.NotWritten(SaveStage.VERIFY, SaveReason.Failed, false)
+            val denied = SaveResult.NotWritten(SaveStage.VERIFY, SaveReason.Denied, false)
+            for (written in listOf(true, false)) {
+                val before = UnsettledSave(written, null, FileEvidence("/private", null, null, null, 0u))
+                val known = when {
+                    written -> if (zh) "上次已保存" else "The last save was written"
+                    else -> if (zh) "没有收到上次保存的结果" else "The last save got no reply"
+                }
+                val checks = listOf(
+                    context.saveMessage(stopped, IOException("offline"), before, check = true) to "offline",
+                    context.saveMessage(denied, null, before, check = true) to if (zh) "拒绝" else "denied",
+                    context.saveMessage(stopped, null, before, check = true) to if (zh) "未能核对" else "could not be checked",
+                    context.saveMessage(stopped, IOException("offline"), before) to if (zh) "这次没有写入" else "Nothing was written this time",
+                    context.saveAgain(before, R.string.sftp_save_again) to if (zh) "核对" else "check",
+                )
+                for ((message, word) in checks) {
+                    assertTrue(message, known in message && word in message)
+                    assertFalse(message, listOf("未保存", "尚未", "Not saved", "not saved").any { it in message })
+                }
+            }
+            assertEquals(if (zh) "未保存。offline" else "Not saved. offline", context.saveMessage(stopped, IOException("offline")))
         }
     }
 }

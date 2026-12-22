@@ -6,7 +6,7 @@ import com.briqt.moke.terminal.sftp.RemoteFileContent
 import com.briqt.moke.terminal.sftp.SaveReply
 import com.briqt.moke.terminal.sftp.freeze
 
-/** The operation ID belongs to a single FilesWork page and is never reused. */
+/** [id] numbers the saves of a document, which may outlive the page they set out on. It is never reused. */
 class EditorSave internal constructor(
     val id: Long,
     internal val path: String,
@@ -17,6 +17,8 @@ class EditorSave internal constructor(
     internal val reviewOnly: Boolean,
     /** On a question that follows a check: what the check says about the save before it. */
     internal val checked: CheckedSave? = null,
+    /** On a question: the connection it was asked on. The answer counts for no other. */
+    internal val asked: ULong? = null,
 )
 
 /**
@@ -50,10 +52,10 @@ internal fun FileViewerUiState.editorChanged(count: Int, dirty: Boolean, undo: B
         dirty = dirty || this.dirty && count != savedCount, canUndo = undo, canRedo = redo, editRevision = editRevision + 1, pendingSave = null,
     )
 
-internal fun FileViewerUiState.confirmation(id: Long, operation: Long?): EditorSave? =
+internal fun FileViewerUiState.confirmation(id: Long): EditorSave? =
     pendingSave?.takeIf {
         active && !saving && !loading && !refreshing && unsaved && docMode == DocViewMode.EDIT &&
-            it.id == id && id == operation && it.path == path &&
+            it.id == id && it.asked != null && it.path == path &&
             it.documentRevision == documentRevision && it.editRevision == editRevision
     }
 
@@ -77,7 +79,7 @@ internal fun FileViewerUiState.finishSave(
         ) else finished.copy(
             pendingSave = EditorSave(
                 request.id, path, documentRevision, editRevision, request.body, result.observed.freeze(), request.reviewOnly,
-                unsettled?.checked(reply),
+                unsettled?.checked(reply), reply.connection,
             ),
         )
         is SaveResult.NotWritten -> finished
@@ -100,11 +102,16 @@ internal fun FileViewerUiState.finishSave(
 
 /**
  * Shows the document as the host holds it, with nothing left to save. Text whose file could not be read back has no
- * evidence to edit from, which [refresh] says.
+ * evidence to edit from, which [refresh] says. If a later save is in doubt, the file may not hold that text either, and
+ * [look] says so instead.
  */
-internal fun FileViewerUiState.leaveEditor(mode: DocViewMode, refresh: String) = copy(
+internal fun FileViewerUiState.leaveEditor(mode: DocViewMode, refresh: String, look: String = "") = copy(
     docMode = mode, dirty = false, pendingSave = null, unsettled = null,
-    saveError = if (unsettled != null && content?.snapshot?.evidence == null) refresh else "",
+    saveError = when {
+        unsettled == null || content?.snapshot?.evidence != null -> ""
+        unsettled.written -> refresh
+        else -> look
+    },
 )
 
 /** The editor holds exactly what save number [count] wrote and has stopped taking input. That does not settle a later save in doubt. */
