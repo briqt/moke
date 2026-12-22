@@ -41,7 +41,6 @@ internal class SyncHost(
                     app.kernelHost.networkActions.end(call.operation, call.offline)
                     SyncReply.Done
                 }
-                is SyncCall.NetworkLoggedIn -> SyncReply.LoggedIn(false)
                 SyncCall.PrefsExport -> SyncReply.Exported(
                     encodePrefs(settings.exportChecked()).toString().encodeToByteArray(), LocaleManager.currentTag(app),
                 )

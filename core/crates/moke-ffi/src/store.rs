@@ -299,9 +299,6 @@ pub enum SyncCall {
         operation: u64,
         offline: Vec<String>,
     },
-    NetworkLoggedIn {
-        entry: StoreBytes,
-    },
 }
 #[uniffi::remote(Enum)]
 pub enum SyncReply {
@@ -331,9 +328,6 @@ pub enum SyncReply {
         platform: String,
         device: String,
         created_at: String,
-    },
-    LoggedIn {
-        value: bool,
     },
 }
 

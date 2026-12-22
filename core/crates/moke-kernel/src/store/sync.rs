@@ -88,9 +88,6 @@ pub enum SyncCall {
         operation: u64,
         offline: Vec<String>,
     },
-    NetworkLoggedIn {
-        entry: StoreBytes,
-    },
 }
 #[derive(Clone)]
 pub enum SyncReply {
@@ -121,9 +118,6 @@ pub enum SyncReply {
         device: String,
         created_at: String,
     },
-    LoggedIn {
-        value: bool,
-    },
 }
 
 impl SyncCall {
@@ -144,7 +138,6 @@ impl SyncCall {
             Self::PrefsImport { .. } => matches!(reply, Imported { .. }),
             Self::DeviceInfo => matches!(reply, Device { .. }),
             Self::NetworkRemovalsFinished { .. } => matches!(reply, Done),
-            Self::NetworkLoggedIn { .. } => matches!(reply, LoggedIn { .. }),
         }
     }
 }

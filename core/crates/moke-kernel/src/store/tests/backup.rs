@@ -141,9 +141,6 @@ impl Blobs for Backend {
             }
             return Ok(SyncReply::Done);
         }
-        if std::matches!(call, SyncCall::NetworkLoggedIn { .. }) {
-            return Ok(SyncReply::LoggedIn { value: false });
-        }
         let (tx, rx) = oneshot::channel();
         let missing = if matches!(call, SyncCall::Dav { .. }) {
             StoreStatus::Unknown

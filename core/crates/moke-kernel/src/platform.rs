@@ -3,7 +3,7 @@
 
 //! A request has one receiver. Secrets move into that receiver and never into
 //! the replayable control batch.
-use crate::store::{NetworkCleanupResult, Prepared, StoreCall, StoreReply, SyncCall, SyncReply};
+use crate::store::{StoreCall, StoreReply, SyncCall, SyncReply};
 use crate::{
     control::*,
     files::{
@@ -37,7 +37,6 @@ use tokio::sync::{oneshot, watch};
 pub enum HostRequest {
     Sync { call: SyncCall },
     NetworkCancelLogin { id: String, operation: u64 },
-    NetworkCleanup { prepared: Prepared, device_name: String, deleting: bool, operation: u64 },
     NetworkRevoked {
         network: String,
         epoch: u64,
@@ -125,7 +124,6 @@ pub enum HostRequest {
 )]
 pub enum HostAnswer {
     Sync { reply: SyncReply },
-    NetworkCleaned { result: NetworkCleanupResult },
     Storage {
         reply: StoreReply,
     },
@@ -145,9 +143,6 @@ pub enum HostAnswer {
         port: u16,
         username: String,
         password: String,
-    },
-    Diagnostic {
-        code: Option<String>,
     },
     Verified {
         trusted: bool,
@@ -228,11 +223,9 @@ impl HostRequest {
             (self, answer),
             (_, A::Failed | A::Failure { .. })
                 | (Self::NetworkRevoked { .. } | Self::NetworkCancelLogin { .. }, A::Done)
-                | (Self::NetworkCleanup { .. }, A::NetworkCleaned { .. })
                 | (Self::Prepare, A::Commands { .. })
                 | (Self::Route { .. }, A::Route { .. })
                 | (Self::Gateway { .. }, A::Ticket { .. })
-                | (Self::Diagnostic { .. }, A::Diagnostic { .. })
                 | (Self::Verify { .. }, A::Verified { .. })
                 | (
                     Self::Authenticate { .. },
@@ -257,7 +250,7 @@ impl HostRequest {
     pub(crate) fn timeout(&self) -> Duration {
         Duration::from_secs(match self {
             Self::Net { call } => return call.timeout(),
-            Self::Storage { .. } | Self::NetworkCleanup { .. } | Self::Transfer { .. } => 60,
+            Self::Storage { .. } | Self::Transfer { .. } => 60,
             Self::Sync { call: SyncCall::Dav { .. } } => 90,
             Self::Verify { .. } => 150,
             Self::AttachSettle => 60,

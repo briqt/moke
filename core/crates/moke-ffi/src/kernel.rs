@@ -10,7 +10,7 @@ use moke_kernel::files::{
 };
 use moke_kernel::network::bridge::{NetCall, NetReply};
 use moke_kernel::platform::{self, HostRequest};
-use moke_kernel::store::{NetworkCleanupResult, Prepared, StoreCall, StoreReply, SyncCall, SyncReply};
+use moke_kernel::store::{StoreCall, StoreReply, SyncCall, SyncReply};
 use moke_kernel::{
     control::*,
     executor::Phase,
@@ -22,7 +22,6 @@ use std::sync::Arc;
 pub enum HostRequest {
     Sync { call: SyncCall },
     NetworkCancelLogin { id: String, operation: u64 },
-    NetworkCleanup { prepared: Prepared, device_name: String, deleting: bool, operation: u64 },
     NetworkRevoked {
         network: String,
         epoch: u64,
@@ -119,7 +118,6 @@ pub enum LocalRefusal {
 )]
 pub enum HostAnswer {
     Sync { reply: SyncReply },
-    NetworkCleaned { result: NetworkCleanupResult },
     Storage {
         reply: StoreReply,
     },
@@ -139,9 +137,6 @@ pub enum HostAnswer {
         port: u16,
         username: String,
         password: String,
-    },
-    Diagnostic {
-        code: Option<String>,
     },
     Verified {
         trusted: bool,
@@ -209,7 +204,6 @@ impl HostAnswer {
         use platform::HostAnswer as K;
         match self {
             Self::Sync { reply } => K::Sync { reply },
-            Self::NetworkCleaned { result } => K::NetworkCleaned { result },
             Self::Storage { reply } => K::Storage { reply },
             Self::Commands {
                 startup,
@@ -234,7 +228,6 @@ impl HostAnswer {
                 username,
                 password,
             },
-            Self::Diagnostic { code } => K::Diagnostic { code },
             Self::Verified {
                 trusted,
                 changed,
