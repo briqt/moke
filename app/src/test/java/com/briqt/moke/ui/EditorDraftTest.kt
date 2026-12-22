@@ -103,6 +103,8 @@ internal class HeldSave {
         var server: HostKeys? = null
         /** The page the document was read on. */
         var reader: KernelFiles? = null
+        /** Reads wait for this once they are on their way. */
+        @Volatile var gate: CompletableDeferred<Unit>? = null
         private var connections = 0uL
         fun reset() {
             saves = Channel(Channel.UNLIMITED)
@@ -110,6 +112,7 @@ internal class HeldSave {
             key = "SHA256:first"
             server = null
             reader = null
+            gate = null
         }
     }
     @RealObject private lateinit var page: KernelFiles
@@ -128,6 +131,7 @@ internal class HeldSave {
     suspend fun inspectAndRead(path: String, confirmed: Boolean, onProgress: (Long, Long) -> Unit, server: HostKeys?): RemoteFileContent {
         reader = page
         HeldSave.server = server
+        gate?.await()
         unreadable?.let { throw it }
         // As the kernel does before it logs in.
         if (server != null && server != HostKeys(key, null)) throw java.io.IOException("another server")
@@ -137,6 +141,7 @@ internal class HeldSave {
 
     @Implementation suspend fun readTail(path: String): RemoteFileContent.TailText {
         reader = page
+        gate?.await()
         return RemoteFileContent.TailText(opened.freeze().snapshot(), "A\n", 0)
     }
 
@@ -428,9 +433,11 @@ class EditorDraftTest {
         )) document {
             controller.setViewerDocMode(DocViewMode.SOURCE)
             val before = state.content
+            val gate = CompletableDeferred<Unit>().also { HeldSave.gate = it }
             read()
-            assertTrue(state.loading || state.refreshing)
             assertTrue(controller.keyCleared(id))
+            assertTrue(state.loading || state.refreshing)
+            gate.complete(Unit)
             until { !state.loading && !state.refreshing }
             assertNotNull(state.content)
             assertNotSame(before, state.content)

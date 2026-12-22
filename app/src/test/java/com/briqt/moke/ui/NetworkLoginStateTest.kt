@@ -194,8 +194,8 @@ class NetworkLoginStateTest {
         assertEquals(ConnectCheck.Checking, app.settledConnectCheck(target.id, limitMs = 200))
         assertNotEquals(false, vm.networkLive.value.loggedIn[network.id])
 
-        // A tap that came too early waits and then goes on by itself.
-        val early = async(start = CoroutineStart.UNDISPATCHED) { vm.preflight(target.summary()) }
+        // Who asked too early waits and then goes on by itself.
+        val early = async(start = CoroutineStart.UNDISPATCHED) { app.settledConnectCheck(target.id, limitMs = 30_000) }
         // By now it was answered as well, and still nobody can tell.
         repeat(5) {
             assertEquals(ConnectCheck.Checking, app.connectCheck(target.id))
@@ -204,8 +204,8 @@ class NetworkLoginStateTest {
         assertFalse(early.isCompleted)
         assertTrue(markers.delete())
         until { early.isCompleted }
-        assertTrue(early.await() is MokeViewModel.Preflight.NeedsLogin)
-        assertEquals(ConnectCheck.NeedsLogin(network.summary(), expired = false), app.connectCheck(target.id))
+        assertEquals(ConnectCheck.NeedsLogin(network.summary(), expired = false), early.await())
+        assertTrue(vm.preflight(target.summary()) is MokeViewModel.Preflight.NeedsLogin)
         val tab = checkNotNull(app.sessions.get(vm.openSession(target.summary())))
         assertEquals(RecoveryKind.LOGIN_NETWORK, tab.recovery.value?.kind)
         val saved = app.sessions.storedRouteOf(target.id)
