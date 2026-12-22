@@ -72,6 +72,29 @@ class TerminalSearchRevealTest {
         }
     }
 
+    private suspend fun awaitSearchStepBand(
+        label: String,
+        screen: KernelScreen,
+        beforeRev: Long,
+        targetCurrent: Int,
+        current: () -> Int,
+        draw: () -> Unit,
+        bitmap: Bitmap,
+    ): IntRange {
+        var band: IntRange? = null
+        until(label) {
+            draw()
+            band = focusHighlightBand(bitmap)
+            val drawn = screen.drawn
+            current() == targetCurrent &&
+                screen.searchViewRevision > beforeRev &&
+                drawn != null &&
+                drawn.stamp.viewRevision >= screen.searchViewRevision &&
+                band != null
+        }
+        return checkNotNull(band)
+    }
+
     /** Vertical pixel range [minY..maxY] where the solid amber focus highlight was painted, or null. */
     private fun focusHighlightBand(bitmap: Bitmap): IntRange? {
         var minY = Int.MAX_VALUE
@@ -406,15 +429,17 @@ class TerminalSearchRevealTest {
             assertTrue("last row match must fit in view", initialBot.first >= overlayPx && initialBot.last < bitmap.height)
 
             // Jump to row 0 (TOP_NEEDLE): view translates down so row 0 clears overlayPx.
-            val beforePrevFrame = checkNotNull(screen.drawn).stamp.frameId
+            val beforePrevRev = screen.searchViewRevision
             view.findMokeSearchPrev()
-            var topBand: IntRange? = null
-            until("top row match rendered below search bar") {
-                draw()
-                topBand = focusHighlightBand(bitmap)
-                current == 1 && (screen.drawn?.stamp?.frameId ?: 0L) > beforePrevFrame && topBand != null
-            }
-            val top = checkNotNull(topBand)
+            val top = awaitSearchStepBand(
+                label = "top row match rendered below search bar",
+                screen = screen,
+                beforeRev = beforePrevRev,
+                targetCurrent = 1,
+                current = { current },
+                draw = ::draw,
+                bitmap = bitmap,
+            )
             assertEquals(0, view.topRow)
             assertTrue("view must translate down for row 0 match", view.translationY > 0f)
             assertTrue("row 0 match top ${top.first} must clear search bar $overlayPx", top.first >= overlayPx)
@@ -438,8 +463,13 @@ class TerminalSearchRevealTest {
             var resizedBand: IntRange? = null
             until("resized frame preserves row 0 focus") {
                 draw()
-                if (screen.columns < colsBefore && screen.drawn?.columns() == screen.columns &&
-                    screen.drawn?.searchFocusRow() == 0) {
+                val drawn = screen.drawn
+                if (screen.columns < colsBefore &&
+                    !screen.needsSearchRefresh() &&
+                    drawn != null &&
+                    drawn.columns() == screen.columns &&
+                    drawn.stamp.viewRevision >= screen.searchViewRevision &&
+                    drawn.searchFocusRow() == 0) {
                     resizedBand = focusHighlightBand(bitmap)
                 }
                 resizedBand != null
@@ -449,16 +479,17 @@ class TerminalSearchRevealTest {
             assertEquals(expectedRows, screen.rows)
 
             // Jumping back to actual last row (BOT_NEEDLE) resets translationY to 0 and keeps last row unclipped.
-            val beforeNextFrame = checkNotNull(screen.drawn).stamp.frameId
+            val beforeNextRev = screen.searchViewRevision
             view.findMokeSearchNext()
-            var returnedBand: IntRange? = null
-            until("last row match visible again with zero shift") {
-                draw()
-                returnedBand = focusHighlightBand(bitmap)
-                current == 2 && (screen.drawn?.stamp?.frameId ?: 0L) > beforeNextFrame &&
-                    view.translationY == 0f && returnedBand != null
-            }
-            val returned = checkNotNull(returnedBand)
+            val returned = awaitSearchStepBand(
+                label = "last row match visible again with zero shift",
+                screen = screen,
+                beforeRev = beforeNextRev,
+                targetCurrent = 2,
+                current = { current },
+                draw = ::draw,
+                bitmap = bitmap,
+            )
             assertEquals(0f, view.translationY, 0.01f)
             assertTrue("last row match must remain unclipped",
                 returned.first >= overlayPx && returned.last < bitmap.height &&
