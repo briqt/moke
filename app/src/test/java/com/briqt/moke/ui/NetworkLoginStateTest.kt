@@ -135,6 +135,31 @@ class NetworkLoginStateTest {
         assertNull(second.loginUrlAgain(network.id))
     }
 
+    /** The address was on its way when the login ended: no browser opens for it. */
+    @Test(timeout = 40_000)
+    fun anEndedLoginHandsOutNoPage(): Unit = runBlocking {
+        val vm = page()
+        val states = app.networkStates.networks
+        val ends = listOf(
+            { vm.cancelLogin(network) },
+            {
+                // Not from here, but it shows already.
+                val attempt = checkNotNull(states.value?.get(network.id)?.login).attempt
+                checkNotNull(app.kernelHost.networkBindings.value).kernel.networkLoginCancel(network.id, attempt)
+                while (states.value?.get(network.id)?.login != null) Thread.onSpinWait()
+            },
+        )
+        for ((round, end) in ends.withIndex()) {
+            assertTrue(vm.loginTailnet(network, "", editing = round > 0) is Saved)
+            until { vm.loginPages.value.isNotEmpty() }
+            var late: Deferred<String?>
+            do late = async(start = CoroutineStart.UNDISPATCHED) { vm.loginUrlAgain(network.id) } while (late.isCompleted)
+            end()
+            assertNull(late.await())
+            until { vm.loginPages.value.isEmpty() }
+        }
+    }
+
     @Test(timeout = 40_000)
     fun aNewKeyHeldUpByASessionSaysToCloseIt(): Unit = runBlocking {
         val vm = page()

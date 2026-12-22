@@ -3,6 +3,7 @@ package com.briqt.moke.net
 import com.briqt.moke.core.uniffi.NetworkLogin
 import com.briqt.moke.core.uniffi.NetworkStatus
 import com.briqt.moke.terminal.KernelHost
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
@@ -68,20 +69,25 @@ internal class NetworkStates(
     /** One call with true for each network page that opens, and one with false when it leaves. */
     fun watch(on: Boolean) = pages.update { (it + if (on) 1 else -1).coerceAtLeast(0) }
 
+    /** The latest login ended from here, by network. The kernel's own word on it comes later. */
+    private val ended = ConcurrentHashMap<String, ULong>()
+
     private fun login(id: String): NetworkLogin? = networks.value?.get(id)?.login
 
     /**
      * The login page of [attempt], by default the current one. With [auto] the kernel gives each page out once, to
-     * whoever asks first. The address goes to the browser and nowhere else.
+     * whoever asks first. The address goes to the browser and nowhere else, and to nobody once the login has ended.
      */
     suspend fun loginUrl(id: String, attempt: ULong? = login(id)?.attempt, auto: Boolean): String? {
         val kernel = host.networkBindings.value?.kernel ?: return null
-        return kernel.networkLoginUrl(id, attempt ?: return null, auto)
+        val url = kernel.networkLoginUrl(id, attempt ?: return null, auto)
+        return url.takeIf { login(id)?.attempt == attempt && ended[id] != attempt }
     }
 
     /** Ends the login shown for [id], or dismisses its failure. */
     fun cancelLogin(id: String) {
         val attempt = login(id)?.attempt ?: return
+        ended[id] = attempt
         host.networkBindings.value?.kernel?.networkLoginCancel(id, attempt)
     }
 }
