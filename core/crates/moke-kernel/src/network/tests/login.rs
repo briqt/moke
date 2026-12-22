@@ -426,11 +426,33 @@ async fn e10_each_failed_step_ends_the_attempt_with_its_reason() {
     assert_eq!(failure(&rig), changed);
     assert_eq!(rig.count(is("StartNode")), 0);
 
+    // Busy with something that passes: nobody is told to end a session.
+    rig.set_policy(|c| match c {
+        NetCall::LoginUrl { .. } => Some(NetReply::Error {
+            raw: r#"{"code":"BUSY"}"#.into(),
+        }),
+        c => signed_out(c),
+    });
+    rig.put(tailnet("t"));
+    let form = rig.login(&steps, "t");
+    let _ = steps.next("save").await.send(Steps::saved("t"));
+    within(form).await.unwrap();
+    let _ = steps
+        .next("prepare")
+        .await
+        .send(Steps::prepared(&tailnet("t")));
+    rig.shown("t", |v| {
+        v.login
+            .is_some_and(|l| l.attempt == 5 && l.flow == Flow::Failed)
+    })
+    .await;
+    assert_eq!(failure(&rig), Some(LoginError::Net(NetCode::Busy)));
+
     // What cannot be logged in to saves nothing.
     rig.put(proxy("p", 1));
     let result = within(rig.login(&steps, "p")).await.unwrap();
     assert_eq!(result, StoreStatus::Invalid);
-    assert_eq!(steps.asked("save"), 4);
+    assert_eq!(steps.asked("save"), 5);
 }
 
 /// A new key replaces the node, which whatever still uses it holds up. Only
