@@ -20,7 +20,7 @@ use crate::{
 use moke_domain::{RouteNetworkConfig, network::codes::NetCode};
 use moke_ssh::Pty;
 use std::{sync::Arc, time::Duration};
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use zeroize::Zeroizing;
 
 impl Session {
@@ -161,6 +161,8 @@ pub(super) struct Setup {
     session: Session,
     route: Route,
     relay: Option<Arc<RelayLease>>,
+    /// Path changes since the relay began to open.
+    paths: Option<watch::Receiver<u64>>,
     auth: Option<udp::LocalAuth>,
     #[cfg(test)]
     pub(super) hooks: Arc<Hooks>,
@@ -183,6 +185,7 @@ impl Setup {
                 explained: false,
             },
             relay: None,
+            paths: None,
             auth: None,
             #[cfg(test)]
             hooks: _hooks,
@@ -222,6 +225,8 @@ impl Setup {
             }),
         };
         let target = literal.as_deref().unwrap_or(host);
+        // The relay reaches its network now, long before the driver runs.
+        self.paths = net.paths();
         *cell.local_relay.lock().unwrap() = super::LocalRelay::Opening;
         let lease = net
             .open_relay(holder, grant, target.to_owned(), &mut self.route)
@@ -426,7 +431,11 @@ impl Launcher for Native {
             let Some(mut setup) = launch.setup else {
                 return;
             };
-            let mut paths = setup.route.platform.port.network.paths();
+            // A direct link opens its socket below, so only later changes matter to it.
+            let mut paths = match setup.relay {
+                Some(_) => setup.paths.take(),
+                None => setup.route.platform.port.network.paths(),
+            };
             let (refresh, requests) = mpsc::channel(1);
             let route = match (&setup.relay, setup.auth.take()) {
                 (None, None) => udp::Route::Direct(launch.endpoint),
@@ -486,6 +495,13 @@ impl Launcher for Native {
             } else {
                 drop(link);
                 drop(tx);
+            }
+            // Every change so far counts as one, before the first datagram.
+            if let Some(paths) = &mut paths
+                && paths.has_changed().unwrap_or(false)
+            {
+                paths.borrow_and_update();
+                control.path_changed();
             }
             let result = {
                 let refresh = setup.refresh(requests, control.clone());
