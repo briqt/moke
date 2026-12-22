@@ -761,14 +761,16 @@ impl Link for Mosh {
                 Ok(ClientEvent::Presentation(crate::udp::Event::Paint(offer))) => {
                     Ok(Received::Paint(offer))
                 }
-                Ok(ClientEvent::Presentation(crate::udp::Event::Ended(result))) => result
-                    .map(|_| Received::Ended {
+                Ok(ClientEvent::Presentation(crate::udp::Event::Ended(result))) => match result {
+                    Ok(()) => Ok(Received::Ended {
                         exit: None,
                         client: Some(0),
-                    })
-                    .map_err(|_| SshError::Io {
+                    }),
+                    Err(moke_mosh::Error::NoAnswer) => Ok(Received::Unanswered),
+                    Err(_) => Err(SshError::Io {
                         kind: IoKind::Other,
                     }),
+                },
                 #[cfg(test)]
                 Ok(ClientEvent::Output(_) | ClientEvent::Exited(_)) => {
                     unreachable!("only a client process reports these")

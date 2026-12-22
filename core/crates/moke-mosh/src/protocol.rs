@@ -377,6 +377,9 @@ impl Peer {
                 return;
             }
             Phase::Active if now.elapsed >= self.retention_deadline() => {
+                if self.latest() == 0 {
+                    self.fault = Some(Error::NoAnswer);
+                }
                 self.phase = Phase::Interrupted
             }
             _ => {}

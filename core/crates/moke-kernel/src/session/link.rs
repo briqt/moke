@@ -35,6 +35,8 @@ pub enum Received {
     /// No further writes. The reader still owns the tail of the screen.
     Draining,
     Output(Chunk),
+    /// The link came up, but its peer never showed anything in time.
+    Unanswered,
     /// `exit` is the exit status of the remote command. `client` is the exit
     /// status of a local client that drew the output, negative for a signal.
     Ended {

@@ -408,7 +408,11 @@ async fn a_reserved_write_observes_drain_before_the_reader_finishes() {
 async fn a_pause_that_is_never_reviewed_still_ends_at_the_protocol_deadline() {
     const DAY: u64 = 86_400_000;
     // No first screen, a shutdown whose base never came, and a silent day.
-    for (shown, closing, limit) in [(false, false, 15_000), (false, true, 10_000), (true, false, DAY)] {
+    for (shown, closing, limit, reason) in [
+        (false, false, 15_000, Error::NoAnswer),
+        (false, true, 10_000, Error::Closed),
+        (true, false, DAY, Error::Closed),
+    ] {
         bounded(async {
             let (pools, socket, driver, mut client, budget) = setup(None).await;
             let scenario = async {
@@ -452,7 +456,7 @@ async fn a_pause_that_is_never_reviewed_still_ends_at_the_protocol_deadline() {
                         Event::Ended(result) => break result,
                     }
                 };
-                assert!(ended.is_err());
+                assert_eq!(ended, Err(reason));
                 assert!(socket.try_recv_from(&mut buf).is_err(), "sent while paused");
             };
             let (result, ()) = tokio::join!(driver.run(&pools), scenario);

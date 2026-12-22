@@ -78,9 +78,10 @@ internal class KernelMoshTransport(
             "Cancelled" to R.string.tailscale_ssh_auth_cancelled,
             "TimedOut" to R.string.tailscale_ssh_auth_timed_out,
             "Rejected" to R.string.tailscale_ssh_auth_rejected,
-        ).mapValues { TerminalStatusText.connectFailed(app, app.localized(it.value)) }
+        ).mapValues { TerminalStatusText.connectFailed(app, app.localized(it.value)) } +
+            (UNANSWERED to app.localized(R.string.mosh_no_answer))
         return TerminalText("", TerminalStatusText.connectFailed(app, app.localized(R.string.session_connect_failed)), errors,
-            app.sshDisconnectText(null), TerminalStatusText.sessionEnded(app, 0), TerminalStatusText.sessionEnded(app, 1), "",
+            app.localized(R.string.mosh_interrupted), TerminalStatusText.sessionEnded(app, 0), TerminalStatusText.sessionEnded(app, 1), "",
             template(R.string.term_session_ended_code, "{code}"), template(R.string.term_session_ended_signal, "{signal}"))
     }
 
@@ -95,7 +96,7 @@ internal class KernelMoshTransport(
     }
 
     override fun recovery(snapshot: TerminalProjection, failure: Throwable?): NetworkRecovery? =
-        if (snapshot.failureKey == SERVER_MISSING) NetworkRecovery(RecoveryKind.USE_SSH) else super.recovery(snapshot, failure)
+        moshRecovery(snapshot.failureKey) ?: super.recovery(snapshot, failure)
 
     override fun ended(snapshot: TerminalProjection, failure: Throwable?) {
         // The terminal only says that mosh did not start. The key adds the kernel's own word for why.
@@ -109,7 +110,14 @@ internal class KernelMoshTransport(
 
     private companion object {
         const val BOOTSTRAP_TIMEOUT_SECONDS = 10L
-        const val SERVER_MISSING = "MoshServerMissing"
         const val CLIENT_FAILED = "MoshConnectFailed"
     }
 }
+
+private const val SERVER_MISSING = "MoshServerMissing"
+/** The server started, but its first screen never arrived. */
+private const val UNANSWERED = "Unanswered"
+
+/** Secure shell reached the host although mosh never did, so it is offered for this time. Not for a mosh connection that broke later. */
+internal fun moshRecovery(failureKey: String): NetworkRecovery? =
+    NetworkRecovery(RecoveryKind.USE_SSH).takeIf { failureKey == SERVER_MISSING || failureKey == UNANSWERED }

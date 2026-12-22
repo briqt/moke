@@ -1491,6 +1491,51 @@ async fn both_terminal_outcomes_restore_local_modes_after_the_last_drawing() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_unanswered_link_ends_as_a_failed_connection_with_a_line_of_its_own() {
+    bounded(async {
+        for unanswered in [true, false] {
+            let port = port();
+            let fake = Fake::new();
+            let mut seed = seed();
+            seed.text.errors.insert("Unanswered".into(), "no answer".into());
+            assert_eq!(
+                port.open_session(op(1), seed, Membership::Absent, fake.connector())
+                    .await
+                    .unwrap(),
+                Admission::Accepted
+            );
+            let session = port.session(op(1)).await.unwrap().unwrap();
+            until(&port, op(1), ready(op(1))).await;
+            fake.push(if unanswered {
+                Ok(Received::Unanswered)
+            } else {
+                // A lost connection keeps its own line, whatever the reason.
+                Err(SshError::Io {
+                    kind: moke_ssh::IoKind::Timeout,
+                })
+            });
+            until(&port, op(1), terminal(op(1))).await;
+            let state = session
+                .turn(|d| (d.stage, d.display_code, d.failure_key.clone()))
+                .await
+                .unwrap();
+            let shown = text(&session).await;
+            if unanswered {
+                assert_eq!(state, (Stage::Ended, -1, "Unanswered".into()));
+                ordered(&shown, &["no answer", "interrupted"]);
+                assert!(!shown.contains("lost"), "{shown}");
+            } else {
+                assert_eq!(state, (Stage::Ended, 1, String::new()));
+                ordered(&shown, &["lost", "interrupted"]);
+            }
+            assert!(session.turn(|d| d.snapshot(0).update.eof).await.unwrap());
+            finish(&port, op(1), &session).await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn contact_is_replayable_without_text_and_clears_at_drain() {
     use crate::udp::{MoshHealth, MoshStatus::*};
     bounded(async {

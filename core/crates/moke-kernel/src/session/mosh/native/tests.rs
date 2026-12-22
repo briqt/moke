@@ -12,7 +12,7 @@ use crate::{
     },
     platform::DialApproval,
     port::Port,
-    session::fake,
+    session::{Received, fake},
     store::{Block, ReadState, Storage, StoreCall, StoreReply},
 };
 
@@ -490,15 +490,9 @@ async fn exercise(case: Scenario) {
                 // The host starts a review after a wake and never settles it.
                 session.begin_resume(9);
                 let sent = hooks.trace.sent.load(Ordering::Acquire);
-                let ended = loop {
-                    let Ok(ClientEvent::Presentation(event)) = link.clone().next().await else {
-                        panic!("a process event")
-                    };
-                    if let udp::Event::Ended(result) = event {
-                        break result;
-                    }
-                };
-                assert!(ended.is_err());
+                let link: Arc<dyn crate::session::Link> = Arc::new(super::super::Mosh { client: link });
+                assert!(matches!(link.clone().read().await, Ok(Received::Draining)));
+                assert!(matches!(link.read().await, Ok(Received::Unanswered)));
                 assert_eq!(hooks.trace.sent.load(Ordering::Acquire), sent);
                 super::super::finish_guard(&port, guard, &cell).await;
                 assert_eq!(cell.hooks.reclaimed.load(Ordering::Acquire), 1);

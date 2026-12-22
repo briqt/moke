@@ -508,8 +508,9 @@ async fn operate(
                     .ended_signal
                     .replace("{signal}", &signal.unsigned_abs().to_string()),
             )?,
-            None if d.display_code == 1 => {
-                d.local(&seed.text.disconnected)?;
+            None if d.display_code != 0 => {
+                let line = seed.text.errors.get(&d.failure_key);
+                d.local(line.unwrap_or(&seed.text.disconnected))?;
                 d.local(&seed.text.interrupted)?;
             }
             None => d.local(&seed.text.normal)?,
@@ -808,6 +809,16 @@ async fn serve(
                         d.client=client;
                         // A signal is still an ended session, never a failed connection.
                         if let Some(code)=client {d.display_code=if code>=0 {code} else {1};}
+                        break;
+                    }
+                    Ok(Received::Unanswered) => {
+                        // Nothing remote was ever shown: a failed connection
+                        // rather than an ended one, with a line of its own.
+                        d.failure = Some(SshError::Io {
+                            kind: moke_ssh::IoKind::Timeout,
+                        });
+                        d.failure_key = "Unanswered".into();
+                        d.display_code = -1;
                         break;
                     }
                     Err(error)=>{d.failure=Some(error);d.display_code=1;break;}

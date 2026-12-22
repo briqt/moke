@@ -5,6 +5,7 @@ import com.briqt.moke.data.MissingKind
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.Route
 import com.briqt.moke.data.UnreadableKind
+import com.briqt.moke.terminal.moshRecovery
 import java.net.SocketTimeoutException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -35,6 +36,12 @@ class NetworkRecoveryTest {
         expected.forEach { (code, kind) -> assertEquals(code, kind, error(code).recovery?.kind) }
         assertEquals(network.summary(), error("PROXY_TLS").recovery?.network)
         assertNull(error("CANCELLED").recovery)
+    }
+
+    @Test fun `mosh offers ssh only when it never got through`() {
+        for (key in listOf("MoshServerMissing", "Unanswered")) assertEquals(key, RecoveryKind.USE_SSH, moshRecovery(key)?.kind)
+        // An established connection that broke has no key; the other failures are not about mosh reaching the host.
+        for (key in listOf("", "MoshConnectFailed:Limit", "MoshTimeout", "MoshUnparsed", "Timeout")) assertNull(key, moshRecovery(key))
     }
 
     @Test fun `wrapped causes and cycles are handled without string matching`() {

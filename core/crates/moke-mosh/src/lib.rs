@@ -85,6 +85,8 @@ pub enum Error {
     Version,
     Closed,
     Busy,
+    /// The peer never showed a first screen in time.
+    NoAnswer,
 }
 
 type Result<T> = std::result::Result<T, Error>;
