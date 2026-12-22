@@ -3,6 +3,7 @@ package com.briqt.moke.ui
 import android.content.Context
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.EffectiveTarget
+import com.briqt.moke.core.uniffi.HostKeys
 import com.briqt.moke.core.uniffi.OperationId
 import com.briqt.moke.core.uniffi.PreviewMode
 import com.briqt.moke.core.uniffi.PreviewTextKind
@@ -12,6 +13,7 @@ import com.briqt.moke.core.uniffi.SaveStage
 import com.briqt.moke.core.uniffi.newFilePreviewFormat
 import com.briqt.moke.core.uniffi.previewMode
 import com.briqt.moke.core.uniffi.sameConnectionTarget
+import com.briqt.moke.core.uniffi.sameTargetButForLogin
 import com.briqt.moke.core.uniffi.tmuxBinding
 import com.briqt.moke.core.uniffi.tmuxVerified
 import com.briqt.moke.localized
@@ -43,6 +45,7 @@ import com.briqt.moke.terminal.TmuxUiState
 import com.briqt.moke.terminal.sameInstance
 import com.briqt.moke.terminal.sftp.DecodedText
 import com.briqt.moke.terminal.sftp.DirectoryPreviewException
+import com.briqt.moke.terminal.sftp.FileOrigin
 import com.briqt.moke.terminal.sftp.FileRoute
 import com.briqt.moke.terminal.sftp.LineEnding
 import com.briqt.moke.terminal.sftp.RemoteEntry
@@ -195,7 +198,8 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
     var terminalPreviewSessionId: String? = null
         private set
     private var cwdSource: TermSession? = null
-    val isPaused: Boolean get() = _state.value.host != null && !work.isAttached()
+    /** Whether the listing has no page, or one that leads elsewhere, as after a login a save went through. */
+    val isPaused: Boolean get() = _state.value.host != null && (!work.isAttached() || configuration?.let(::moves) == true)
     val canAutoRefresh: Boolean get() = work.isAttached() && _state.value.canUpload && !_viewerState.value.active
     private val _activeNetwork = MutableStateFlow<String?>(null)
     /** The network the attached page goes through, connected or not. */
@@ -227,13 +231,18 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
 
     private fun same(a: EffectiveTarget?, b: EffectiveTarget?) = if (a == null || b == null) a == b else sameConnectionTarget(a, b)
 
+    /** Whether the text of [origin] may be taken [here]. A login to the tailnet since is let pass, so only [Verified] may follow. */
+    private fun leadsBack(origin: FileOrigin, here: EffectiveTarget?) =
+        here != null && sameTargetButForLogin(origin.target, here, origin.server)
+
     /** Whether a page with [config] would lead away from what is listed. */
     private fun moves(config: Configuration) =
         config.refusal == null && _state.value.path.isNotBlank() && !same(_state.value.origin, config.target)
 
     /** Whether the page leads to [origin], where a path was found. Says so if not: a dialog may have held it since. */
-    private fun admits(origin: EffectiveTarget?): Boolean {
-        if (same(origin, configuration?.target)) return true
+    private fun admits(origin: EffectiveTarget?): Boolean = same(origin, configuration?.target) || refused()
+
+    private fun refused(): Boolean {
         if (!_viewerState.value.active) onElsewhere()
         else _viewerState.update { it.copy(loading = false, refreshing = false, error = appContext.localized(R.string.viewer_other_target), recovery = null) }
         return false
@@ -245,6 +254,25 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
      */
     private fun begin(origin: EffectiveTarget?): FilesWork.Ticket<KernelFiles>? =
         if (work.isAttached() && admits(origin)) work.begin() else null
+
+    /** The same for text, which is known to come from a certain server. What this gives goes there or nowhere. */
+    private fun begin(origin: FileOrigin): Verified? =
+        if (work.isAttached() && (leadsBack(origin, configuration?.target) || refused())) work.begin()?.let { Verified(it, origin.server) } else null
+
+    /** Reads one file. It hands out neither the page nor its ticket: with a [server] nothing else may be done with them. */
+    private open inner class Reading(private val ticket: FilesWork.Ticket<KernelFiles>, private val server: HostKeys?) {
+        suspend fun read(path: String, confirmed: Boolean, onProgress: (Long, Long) -> Unit, loaded: (RemoteFileContent) -> Unit) =
+            work.execute(ticket) { it.inspectAndRead(path, confirmed, onProgress, server).also(loaded) }
+        fun commit(update: () -> Unit): Boolean = work.commit(ticket, update)
+        fun notice(): String? = ticket.page.connection.consumeNotice()
+        protected suspend fun <T> use(action: suspend (KernelFiles) -> T): T = work.execute(ticket, action)
+    }
+
+    /** A use of the page that may have come through a login since, and is turned away from any server but [server]. */
+    private inner class Verified(ticket: FilesWork.Ticket<KernelFiles>, private val server: HostKeys) : Reading(ticket, server) {
+        suspend fun save(request: EditorSave, text: DecodedText, answers: ULong?): SaveReply =
+            use { it.saveTextFile(request.path, request.expected, request.body, text, request.reviewOnly, server, answers) }
+    }
 
     /**
      * Reattach after returning from recovery, without replaying listing or any failed operation. A listing of another
@@ -258,7 +286,7 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
         if (previous.host?.id != host.id) return
         val config = Configuration(host, jumpHost, network, refusal, refusalRecovery, networkEpoch, binding)
         val reconnect = _viewerState.value.recovery?.kind == RecoveryKind.RETRY
-        if (!reconnect && configuration == config && work.isAttached()) return
+        if (!reconnect && configuration == config && work.isAttached() && !moves(config)) return
         disconnect()
         if (moves(config)) connect(config, null, preserve = true) else bind(config, previous, loading = false)
     }
@@ -536,8 +564,9 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
         }
         if (cur.docMode == DocViewMode.EDIT) return
         val targetPath = cur.path
-        val ticket = begin(cur.origin)
-        if (ticket == null) {
+        val text = (cur.content as? RemoteFileContent.Text)?.origin
+        val reading = if (text != null) begin(text) else begin(cur.origin)?.let { Reading(it, null) }
+        if (reading == null) {
             _viewerState.update {
                 val refusal = configuration?.refusal.orEmpty()
                 it.copy(
@@ -559,13 +588,9 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
             var oldToCleanup: RemoteFileContent? = null
             try {
                 val loaded = withContext(Dispatchers.IO) {
-                    val ioScope = this
-                    work.execute(ticket) { s ->
-                        s.inspectAndRead(targetPath, confirmed, progress)
-                            .also { unownedLoaded.set(it) }
-                    }
+                    reading.read(targetPath, confirmed, progress, unownedLoaded::set)
                 }
-                val committed = work.commit(ticket) {
+                val committed = reading.commit {
                     _viewerState.update { prev ->
                         if (prev.content !== loaded) {
                             oldToCleanup = prev.content
@@ -578,6 +603,7 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
                             saveError = "",
                             recovery = null,
                             content = loaded,
+                            origin = (loaded as? RemoteFileContent.Text)?.origin?.target ?: prev.origin,
                             docMode = nextMode,
                             modeBeforeEdit = nextMode,
                             dirty = false,
@@ -603,8 +629,8 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
                 throw t
             } catch (t: Throwable) {
                 val rec = t.networkRecovery()
-                work.commit(ticket) {
-                    val notice = ticket.page.connection.consumeNotice()
+                reading.commit {
+                    val notice = reading.notice()
                     val msg = withConnectionNotice(viewerFailureText(t, targetPath), notice)
                     _viewerState.update {
                         it.copy(
@@ -660,7 +686,7 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
                 val loaded = withContext(Dispatchers.IO) {
                     val ioScope = this
                     work.execute(ticket) { s ->
-                        s.inspectAndRead(targetPath, confirmed, progress)
+                        s.inspectAndRead(targetPath, confirmed, progress, null)
                             .also { unownedLoaded.set(it) }
                     }
                 }
@@ -856,17 +882,11 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
         viewerJob = scope.launch {
             val self = kotlin.coroutines.coroutineContext[Job]
             try {
-                var ticket: FilesWork.Ticket<KernelFiles>? = null
+                var used: Verified? = null
                 var stopped: Exception? = null
                 val reply = try {
-                    val page = pageFor(origin.target, confirmation).also { ticket = it }
-                    withContext(Dispatchers.IO) {
-                        work.execute(page) { s ->
-                            s.saveTextFile(
-                                request.path, evidence, body, text.decoded, request.reviewOnly, origin.server, confirmation?.asked,
-                            )
-                        }
-                    }
+                    val page = pageFor(origin, confirmation).also { used = it }
+                    withContext(Dispatchers.IO) { page.save(request, text.decoded, confirmation?.asked) }
                 } catch (failure: Exception) {
                     // Nothing was written. A cancelled job means the document is gone, not that the page ended.
                     currentCoroutineContext().ensureActive()
@@ -884,24 +904,22 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
                     recovery,
                 )
                 var refresh = false
-                val attached = ticket?.let { page ->
-                    work.commit(page) {
-                        val before = _viewerState.value
-                        val after = before.finish(attached = true)
-                        _viewerState.value = after
-                        refresh = after.savedCount != before.savedCount
-                        if (refresh && result is SaveResult.Committed) {
-                            val snap = checkNotNull(after.content).snapshot
-                            _state.update { directory ->
-                                directory.copy(entries = directory.entries.map {
-                                    if (it.path == snap.path) it.copy(size = snap.size, mtime = snap.mtime) else it
-                                })
-                            }
+                val attached = used?.commit {
+                    val before = _viewerState.value
+                    val after = before.finish(attached = true)
+                    _viewerState.value = after
+                    refresh = after.savedCount != before.savedCount
+                    if (refresh && result is SaveResult.Committed) {
+                        val snap = checkNotNull(after.content).snapshot
+                        _state.update { directory ->
+                            directory.copy(entries = directory.entries.map {
+                                if (it.path == snap.path) it.copy(size = snap.size, mtime = snap.mtime) else it
+                            })
                         }
                     }
                 } == true
                 if (!attached) _viewerState.update { it.finish(attached = false) }
-                if (refresh && _state.value.path.isNotBlank()) refreshDirectorySilently(_state.value.path)
+                if (refresh && _state.value.path.isNotBlank() && !isPaused) refreshDirectorySilently(_state.value.path)
             } finally {
                 if (viewerJob === self) viewerJob = null
             }
@@ -909,16 +927,17 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
     }
 
     /**
-     * The page a save of a document read from [target] goes to. One that ended, or whose network was logged out or in
-     * since, is replaced where it is: the document and the listing stay. [answer] is what the user said to a question,
+     * The page a save of a text read from [origin] goes to. One that ended, or whose network was logged out or in since,
+     * is replaced where it is: the document stays, and the listing until it is shown again. [answer] is what the user said to a question,
      * which a new page cannot take, nor one that is asked about another draft. Nothing is dialed here.
      */
-    private suspend fun pageFor(target: EffectiveTarget, answer: EditorSave?): FilesWork.Ticket<KernelFiles> {
-        val saved = (appContext as MokeApplication).fileRoute(target.host.id)
+    private suspend fun pageFor(origin: FileOrigin, answer: EditorSave?): Verified {
+        val hostId = origin.target.host.id
+        val saved = (appContext as MokeApplication).fileRoute(hostId)
         currentCoroutineContext().ensureActive()
         val route = saved.route
-        if (route == Route.Loading || route is Route.Unreadable) throw RouteUnavailable(target.host.id, route)
-        if (route !is Route.Ok || !sameConnectionTarget(target, checkNotNull(saved.target))) {
+        if (route == Route.Loading || route is Route.Unreadable) throw RouteUnavailable(hostId, route)
+        if (route !is Route.Ok || !leadsBack(origin, saved.target)) {
             throw IOException(appContext.localized(R.string.sftp_save_other_target))
         }
         val current = work.isAttached() && configuration?.reaches(saved) == true
@@ -927,7 +946,7 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
             disconnect()
             bind(Configuration(route.host, route.jump, route.network, null, null, saved.epoch, saved.root), _state.value, loading = false)
         }
-        return begin(target) ?: throw IOException(appContext.localized(R.string.session_connect_failed))
+        return begin(origin) ?: throw IOException(appContext.localized(R.string.session_connect_failed))
     }
 
     suspend fun downloadForExternalApp(remotePath: String, fileName: String, origin: EffectiveTarget?): File? =

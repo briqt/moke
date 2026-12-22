@@ -222,17 +222,18 @@ internal class KernelFiles(
 
     /**
      * Inspects and loads a file for the built-in viewer under the preview limits. Only the private copy the
-     * final pass names is kept.
+     * final pass names is kept. With [server] the file is read from it and nobody else.
      */
     suspend fun inspectAndRead(
         path: String,
         confirmed: Boolean = false,
         onProgress: (Long, Long) -> Unit = { _, _ -> },
+        server: HostKeys?,
     ): RemoteFileContent {
         val read = reads.incrementAndGet().toULong()
         val viewer = app.viewerFiles
         try {
-            return when (val preview = withProgress(read, onProgress) { call { it.preview(path, confirmed, read) } }) {
+            return when (val preview = withProgress(read, onProgress) { call { it.preview(path, confirmed, read, server) } }) {
                 is PagePreview.Confirm ->
                     RemoteFileContent.ConfirmLargePreview(preview.snapshot.remote(), preview.format, preview.soft, preview.text)
                 is PagePreview.OversizedText -> RemoteFileContent.OversizedText(preview.snapshot.remote(), preview.hard)

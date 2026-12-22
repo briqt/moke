@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use moke_domain::{self as domain, *};
+use moke_ssh::HostKeys;
 
 #[uniffi::remote(Record)]
 pub struct RouteEndpoint {
@@ -192,4 +193,66 @@ pub fn control_url_has_private_parts(url: String) -> bool {
 #[uniffi::export]
 pub fn same_connection_target(expected: EffectiveTarget, current: EffectiveTarget) -> bool {
     domain::same_connection_target(&expected, &current)
+}
+
+/// Whether what `server` holds under `expected` may be used under `current`. A
+/// login since is let pass only here, and only if the keys of all hops are
+/// known: the page has to be given `server` too, and turns away from any other
+/// before it logs in there.
+#[uniffi::export]
+pub fn same_target_but_for_login(
+    expected: EffectiveTarget,
+    current: EffectiveTarget,
+    server: HostKeys,
+) -> bool {
+    if server.complete(current.jump.is_some()) {
+        domain::same_target_but_for_login(&expected, &current)
+    } else {
+        domain::same_connection_target(&expected, &current)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_login_is_let_pass_only_for_known_servers() {
+        let target = |revision| EffectiveTarget {
+            host: RouteHost {
+                id: "host".into(),
+                endpoint: RouteEndpoint {
+                    address: "host.example".into(),
+                    port: 22,
+                    username: "user".into(),
+                },
+                telnet: false,
+                use_mosh: false,
+                auth: RouteAuth::Password,
+                jump_id: String::new(),
+                network_id: "net".into(),
+            },
+            jump: None,
+            network: Some(RouteNetwork {
+                id: "net".into(),
+                revision,
+                config: RouteNetworkConfig::Tailscale {
+                    control_url: "https://control.example".into(),
+                },
+            }),
+        };
+        let keys = |target: &str, jump: Option<&str>| HostKeys {
+            target: target.into(),
+            jump: jump.map(Into::into),
+        };
+        let passes = |server| same_target_but_for_login(target(1), target(2), server);
+        assert!(passes(keys("SHA256:key", None)));
+        assert!(!passes(keys("", None)));
+        assert!(!passes(keys("SHA256:key", Some("SHA256:jump"))));
+        assert!(same_target_but_for_login(
+            target(2),
+            target(2),
+            keys("", None)
+        ));
+    }
 }

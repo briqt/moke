@@ -212,6 +212,7 @@ enum Job {
         path: String,
         confirmed: bool,
         read: u64,
+        server: Option<HostKeys>,
         reply: Reply<Preview>,
     },
     Tail(String, Reply<Tail>),
@@ -375,11 +376,13 @@ impl Page {
         path: String,
         confirmed: bool,
         read: u64,
+        server: Option<HostKeys>,
     ) -> Result<Preview, FileError> {
         self.ask(|reply| Job::Preview {
             path,
             confirmed,
             read,
+            server,
             reply,
         })
         .await
@@ -585,11 +588,26 @@ impl<C: Connector, L: Local> Actor<C, L> {
         F: Fn(Arc<C::Remote>) -> Fut,
         Fut: Future<Output = Result<T, FileError>>,
     {
+        self.browse_of(None, active, stop, work).await
+    }
+
+    /// [Self::browse] on `server` when there is one, and on no other.
+    async fn browse_of<T, F, Fut>(
+        &self,
+        server: Option<&HostKeys>,
+        active: &(dyn Fn() -> bool + Sync),
+        stop: &Stop,
+        work: F,
+    ) -> Result<T, FileError>
+    where
+        F: Fn(Arc<C::Remote>) -> Fut,
+        Fut: Future<Output = Result<T, FileError>>,
+    {
         let attempt = async || {
             if !active() {
                 return Err(FileError::Cancelled);
             }
-            let remote = self.client(stop).await?;
+            let remote = self.client_of(stop, server).await?;
             if !active() {
                 return Err(FileError::Cancelled);
             }
@@ -715,12 +733,13 @@ impl<C: Connector, L: Local> Actor<C, L> {
                 path,
                 confirmed,
                 read,
+                server,
                 reply,
             } => {
                 let reply = Mutex::new(reply);
                 let gone = || reply.lock().unwrap().is_closed();
                 let leave = Leave::new(&gone);
-                let work = self.preview(&path, confirmed, read, &leave);
+                let work = self.preview(&path, confirmed, read, server.as_ref(), &leave);
                 let result = self.streaming(&reply, &leave, work).await;
                 self.deliver(reply, result);
             }
@@ -908,12 +927,13 @@ impl<C: Connector, L: Local> Actor<C, L> {
         path: &str,
         confirmed: bool,
         read: u64,
+        server: Option<&HostKeys>,
         leave: &Leave<'_>,
     ) -> Result<Preview, FileError> {
         let active = || leave.active();
         let stop = leave.stop();
         let snapshot = self
-            .browse(&active, &stop, |r| snapshot(r, path.to_owned()))
+            .browse_of(server, &active, &stop, |r| snapshot(r, path.to_owned()))
             .await?;
         if snapshot.is_dir() {
             return Err(FileError::Directory);
@@ -940,7 +960,7 @@ impl<C: Connector, L: Local> Actor<C, L> {
             PreviewRead::StreamMedia => false,
             PreviewRead::Probe => {
                 let probed = self
-                    .browse(&active, &stop, |r| {
+                    .browse_of(server, &active, &stop, |r| {
                         let snapshot = snapshot.clone();
                         let server = r.host_keys();
                         async move {
@@ -971,7 +991,7 @@ impl<C: Connector, L: Local> Actor<C, L> {
         // Each pass writes a new private copy; a failed pass's copy is
         // closed here and never named to the host.
         let stored = self
-            .browse(&active, &stop, |r| {
+            .browse_of(server, &active, &stop, |r| {
                 let format = plan.format;
                 async move {
                     let reservation = self.lane.reserve(&self.owner)?;
@@ -1801,7 +1821,7 @@ mod tests {
         fs.hold("read");
         let preview = tokio::spawn({
             let page = page.clone();
-            async move { page.preview("/home/u/a.png".into(), false, 3).await }
+            async move { page.preview("/home/u/a.png".into(), false, 3, None).await }
         });
         fs.entered("read", 1).await;
         preview.abort();
@@ -1824,7 +1844,7 @@ mod tests {
         let Preview::Stored {
             token, size, text, ..
         } = page
-            .preview("/home/u/a.png".into(), false, 4)
+            .preview("/home/u/a.png".into(), false, 4, None)
             .await
             .unwrap()
         else {
@@ -1949,7 +1969,8 @@ mod tests {
             let path = "/home/u/t.txt";
             fs.file(path, b"text");
             fs.host_keys(keys("first", "gateway"));
-            let Preview::Text { server, .. } = page.preview(path.into(), false, 1).await.unwrap()
+            let Preview::Text { server, .. } =
+                page.preview(path.into(), false, 1, None).await.unwrap()
             else {
                 panic!("not text")
             };
@@ -1998,13 +2019,37 @@ mod tests {
             };
             assert!(matches!(*kept, Err(FileError::OtherServer)));
             assert_eq!((fs.connections(), fs.calls("save")), (4, 0));
+            // Nor is the text read again anywhere else, over a connection
+            // made for it or one that is there.
+            let read = |id| page.preview(path.into(), false, id, Some(server.clone()));
+            let seen = fs.calls("open");
+            assert!(matches!(read(2).await, Err(FileError::OtherServer)));
+            page.list(HOME.into()).await.unwrap();
+            assert!(matches!(read(3).await, Err(FileError::OtherServer)));
+            assert_eq!(fs.calls("open"), seen);
             // The right servers are back.
             fs.host_keys(keys("first", "gateway"));
             let kept = send(4).await.unwrap().unwrap();
             assert!(matches!(*kept, Ok(Changed::Saved { .. })), "{kept:?}");
-            assert_eq!((fs.connections(), fs.calls("save")), (5, 1));
+            assert_eq!(fs.calls("save"), 1);
+            assert!(matches!(read(4).await, Ok(Preview::Text { .. })));
         }
         assert!(!HostKeys::default().same_servers(&HostKeys::default()));
+        // Known are all hops there are, or it is not enough to go by.
+        let direct = HostKeys {
+            target: "first".into(),
+            jump: None,
+        };
+        assert!(direct.complete(false) && keys("first", "gateway").complete(true));
+        for (partial, jump) in [
+            (HostKeys::default(), false),
+            (direct, true),
+            (keys("first", "gateway"), false),
+            (keys("first", ""), true),
+            (keys("", "gateway"), true),
+        ] {
+            assert!(!partial.complete(jump), "{partial:?}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -2445,7 +2490,7 @@ mod tests {
         fs.hold("read");
         let preview = tokio::spawn({
             let page = page.clone();
-            async move { page.preview("/home/u/g.txt".into(), false, 1).await }
+            async move { page.preview("/home/u/g.txt".into(), false, 1, None).await }
         });
         fs.entered("read", 1).await;
         fs.file("/home/u/g.txt", &vec![b'a'; 6_000_000]);
@@ -2470,7 +2515,7 @@ mod tests {
         fs.hold("read");
         let preview = tokio::spawn({
             let page = page.clone();
-            async move { page.preview("/home/u/h.txt".into(), false, 2).await }
+            async move { page.preview("/home/u/h.txt".into(), false, 2, None).await }
         });
         fs.entered("read", reads + 1).await;
         fs.file("/home/u/h.txt", &vec![b'a'; 50_000_001]);
@@ -2522,7 +2567,7 @@ mod tests {
                 &fs,
                 "read",
                 reads + 1,
-                page.preview("/home/u/a.png".into(), false, read),
+                page.preview("/home/u/a.png".into(), false, read, None),
             )
             .await;
             tokio::time::timeout(Duration::from_secs(10), page.stat(HOME.into()))

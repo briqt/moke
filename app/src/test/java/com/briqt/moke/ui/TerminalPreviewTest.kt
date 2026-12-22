@@ -1,6 +1,7 @@
 package com.briqt.moke.ui
 
 import com.briqt.moke.data.StoreResult.Saved
+import com.briqt.moke.core.uniffi.HostKeys
 import android.app.Activity
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
@@ -82,7 +83,7 @@ class PreviewTestSftp {
         return emptyList()
     }
     @Implementation suspend fun inspectAndRead(
-        path: String, confirmed: Boolean, onProgress: (Long, Long) -> Unit,
+        path: String, confirmed: Boolean, onProgress: (Long, Long) -> Unit, server: HostKeys?,
     ): RemoteFileContent {
         connect()
         operations.add(path)

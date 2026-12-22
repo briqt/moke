@@ -115,6 +115,15 @@ impl HostKeys {
         };
         !fingerprint.is_empty() && known == Some(fingerprint)
     }
+    /// Whether the key of every hop is known, `jump` saying whether there are
+    /// two.
+    pub fn complete(&self, jump: bool) -> bool {
+        !self.target.is_empty()
+            && match &self.jump {
+                Some(key) => jump && !key.is_empty(),
+                None => !jump,
+            }
+    }
     /// Whether both lead to the same servers over the same hops.
     pub fn same_servers(&self, other: &Self) -> bool {
         self.shown_by(Hop::Target, &other.target)

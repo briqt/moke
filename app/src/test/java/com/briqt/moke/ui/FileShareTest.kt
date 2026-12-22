@@ -4,6 +4,7 @@ import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.CreateKind
+import com.briqt.moke.core.uniffi.HostKeys
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.summary
 import com.briqt.moke.terminal.sftp.KernelFiles
@@ -35,7 +36,7 @@ internal class HeldShare {
 
     @Implementation
     suspend fun inspectAndRead(
-        path: String, confirmed: Boolean, onProgress: (Long, Long) -> Unit,
+        path: String, confirmed: Boolean, onProgress: (Long, Long) -> Unit, server: HostKeys?,
     ): RemoteFileContent = RemoteFileContent.Binary(
         RemoteFileSnapshot(path, path.substringAfterLast('/'), 1, 1, false, false, 0, ""),
     )

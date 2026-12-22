@@ -205,3 +205,18 @@ pub fn same_connection_target(expected: &EffectiveTarget, current: &EffectiveTar
         }
         && expected.network == current.network
 }
+
+/// [same_connection_target], or nothing differs but that the tailnet was logged in to or out of since. That raises the
+/// revision of the network and may lead to another account, where the same address can be another machine. So it is not
+/// enough by itself, only for a use that is turned away from any server but the one it is meant for.
+pub fn same_target_but_for_login(expected: &EffectiveTarget, current: &EffectiveTarget) -> bool {
+    let mut current = current.clone();
+    if let (Some(then), Some(now)) = (&expected.network, &mut current.network)
+        && then.id == now.id
+        && matches!(then.config, RouteNetworkConfig::Tailscale { .. })
+        && then.config == now.config
+    {
+        now.revision = then.revision;
+    }
+    same_connection_target(expected, &current)
+}

@@ -69,12 +69,17 @@ internal class HeldSave {
         val opened = SaveEvidence("/doc", SftpAttrs(2uL, 1u, 0u, 0u, 0x8180u), null, null)
         var saves = Channel<Asked>(Channel.UNLIMITED)
         var unreadable = false
+        var key = "SHA256:first"
+        /** The only server the last read was to go to, if any. */
+        var server: HostKeys? = null
         /** The page the document was read on. */
         var reader: KernelFiles? = null
         private var connections = 0uL
         fun reset() {
             saves = Channel(Channel.UNLIMITED)
             unreadable = false
+            key = "SHA256:first"
+            server = null
             reader = null
         }
     }
@@ -89,11 +94,17 @@ internal class HeldSave {
     )
 
     @Implementation
-    suspend fun inspectAndRead(path: String, confirmed: Boolean, onProgress: (Long, Long) -> Unit): RemoteFileContent {
+    suspend fun inspectAndRead(path: String, confirmed: Boolean, onProgress: (Long, Long) -> Unit, server: HostKeys?): RemoteFileContent {
         reader = page
+        HeldSave.server = server
         if (unreadable) throw java.io.IOException("unreadable")
         return RemoteFileContent.Text(opened.freeze().snapshot(), ViewerFormat.CODE_OR_TEXT, DecodedText("A\n", TextCharset.UTF_8, false, LineEnding.LF),
-            FileOrigin(ReflectionHelpers.getField(page, "target"), HostKeys("SHA256:first", null)))
+            FileOrigin(ReflectionHelpers.getField(page, "target"), HostKeys(key, null)))
+    }
+
+    @Implementation suspend fun exportShared(path: String, name: String): java.io.File {
+        reader = page
+        return java.io.File.createTempFile("shared", name)
     }
 
     @Implementation

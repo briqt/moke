@@ -94,7 +94,7 @@ internal class NotedFiles {
         note("rename $currentName $newName")
         return newName
     }
-    @Implementation suspend fun inspectAndRead(path: String, confirmed: Boolean, onProgress: (Long, Long) -> Unit): RemoteFileContent {
+    @Implementation suspend fun inspectAndRead(path: String, confirmed: Boolean, onProgress: (Long, Long) -> Unit, server: HostKeys?): RemoteFileContent {
         note("read $path")
         val snapshot = RemoteFileSnapshot(path, path.substringAfterLast('/'), 2, 1, false, false, 0, "",
             FileEvidence(path, SftpAttributes(2, 1, null, 0x8180u, null), null, null, null))

@@ -222,3 +222,75 @@ fn unsafe_control_address_is_refused_before_checking_keys() {
     );
     assert_eq!(decision, RouteDecision::InvalidNetwork { id: "net".into() });
 }
+
+/// Every login counts as a revision of the network. Nothing else may differ.
+#[test]
+fn a_login_is_the_only_difference_let_pass() {
+    let tailnet = |revision, control: &str| RouteNetwork {
+        id: "net".into(),
+        revision,
+        config: RouteNetworkConfig::Tailscale {
+            control_url: control.into(),
+        },
+    };
+    let proxy = |revision| RouteNetwork {
+        id: "net".into(),
+        revision,
+        config: RouteNetworkConfig::Proxy {
+            proxy_type: "SOCKS5".into(),
+            host: "proxy.example".into(),
+            port: 1080,
+        },
+    };
+    let target = |network| EffectiveTarget {
+        host: host("target"),
+        jump: Some(host("jump")),
+        network: Some(network),
+    };
+    let before = target(tailnet(1, "https://control.example"));
+    let after = target(tailnet(3, "https://control.example"));
+    assert!(!same_connection_target(&before, &after));
+    assert!(same_target_but_for_login(&before, &after));
+    assert!(same_target_but_for_login(&after, &before));
+
+    let mut others = vec![
+        target(tailnet(1, "https://other.example")),
+        target(proxy(1)),
+        EffectiveTarget {
+            network: None,
+            ..after.clone()
+        },
+        EffectiveTarget {
+            jump: None,
+            ..after.clone()
+        },
+    ];
+    others[0].network.as_mut().unwrap().revision = 3;
+    let changes: [fn(&mut EffectiveTarget); 8] = [
+        |t| t.network.as_mut().unwrap().id = "another".into(),
+        |t| t.host.endpoint.address = "another".into(),
+        |t| t.host.endpoint.port = 22,
+        |t| t.host.endpoint.username = "another".into(),
+        |t| t.host.auth = RouteAuth::TailscaleSsh,
+        |t| t.host.use_mosh = false,
+        |t| t.jump.as_mut().unwrap().endpoint.port = 22,
+        |t| t.jump.as_mut().unwrap().auth = RouteAuth::TailscaleSsh,
+    ];
+    for change in changes {
+        let mut other = after.clone();
+        change(&mut other);
+        others.push(other);
+    }
+    for other in others {
+        assert!(!same_target_but_for_login(&before, &other), "{other:?}");
+    }
+    // The revision of a proxy is a change of the proxy.
+    assert!(!same_target_but_for_login(
+        &target(proxy(1)),
+        &target(proxy(2))
+    ));
+    assert!(same_target_but_for_login(
+        &target(proxy(2)),
+        &target(proxy(2))
+    ));
+}

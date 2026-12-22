@@ -363,15 +363,17 @@ impl FilePage {
     pub async fn snapshot(&self, path: String) -> Result<PageSnapshot, FileError> {
         Ok(self.0.snapshot(path).await?.into())
     }
-    /// `read` groups the private copies this read creates.
+    /// `read` groups the private copies this read creates. With `server` the
+    /// file is read from it and nobody else.
     pub async fn preview(
         &self,
         path: String,
         confirmed: bool,
         read: u64,
+        server: Option<HostKeys>,
     ) -> Result<PagePreview, FileError> {
         use kernel_page::Preview as P;
-        Ok(match self.0.preview(path, confirmed, read).await? {
+        Ok(match self.0.preview(path, confirmed, read, server).await? {
             P::Confirm {
                 snapshot,
                 format,

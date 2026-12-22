@@ -373,7 +373,7 @@ fn page_lists_previews_renames_and_deletes() {
         assert_eq!((entry.size, entry.is_dir), (6, false));
 
         // Small text is read into memory; media goes through a handed-over copy.
-        let Preview::Text { bytes, .. } = page.preview(path.clone(), false, 1).await.unwrap()
+        let Preview::Text { bytes, .. } = page.preview(path.clone(), false, 1, None).await.unwrap()
         else {
             panic!("not text")
         };
@@ -385,7 +385,7 @@ fn page_lists_previews_renames_and_deletes() {
         )
         .await;
         let Preview::Stored { token, size, .. } =
-            page.preview(media.clone(), false, 2).await.unwrap()
+            page.preview(media.clone(), false, 2, None).await.unwrap()
         else {
             panic!("not stored")
         };

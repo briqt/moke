@@ -58,7 +58,7 @@ class SftpSaveIntegrationTest {
                 // A second writer is a page the kernel runs.
                 KernelFiles(host.summary(), null, app).use { other ->
                     suspend fun replace(body: String) {
-                        val now = other.inspectAndRead(path) as RemoteFileContent.Text
+                        val now = other.inspectAndRead(path, server = null) as RemoteFileContent.Text
                         val expected = checkNotNull(now.snapshot.evidence)
                         val result = other.saveTextFile(
                             path, expected, body, TextCodec.decodeText(byteArrayOf()), false, checkNotNull(now.origin).server,
@@ -85,7 +85,7 @@ class SftpSaveIntegrationTest {
                         files.viewerSavedShown(1)
                         assertFalse(files.viewerState.value.unsaved)
                         assertEquals(6L, files.state.value.entries.single { it.path == path }.size)
-                        val loaded = other.inspectAndRead(path)
+                        val loaded = other.inspectAndRead(path, server = null)
                         assertEquals("draft\n", (loaded as RemoteFileContent.Text).decoded.text)
                         // A check reads what the file holds, asks in any case and writes nothing.
                         val evidence = checkNotNull(loaded.snapshot.evidence)
@@ -132,7 +132,7 @@ class SftpSaveIntegrationTest {
                         files.saveViewerText("mine\n")
                         files.confirmViewerConflictOverwrite(checkNotNull(settled().pendingSave).id)
                         assertEquals(2, settled().savedCount)
-                        assertEquals("mine\n", (other.inspectAndRead(path) as RemoteFileContent.Text).decoded.text)
+                        assertEquals("mine\n", (other.inspectAndRead(path, server = null) as RemoteFileContent.Text).decoded.text)
                     } finally {
                         assertTrue(files.delete(files.state.value.entries.single { it.path == path }))
                     }
