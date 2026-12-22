@@ -24,7 +24,6 @@ import java.net.Socket
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import com.termux.terminal.TerminalEngine
-import com.termux.terminal.TerminalSession
 import com.termux.view.TerminalView
 import com.termux.view.textselection.TextSelectionCursorController
 import com.termux.view.textselection.TextSelectionHandleView
@@ -199,7 +198,7 @@ class TerminalSearchRevealTest {
             for (i in 2..500) append("\r\nline_$i")
         }.toByteArray()
         val terminal = PreviewTransport(activity, payload)
-        val session = TerminalSession(terminal, 2000, controller, terminal)
+        val session = HostTerminalSession(terminal, controller)
         val bitmap = Bitmap.createBitmap(1080, 1000, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         fun draw() {
@@ -344,7 +343,7 @@ class TerminalSearchRevealTest {
             assertEquals(rowsBefore, screen.rows)
             assertEquals(colsBefore, screen.columns)
         } finally {
-            session.finishIfRunning()
+            session.dispose()
             bitmap.recycle()
             window.destroy()
         }
@@ -368,7 +367,7 @@ class TerminalSearchRevealTest {
             append("\r\nBOT_NEEDLE")
         }.toByteArray()
         val terminal = PreviewTransport(activity, lines)
-        val session = TerminalSession(terminal, 2000, controller, terminal)
+        val session = HostTerminalSession(terminal, controller)
         val bitmap = Bitmap.createBitmap(1080, 1000, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         fun draw() {
@@ -466,7 +465,7 @@ class TerminalSearchRevealTest {
                     (returned.last - returned.first + 1) >= lineHeight - 2)
             assertEquals(expectedRows, screen.rows)
         } finally {
-            session.finishIfRunning()
+            session.dispose()
             bitmap.recycle()
             window.destroy()
         }
@@ -481,7 +480,7 @@ class TerminalSearchRevealTest {
         val (container, view) = setupHost(activity, controller, 1080, 1000, Math.round(11.5f * density))
         val payload = "\u001b[3J\u001b[2J\u001b[H\u001b[?1000h\u001b[?1006hTOP_MOUSE\r\nrow2\r\nROW3_MOUSE".toByteArray()
         val terminal = RecordingPreviewTransport(activity, payload)
-        val session = TerminalSession(terminal, 2000, controller, terminal)
+        val session = HostTerminalSession(terminal, controller)
         val bitmap = Bitmap.createBitmap(1080, 1000, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         fun draw() {
@@ -545,7 +544,7 @@ class TerminalSearchRevealTest {
             assertEquals(rowsBefore, screen.rows)
             assertEquals(colsBefore, screen.columns)
         } finally {
-            session.finishIfRunning()
+            session.dispose()
             bitmap.recycle()
             window.destroy()
         }
@@ -566,7 +565,7 @@ class TerminalSearchRevealTest {
             for (i in 2..100) append("\r\nshort_row_$i")
         }.toByteArray()
         val terminal = PreviewTransport(activity, payload)
-        val session = TerminalSession(terminal, 2000, controller, terminal)
+        val session = HostTerminalSession(terminal, controller)
         val bitmap = Bitmap.createBitmap(1080, viewHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         fun draw() {
@@ -646,7 +645,7 @@ class TerminalSearchRevealTest {
             assertEquals(rowsBefore, screen.rows)
             assertEquals(colsBefore, screen.columns)
         } finally {
-            session.finishIfRunning()
+            session.dispose()
             bitmap.recycle()
             window.destroy()
         }
@@ -667,7 +666,7 @@ class TerminalSearchRevealTest {
             for (i in 2..500) append("\r\nline_$i")
         }.toByteArray()
         val terminal = PreviewTransport(activity, payload)
-        val session = TerminalSession(terminal, 2000, controller, terminal)
+        val session = HostTerminalSession(terminal, controller)
         val bitmap = Bitmap.createBitmap(1080, viewHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         fun draw() {
@@ -747,7 +746,7 @@ class TerminalSearchRevealTest {
             assertEquals(-446, expectedEndRow)
             assertEquals(expectedEndRow, settled.selectionEndRow())
         } finally {
-            session.finishIfRunning()
+            session.dispose()
             bitmap.recycle()
             window.destroy()
         }
@@ -768,7 +767,7 @@ class TerminalSearchRevealTest {
             for (i in 2..500) append("\r\nline_$i")
         }.toByteArray()
         val terminal = PreviewTransport(activity, payload)
-        val session = TerminalSession(terminal, 2000, controller, terminal)
+        val session = HostTerminalSession(terminal, controller)
         val bitmap = Bitmap.createBitmap(1080, viewHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         fun draw() {
@@ -852,7 +851,7 @@ class TerminalSearchRevealTest {
         } finally {
             ShadowChoreographer.setPaused(previousPaused)
             ShadowChoreographer.setFrameDelay(previousFrameDelay)
-            session.finishIfRunning()
+            session.dispose()
             bitmap.recycle()
             window.destroy()
         }
@@ -873,7 +872,7 @@ class TerminalSearchRevealTest {
             for (i in 2..500) append("\r\nline_$i")
         }.toByteArray()
         val terminal = PreviewTransport(activity, payload)
-        val session = TerminalSession(terminal, 2000, controller, terminal)
+        val session = HostTerminalSession(terminal, controller)
         val bitmap = Bitmap.createBitmap(1080, viewHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         fun draw() {
@@ -982,7 +981,7 @@ class TerminalSearchRevealTest {
             assertTrue(view.onSearchResult(deferred))
             assertTrue("WAIT target must reveal once projection catches up", view.topRow < -100)
         } finally {
-            session.finishIfRunning()
+            session.dispose()
             bitmap.recycle()
             window.destroy()
         }
@@ -993,12 +992,12 @@ class TerminalSearchRevealTest {
         private val worker: Thread,
         private val client: AtomicReference<Socket?>,
         val transport: KernelTelnetTransport,
-        val session: TerminalSession,
+        val session: HostTerminalSession,
     ) : AutoCloseable {
         override fun close() {
             try { client.get()?.close() } catch (_: Exception) {}
             try { server.close() } catch (_: Exception) {}
-            session.finishIfRunning()
+            session.dispose()
             worker.join(2_000)
         }
     }
@@ -1030,7 +1029,7 @@ class TerminalSearchRevealTest {
             }
         }
         val transport = KernelTelnetTransport(host.summary(), app, suppressLogin = true)
-        val session = TerminalSession(transport, 2000, controller, transport)
+        val session = HostTerminalSession(transport, controller)
         return LoopbackTelnet(server, worker, client, transport, session)
     }
 

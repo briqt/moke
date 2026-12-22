@@ -7,7 +7,6 @@ import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.*
 import com.briqt.moke.localized
-import com.termux.terminal.*
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -36,7 +35,7 @@ internal class NotAdmitted(val decision: Admission) : IllegalStateException("ter
  * A terminal the kernel serves: its screen projection, command pump and input, whatever its link. Only the
  * application owns this adapter. The view can detach at any time.
  */
-internal abstract class KernelTerminal(context: Context) : TerminalTransport, TerminalEngine.Factory {
+internal abstract class KernelTerminal(context: Context) {
     private val appContext = context.applicationContext
     protected val app: MokeApplication by lazy { appContext as MokeApplication }
     protected val bridge: KernelHost by lazy { app.kernelHost }
@@ -92,7 +91,7 @@ internal abstract class KernelTerminal(context: Context) : TerminalTransport, Te
     /** Runs on the main thread once the session ends, after the owner is cancelled and before the session hears of it. */
     protected open fun ended(snapshot: TerminalProjection, failure: Throwable?) = Unit
     /** Runs on the main thread when starting failed before the terminal was closed, including a refused admission. */
-    protected open fun failed(session: TerminalSession, failure: Throwable) = session.onEngineFailure()
+    protected open fun failed(session: HostTerminalSession, failure: Throwable) = session.onEngineFailure()
     /** Runs when the terminal closes and again once its handle is released; it must tolerate both. */
     protected open fun released() = Unit
 
@@ -104,14 +103,12 @@ internal abstract class KernelTerminal(context: Context) : TerminalTransport, Te
     protected fun usableHandle(): TerminalHandle? = handle?.takeIf { usable }
     protected val usable: Boolean get() = ready && !closed.get()
 
-    override fun create(events: TerminalOutput, columns: Int, rows: Int, cellWidth: Int, cellHeight: Int,
-                        transcriptRows: Int?, client: TerminalSessionClient): TerminalEngine {
-        val session = events as TerminalSession
-        engine = KernelScreen(this, session, client, VtSize(columns, rows, cellWidth, cellHeight))
-        return engine
-    }
+    /** Creates the screen [session] shows, before [start]. */
+    open fun create(session: HostTerminalSession, controller: TerminalController, size: VtSize): KernelScreen =
+        KernelScreen(this, session, controller, size).also { engine = it }
 
-    override fun start(session: TerminalSession, columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {
+    /** Connects and serves [session] until this closes, reporting its end there. Only the first call counts. */
+    open fun start(session: HostTerminalSession) {
         if (closed.get() || !started.compareAndSet(false, true)) return
         val seed = KernelSeed(engine.id, text(), engine.size, engine.cursor(), TerminalPalette.snapshot())
         bridge.scope.launch {
@@ -236,7 +233,7 @@ internal abstract class KernelTerminal(context: Context) : TerminalTransport, Te
         !closed.get() && pendingControl.isEmpty() && commands.trySend(action).isSuccess
     }
 
-    fun control(kind: ScreenCommand, action: TerminalCommand) = synchronized(pendingControl) {
+    open fun control(kind: ScreenCommand, action: TerminalCommand) = synchronized(pendingControl) {
         if (closed.get()) return@synchronized
         if (pendingControl.isEmpty() && commands.trySend(action).isSuccess) return@synchronized
         // Move the newest value to the end to preserve order across different changes.
@@ -291,11 +288,10 @@ internal abstract class KernelTerminal(context: Context) : TerminalTransport, Te
         val cost = if (input is VtInput.Paste) input.text.toByteArray().size else 1
         enqueue(cost) { it.send(input, count.toUInt(), token, mode, null) }
     }
-    override fun write(data: ByteArray, offset: Int, count: Int) {
-        if (!ready) return
-        if (count > LIMIT) return rejected()
-        val copy = data.copyOfRange(offset, offset + count)
-        enqueue(count) { it.literal(copy, false) }
+    /** Sends [text] as it is, without waiting. */
+    internal open fun write(text: String) {
+        val bytes = text.encodeToByteArray()
+        enqueue(bytes.size) { it.literal(bytes, false) }
     }
     internal open fun submit(text: String, enter: Boolean) {
         val bytes = text.encodeToByteArray()
@@ -326,8 +322,8 @@ internal abstract class KernelTerminal(context: Context) : TerminalTransport, Te
         }
     }
 
-    override fun updateSize(columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) = Unit
-    final override fun close() {
+    /** Ends the terminal and releases what it holds. Calls after the first do nothing. */
+    fun close() {
         if (!closed.compareAndSet(false, true)) return
         projectHealth(null)
         ready = false

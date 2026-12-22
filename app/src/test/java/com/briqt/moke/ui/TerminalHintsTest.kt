@@ -26,11 +26,11 @@ import androidx.compose.ui.semantics.getOrNull
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.*
 import com.briqt.moke.data.ScrollMode
+import com.briqt.moke.terminal.HostTerminalSession
 import com.briqt.moke.terminal.KernelScreen
 import com.briqt.moke.terminal.RecordingTerminal
 import com.briqt.moke.terminal.TerminalController
 import com.briqt.moke.ui.theme.MokeTheme
-import com.termux.terminal.TerminalSession
 import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
 import java.time.Duration
@@ -67,7 +67,7 @@ class TerminalHintsTest {
         val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
         val transport = RecordingTerminal(app)
         val controller = TerminalController(app)
-        val session = TerminalSession(transport, 2000, controller, transport)
+        val session = HostTerminalSession(transport, controller)
         try {
             session.updateSize(40, 10, 8, 16)
             val screen = session.emulator as KernelScreen
@@ -189,7 +189,7 @@ class TerminalHintsTest {
         val activity = window.get()
         val controller = TerminalController(activity)
         val transport = RecordingTerminal(activity)
-        val session = TerminalSession(transport, 2000, controller, transport)
+        val session = HostTerminalSession(transport, controller)
         val view = TerminalView(activity, null).apply {
             setTextSize(16)
             setTerminalViewClient(controller)

@@ -6,9 +6,9 @@ import android.view.inputmethod.EditorInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.briqt.moke.data.KeyboardMode
+import com.briqt.moke.terminal.HostTerminalSession
 import com.briqt.moke.terminal.TerminalController
 import com.briqt.moke.terminal.RecordingTerminal
-import com.termux.terminal.TerminalSession
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -162,7 +162,7 @@ private class MemoryView {
     val controller = TerminalController(InstrumentationRegistry.getInstrumentation().targetContext).apply { keyboardMode = KeyboardMode.IME; cursorBlink = false }
     private val terminal = RecordingTerminal(InstrumentationRegistry.getInstrumentation().targetContext)
     val typed: String get() = terminal.typed
-    private val session: TerminalSession = TerminalSession(terminal, 200, controller, terminal).apply { updateSize(80, 24, 8, 16) }
+    private val session: HostTerminalSession = HostTerminalSession(terminal, controller).apply { updateSize(80, 24, 8, 16) }
     val view = TerminalView(InstrumentationRegistry.getInstrumentation().targetContext, null).apply {
         setTerminalViewClient(controller); setTextSize(24); setTypeface(Typeface.MONOSPACE); layout(0, 0, 800, 500); attachSession(session)
     }

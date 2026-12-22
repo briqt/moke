@@ -5,13 +5,13 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
 import com.briqt.moke.MokeApplication
+import com.briqt.moke.terminal.HostTerminalSession
 import com.briqt.moke.terminal.KernelScreen
 import com.briqt.moke.terminal.PreviewTransport
 import com.briqt.moke.terminal.TerminalController
 import com.briqt.moke.terminal.TerminalPalette
 import com.briqt.moke.terminal.VtFrame
 import com.termux.terminal.DrawSource
-import com.termux.terminal.TerminalSession
 import com.termux.view.TerminalView
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
@@ -88,7 +88,7 @@ class AppearancePreviewTest {
         val controller = TerminalController(activity)
         val view = TerminalView(activity, null)
         val preview = PreviewTransport(activity)
-        val session = TerminalSession(preview, 200, controller, preview)
+        val session = HostTerminalSession(preview, controller)
         val image = Bitmap.createBitmap(2400, 600, Bitmap.Config.ARGB_8888)
         fun draw() = view.draw(Canvas(image))
         palette(0x102030)

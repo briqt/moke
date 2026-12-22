@@ -26,8 +26,7 @@ import com.briqt.moke.data.KeyboardMode
 import com.briqt.moke.terminal.attach.Attachments
 import com.briqt.moke.terminal.attach.ClipPaste
 import com.termux.terminal.TerminalEngine
-import com.termux.terminal.TerminalSession
-import com.termux.terminal.TerminalSessionClient
+import com.termux.view.TerminalSession
 import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
 import com.termux.view.textselection.SelectionContent
@@ -36,15 +35,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * 同时实现 {@link TerminalSessionClient}（会话回调）与 {@link TerminalViewClient}（视图/输入回调）。
+ * 接收会话与屏幕的事件，并实现 {@link TerminalViewClient}（视图/输入回调）。
  * 附加键的粘滞修饰状态（Ctrl/Alt）由 UI 层设置，经 read*Key() 反馈给 TerminalView。
  */
-class TerminalController(
+open class TerminalController(
     context: Context,
     private val onFinished: (Int) -> Unit = {},
     private val onTitle: (String?) -> Unit = {},
     private val onDirectory: (String) -> Unit = {},
-) : TerminalViewClient, TerminalSessionClient {
+) : TerminalViewClient {
 
     /** 有终端输出/屏幕更新时回调（供上层刷新会话"最后活动时间"）。 */
     var onActivity: (() -> Unit)? = null
@@ -130,13 +129,13 @@ class TerminalController(
     /** 软键盘模式（见 [KeyboardMode]）；改动后须 [restartInput] 让输入法重新取 EditorInfo。 */
     @Volatile var keyboardMode: KeyboardMode = KeyboardMode.SECURE
 
-    // ---------- TerminalSessionClient ----------
+    // ---------- 会话与屏幕事件，均在主线程 ----------
     internal var engineId: String? = null
     private var visibilityListener: Runnable? = null
-    override fun engineSessionId() = engineId ?: selectionSessionId
-    override fun activeTerminalId() = TerminalAlerts.visibleSessionId
-    override fun terminalVisible() = view?.isAttachedToWindow == true && isForegroundVisible()
-    override fun observeTerminalVisibility(callback: Runnable?) {
+    internal fun engineSessionId() = engineId ?: selectionSessionId
+    internal fun activeTerminalId() = TerminalAlerts.visibleSessionId
+    internal open fun terminalVisible() = view?.isAttachedToWindow == true && isForegroundVisible()
+    internal fun observeTerminalVisibility(callback: Runnable?) {
         visibilityListener?.let { TerminalAlerts.observeVisibility(it, false) }
         visibilityListener = callback
         callback?.let { TerminalAlerts.observeVisibility(it, true) }
@@ -149,21 +148,21 @@ class TerminalController(
     internal val staticNotice = _staticNotice.asStateFlow()
     internal fun showStaticNotice(text: String) { _staticNotice.value = text }
 
-    override fun onEngineFailure(session: TerminalSession) {
+    internal fun onEngineFailure() {
         _engineFailed.value = true
         view?.mokeCancelScroll()
         toast(R.string.terminal_engine_error)
     }
 
-    override fun onControl(session: TerminalSession, control: TerminalEngine.Control, id: Int, enabled: Boolean) {
+    internal fun onControl(control: TerminalEngine.Control) {
         view?.onEngineControl(control)
     }
 
-    override fun onTextChanged(changedSession: TerminalSession) { onActivity?.invoke(); view?.onScreenUpdated() }
-    override fun onTitleChanged(changedSession: TerminalSession) { onTitle(changedSession.title) }
-    override fun onDirectoryAt(session: TerminalSession, uri: String, row: Int, column: Int, alternate: Boolean,
+    internal fun onTextChanged() { onActivity?.invoke(); view?.onScreenUpdated() }
+    internal fun onTitleChanged(title: String) { onTitle(title) }
+    /** A complete OSC 7 report. [column] is negative when its place on the screen is unknown. */
+    internal fun onDirectoryAt(engine: TerminalEngine, uri: String, row: Int, column: Int, alternate: Boolean,
                                epoch: Long, generation: Long, shift: Long) {
-        val engine = session.emulator ?: return
         if (column < 0) {
             reports.removeAll { it.alternate == alternate }
             reportsVersion++
@@ -225,21 +224,17 @@ class TerminalController(
             val end = until.row(emulator) ?: return@mapNotNull null
             DirectoryEvidence(path, start, end, false).takeIf { start < end }
         }
-    override fun onSessionFinished(finishedSession: TerminalSession) { onFinished(finishedSession.exitStatus) }
+    internal fun onSessionFinished(exitCode: Int) { onFinished(exitCode) }
 
     /** Whether this session is the one the user is looking at; remote clipboard writes count only then. */
     var isForegroundVisible: () -> Boolean = { false }
 
-    override fun onCopyTextToClipboard(session: TerminalSession, text: String?) {
-        setClipboard(text)
-    }
-
     /** OSC 52: only the visible foreground session may write; background requests are dropped, not queued. */
-    override fun onRemoteCopyTextToClipboard(session: TerminalSession, text: String?) {
+    internal fun onRemoteCopyTextToClipboard(text: String) {
         if (isForegroundVisible()) setClipboard(text, remote = true)
     }
 
-    private fun setClipboard(text: String?, remote: Boolean = false) {
+    internal fun setClipboard(text: String?, remote: Boolean = false) {
         val written = !text.isNullOrEmpty() && runCatching {
             clipboard.setPrimaryClip(ClipData.newPlainText("moke", text))
         }.isSuccess
@@ -253,11 +248,11 @@ class TerminalController(
     internal var onAttachments: ((List<Uri>, Boolean) -> Unit)? = null
     internal var canUploadAttachments: () -> Boolean = { false }
 
-    override fun onPasteTextFromClipboard(session: TerminalSession?) =
+    internal fun onPasteTextFromClipboard(session: HostTerminalSession) =
         paste(session, expectedUpload = false, token = null)
 
     private fun paste(
-        session: TerminalSession?,
+        session: HostTerminalSession?,
         expectedUpload: Boolean,
         token: PasteConsentToken?,
     ) {
@@ -292,7 +287,7 @@ class TerminalController(
     }
 
     /** Types [text] into [session] as a paste (bracketed when the program asked for it), without Enter. */
-    private fun pasteText(session: TerminalSession, text: String) {
+    private fun pasteText(session: HostTerminalSession, text: String) {
         val emulator = session.emulator ?: return
         view?.mokePrepareForUserInput()
         emulator.paste(text)
@@ -305,13 +300,12 @@ class TerminalController(
     /** 远端响铃（title/body 为 null）或 OSC 9 / 777 通知：交给 [TerminalAlerts] 决定是否提醒。 */
     var onAlert: ((title: String?, body: String?) -> Unit)? = null
 
-    override fun onBell(session: TerminalSession) { onAlert?.invoke(null, null) }
+    internal fun onBell() { onAlert?.invoke(null, null) }
 
-    override fun onNotification(session: TerminalSession, title: String?, body: String?) { onAlert?.invoke(title, body) }
-    override fun onColorsChanged(session: TerminalSession) {
+    internal fun onNotification(title: String?, body: String?) { onAlert?.invoke(title, body) }
+    internal fun onColorsChanged() {
         view?.invalidate()
     }
-    override fun getTerminalCursorStyle(): Int = cursorStyle
 
     // ---------- TerminalViewClient ----------
     override fun onScale(scale: Float): Float {
@@ -668,7 +662,7 @@ class TerminalController(
 
     /** Pastes from an interactive menu item bound to [session], [expectedUpload], and [token]. */
     internal fun pasteFromMenu(
-        session: TerminalSession?,
+        session: HostTerminalSession,
         expectedUpload: Boolean,
         token: PasteConsentToken? = null,
     ) {
@@ -694,7 +688,7 @@ class TerminalController(
         val plain = selected == null
         val binding = view.bindingGeneration
         val hit = selected?.hit
-        val session = view.currentSession
+        val session = view.currentSession as? HostTerminalSession
         val entity = hit?.takeUnless { it.entity == TextEntity.TEXT }
         val entityMenu = selected != null && entity != null && onEntitySelected != null
         // Only plain-text selections can offer Paste; entity hits avoid reading clipboard description or minting tokens.

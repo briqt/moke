@@ -7,7 +7,6 @@ import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 
-import com.termux.terminal.TerminalSession;
 import java.util.function.BooleanSupplier;
 
 /** Full-editor selection/composition feedback, independent of terminal byte submission. */

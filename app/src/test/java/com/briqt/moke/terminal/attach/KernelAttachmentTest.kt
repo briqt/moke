@@ -206,8 +206,7 @@ class KernelAttachmentTest {
                     until("unchanged batch") { same.isCompleted }
                     val inserted = same.await()
                     assertTrue(inserted.inserted)
-                    val probe = "END-OK\r\u0004".toByteArray()
-                    terminal.write(probe, 0, probe.size)
+                    terminal.write("END-OK\r\u0004")
                     until("inserted line complete") {
                         exec("test -f $tag.end2 && echo done || echo waiting").trim() == "done"
                     }

@@ -19,13 +19,13 @@ import com.briqt.moke.core.uniffi.Kernel
 import com.briqt.moke.core.uniffi.OperationId
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
+import com.briqt.moke.terminal.HostTerminalSession
 import com.briqt.moke.terminal.KernelScreen
 import com.briqt.moke.terminal.KernelSeed
 import com.briqt.moke.terminal.RefusedTransport
 import com.briqt.moke.terminal.TerminalController
 import com.briqt.moke.terminal.TerminalStatusText
 import com.briqt.moke.ui.finishTerminalApplication
-import com.termux.terminal.TerminalSession
 import kotlinx.coroutines.yield
 import org.junit.After
 import com.briqt.moke.terminal.TmuxPresence
@@ -336,7 +336,7 @@ class AppLaunchSmokeTest {
         }
         val exitCodes = mutableListOf<Int>()
         val controller = TerminalController(app, onFinished = { exitCodes += it })
-        val session = TerminalSession(busy, 2000, controller, busy)
+        val session = HostTerminalSession(busy, controller)
         try {
             session.updateSize(80, 24, 8, 16)
             until("session ended") { exitCodes.isNotEmpty() }

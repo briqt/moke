@@ -7,7 +7,6 @@ import com.briqt.moke.core.uniffi.LocalKind
 import com.briqt.moke.core.uniffi.LocalOpen
 import com.briqt.moke.core.uniffi.OperationId
 import com.briqt.moke.core.uniffi.TerminalText
-import com.termux.terminal.TerminalSession
 
 /**
  * 不能连的会话（跳板机或网络已删除、列表解不开…）：内核本地链路一启动就按「连接失败」报出原因，
@@ -22,7 +21,7 @@ internal open class RefusedTransport(context: Context, reason: String) : KernelT
     override suspend fun open(kernel: Kernel, op: OperationId, seed: KernelSeed): Admission =
         kernel.openLocal(op, LocalOpen(seed.id, LocalKind.Refused, seed.text, seed.size, seed.cursor, seed.colors))
 
-    override fun failed(session: TerminalSession, failure: Throwable) {
+    override fun failed(session: HostTerminalSession, failure: Throwable) {
         screen.staticNotice(line)
         session.onProjectedEnd(-1)
     }

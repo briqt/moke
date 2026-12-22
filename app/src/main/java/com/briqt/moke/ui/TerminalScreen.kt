@@ -816,7 +816,7 @@ fun TerminalScreen(
                         val hints = !searchOpen && !hasAttachment && zoomHintSp == null && entityMenu == null
                         val health = if (hints && alive && ts.usesMosh) {
                             androidx.compose.runtime.key(ts.transport) {
-                                (ts.transport as? KernelTerminal)?.moshHealth?.collectAsState()?.value
+                                ts.transport.moshHealth.collectAsState().value
                             }
                         } else null
                         TerminalHints(
@@ -1018,7 +1018,7 @@ fun TerminalScreen(
                         showComposer = false
                         controller.showKeyboard()
                         if (text.isNotEmpty() || appendEnter) view.mokePrepareForUserInput()
-                        (ts.transport as? KernelTerminal)?.submit(text, appendEnter)
+                        ts.transport.submit(text, appendEnter)
                     },
                 )
                 extraKeysVisible -> ExtraKeys(
@@ -1185,7 +1185,7 @@ private fun KeyboardPanelOverlay(
  * 引擎就绪后由内核按当前终端模式编码。
  */
 private fun sendKey(ts: TermSession, controller: TerminalController, mods: Modifiers, key: KeyId): Modifiers {
-    val terminal = ts.transport as? KernelTerminal ?: return mods
+    val terminal = ts.transport
     val input = ExtraInput(key, mods)
     controller.view?.mokePrepareForUserInput()
     terminal.send(input.input())

@@ -3,7 +3,6 @@ package com.briqt.moke.terminal
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.termux.terminal.TerminalEngine
-import com.termux.terminal.TerminalSession
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -28,10 +27,11 @@ class DirectoryEvidenceTest {
         controller.directoryEvidence = { TerminalDirectory.reports("/unused") }
         controller.directoryReportFromTarget = { it.host == "box" }
         val terminal = RecordingTerminal(app)
-        val session = TerminalSession(terminal, 2000, controller, terminal)
+        val session = HostTerminalSession(terminal, controller)
         try {
             session.updateSize(40, 12, 8, 16)
-            for ((uri, row) in reports) session.onDirectoryAt(uri, row, 0, false, 0, 0, 0)
+            val screen = checkNotNull(session.emulator)
+            for ((uri, row) in reports) controller.onDirectoryAt(screen, uri, row, 0, false, 0, 0, 0)
             val evidence = TerminalController::class.java.getDeclaredMethod("evidence", TerminalEngine::class.java)
                 .apply { isAccessible = true }.invoke(controller, session.emulator) as SelectionEvidence
             return evidence.directories.map { Triple(it.path, it.fromRow, it.untilRow) }

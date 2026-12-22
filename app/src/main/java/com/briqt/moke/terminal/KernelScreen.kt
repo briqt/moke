@@ -3,20 +3,22 @@ package com.briqt.moke.terminal
 import android.view.Choreographer
 import android.view.KeyEvent
 import com.briqt.moke.core.uniffi.*
-import com.termux.terminal.*
+import com.termux.terminal.DrawSource
+import com.termux.terminal.TerminalEngine
 import com.termux.terminal.TerminalEngine.Control
 import com.termux.terminal.TerminalEngine.Screen
 import com.termux.terminal.TerminalEngine.Search
+import java.util.UUID
 import kotlinx.coroutines.*
 
 /** Main-thread projection. Native mutation, input encoding and replies belong to the session. */
 internal class KernelScreen(
     private val transport: KernelTerminal,
-    private val session: TerminalSession,
-    private val client: TerminalSessionClient,
+    private val session: HostTerminalSession,
+    private val controller: TerminalController,
     var size: VtSize,
 ) : TerminalEngine {
-    val id = client.engineSessionId() ?: session.mHandle
+    val id = controller.engineSessionId() ?: UUID.randomUUID().toString()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val reader by lazy { VtFrameReader() }
     private var handle: TerminalHandle? = null
@@ -47,7 +49,7 @@ internal class KernelScreen(
     private var token = 0uL
     private val screens = arrayOf(History(), History())
 
-    private fun visible() = binding > 0 && client.terminalVisible() && client.activeTerminalId() == id
+    private fun visible() = binding > 0 && controller.terminalVisible() && controller.activeTerminalId() == id
     private var sample = 0uL
     fun sampleChanged(value: ULong) {
         if (value <= sample || dead) return
@@ -66,7 +68,7 @@ internal class KernelScreen(
         pane = revision.toULong()
         publishContext()
     }
-    override fun transportStarted() = client.observeTerminalVisibility(::visibilityChanged)
+    fun observeVisibility() = controller.observeTerminalVisibility(::visibilityChanged)
     override fun visibilityChanged() { epoch++; publishContext() }
 
     fun project(
@@ -89,43 +91,42 @@ internal class KernelScreen(
         if (update.searchRefreshNeeded) search?.let { it.changed = maxOf(it.changed, update.textVersion) }
         if (next.gap) {
             full = true
-            (client as? TerminalController)?.invalidateDirectoryEvidence()
+            controller.invalidateDirectoryEvidence()
         }
         if (title != next.title) {
-            val old = title
             title = next.title
-            session.titleChanged(old, title)
+            controller.onTitleChanged(title)
         }
         for (event in update.events) when (val effect = event.effect) {
-            VtEngineEffect.Bell -> session.onBell()
-            is VtEngineEffect.Notification -> session.onNotification(effect.title, effect.body)
+            VtEngineEffect.Bell -> controller.onBell()
+            is VtEngineEffect.Notification -> controller.onNotification(effect.title, effect.body)
             is VtEngineEffect.Clipboard -> if (visible() && effect.sessionId == id && epoch == effect.visibilityEpoch) {
                 clipboardSequence = event.sequence
                 scope.launch {
                     if (runCatching { native.clipboardCurrent(id, effect.visibilityEpoch) }.getOrDefault(false) &&
                         !dead && visible() && epoch == effect.visibilityEpoch && clipboardSequence == event.sequence)
-                        session.onRemoteCopyTextToClipboard(effect.text)
+                        controller.onRemoteCopyTextToClipboard(effect.text)
                 }
             }
-            is VtEngineEffect.Directory -> session.onDirectoryAt(effect.uri, effect.point?.row ?: Int.MIN_VALUE,
+            is VtEngineEffect.Directory -> controller.onDirectoryAt(this, effect.uri, effect.point?.row ?: Int.MIN_VALUE,
                 effect.point?.col ?: -1, effect.alternate, effect.screenEpoch, effect.historyGeneration, effect.shift)
-            is VtEngineEffect.Color -> session.onColorsChanged()
+            is VtEngineEffect.Color -> controller.onColorsChanged()
             is VtEngineEffect.Mode -> {
                 if (effect.id.toInt() == 2004) bracketed = effect.enabled
-                session.onControl(Control.MODE, effect.id.toInt(), effect.enabled)
+                controller.onControl(Control.MODE)
             }
-            is VtEngineEffect.Screen -> session.onControl(Control.SCREEN, 0, effect.alternate)
+            is VtEngineEffect.Screen -> controller.onControl(Control.SCREEN)
             is VtEngineEffect.Reset -> {
                 if (effect.kind != VtResetKind.SOFT) bracketed = false
-                session.onControl(Control.RESET, effect.kind.ordinal, true)
+                controller.onControl(Control.RESET)
             }
-            is VtEngineEffect.SaveMode -> session.onControl(Control.SAVE_MODE, effect.id.toInt(), true)
-            is VtEngineEffect.RestoreMode -> session.onControl(Control.RESTORE_MODE, effect.id.toInt(), true)
-            VtEngineEffect.SaveCursor -> session.onControl(Control.SAVE_CURSOR, 0, true)
-            VtEngineEffect.RestoreCursor -> session.onControl(Control.RESTORE_CURSOR, 0, true)
+            is VtEngineEffect.SaveMode -> controller.onControl(Control.SAVE_MODE)
+            is VtEngineEffect.RestoreMode -> controller.onControl(Control.RESTORE_MODE)
+            VtEngineEffect.SaveCursor -> controller.onControl(Control.SAVE_CURSOR)
+            VtEngineEffect.RestoreCursor -> controller.onControl(Control.RESTORE_CURSOR)
             is VtEngineEffect.Title, is VtEngineEffect.Reply -> Unit
         }
-        client.onTextChanged(session)
+        controller.onTextChanged()
         requestFrame()
     }
 
@@ -179,7 +180,7 @@ internal class KernelScreen(
                         retryMillis = 16L
                         oversized = false
                         base = image
-                        val view = (client as? TerminalController)?.view
+                        val view = controller.view
                         view?.onEngineFrameInstalled(image)
                         if (image.firstRow() == top && image.stamp.fractionQ16 == fraction) {
                             view?.invalidate()
@@ -229,19 +230,19 @@ internal class KernelScreen(
 
     /** Spoken content follows the drawn frame: the first one on a binding, a text change or a scroll. */
     private fun describe(previous: VtFrame?, image: VtFrame) {
-        val view = (client as? TerminalController)?.view ?: return
+        val view = controller.view ?: return
         if (!view.describesContent()) return
         if (previous != null && previous.stamp.textVersion == image.stamp.textVersion &&
             previous.firstRow() == image.firstRow()) return
         val owner = binding
         view.post {
-            if (!dead && owner == binding && (client as? TerminalController)?.view === view) view.describeContent()
+            if (!dead && owner == binding && controller.view === view) view.describeContent()
         }
     }
 
     /** Shows [text] in place of the screen, for a terminal that never had one. */
     fun staticNotice(text: String) {
-        (client as? TerminalController)?.showStaticNotice(text)
+        controller.showStaticNotice(text)
     }
     override fun detachView(binding: Long) {
         if (binding != this.binding || binding <= 0) return
@@ -257,7 +258,7 @@ internal class KernelScreen(
     }
     override fun close() {
         dead = true
-        client.observeTerminalVisibility(null)
+        controller.observeTerminalVisibility(null)
         scope.cancel()
         base = null
         shown = null
@@ -288,7 +289,7 @@ internal class KernelScreen(
         val image = shown?.takeIf { it.firstRow() == firstRow } ?: return ""
         return image.lines.joinToString("\n") { String(it.bytes, ROW_HEADER, it.units * 2, Charsets.UTF_16LE).trimEnd() }
     }
-    fun cursor() = (client.terminalCursorStyle ?: DrawSource.BLOCK).coerceIn(0,2).toUByte()
+    fun cursor() = controller.cursorStyle.coerceIn(0,2).toUByte()
     private fun change(kind: ScreenCommand, mutation: VtMutation) {
         transport.control(kind) { it.control(mutation) }
     }
@@ -303,7 +304,7 @@ internal class KernelScreen(
         val next = VtMutation.Resize(size, anchor)
         val owner = binding
         val request = ++resizeSequence
-        val viewAtStart = (client as? TerminalController)?.view?.takeIf {
+        val viewAtStart = controller.view?.takeIf {
             it.mEmulator === this && it.bindingGeneration == owner
         }
         val actionSerial = viewAtStart?.viewportActionSerial ?: -1L
@@ -315,7 +316,7 @@ internal class KernelScreen(
             val applied = if (searchActive) native.gridAnchor()?.basis else null
             withContext(Dispatchers.Main) {
                 if (dead || owner != binding || request != resizeSequence) return@withContext
-                val view = (client as? TerminalController)?.view?.takeIf {
+                val view = controller.view?.takeIf {
                     it.mEmulator === this@KernelScreen && it.bindingGeneration == owner
                 } ?: return@withContext
                 view.onEngineResizeApplied(request, actionSerial, applied?.historyGeneration, moved?.row)
@@ -622,7 +623,7 @@ internal class KernelScreen(
                 catch (e: Exception) { failure = e }
                 running = false
                 if (search !== this@Results || binding != owner || dead) return@launch
-                val view = (client as? TerminalController)?.view?.takeIf {
+                val view = controller.view?.takeIf {
                     it.mEmulator === this@KernelScreen && it.bindingGeneration == owner
                 }
                 val found = value
@@ -721,11 +722,9 @@ internal class KernelScreen(
         transport.send(VtInput.Physical(key,(modifiers ushr 28).toUByte()))
         return true
     }
-    override fun encodeCharacter(codePoint: Int, physical: Boolean, controlDown: Boolean, altDown: Boolean,
-                                 destination: ByteArray): Int {
+    fun sendCharacter(codePoint: Int, physical: Boolean, controlDown: Boolean, altDown: Boolean) {
         val mask = (if (controlDown) 4 else 0) or (if (altDown) 8 else 0)
         transport.send(VtInput.Character(codePoint.toUInt(),physical,mask.toUByte()))
-        return 0
     }
     override fun sendMouseEvent(button: Int, x: Int, y: Int, pressed: Boolean) =
         transport.send(VtInput.Mouse(button.toUByte(),x,y,pressed))

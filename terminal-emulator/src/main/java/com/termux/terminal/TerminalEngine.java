@@ -1,15 +1,7 @@
 package com.termux.terminal;
 
-/** One main-thread terminal per session. Feed delivers ordered effects synchronously via
- * the factory's TerminalOutput (including replies, title, clipboard, directory and bell).
- * Transport writes stay with the session. */
+/** One main-thread terminal per session, created on its first size. */
 public interface TerminalEngine {
-    /** Creates a session on the first resize. */
-    interface Factory {
-        TerminalEngine create(TerminalOutput events, int columns, int rows, int cellWidth, int cellHeight,
-                              Integer transcriptRows, TerminalSessionClient client);
-    }
-
     /** Stable identity for one screen, including while the other screen is active. */
     interface Screen {
         int getActiveRows();
@@ -50,7 +42,6 @@ public interface TerminalEngine {
     default boolean sendKeyIntent(int keyCode, int modifiers) { return false; }
     default void sendScrollIntent(boolean arrows, int units, int x, int y, long gesture) {}
     default void cancelScroll(long gesture) {}
-    default void transportStarted() {}
     default void visibilityChanged() {}
     default void viewport(long binding, int top, float fraction) {}
     default boolean needsSearchRefresh() { return true; }
@@ -79,8 +70,6 @@ public interface TerminalEngine {
 
     boolean isMouseTrackingActive();
     boolean isBracketedPasteMode();
-    /** Write one scalar and optional escape to a borrowed five-byte destination. */
-    int encodeCharacter(int codePoint, boolean physical, boolean controlDown, boolean altDown, byte[] destination);
     void sendMouseEvent(int button, int x, int y, boolean pressed);
     void paste(String text);
 

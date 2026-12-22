@@ -5,9 +5,9 @@ import com.briqt.moke.core.uniffi.Admission
 import com.briqt.moke.core.uniffi.Kernel
 import com.briqt.moke.core.uniffi.OperationId
 import com.briqt.moke.core.uniffi.TerminalContext
+import com.briqt.moke.core.uniffi.TerminalHandle
 import com.briqt.moke.core.uniffi.TerminalText
 import com.briqt.moke.core.uniffi.VtInput
-import com.termux.terminal.TerminalSession
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -19,7 +19,7 @@ internal open class RecordingTerminal(context: Context) : KernelTerminal(context
     val sent = CopyOnWriteArrayList<VtInput>()
     val submitted = CopyOnWriteArrayList<Pair<String, Boolean>>()
     val inserted = CopyOnWriteArrayList<Pair<String, TerminalContext?>>()
-    val written = CopyOnWriteArrayList<ByteArray>()
+    /** Resizes the screen asked the kernel for; its first size is not one. */
     @Volatile var resizes = 0
     /** What [insert] answers, as the kernel would once it took or refused the insertion. */
     @Volatile var accepts = false
@@ -30,8 +30,11 @@ internal open class RecordingTerminal(context: Context) : KernelTerminal(context
     override val owner = KernelOwner()
     override fun text() = TerminalText("", "", emptyMap(), "", "", "", "", "", "")
     override suspend fun open(kernel: Kernel, op: OperationId, seed: KernelSeed): Admission = Admission.INVALID
-    override fun start(session: TerminalSession, columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) = Unit
-    override fun updateSize(columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) { resizes++ }
+    override fun start(session: HostTerminalSession) = Unit
+    override fun control(kind: ScreenCommand, action: suspend (TerminalHandle) -> Unit) {
+        if (kind == ScreenCommand.RESIZE) resizes++
+        super.control(kind, action)
+    }
 
     override fun send(input: VtInput, count: Int, token: ULong?, mode: Long) {
         repeat(count) { sent += input }
@@ -42,11 +45,7 @@ internal open class RecordingTerminal(context: Context) : KernelTerminal(context
         inserted += text to expected
         return accepts
     }
-    override fun write(data: ByteArray, offset: Int, count: Int) {
-        val bytes = data.copyOfRange(offset, offset + count)
-        written += bytes
-        synchronized(typing) { typing.append(bytes.decodeToString()) }
-    }
+    override fun write(text: String) { synchronized(typing) { typing.append(text) } }
 
     /** The text of every paste intent so far, in order. */
     fun pasted(): List<String> = sent.filterIsInstance<VtInput.Paste>().map { it.text }

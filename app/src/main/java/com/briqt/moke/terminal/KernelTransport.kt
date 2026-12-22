@@ -9,7 +9,6 @@ import com.briqt.moke.data.Route
 import com.briqt.moke.data.routeSpec
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.networkRecovery
-import com.termux.terminal.TerminalSession
 import android.widget.Toast
 import com.briqt.moke.R
 import com.briqt.moke.localized
@@ -86,7 +85,7 @@ internal abstract class KernelTransport(
         recovery(snapshot, failure)?.let(onRecovery)
     }
 
-    override fun failed(session: TerminalSession, failure: Throwable) {
+    override fun failed(session: HostTerminalSession, failure: Throwable) {
         if (cancelledApproval.get()) session.onProjectedEnd(-1) else super.failed(session, failure)
     }
 

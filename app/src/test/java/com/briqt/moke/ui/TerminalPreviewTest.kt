@@ -6,6 +6,7 @@ import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
+import com.briqt.moke.terminal.HostTerminalSession
 import com.briqt.moke.terminal.sftp.SftpStatus
 import com.briqt.moke.terminal.sftp.SftpStatusException
 import com.briqt.moke.data.CredentialCrypto
@@ -19,7 +20,6 @@ import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.data.summary
 import com.briqt.moke.terminal.KernelTerminal
 import com.briqt.moke.terminal.TerminalStatusText
-import com.termux.terminal.TerminalSession
 import com.termux.view.TerminalView
 import com.briqt.moke.terminal.sftp.DirectoryPreviewException
 import com.briqt.moke.terminal.sftp.RemoteEntry
@@ -50,9 +50,9 @@ class PreviewTestStorage {
 }
 
 @Implements(KernelTerminal::class, isInAndroidSdk = false)
-class PreviewTestShell {
+internal class PreviewTestShell {
     // These fixtures report directories and exercise file actions without a remote session.
-    @Implementation fun start(session: TerminalSession, columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {}
+    @Implementation fun start(session: HostTerminalSession) {}
 }
 
 @Implements(KernelFiles::class, isInAndroidSdk = false)
@@ -257,7 +257,8 @@ class TerminalPreviewTest {
             view.attachSession(ts.session)
             shadowOf(Looper.getMainLooper()).idle()
             ts.dataReady.value = true
-            fun report(path: String, row: Int) = ts.session.onDirectoryAt("file://target.example$path", row, 0, false, 0, 0, 0)
+            fun report(path: String, row: Int) =
+                controller.onDirectoryAt(checkNotNull(ts.session.emulator), "file://target.example$path", row, 0, false, 0, 0, 0)
             report("/work", 0)
             report("/work", 1)
             awaitState { vm.terminalDirectory(ts)?.key != null }

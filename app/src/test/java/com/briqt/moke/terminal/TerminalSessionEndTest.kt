@@ -5,7 +5,6 @@ import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.*
 import com.briqt.moke.ui.finishTerminalApplication
-import com.termux.terminal.TerminalSession
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
@@ -39,7 +38,7 @@ class TerminalSessionEndTest {
     }
 
     private fun session(terminal: KernelTerminal, controller: TerminalController) =
-        TerminalSession(terminal, 200, controller, terminal)
+        HostTerminalSession(terminal, controller)
 
     /** A terminal whose admission, final projection and frame reads wait for the test. It never uses the kernel. */
     private inner class Scripted(private val ending: Ending, private val events: MutableList<String>) : KernelTerminal(app) {
@@ -90,7 +89,7 @@ class TerminalSessionEndTest {
             return Admission.BUSY
         }
         override fun ended(snapshot: TerminalProjection, failure: Throwable?) { events += "outcome known" }
-        override fun failed(session: TerminalSession, failure: Throwable) =
+        override fun failed(session: HostTerminalSession, failure: Throwable) =
             if (ending == Ending.NOT_STARTED_QUIETLY) session.onProjectedEnd(ending.code) else super.failed(session, failure)
         @Synchronized override fun released() { releases++ }
 
@@ -196,8 +195,7 @@ class TerminalSessionEndTest {
         val controller = TerminalController(app, onFinished = { codes += it })
         var closes = 0
         val terminal = object : RecordingTerminal(app) {
-            override fun start(session: TerminalSession, columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) =
-                error("Refused")
+            override fun start(session: HostTerminalSession): Unit = error("Refused")
             override fun released() { closes++ }
         }
         val session = session(terminal, controller)

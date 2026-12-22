@@ -35,7 +35,6 @@ import com.termux.terminal.TerminalEngine.Screen;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 
-import com.termux.terminal.TerminalSession;
 import com.termux.view.textselection.SelectionContent;
 import com.termux.view.textselection.TextSelectionCursorController;
 
@@ -1049,9 +1048,9 @@ public final class TerminalView extends View {
             if (action == MokeScroll.ACTION_WHEEL || action == MokeScroll.ACTION_ARROWS) followCurrentScreen();
             x = Math.max(1, Math.min(emulator.getColumns(), (int) Math.floor(px / mRenderer.mFontWidth) + 1));
             y = Math.max(1, Math.min(emulator.getRows(), currentScreenRow(py) + 1));
-            // One wheel notch scrolls several program rows; one notch per that many line heights keeps
-            // content under the finger. An arrow key moves one row. No phone-side acceleration is added.
-            unitPixels = mRenderer.mFontLineSpacing * (action == MokeScroll.ACTION_WHEEL ? session.getMokeWheelLineHeights() : 1.0);
+            // One wheel notch or arrow key per line height, as touchpads do. A program that scrolls several
+            // rows per notch moves faster than the finger. No phone-side acceleration is added.
+            unitPixels = mRenderer.mFontLineSpacing;
         }
     }
 

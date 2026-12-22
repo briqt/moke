@@ -71,6 +71,7 @@ import com.briqt.moke.R
 import com.briqt.moke.terminal.TerminalGlyphs
 import com.briqt.moke.terminal.FontCatalog
 import com.briqt.moke.terminal.FontInstallState
+import com.briqt.moke.terminal.HostTerminalSession
 import com.briqt.moke.terminal.PreviewTransport
 import com.briqt.moke.terminal.TermColorScheme
 import com.briqt.moke.terminal.TerminalController
@@ -78,7 +79,6 @@ import com.briqt.moke.terminal.TerminalThemes
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
-import com.termux.terminal.TerminalSession
 import com.termux.view.TerminalView
 import androidx.compose.material3.SliderDefaults
 
@@ -464,7 +464,7 @@ private fun AppearancePreview(
     val controller = remember { TerminalController(context) }
     val view = remember { TerminalView(context, null).apply { setGlyphPainter(TerminalGlyphs()) } }
     val preview = remember { PreviewTransport(context) }
-    val session = remember { TerminalSession(preview, 200, controller, preview) }
+    val session = remember { HostTerminalSession(preview, controller) }
     val density = LocalDensity.current.density
 
     DisposableEffect(Unit) {

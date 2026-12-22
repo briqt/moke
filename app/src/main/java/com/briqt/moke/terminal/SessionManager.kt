@@ -28,8 +28,6 @@ import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.terminal.attach.AttachmentInputTracker
 import com.briqt.moke.terminal.attach.AttachmentStatus
 import com.briqt.moke.terminal.attach.AttachmentUploads
-import com.termux.terminal.TerminalSession
-import com.termux.terminal.TerminalTransport
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -56,8 +54,8 @@ class TermSession internal constructor(
     val id: String,
     val host: HostSummary,
     val controller: TerminalController,
-    val session: TerminalSession,
-    val transport: TerminalTransport,
+    internal val session: HostTerminalSession,
+    internal val transport: KernelTerminal,
     val jumpHost: HostSummary?,
     val network: NetworkSummary?,
     val scopeKey: TmuxScope,
@@ -79,14 +77,14 @@ class TermSession internal constructor(
     /** Latest batch of files pasted or shared into this session; null when nothing to show. */
     val attachments = MutableStateFlow<AttachmentStatus?>(null)
     internal val attachmentInputTracker = AttachmentInputTracker(tmuxIntent != TmuxIntent.None) { revision ->
-        if (transport is KernelTerminal) transport.paneChanged(revision)
+        transport.paneChanged(revision)
     }
     private val userInputs = AtomicLong()
     /** Counts the user's own keyboard, extra-key, composer and paste input, never protocol replies. */
     val userInputCount: Long get() = userInputs.get()
     fun noteUserInput() {
         userInputs.incrementAndGet()
-        (session.emulator as? KernelScreen)?.inputChanged()
+        session.emulator?.inputChanged()
     }
 
     /** Whether this session's transport is mosh; [host] keeps the saved settings that bind authentication. */
@@ -275,7 +273,7 @@ class SessionManager internal constructor(
             else -> sshTransport(host, jumpHost, network, scopeKey.networkEpoch, suppressLogin, onRecovery, command, observer, observeTmux, autoPorts)
         }
         controller.engineId = id
-        val session = TerminalSession(transport, 2000, controller, transport)
+        val session = HostTerminalSession(transport, controller)
         val ts = TermSession(
             id = id, host = host, controller = controller, session = session, transport = transport,
             jumpHost = jumpHost, network = network,

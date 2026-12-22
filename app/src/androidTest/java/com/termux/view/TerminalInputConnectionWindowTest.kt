@@ -8,10 +8,10 @@ import android.view.inputmethod.InputMethodManager
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.briqt.moke.data.KeyboardMode
+import com.briqt.moke.terminal.HostTerminalSession
 import com.briqt.moke.terminal.TerminalController
 import com.briqt.moke.ui.MokeActivityFixture
 import com.briqt.moke.terminal.RecordingTerminal
-import com.termux.terminal.TerminalSession
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -23,14 +23,14 @@ class TerminalInputConnectionWindowTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         MokeActivityFixture.open().use { fixture ->
             lateinit var view: TerminalView
-            lateinit var session: TerminalSession
+            lateinit var session: HostTerminalSession
             lateinit var controller: TerminalController
             lateinit var connection: TerminalInputConnection
             lateinit var terminal: RecordingTerminal
             fixture.onActivity { activity ->
                 controller = TerminalController(activity).apply { keyboardMode = KeyboardMode.IME; cursorBlink = false }
                 terminal = RecordingTerminal(activity)
-                session = TerminalSession(terminal, 200, controller, terminal).apply { updateSize(80, 24, 8, 16) }
+                session = HostTerminalSession(terminal, controller).apply { updateSize(80, 24, 8, 16) }
                 view = TerminalView(activity, null).apply {
                     isFocusable = true
                     isFocusableInTouchMode = true

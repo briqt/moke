@@ -7,7 +7,6 @@ import com.briqt.moke.core.uniffi.Admission
 import com.briqt.moke.core.uniffi.Kernel
 import com.briqt.moke.core.uniffi.OperationId
 import com.briqt.moke.ui.finishTerminalApplication
-import com.termux.terminal.TerminalSession
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
@@ -41,7 +40,7 @@ class TerminalBarrierTest {
     fun aBarrierWaitsForEarlierCommandsAndFailsWithItsTerminal(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         val terminal = PreviewTransport(app)
-        val session = TerminalSession(terminal, 200, TerminalController(app), terminal)
+        val session = HostTerminalSession(terminal, TerminalController(app))
         try {
             session.updateSize(40, 10, 8, 16)
             // Resolved only after every command queued before it ran.
@@ -76,10 +75,10 @@ class TerminalBarrierTest {
         // Its start ends by itself, before any close: the admission is refused.
         val terminal = object : PreviewTransport(app) {
             override suspend fun open(kernel: Kernel, op: OperationId, seed: KernelSeed) = Admission.BUSY
-            override fun failed(session: TerminalSession, failure: Throwable) = Unit
+            override fun failed(session: HostTerminalSession, failure: Throwable) = Unit
             override fun released() { ended.complete(Unit) }
         }
-        val session = TerminalSession(terminal, 200, TerminalController(app), terminal)
+        val session = HostTerminalSession(terminal, TerminalController(app))
         try {
             session.updateSize(40, 10, 8, 16)
             until("start ended") { ended.isCompleted }

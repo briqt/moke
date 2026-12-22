@@ -27,9 +27,9 @@ import com.briqt.moke.data.StoreResult
 import com.briqt.moke.data.summary
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
+import com.briqt.moke.terminal.HostTerminalSession
 import com.briqt.moke.terminal.PreviewTransport
 import com.briqt.moke.terminal.TerminalController
-import com.termux.terminal.TerminalSession
 import com.termux.view.TerminalView
 import java.time.Duration
 import org.junit.Assert.assertEquals
@@ -91,7 +91,7 @@ class RecoveryUiTest {
         val controller = TerminalController(app)
         // A terminal that never started reports the failure the way a failed engine does.
         val preview = PreviewTransport(app)
-        val session = TerminalSession(preview, 200, controller, preview)
+        val session = HostTerminalSession(preview, controller)
         try {
             session.onEngineFailure()
             shadowOf(Looper.getMainLooper()).idle()

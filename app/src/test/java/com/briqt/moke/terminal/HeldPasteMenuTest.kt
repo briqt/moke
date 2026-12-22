@@ -16,7 +16,6 @@ import android.widget.FrameLayout
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.VtInput
 import com.briqt.moke.ui.finishTerminalApplication
-import com.termux.terminal.TerminalSession
 import com.termux.view.TerminalView
 import com.termux.view.textselection.TextSelectionCursorController
 import java.util.concurrent.CopyOnWriteArrayList
@@ -71,7 +70,7 @@ class HeldPasteMenuTest {
                 if (input is VtInput.Paste) pastes += input.text else super.send(input, count, token, mode)
             }
         }
-        val session = TerminalSession(terminal, 200, controller, terminal)
+        val session = HostTerminalSession(terminal, controller)
         val uploads = mutableListOf<Pair<List<Uri>, Boolean>>()
         controller.canUploadAttachments = { true }
         controller.onAttachments = { uris, announced -> uploads += uris to announced }

@@ -25,6 +25,7 @@ import com.briqt.moke.R
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.summary
 import com.briqt.moke.MokeApplication
+import com.briqt.moke.terminal.HostTerminalSession
 import com.briqt.moke.terminal.TermSession
 import com.briqt.moke.terminal.TerminalAlerts
 import com.briqt.moke.terminal.TerminalController
@@ -44,7 +45,6 @@ import com.briqt.moke.core.uniffi.VtInput
 import com.briqt.moke.terminal.KernelScreen
 import com.briqt.moke.terminal.PreviewTransport
 import com.briqt.moke.terminal.RecordingTerminal
-import com.termux.terminal.TerminalSession
 import com.termux.view.TerminalView
 import com.termux.view.textselection.TextSelectionCursorController
 import java.util.concurrent.CopyOnWriteArrayList
@@ -107,13 +107,13 @@ class TerminalOverflowPasteMenuTest {
         val externalUri = externalTestUri("clip-note.png")
         val uploadScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val previousVisibleSession = TerminalAlerts.visibleSessionId
-        var recorded: Pair<TerminalSession, TerminalController>? = null
+        var recorded: Pair<HostTerminalSession, TerminalController>? = null
 
         try {
             MokeActivityFixture.open().use { window ->
                 lateinit var controller: TerminalController
                 lateinit var terminalView: TerminalView
-                lateinit var session: TerminalSession
+                lateinit var session: HostTerminalSession
                 lateinit var transport: RecordingTerminal
                 lateinit var termSession: TermSession
                 lateinit var attachmentUploads: AttachmentUploads
@@ -134,10 +134,10 @@ class TerminalOverflowPasteMenuTest {
                     controller.engineId = "live-session"
                     controller.isForegroundVisible = { true }
                     TerminalAlerts.visibleSessionId = "live-session"
-                    session = TerminalSession(transport, 200, controller, transport)
+                    session = HostTerminalSession(transport, controller)
                     recorded = session to controller
                     terminalView.attachSession(session)
-                    session.initializeEmulator(80, 24, 10, 20)
+                    session.updateSize(80, 24, 10, 20)
 
                     val host = Host()
                     termSession = TermSession(
@@ -383,13 +383,13 @@ class TerminalOverflowPasteMenuTest {
     fun popupTouchPositiveControlPastesWhilePressTimeFileToTextSwapCancelsWithoutAPaste() {
         val uploads = CopyOnWriteArrayList<Pair<List<Uri>, Boolean>>()
         val externalUri = externalTestUri("swap-note.png")
-        var recorded: Pair<TerminalSession, TerminalController>? = null
+        var recorded: Pair<HostTerminalSession, TerminalController>? = null
 
         try {
             MokeActivityFixture.open().use { window ->
                 lateinit var controller: TerminalController
                 lateinit var terminalView: TerminalView
-                lateinit var session: TerminalSession
+                lateinit var session: HostTerminalSession
                 lateinit var transport: RecordingTerminal
                 lateinit var clipboard: ClipboardManager
                 lateinit var activityDecor: View
@@ -408,10 +408,10 @@ class TerminalOverflowPasteMenuTest {
                     controller.canUploadAttachments = { true }
                     controller.onAttachments = { uris, announced -> uploads += uris to announced }
                     transport = RecordingTerminal(activity)
-                    session = TerminalSession(transport, 200, controller, transport)
+                    session = HostTerminalSession(transport, controller)
                     recorded = session to controller
                     terminalView.attachSession(session)
-                    session.initializeEmulator(80, 24, 10, 20)
+                    session.updateSize(80, 24, 10, 20)
 
                     activity.setContent {
                         MokeTheme(darkTheme = true) {
@@ -518,7 +518,7 @@ class TerminalOverflowPasteMenuTest {
     fun nativeActionModeDetachesFocusListenersAndRevokesConsentIntoConfirmOnFocusLoss() {
         val pastes = CopyOnWriteArrayList<String>()
         val inserted = CopyOnWriteArrayList<String>()
-        var preview: TerminalSession? = null
+        var preview: HostTerminalSession? = null
         var previewController: TerminalController? = null
         val recordedCalls = CopyOnWriteArrayList<Pair<List<Uri>, Boolean>>()
         val uploaderRuns = AtomicInteger(0)
@@ -530,7 +530,7 @@ class TerminalOverflowPasteMenuTest {
             MokeActivityFixture.open().use { window ->
                 lateinit var controller: TerminalController
                 lateinit var terminalView: TerminalView
-                lateinit var session: TerminalSession
+                lateinit var session: HostTerminalSession
                 lateinit var termSession: TermSession
                 lateinit var attachmentUploads: AttachmentUploads
                 lateinit var clipboard: ClipboardManager
@@ -558,7 +558,7 @@ class TerminalOverflowPasteMenuTest {
                     controller.engineId = "am-session"
                     controller.isForegroundVisible = { true }
                     TerminalAlerts.visibleSessionId = "am-session"
-                    session = TerminalSession(transport, 200, controller, transport)
+                    session = HostTerminalSession(transport, controller)
                     preview = session
                     previewController = controller
                     terminalView.attachSession(session)
@@ -722,7 +722,7 @@ class TerminalOverflowPasteMenuTest {
     }
 
     /** Disposing a measured session unregisters its screen from visibility changes. */
-    private fun release(recorded: Pair<TerminalSession, TerminalController>?) {
+    private fun release(recorded: Pair<HostTerminalSession, TerminalController>?) {
         instrumentation.runOnMainSync {
             recorded?.first?.dispose()
             recorded?.second?.view = null

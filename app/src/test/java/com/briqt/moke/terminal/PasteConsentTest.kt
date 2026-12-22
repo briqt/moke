@@ -22,7 +22,6 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import com.briqt.moke.ui.TerminalTopBarOverflowMenu
 import com.briqt.moke.ui.theme.MokeTheme
-import com.termux.terminal.TerminalSession
 import com.termux.view.TerminalView
 import java.time.Duration
 import kotlinx.coroutines.cancel
@@ -46,7 +45,7 @@ class PasteConsentTest {
     private lateinit var view: TerminalView
     private lateinit var controller: TerminalController
     private lateinit var terminal: RecordingTerminal
-    private lateinit var session: TerminalSession
+    private lateinit var session: HostTerminalSession
     private val main = shadowOf(Looper.getMainLooper())
 
     @Before fun setup() {
@@ -60,7 +59,7 @@ class PasteConsentTest {
         activity.setContentView(view, FrameLayout.LayoutParams(600, 400))
         view.layout(0, 0, 600, 400)
         terminal = RecordingTerminal(activity)
-        session = TerminalSession(terminal, 2000, controller, terminal)
+        session = HostTerminalSession(terminal, controller)
         view.attachSession(session)
         main.idle()
     }
@@ -121,21 +120,21 @@ class PasteConsentTest {
         val consentA = controller.selectionPasteState()
         assertTrue(consentA.canPaste && consentA.announcesUpload)
         assertNotNull(consentA.token)
-        controller.pasteFromMenu(view.currentSession, expectedUpload = true, token = consentA.token)
+        controller.pasteFromMenu(session, expectedUpload = true, token = consentA.token)
         assertEquals(listOf(listOf(imageA) to true), uploads)
         uploads.clear()
 
         cm.setPrimaryClip(imageClip(imageA))
         val beforeSameMimeSwap = controller.selectionPasteState()
         cm.setPrimaryClip(imageClip(imageB))
-        controller.pasteFromMenu(view.currentSession, expectedUpload = true, token = beforeSameMimeSwap.token)
+        controller.pasteFromMenu(session, expectedUpload = true, token = beforeSameMimeSwap.token)
         assertEquals(listOf(listOf(imageB) to false), uploads)
         uploads.clear()
 
         cm.setPrimaryClip(imageClip(imageA))
         val beforeMultiSwap = controller.selectionPasteState()
         cm.setPrimaryClip(imageClip(imageA, imageB))
-        controller.pasteFromMenu(view.currentSession, expectedUpload = true, token = beforeMultiSwap.token)
+        controller.pasteFromMenu(session, expectedUpload = true, token = beforeMultiSwap.token)
         assertEquals(listOf(listOf(imageA, imageB) to false), uploads)
         uploads.clear()
 
@@ -144,7 +143,7 @@ class PasteConsentTest {
         assertFalse(beforeTextToFileSwap.announcesUpload)
         assertNull(beforeTextToFileSwap.token)
         cm.setPrimaryClip(imageClip(imageB))
-        controller.pasteFromMenu(view.currentSession, expectedUpload = false, token = beforeTextToFileSwap.token)
+        controller.pasteFromMenu(session, expectedUpload = false, token = beforeTextToFileSwap.token)
         assertEquals(listOf(listOf(imageB) to false), uploads)
         uploads.clear()
 
@@ -152,7 +151,7 @@ class PasteConsentTest {
         val beforeFileToTextSwap = controller.selectionPasteState()
         terminal.sent.clear()
         cm.setPrimaryClip(ClipData.newPlainText("osc52", "rm -rf /\n"))
-        controller.pasteFromMenu(view.currentSession, expectedUpload = true, token = beforeFileToTextSwap.token)
+        controller.pasteFromMenu(session, expectedUpload = true, token = beforeFileToTextSwap.token)
         assertTrue(terminal.pasted().isEmpty())
         assertTrue(uploads.isEmpty())
 
@@ -181,7 +180,7 @@ class PasteConsentTest {
                             extraKeysVisible = true,
                             onPaste = { expectedUpload, token ->
                                 if (canSendPaste) {
-                                    controller.pasteFromMenu(view.currentSession, expectedUpload, token)
+                                    controller.pasteFromMenu(session, expectedUpload, token)
                                 }
                             },
                         )
@@ -425,7 +424,7 @@ class PasteConsentTest {
         val afterFocusState = unfocusedSession.currentState(windowFocused = true, clipVersion = controller.clipboardVersion.value)
         assertTrue(afterFocusState.announcesUpload)
         assertNull(afterFocusState.token)
-        controller.pasteFromMenu(view.currentSession, expectedUpload = true, token = afterFocusState.token)
+        controller.pasteFromMenu(session, expectedUpload = true, token = afterFocusState.token)
         assertEquals(listOf(listOf(imageA) to false), uploads)
         uploads.clear()
 
@@ -437,7 +436,7 @@ class PasteConsentTest {
         val afterBounceState = bounceSession.currentState(windowFocused = true, clipVersion = controller.clipboardVersion.value)
         assertTrue(afterBounceState.announcesUpload)
         assertNull(afterBounceState.token)
-        controller.pasteFromMenu(view.currentSession, expectedUpload = true, token = bounceSession.activeToken(popupFocused = true))
+        controller.pasteFromMenu(session, expectedUpload = true, token = bounceSession.activeToken(popupFocused = true))
         assertEquals(listOf(listOf(imageA) to false), uploads)
     }
 }

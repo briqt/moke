@@ -4,7 +4,6 @@ import android.content.Context
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.TerminalHandle
 import com.briqt.moke.core.uniffi.VtFrameRequest
-import com.termux.terminal.TerminalSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -19,7 +18,7 @@ import kotlinx.coroutines.withTimeout
  */
 internal class LocalFrames private constructor(
     private val app: MokeApplication,
-    val session: TerminalSession,
+    val session: HostTerminalSession,
     val handle: TerminalHandle,
     private val settle: suspend () -> Unit,
 ) {
@@ -85,7 +84,7 @@ internal class LocalFrames private constructor(
             while (!done()) settle()
         }
 
-        private suspend fun release(session: TerminalSession) =
+        private suspend fun release(session: HostTerminalSession) =
             withContext(NonCancellable + Dispatchers.Main.immediate) { session.dispose() }
 
         /**
@@ -94,14 +93,14 @@ internal class LocalFrames private constructor(
          */
         suspend fun open(context: Context, sample: ByteArray, columns: Int, rows: Int, settle: suspend () -> Unit): LocalFrames {
             val app = context.applicationContext as MokeApplication
-            var session: TerminalSession? = null
+            var session: HostTerminalSession? = null
             var handle: TerminalHandle? = null
             var delivered = false
             try {
                 val frames = within("open") {
                     val preview = withContext(Dispatchers.Main.immediate) {
                         PreviewTransport(app, sample).also { preview ->
-                            val created = TerminalSession(preview, 200, TerminalController(app), preview)
+                            val created = HostTerminalSession(preview, TerminalController(app))
                             session = created
                             created.updateSize(columns, rows, 8, 16)
                         }

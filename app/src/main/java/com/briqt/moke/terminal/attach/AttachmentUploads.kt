@@ -151,8 +151,8 @@ class AttachmentUploads(
         pending.remove(ts.id)
         sources[ts.id] = Source(uris, input)
         // The picker has already returned. Any subsequent background trip invalidates this batch.
-        val root = (ts.transport as? KernelTerminal)?.root
-        val context = (ts.session.emulator as? KernelScreen)?.context()
+        val root = ts.transport.root
+        val context = ts.session.emulator?.context()
         val expected = eligibleContext(input, ts.attachmentInput(), root, context)
         val batch = Batch(root, input, expected)
         ts.attachments.value = AttachmentStatus.Uploading(uris.size, 0L, null)
@@ -213,7 +213,7 @@ class AttachmentUploads(
     fun insert(ts: TermSession) {
         val done = ts.attachments.value as? AttachmentStatus.Uploaded ?: return
         if (done.inserted) return
-        val terminal = ts.transport as? KernelTerminal ?: return
+        val terminal = ts.transport
         if (!inserting.add(ts.id)) return
         scope.launch {
             try {
@@ -278,10 +278,10 @@ class AttachmentUploads(
             batch.input != null && ts.attachmentInput() == batch.input
 
     internal fun barrier(ts: TermSession, batch: Batch, withdraw: () -> Unit): AttachmentBarrier? {
-        val terminal = ts.transport as? KernelTerminal ?: return null
+        val terminal = ts.transport
         val expected = batch.expected ?: return null
         fun eligible() = batch.session != null && terminal.root == batch.session && current(ts, batch) &&
-            (ts.session.emulator as? KernelScreen)?.context() == expected
+            ts.session.emulator?.context() == expected
         if (!eligible()) return null
         val gate = terminal.barrier() ?: return null
         batch.withdraw = withdraw

@@ -29,10 +29,10 @@ import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.AttachResult
 import com.briqt.moke.core.uniffi.HostAnswer
+import com.briqt.moke.terminal.HostTerminalSession
 import com.briqt.moke.terminal.KernelScreen
 import com.briqt.moke.terminal.KernelTerminal
 import com.briqt.moke.terminal.TerminalAlerts
-import com.termux.terminal.TerminalSessionClient
 import com.briqt.moke.core.uniffi.OperationId
 import com.briqt.moke.core.uniffi.TerminalContext
 import com.briqt.moke.data.Route
@@ -73,7 +73,6 @@ import com.briqt.moke.ui.attachmentAtTop
 import com.briqt.moke.ui.blocker
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.terminal.RecordingTerminal
-import com.termux.terminal.TerminalSession
 import com.termux.view.TerminalView
 import java.time.Duration
 import kotlinx.coroutines.CoroutineStart
@@ -119,10 +118,10 @@ class AttachmentInsertionTest {
     private val scope = MainScope()
     private val controller = TerminalController(app)
     private val transport = RecordingTerminal(app)
-    private val session = TerminalSession(transport, 2000, controller, transport)
+    private val session = HostTerminalSession(transport, controller)
     private fun target(
         host: Host = Host(), persistent: Boolean = true,
-        session: TerminalSession = this.session, transport: KernelTerminal = this.transport,
+        session: HostTerminalSession = this.session, transport: KernelTerminal = this.transport,
     ) = TermSession(
         id = "s", host = host.summary(), keepAliveEligible = persistent, controller = controller, session = session, transport = transport,
         jumpHost = null, network = null, scopeKey = TmuxScope("host", "session"), tmuxIntent = TmuxIntent.None,
@@ -164,13 +163,11 @@ class AttachmentInsertionTest {
         val access = application.connectionAccess
         val attempt = HostAttempt(application, access, access.bind(Route.Ok(ts.host, null, null))) {}
         val terminal = PreviewTransport(application)
-        val client = object : TerminalSessionClient by controller {
-            override fun engineSessionId() = ts.id
-            override fun activeTerminalId() = TerminalAlerts.visibleSessionId
-            override fun observeTerminalVisibility(callback: Runnable?) = controller.observeTerminalVisibility(callback)
+        // Without a view, the application alone decides whether the terminal is visible.
+        val visible = object : TerminalController(app) {
             override fun terminalVisible() = TerminalAlerts.appVisible
-        }
-        val local = TerminalSession(terminal, 200, client, terminal)
+        }.apply { engineId = ts.id }
+        val local = HostTerminalSession(terminal, visible)
         val live = target(session = local, transport = terminal)
         val uploads = AttachmentUploads(app, scope) { it === live }
         val paused = CompletableDeferred<Unit>()
@@ -235,7 +232,7 @@ class AttachmentInsertionTest {
         val access = application.connectionAccess
         val attempt = HostAttempt(application, access, access.bind(Route.Ok(ts.host, null, null))) {}
         val terminal = PreviewTransport(application)
-        val local = TerminalSession(terminal, 200, TerminalController(application), terminal)
+        val local = HostTerminalSession(terminal, TerminalController(application))
         val paused = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         val queued = CompletableDeferred<Unit>()
@@ -518,7 +515,7 @@ class AttachmentInsertionTest {
     @Test fun acceptedInsertionLeavesACopyableReceiptAndCannotInsertTwice() {
         ts.attachments.value = receipt
         assertTrue(uploads.canTake(ts))
-        session.initializeEmulator(80, 24, 10, 20)
+        session.updateSize(80, 24, 10, 20)
         // A terminal that is not ready refuses the insertion.
         uploads.insert(ts)
         shadowOf(Looper.getMainLooper()).idle()
@@ -538,7 +535,7 @@ class AttachmentInsertionTest {
     @Test fun anEndedSessionKeepsPathsAvailable() {
         ts.attachments.value = receipt
         transport.accepts = true
-        session.initializeEmulator(80, 24, 10, 20)
+        session.updateSize(80, 24, 10, 20)
         (ts.alive as MutableStateFlow).value = false
         uploads.insert(ts)
         shadowOf(Looper.getMainLooper()).idle()

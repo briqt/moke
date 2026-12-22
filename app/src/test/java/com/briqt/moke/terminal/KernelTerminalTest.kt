@@ -68,7 +68,7 @@ class KernelTerminalTest {
             assertFalse(screen.press(0, 0, true, com.briqt.moke.core.uniffi.SelectionCaps(false, false, false),
                 SelectionEvidence()) { fail("An unbound screen must return the gesture") })
             assertNull(ShadowToast.getTextOfLatestToast())
-            ts.session.onCopyTextToClipboard(screen.getSelectedText(0, 0, 0, 0))
+            ts.controller.setClipboard(screen.getSelectedText(0, 0, 0, 0))
             assertEquals(app.localized(R.string.terminal_copy_failed), ShadowToast.getTextOfLatestToast())
             screen.viewport(1, 0, 0f)
             until("localized rejection in retained screen") {
