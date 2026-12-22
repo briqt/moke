@@ -514,7 +514,7 @@ internal class KernelHost(
                 } else if (job.request is HostRequest.Transfer) withContext(storage) {
                     val call = (job.request as HostRequest.Transfer).call
                     when (val source = task.owner) {
-                        is TransferOwner -> source.host.answer(call) { task.handed = it }
+                        is TransferOwner -> source.host.answer(call, { !task.waiter.isCancelled }) { task.handed = it }
                         is HostAttempt -> source.transferHost?.answer(call, source) ?: HostAnswer.Failed
                         else -> HostAnswer.Failed
                     }

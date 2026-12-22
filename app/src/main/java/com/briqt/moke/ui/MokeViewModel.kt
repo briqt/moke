@@ -1,6 +1,7 @@
 package com.briqt.moke.ui
 
 import com.briqt.moke.core.uniffi.Prepared
+import com.briqt.moke.core.uniffi.TransferDiscard
 import android.app.Application
 import android.content.Intent
 import androidx.core.content.ContextCompat
@@ -1243,7 +1244,11 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     fun removeTransfer(id: String) = transfers.remove(id)
     fun discardTransfer(id: String) {
         viewModelScope.launch {
-            if (!transfers.discard(id)) _networkNotice.value = str(R.string.transfer_discard_failed)
+            when (transfers.discard(id)) {
+                TransferDiscard.KEPT -> _networkNotice.value = str(R.string.transfer_discard_kept)
+                TransferDiscard.FAILED -> _networkNotice.value = str(R.string.transfer_discard_failed)
+                TransferDiscard.DELETED, TransferDiscard.UNCHANGED -> Unit
+            }
         }
     }
     fun clearFinishedTransfers() = transfers.clearFinished()

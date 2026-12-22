@@ -2,6 +2,8 @@ package com.briqt.moke.terminal.sftp
 
 import android.content.ContentResolver
 import android.content.ContentValues
+import com.briqt.moke.core.uniffi.HostAnswer
+import com.briqt.moke.core.uniffi.LocalRefusal
 import com.briqt.moke.core.uniffi.TransferSource
 import kotlinx.coroutines.CancellationException
 import android.net.Uri
@@ -71,6 +73,17 @@ internal class TransferDocuments(
     private fun touchable(uri: Uri): Boolean =
         runCatching { resolver.openOutputStream(uri)?.use { } != null }.getOrDefault(false)
 
+    /** The length of an entry of system downloads, read from its file since the indexed size may lag behind. */
+    fun measure(uri: String): HostAnswer {
+        val target = Uri.parse(uri)
+        if (target.authority != MediaStore.AUTHORITY) return HostAnswer.Refused(LocalRefusal.DENIED)
+        if (exists(target) == false) return HostAnswer.Refused(LocalRefusal.MISSING)
+        val length = runCatching {
+            resolver.openFileDescriptor(target, "r")?.use { it.statSize.knownLength() }
+        }.getOrNull()
+        return HostAnswer.Stat(null, null, length?.toULong())
+    }
+
     /**
      * Deletes an entry this app inserted into system downloads. Without storage permissions the
      * collection shows and deletes only the app's own entries. Deleting an absent entry may throw,
@@ -80,10 +93,13 @@ internal class TransferDocuments(
         val target = Uri.parse(uri)
         if (target.authority != MediaStore.AUTHORITY) return false
         runCatching { resolver.delete(target, null, null) }
-        return runCatching {
-            resolver.query(target, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.count == 0 }
-        }.getOrNull() ?: false
+        return exists(target) == false
     }
+
+    /** Null when the provider gives no answer. */
+    private fun exists(target: Uri): Boolean? = runCatching {
+        resolver.query(target, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.count > 0 }
+    }.getOrNull()
 
     /** 从 SAF URI 取显示名与大小；取不到大小返回 -1（进度显示为不确定）。 */
     fun queryNameSize(uri: Uri): Pair<String, Long> {

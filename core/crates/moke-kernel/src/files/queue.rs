@@ -51,6 +51,11 @@ impl Row {
     pub fn active(&self) -> bool {
         matches!(self.state, State::Queued | State::Running)
     }
+    /// The length of the source as opened. A length from a directory listing
+    /// is only a hint.
+    fn source_length(&self) -> Option<i64> {
+        self.size.filter(|_| self.verified)
+    }
     fn compatible_source(&self, other: &Self) -> bool {
         let size = self.size.or(self.total);
         let other_size = other.size.or(other.total);
@@ -89,13 +94,16 @@ pub enum Leftover {
     Owned,
     /// A partial file may remain, but deleting it is not provably safe.
     Kept,
+    /// The file is being deleted. The row takes no retry or removal.
+    Deleting,
 }
 
 /// Only a failed download that created its own entry in system downloads
 /// owns its file. Its URI is assigned by that creation alone, the collection
 /// never reuses an entry ID, and an app can delete only entries it inserted.
 /// A document in a selected tree may be named by path, so a later file could
-/// take its place.
+/// take its place. Without the length of the opened source, nothing can show
+/// that the file is incomplete.
 pub fn leftover(row: &Row, downloads: &str) -> Option<Leftover> {
     if row.upload || row.state != State::Failed || row.uri.is_empty() {
         return None;
@@ -105,7 +113,8 @@ pub fn leftover(row: &Row, downloads: &str) -> Option<Leftover> {
         .strip_prefix(downloads)
         .filter(|id| !downloads.is_empty() && !id.is_empty());
     let owned = entry.is_some_and(|id| id.bytes().all(|b| b.is_ascii_digit()))
-        && row.actual_tree.as_deref().is_none_or(str::is_empty);
+        && row.actual_tree.as_deref().is_none_or(str::is_empty)
+        && row.source_length().is_some();
     Some(if owned {
         Leftover::Owned
     } else {
@@ -113,11 +122,52 @@ pub fn leftover(row: &Row, downloads: &str) -> Option<Leftover> {
     })
 }
 
+/// Whether a failed download's file is still incomplete, from its length now.
+/// Recorded progress may lag behind the file, so it cannot decide this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Extent {
+    Partial,
+    /// At least as long as the source. It may be a finished download.
+    Complete,
+    Unknown,
+}
+pub fn extent(length: Option<u64>, total: Option<i64>) -> Extent {
+    match (length, total.and_then(|n| u64::try_from(n).ok())) {
+        (Some(length), Some(total)) if length < total => Extent::Partial,
+        (Some(_), Some(_)) => Extent::Complete,
+        _ => Extent::Unknown,
+    }
+}
+
+/// What became of a file whose deletion was registered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Removal {
+    /// It no longer exists.
+    Gone,
+    /// It may be a finished download, so it was not deleted.
+    Complete,
+    /// It cannot be measured, or it is still there after a deletion.
+    Stuck,
+    /// The host certainly did not try to delete it, and never will.
+    NotRun,
+}
+
+/// A registered deletion. It holds the file like an attempt does, so no
+/// attempt of this or a later run opens the file before it settles.
+#[derive(Debug)]
+pub struct Discard {
+    ticket: Ticket,
+    pub uri: String,
+    pub total: Option<i64>,
+}
+
 /// How a request to delete a failed download's file and remove its row ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Discarded {
     /// The file is gone and the row was removed.
     Deleted,
+    /// The file may be a finished download. It stays and the row was removed.
+    Kept,
     /// The file was not deleted. The row stays.
     Failed,
     /// The row did not own a file at the time. Nothing changed.
@@ -475,7 +525,11 @@ impl Queue {
             .iter()
             .filter_map(|e| {
                 let mut kind = leftover(&e.row, &self.downloads)?;
-                if named[e.row.uri.as_str()] > 1 || e.undeletable.as_ref() == Some(&e.row.uri) {
+                if e.discarding {
+                    kind = Leftover::Deleting;
+                } else if named[e.row.uri.as_str()] > 1
+                    || e.undeletable.as_ref() == Some(&e.row.uri)
+                {
                     kind = Leftover::Kept;
                 }
                 Some((e.row.id.clone(), kind))
@@ -593,61 +647,68 @@ impl super::Registry {
         }
         self.notify();
     }
-    /// Delete the file a failed download created, then remove its row. A
-    /// failed deletion keeps the row, so no record is lost, and later
-    /// removals keep the file.
-    pub async fn discard<F: Future<Output = bool>>(
-        &self,
-        run: u64,
-        id: &str,
-        delete: impl FnOnce(String) -> F,
-    ) -> Discarded {
-        let uri = {
-            let mut b = self.book.lock().unwrap();
-            let b = &mut *b;
-            if !b.queue.live(run) || b.queue.leftovers().get(id) != Some(&Leftover::Owned) {
-                return Discarded::Unchanged;
-            }
-            let Some(e) = b.queue.entries.iter_mut().find(|e| e.row.id == id) else {
-                return Discarded::Unchanged;
-            };
-            if e.discarding {
-                return Discarded::Unchanged;
-            }
-            // A failed attempt holds its file until every descriptor has closed.
-            if b.targets.busy(&Key::Local(e.row.uri.clone())) {
-                return Discarded::Failed;
-            }
-            e.discarding = true;
-            e.row.uri.clone()
-        };
-        let deleted = delete(uri.clone()).await;
-        let outcome = if deleted {
-            Discarded::Deleted
-        } else {
-            Discarded::Failed
-        };
+    /// Register the deletion of the file a failed download created. The row
+    /// stays, taking no retry or removal, until [Self::settle_discard].
+    pub fn begin_discard(&self, run: u64, id: &str) -> Result<Discard, Discarded> {
         let mut b = self.book.lock().unwrap();
         let b = &mut *b;
-        if !b.queue.live(run) {
-            return outcome;
+        if !b.queue.live(run) || b.queue.leftovers().get(id) != Some(&Leftover::Owned) {
+            return Err(Discarded::Unchanged);
         }
-        let Some(i) = b
+        let Some(e) = b.queue.entries.iter_mut().find(|e| e.row.id == id) else {
+            return Err(Discarded::Unchanged);
+        };
+        b.queue.serial += 1;
+        let discard = Discard {
+            ticket: Ticket {
+                run,
+                task: id.into(),
+                attempt: b.queue.serial,
+            },
+            uri: e.row.uri.clone(),
+            total: e.row.source_length(),
+        };
+        // A failed attempt holds its file until every descriptor has closed.
+        let key = Key::Local(discard.uri.clone());
+        if b.targets.claim(&key, &discard.ticket).is_err() {
+            return Err(Discarded::Failed);
+        }
+        e.discarding = true;
+        self.notify();
+        Ok(discard)
+    }
+    /// End a registered deletion once nothing can delete the file any more.
+    /// The row goes with its file, or when the file may be a finished
+    /// download. Otherwise it stays, so no record is lost, and after a
+    /// deletion that did not work later removals keep the file.
+    pub fn settle_discard(&self, discard: Discard, removal: Removal) -> Discarded {
+        let Ticket { run, task, .. } = &discard.ticket;
+        let mut b = self.book.lock().unwrap();
+        let b = &mut *b;
+        b.targets.exit(&discard.ticket);
+        let row = b
             .queue
             .entries
             .iter()
-            .position(|e| e.row.id == id && e.discarding)
-        else {
-            return outcome;
+            .position(|e| e.discarding && e.row.id == *task)
+            .filter(|_| b.queue.live(*run));
+        let outcome = match removal {
+            Removal::Gone => Discarded::Deleted,
+            Removal::Complete => Discarded::Kept,
+            Removal::Stuck | Removal::NotRun => Discarded::Failed,
         };
-        if deleted {
-            b.queue.entries.remove(i);
-            b.queue.seq += 1;
-            b.targets.forget(run, id);
-        } else {
-            let e = &mut b.queue.entries[i];
-            e.discarding = false;
-            e.undeletable = Some(uri);
+        if let Some(i) = row {
+            if outcome == Discarded::Failed {
+                let e = &mut b.queue.entries[i];
+                e.discarding = false;
+                if removal == Removal::Stuck {
+                    e.undeletable = Some(discard.uri);
+                }
+            } else {
+                b.queue.entries.remove(i);
+                b.queue.seq += 1;
+                b.targets.forget(*run, task);
+            }
         }
         self.notify();
         outcome
@@ -961,6 +1022,10 @@ mod tests {
         Row {
             state: State::Failed,
             uri: uri.into(),
+            done: 2,
+            total: Some(4),
+            size: Some(4),
+            verified: true,
             ..row(id)
         }
     }
@@ -1005,6 +1070,21 @@ mod tests {
                 Some(Kept),
             ),
             (failed("a", ""), None),
+            // Only the length of the opened source counts, not a listed one.
+            (
+                Row {
+                    size: None,
+                    ..failed("a", &entry)
+                },
+                Some(Kept),
+            ),
+            (
+                Row {
+                    verified: false,
+                    ..failed("a", &entry)
+                },
+                Some(Kept),
+            ),
             (
                 Row {
                     upload: true,
@@ -1024,94 +1104,116 @@ mod tests {
             assert_eq!(leftover(&row, DOWNLOADS), None);
         }
         assert_eq!(leftover(&failed("a", &entry), ""), Some(Kept));
+        for (length, total, expected) in [
+            (Some(0), Some(4), Extent::Partial),
+            (Some(3), Some(4), Extent::Partial),
+            (Some(4), Some(4), Extent::Complete),
+            (Some(5), Some(4), Extent::Complete),
+            (Some(0), Some(0), Extent::Complete),
+            (None, Some(4), Extent::Unknown),
+            (Some(4), None, Extent::Unknown),
+            (Some(4), Some(-1), Extent::Unknown),
+        ] {
+            assert_eq!(extent(length, total), expected, "{length:?} of {total:?}");
+        }
     }
 
-    #[tokio::test]
-    async fn a_file_is_deleted_before_its_row_and_a_failed_deletion_keeps_both() {
+    #[test]
+    fn a_row_is_held_while_its_file_is_deleted_and_leaves_only_with_an_outcome() {
         let owned = format!("{DOWNLOADS}1");
-        let other = format!("{DOWNLOADS}2");
-        let (r, run) = restored(vec![failed("a", &owned), failed("b", &other)]);
-        let before = r.book.lock().unwrap().queue.seq;
-        let outcome = r
-            .discard(run, "a", |uri| {
-                assert_eq!(uri, owned);
-                // The row stays until the file is gone and takes no other command meanwhile.
-                r.retry(run, "a", None, None);
-                r.command(run, Command::Remove { id: "a".into() });
+        for (removal, outcome, left) in [
+            (Removal::Gone, Discarded::Deleted, None),
+            (Removal::Complete, Discarded::Kept, None),
+            // Later removals keep the file instead of asking again.
+            (Removal::Stuck, Discarded::Failed, Some(Leftover::Kept)),
+            (Removal::NotRun, Discarded::Failed, Some(Leftover::Owned)),
+        ] {
+            let (r, run) = restored(vec![failed("a", &owned)]);
+            let before = r.book.lock().unwrap().queue.seq;
+            let discard = r.begin_discard(run, "a").unwrap();
+            assert_eq!((&discard.uri, discard.total), (&owned, Some(4)));
+            r.retry(run, "a", None, None);
+            r.command(run, Command::Remove { id: "a".into() });
+            assert_eq!(
+                state(&r, run, "a"),
+                Some((State::Failed, Some(Leftover::Deleting)))
+            );
+            assert_eq!(r.begin_discard(run, "a").unwrap_err(), Discarded::Unchanged);
+            assert_eq!(r.settle_discard(discard, removal), outcome);
+            assert_eq!(
+                state(&r, run, "a"),
+                left.map(|kind| (State::Failed, Some(kind)))
+            );
+            assert_eq!(
+                r.book.lock().unwrap().queue.seq > before,
+                left.is_none(),
+                "{removal:?}"
+            );
+            if left.is_some() {
                 assert_eq!(
-                    state(&r, run, "a"),
-                    Some((State::Failed, Some(Leftover::Owned)))
+                    r.begin_discard(run, "a").is_ok(),
+                    left == Some(Leftover::Owned)
                 );
-                async {
-                    let again = r.discard(run, "a", |_| async { unreachable!() }).await;
-                    assert_eq!(again, Discarded::Unchanged);
-                    true
-                }
-            })
-            .await;
-        assert_eq!(outcome, Discarded::Deleted);
-        assert_eq!(state(&r, run, "a"), None);
-        assert!(r.book.lock().unwrap().queue.seq > before);
-
-        let outcome = r.discard(run, "b", |_| async { false }).await;
-        assert_eq!(outcome, Discarded::Failed);
+            }
+        }
+        let (r, run) = restored(vec![]);
         assert_eq!(
-            state(&r, run, "b"),
-            Some((State::Failed, Some(Leftover::Kept)))
-        );
-        // Removal now keeps the file instead of asking again.
-        let again = r.discard(run, "b", |_| async { unreachable!() }).await;
-        assert_eq!(again, Discarded::Unchanged);
-        r.retry(run, "b", None, None);
-        assert_eq!(state(&r, run, "b"), Some((State::Queued, None)));
-        assert_eq!(
-            r.discard(run, "missing", |_| async { unreachable!() })
-                .await,
+            r.begin_discard(run, "missing").unwrap_err(),
             Discarded::Unchanged
         );
     }
 
-    #[tokio::test]
-    async fn a_held_or_shared_file_is_not_deleted() {
+    #[test]
+    fn a_file_has_one_holder_across_attempts_deletions_and_runs() {
         let uri = format!("{DOWNLOADS}1");
-        let (r, run) = restored(vec![
+        let shared = format!("{DOWNLOADS}2");
+        let rows = vec![
             failed("held", &uri),
-            failed("first", &format!("{DOWNLOADS}2")),
-            failed("second", &format!("{DOWNLOADS}2")),
-        ]);
+            failed("first", &shared),
+            failed("second", &shared),
+        ];
+        let (r, run) = restored(rows.clone());
+        let key = Key::Local(uri);
+        let claim = |t: &Ticket| r.book.lock().unwrap().targets.claim(&key, t);
         let draining = Ticket {
             run,
             task: "held".into(),
-            attempt: 1,
+            attempt: 100,
         };
-        let key = Key::Local(uri);
-        r.book
-            .lock()
-            .unwrap()
-            .targets
-            .claim(&key, &draining)
-            .unwrap();
-        let outcome = r.discard(run, "held", |_| async { unreachable!() }).await;
-        assert_eq!(outcome, Discarded::Failed);
+        claim(&draining).unwrap();
+        assert_eq!(r.begin_discard(run, "held").unwrap_err(), Discarded::Failed);
         assert_eq!(
             state(&r, run, "held"),
             Some((State::Failed, Some(Leftover::Owned)))
         );
         r.book.lock().unwrap().targets.exit(&draining);
+
+        // A deletion that outlives its run still keeps the next one off the file.
+        let discard = r.begin_discard(run, "held").unwrap();
+        r.stop_queue(run);
+        let next = r.start_queue(DOWNLOADS).unwrap();
+        r.book
+            .lock()
+            .unwrap()
+            .queue
+            .restore(next, rows, None, false);
         assert_eq!(
-            r.discard(run, "held", |_| async { true }).await,
-            Discarded::Deleted
+            r.begin_discard(next, "held").unwrap_err(),
+            Discarded::Failed
         );
+        r.retry(next, "held", None, None);
+        let attempt = r.claim_task(next).unwrap().ticket;
+        assert_eq!(claim(&attempt), Err(super::super::targets::Refused::Wait));
+        r.settle_discard(discard, Removal::Gone);
+        claim(&attempt).unwrap();
+        assert_eq!(state(&r, next, "held"), Some((State::Queued, None)));
 
         for id in ["first", "second"] {
             assert_eq!(
-                state(&r, run, id),
+                state(&r, next, id),
                 Some((State::Failed, Some(Leftover::Kept)))
             );
-            assert_eq!(
-                r.discard(run, id, |_| async { unreachable!() }).await,
-                Discarded::Unchanged
-            );
+            assert_eq!(r.begin_discard(next, id).unwrap_err(), Discarded::Unchanged);
         }
     }
 }

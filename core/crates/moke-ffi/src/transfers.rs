@@ -68,6 +68,9 @@ pub enum TransferCall {
     },
     DrainPipes,
     Drain,
+    Measure {
+        uri: String,
+    },
     Discard {
         uri: String,
     },
@@ -103,10 +106,12 @@ pub enum CheckpointStorage {
 pub enum TransferLeftover {
     Owned,
     Kept,
+    Deleting,
 }
 #[uniffi::remote(Enum)]
 pub enum TransferDiscard {
     Deleted,
+    Kept,
     Failed,
     Unchanged,
 }
@@ -197,7 +202,8 @@ impl TransferQueue {
     pub async fn command(&self, command: TransferCommand) {
         kernel().files.command(self.0.run, command)
     }
-    /// Delete a failed download's own file, then remove its row.
+    /// Delete a failed download's own file, then remove its row. The wait
+    /// lasts as long as the host's deletion; other calls may pass it.
     pub async fn discard(&self, id: String) -> TransferDiscard {
         self.0.discard(id).await
     }

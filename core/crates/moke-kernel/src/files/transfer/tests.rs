@@ -7,7 +7,7 @@ use crate::{
     files::{
         fake::{Fs, Node, bounded, reset},
         local::{HostFd, Lane},
-        queue::row,
+        queue::{Leftover, row},
     },
     port::{Port, SystemClock},
 };
@@ -1023,6 +1023,237 @@ async fn temporary_cleanup_checks_the_last_byte_across_multiple_batches() {
             let (_, tmp, _) = f.cancel_replacement_at("chmod", replacement).await;
             assert_eq!(f.fs.calls("remove"), usize::from(!replace));
             assert_eq!(f.fs.node(&tmp).is_some(), replace);
+        }
+    })
+    .await;
+}
+
+const OWNED: &str = "content://media/external/downloads/1";
+/// A queue holding `a`, a failed download with 2 of 4 bytes recorded, and `b`.
+fn failures() -> (Arc<Registry>, Port, u64) {
+    let files = Arc::new(Registry::default());
+    let run = files
+        .start_queue("content://media/external/downloads/")
+        .unwrap();
+    let failed = |id: &str, uri: &str| Row {
+        state: moke_domain::CheckpointState::Failed,
+        uri: uri.into(),
+        done: 2,
+        total: Some(4),
+        size: Some(4),
+        verified: true,
+        ..row(id)
+    };
+    let rows = vec![failed("a", OWNED), failed("b", "content://documents/b")];
+    let mut book = files.book.lock().unwrap();
+    book.queue.restore(run, rows, None, false);
+    drop(book);
+    let port = Port::start(&Handle::current(), 1, Arc::new(SystemClock(Instant::now())));
+    (files, port, run)
+}
+fn discarding(files: &Arc<Registry>, port: &Port, run: u64) -> tokio::task::JoinHandle<Discarded> {
+    let (files, port) = (files.clone(), port.clone());
+    let discard = files.begin_discard(run, "a").unwrap();
+    tokio::spawn(async move { delete(&files, &port, root(9), discard).await })
+}
+/// The next request, taken over as the host does.
+async fn taken(port: &Port) -> (crate::control::RequestId, TransferCall) {
+    loop {
+        let batch = port.next_control().await.unwrap();
+        assert!(port.ack(1, batch.sequence).await.unwrap());
+        for n in batch.items {
+            if let Notice::Request { id, .. } = n {
+                let Some((HostRequest::Transfer { call }, _)) =
+                    port.host_request(id).await.unwrap()
+                else {
+                    panic!("unexpected request");
+                };
+                return (id, call);
+            }
+        }
+    }
+}
+fn shown(files: &Registry, run: u64, id: &str) -> Option<Option<Leftover>> {
+    let s = files.snapshot(run).unwrap();
+    let found = s.rows.iter().any(|r| r.id == id);
+    found.then(|| s.leftovers.get(id).copied())
+}
+fn measured(length: Option<u64>) -> Answer {
+    Answer::Stat {
+        size: None,
+        modified: None,
+        length,
+    }
+}
+fn refused(reason: LocalRefusal) -> Answer {
+    Answer::Refused { reason }
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_file_measured_as_incomplete_is_deleted() {
+    bounded(async {
+        // Every row records 2 of 4 bytes, whatever the file really holds.
+        for (length, deletion, outcome, left) in [
+            (measured(Some(4)), None, Discarded::Kept, None),
+            (measured(Some(5)), None, Discarded::Kept, None),
+            (
+                refused(LocalRefusal::Missing),
+                None,
+                Discarded::Deleted,
+                None,
+            ),
+            (
+                measured(None),
+                None,
+                Discarded::Failed,
+                Some(Leftover::Kept),
+            ),
+            (
+                refused(LocalRefusal::Unreadable),
+                None,
+                Discarded::Failed,
+                Some(Leftover::Kept),
+            ),
+            (
+                Answer::Failed,
+                None,
+                Discarded::Failed,
+                Some(Leftover::Owned),
+            ),
+            (
+                measured(Some(2)),
+                Some(Answer::Done),
+                Discarded::Deleted,
+                None,
+            ),
+            (
+                measured(Some(2)),
+                Some(refused(LocalRefusal::Denied)),
+                Discarded::Failed,
+                Some(Leftover::Kept),
+            ),
+            (
+                measured(Some(2)),
+                Some(Answer::Failed),
+                Discarded::Failed,
+                Some(Leftover::Owned),
+            ),
+        ] {
+            let (files, port, run) = failures();
+            let mut work = discarding(&files, &port, run);
+            let (id, call) = taken(&port).await;
+            assert!(matches!(call, TransferCall::Measure { uri } if uri == OWNED));
+            port.host_answer(id, length).await.unwrap();
+            if let Some(answer) = deletion {
+                let (id, call) = taken(&port).await;
+                assert!(matches!(call, TransferCall::Discard { uri } if uri == OWNED));
+                port.host_answer(id, answer).await.unwrap();
+            }
+            let result = tokio::select! {
+                biased;
+                result = &mut work => result.unwrap(),
+                (_, call) = taken(&port) => panic!(
+                    "asked for {}",
+                    if matches!(call, TransferCall::Discard { .. }) { "a deletion" } else { "more" },
+                ),
+            };
+            assert_eq!(result, outcome);
+            assert_eq!(shown(&files, run, "a"), left.map(Some));
+        }
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_deletion_past_its_deadline_holds_only_its_own_row_until_the_host_returns() {
+    use crate::files::queue::Command;
+    let expire = async |port: &Port| {
+        tokio::time::advance(Duration::from_secs(61)).await;
+        port.resume().await.unwrap();
+    };
+    // Each round passes one deadline of virtual time.
+    for (answer, outcome, left) in [
+        (Answer::Done, Discarded::Deleted, None),
+        (
+            refused(LocalRefusal::Denied),
+            Discarded::Failed,
+            Some(Leftover::Kept),
+        ),
+        (Answer::Failed, Discarded::Failed, Some(Leftover::Owned)),
+    ] {
+        bounded(async {
+            let (files, port, run) = failures();
+            let mut work = discarding(&files, &port, run);
+            let (id, _) = taken(&port).await;
+            port.host_answer(id, measured(Some(2))).await.unwrap();
+            let (id, call) = taken(&port).await;
+            assert!(matches!(call, TransferCall::Discard { .. }));
+            // The host is inside the deletion when the deadline passes. It is
+            // told to give up, but nothing proves that it did.
+            expire(&port).await;
+            let told = async {
+                loop {
+                    let batch = port.next_control().await.unwrap();
+                    assert!(port.ack(1, batch.sequence).await.unwrap());
+                    if batch.items.contains(&Notice::Interrupt { id }) {
+                        return;
+                    }
+                }
+            };
+            tokio::select! {
+                biased;
+                _ = &mut work => panic!("settled before the host returned"),
+                _ = told => (),
+            }
+            files.retry(run, "a", None, None);
+            files.command(run, Command::Remove { id: "a".into() });
+            assert_eq!(shown(&files, run, "a"), Some(Some(Leftover::Deleting)));
+            assert_eq!(
+                files.begin_discard(run, "a").unwrap_err(),
+                Discarded::Unchanged
+            );
+            // Other rows take every command meanwhile.
+            files.enqueue(run, vec![(row("c"), None)], None).unwrap();
+            assert_eq!(files.claim_task(run).unwrap().row.id, "c");
+            files.command(run, Command::Cancel { id: "c".into() });
+            files.retry(run, "b", None, None);
+            assert_eq!(files.claim_task(run).unwrap().row.id, "b");
+            files.command(run, Command::Remove { id: "b".into() });
+            assert_eq!(shown(&files, run, "b"), None);
+
+            assert_eq!(
+                port.host_answer(id, answer).await.unwrap(),
+                Decision::Rejected
+            );
+            assert_eq!(work.await.unwrap(), outcome);
+            assert_eq!(shown(&files, run, "a"), left.map(Some));
+            files.retry(run, "a", None, None);
+            assert_eq!(files.claim_task(run).is_some(), left.is_some());
+        })
+        .await;
+    }
+
+    // A request the host never took is withdrawn at the deadline.
+    bounded(async {
+        let (files, port, run) = failures();
+        let work = discarding(&files, &port, run);
+        let (id, _) = taken(&port).await;
+        port.host_answer(id, measured(Some(2))).await.unwrap();
+        while port.dispatch(|l, _| l.len()).await.unwrap() < 2 {
+            tokio::task::yield_now().await;
+        }
+        expire(&port).await;
+        assert_eq!(work.await.unwrap(), Discarded::Failed);
+        assert_eq!(shown(&files, run, "a"), Some(Some(Leftover::Owned)));
+        while port.dispatch(|l, _| l.has_delivery()).await.unwrap() {
+            let batch = port.next_control().await.unwrap();
+            assert!(port.ack(1, batch.sequence).await.unwrap());
+            assert!(
+                !batch
+                    .items
+                    .iter()
+                    .any(|n| matches!(n, Notice::Request { .. }))
+            );
         }
     })
     .await;

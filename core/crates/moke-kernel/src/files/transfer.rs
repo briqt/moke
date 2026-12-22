@@ -4,11 +4,11 @@
 //! A queue run has one checkpoint writer and one current attempt. A cancelled
 //! attempt can drain in parallel, keeping its destination and quota until exit.
 use super::{
-    FileError, Registry,
+    FileError, LocalRefusal, Registry,
     attach::Sources,
     checkpoint,
     local::{CreateKind, HostFiles, OpenMode, Opened},
-    queue::{Discarded, Failure, Job, Row, Storage, Ticket},
+    queue::{Discard, Discarded, Extent, Failure, Job, Removal, Row, Storage, Ticket, extent},
     registry::Stamp,
     remote::{Dialer, Remote, RemoteFile, SshHandshake, Stop, connect_owned},
     targets::{Evidence, Key, Operation, Outcome, Purpose, Refused},
@@ -59,8 +59,14 @@ pub enum TransferCall {
     },
     DrainPipes,
     Drain,
-    /// Delete an entry the queue created in system downloads. An absent
-    /// entry counts as deleted.
+    /// The length now of an entry the queue created in system downloads.
+    /// Refused as missing when the entry is gone.
+    Measure {
+        uri: String,
+    },
+    /// Delete that entry unless the request was interrupted. Done once the
+    /// entry is gone, refused while it is still there after trying. A plain
+    /// failure means that nothing was tried.
     Discard {
         uri: String,
     },
@@ -74,9 +80,14 @@ impl TransferCall {
                 | (Self::Destination { .. }, Answer::Destination { .. })
                 | (Self::Localize { .. }, Answer::Localized { .. })
                 | (Self::Explain { .. }, Answer::Explained { .. })
+                | (Self::Measure { .. }, Answer::Stat { .. })
                 | (
                     Self::DrainPipes | Self::Drain | Self::Discard { .. },
                     Answer::Done
+                )
+                | (
+                    Self::Measure { .. } | Self::Discard { .. },
+                    Answer::Refused { .. }
                 )
         )
     }
@@ -138,25 +149,20 @@ impl Transfers {
         });
         Some(this)
     }
-    /// Delete a failed download's own file, then remove its row. The work
-    /// finishes on the runtime even if the caller goes away.
+    /// Delete a failed download's own file, then remove its row. Registered
+    /// before the first wait, so a command that follows finds the row held.
+    /// The work finishes on the runtime even if the caller goes away.
     pub async fn discard(&self, id: String) -> Discarded {
-        let (kernel, root, run) = (self.kernel, self.root, self.run);
-        let work = async move {
-            let delete = move |uri| async move {
-                let call = TransferCall::Discard { uri };
-                matches!(
-                    kernel.port.ask(root, call.request()).await,
-                    Ok((Answer::Done, _))
-                )
-            };
-            kernel.files.discard(run, &id, delete).await
+        let (kernel, root) = (self.kernel, self.root);
+        let discard = match kernel.files.begin_discard(self.run, &id) {
+            Ok(discard) => discard,
+            Err(outcome) => return outcome,
         };
         kernel
             .handle()
-            .spawn(work)
+            .spawn(delete(&kernel.files, &kernel.port, root, discard))
             .await
-            .unwrap_or(Discarded::Unchanged)
+            .unwrap_or(Discarded::Failed)
     }
     pub async fn stop(&self) {
         self.kernel.files.stop_queue(self.run);
@@ -396,6 +402,50 @@ impl Transfers {
         while let Some(result) = tasks.join_next().await {
             result.expect("transfer worker failed");
         }
+    }
+}
+
+async fn delete(
+    files: &Registry,
+    port: &crate::port::Port,
+    root: OperationId,
+    discard: Discard,
+) -> Discarded {
+    let removal = remove_partial(port, root, &discard).await;
+    files.settle_discard(discard, removal)
+}
+
+/// Ask the host to delete a file only after measuring that it is incomplete.
+/// A deletion the host took on is waited for however long it runs. Only a
+/// request the host never took ends without its answer.
+async fn remove_partial(port: &crate::port::Port, root: OperationId, discard: &Discard) -> Removal {
+    let uri = || discard.uri.clone();
+    let measured = port
+        .try_ask(root, TransferCall::Measure { uri: uri() }.request())
+        .await;
+    let length = match measured {
+        Ok((Answer::Stat { length, .. }, _)) => length,
+        Ok((
+            Answer::Refused {
+                reason: LocalRefusal::Missing,
+            },
+            _,
+        )) => return Removal::Gone,
+        Ok((Answer::Refused { .. }, _)) => None,
+        Ok(_) | Err(_) => return Removal::NotRun,
+    };
+    match extent(length, discard.total) {
+        Extent::Partial => (),
+        Extent::Complete => return Removal::Complete,
+        Extent::Unknown => return Removal::Stuck,
+    }
+    let deleted = port
+        .try_ask(root, TransferCall::Discard { uri: uri() }.request())
+        .await;
+    match deleted {
+        Ok((Answer::Done, _)) => Removal::Gone,
+        Ok((Answer::Refused { .. }, _)) => Removal::Stuck,
+        Ok(_) | Err(_) => Removal::NotRun,
     }
 }
 

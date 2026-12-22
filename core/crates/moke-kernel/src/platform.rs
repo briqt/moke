@@ -267,6 +267,16 @@ impl HostRequest {
             _ => 30,
         })
     }
+    /// Whether the host may still act on this request after it closed, so
+    /// that its asker must hear the host's own answer, however late.
+    pub(crate) fn outlasts_close(&self) -> bool {
+        matches!(
+            self,
+            Self::Transfer {
+                call: TransferCall::Discard { .. }
+            }
+        )
+    }
     /// A gateway, a relay and an opened or created file hand over a resource.
     pub(crate) fn kind(&self) -> ReplyKind {
         if matches!(

@@ -48,7 +48,10 @@ class DownloadFilesTest {
         download("download-${UUID.randomUUID()}.log") { uri ->
             // The queue recognizes a file it may delete by this prefix.
             assertTrue(uri.toString().startsWith(TransferDocuments.systemDownloads()))
+            checkNotNull(resolver.openOutputStream(uri)).use { it.write(ByteArray(3)) }
+            assertEquals(HostAnswer.Stat(null, null, 3uL), documents.measure(uri.toString()))
             assertTrue(documents.discard(uri.toString()))
+            assertEquals(HostAnswer.Refused(LocalRefusal.MISSING), documents.measure(uri.toString()))
             assertEquals(0, resolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.count } ?: 0)
             assertTrue(documents.discard(uri.toString()))
         }

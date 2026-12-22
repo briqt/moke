@@ -96,4 +96,44 @@ class TransferFacadeTest {
             assertEquals(listOf("enqueue", "cancel", "retry", "interrupt"), seen)
         }
     }
+
+    @Test(timeout = 15_000)
+    fun aPendingDeletionDelaysNeitherLaterCommandsNorTheEnd(): Unit = runBlocking {
+        withTimeout(10_000) {
+            val commands = TransferCommands(TransferTestStrings)
+            val release = CompletableDeferred<TransferDiscard>()
+            val seen = mutableListOf<String>()
+            val queue = object : TransferQueueInterface {
+                var revision = 1uL
+                override suspend fun after(revision: ULong): TransferUpdate? = awaitCancellation()
+                override suspend fun snapshot() =
+                    TransferUpdate(revision, CheckpointStorage.Loading, emptyList(), emptyMap(), null, false, 0u, emptyList())
+                override suspend fun enqueue(items: List<TransferItem>, stamp: TransferStamp?) { seen += "enqueue"; revision++ }
+                override suspend fun command(command: TransferCommand) { seen += "remove"; revision++ }
+                override suspend fun retry(id: String, restart: ULong?, stamp: TransferStamp?) { seen += "retry"; revision++ }
+                override suspend fun discard(id: String): TransferDiscard {
+                    seen += "discard $id"
+                    return if (id == "one") release.await() else awaitCancellation()
+                }
+                override suspend fun stop() {}
+            }
+            val worker = launch(start = CoroutineStart.UNDISPATCHED) { commands.serve(queue) }
+            val results = mutableListOf<TransferDiscard>()
+            val (one, stuck) = listOf("one", "stuck").map { id ->
+                launch(start = CoroutineStart.UNDISPATCHED) { commands.call(detached = true) { results += it.discard(id) } }
+            }
+            try {
+                commands.call { it.retry("two", null, null) }
+                assertTrue(one.isActive && stuck.isActive)
+                release.complete(TransferDiscard.DELETED)
+                one.join()
+            } finally {
+                commands.close()
+                worker.join()
+            }
+            stuck.join()
+            assertEquals(listOf("discard one", "discard stuck", "retry"), seen)
+            assertEquals(listOf(TransferDiscard.DELETED), results)
+        }
+    }
 }

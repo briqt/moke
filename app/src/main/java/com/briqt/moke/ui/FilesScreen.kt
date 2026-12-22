@@ -1201,10 +1201,11 @@ private fun TransferQueueSheet(
                                     Text(stringResource(R.string.files_transfer_remove))
                                 }
                                 else -> {
-                                    TextButton(onClick = { onResume(t) }) {
+                                    val idle = t.leftover != TransferLeftover.DELETING
+                                    TextButton(onClick = { onResume(t) }, enabled = idle) {
                                         Text(stringResource(if (t.restartId == null) R.string.files_transfer_resume else R.string.transfer_restart))
                                     }
-                                    TextButton(onClick = { onRemove(t) }) {
+                                    TextButton(onClick = { onRemove(t) }, enabled = idle) {
                                         Text(stringResource(R.string.files_transfer_remove))
                                     }
                                 }

@@ -15,11 +15,14 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /** A single command stream. Before acknowledging a command, publish its snapshot
- * or a later one, even when the observer is behind the command worker. */
+ * or a later one, even when the observer is behind the command worker. A detached
+ * command starts in order, then lets later ones pass while it waits. */
 internal class TransferCommands(
     private val strings: TransferStrings,
 ) {
-    private class Message(val call: suspend (TransferQueueInterface) -> Unit, val done: CompletableDeferred<Unit>?)
+    private class Message(
+        val call: suspend (TransferQueueInterface) -> Unit, val done: CompletableDeferred<Unit>?, val detached: Boolean = false,
+    )
     private val messages = Channel<Message>(Channel.UNLIMITED)
     private val projection = Mutex()
     private var revision: ULong? = null
@@ -44,9 +47,9 @@ internal class TransferCommands(
         }
     }
 
-    suspend fun call(command: suspend (TransferQueueInterface) -> Unit) {
+    suspend fun call(detached: Boolean = false, command: suspend (TransferQueueInterface) -> Unit) {
         val answer = CompletableDeferred<Unit>()
-        messages.send(Message(command, answer))
+        messages.send(Message(command, answer, detached))
         answer.await()
     }
 
@@ -78,7 +81,7 @@ internal class TransferCommands(
     }
 
     suspend fun serve(queue: TransferQueueInterface) = coroutineScope {
-        val observer = launch {
+        launch {
             var update = queue.snapshot()
             while (update != null) {
                 publish(update)
@@ -87,17 +90,22 @@ internal class TransferCommands(
         }
         try {
             for (message in messages) {
-                try {
-                    message.call(queue)
-                    publish(checkNotNull(queue.snapshot()))
-                    message.done?.complete(Unit)
-                } catch (failure: Exception) {
-                    message.done?.completeExceptionally(failure)
-                    currentCoroutineContext().ensureActive()
-                }
+                if (message.detached) launch(start = CoroutineStart.UNDISPATCHED) { run(queue, message) }
+                else run(queue, message)
             }
         } finally {
-            observer.cancel()
+            coroutineContext.cancelChildren()
+        }
+    }
+
+    private suspend fun run(queue: TransferQueueInterface, message: Message) {
+        try {
+            message.call(queue)
+            publish(checkNotNull(queue.snapshot()))
+            message.done?.complete(Unit)
+        } catch (failure: Exception) {
+            message.done?.completeExceptionally(failure)
+            currentCoroutineContext().ensureActive()
         }
     }
 
@@ -217,10 +225,10 @@ internal class KernelTransfers(
         val saved = app.fileRoute(task.host)
         queue.retry(id, restartId?.toULong(), saved.stamp)
     }
-    override suspend fun discard(id: String): Boolean {
+    override suspend fun discard(id: String): TransferDiscard {
         var outcome = TransferDiscard.UNCHANGED
-        commands.call { queue -> outcome = queue.discard(id) }
-        return outcome != TransferDiscard.FAILED
+        commands.call(detached = true) { queue -> outcome = queue.discard(id) }
+        return outcome
     }
     override fun cancel(id: String) = commands.post(TransferCommand.Cancel(id))
     override fun interruptActive() = commands.post(TransferCommand.Interrupt)

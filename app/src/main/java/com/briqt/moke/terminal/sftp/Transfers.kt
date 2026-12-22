@@ -1,6 +1,7 @@
 package com.briqt.moke.terminal.sftp
 
 import android.net.Uri
+import com.briqt.moke.core.uniffi.TransferDiscard
 import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.Route
 import kotlinx.coroutines.flow.Flow
@@ -32,7 +33,7 @@ internal interface Transfers {
     fun interruptActive()
     fun remove(id: String)
     /** Deletes the partial file a failed download created, then removes the task.
-     * False when the file was not deleted and the task stays. */
-    suspend fun discard(id: String): Boolean
+     * It may wait long for the provider, without delaying other commands. */
+    suspend fun discard(id: String): TransferDiscard
     fun clearFinished()
 }

@@ -399,7 +399,8 @@ impl Ledger {
             });
             return decision;
         }
-        if decision == Decision::Accepted
+        // A closed request keeps its sink only when its asker awaits a late answer.
+        if decision != Decision::Invalid
             && let Some(tx) = sink
         {
             let _ = tx.send(value);
@@ -493,8 +494,11 @@ impl Ledger {
         }
         self.gates.close(op);
         e.closed = true;
+        let executing = e.executing();
         if let Some(call) = &mut e.call {
-            call.sink.take();
+            if !(executing && call.request.outlasts_close()) {
+                call.sink.take();
+            }
             // A late answer needs the operation kind and settlement channel only.
             if let HostRequest::Net {
                 call: crate::network::bridge::NetCall::StartLocalRelay { auth, .. },
@@ -505,7 +509,6 @@ impl Ledger {
         }
         if e.outcome == Outcome::Pending {
             e.outcome = reason;
-            let executing = e.executing();
             if executing {
                 self.waiting.push_back(Notice::Interrupt { id: e.id });
             } else {
