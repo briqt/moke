@@ -1652,6 +1652,88 @@ async fn a_drawn_screen_takes_every_size_whatever_the_room() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_new_drawn_session_copies_only_when_it_is_in_front() {
+    use moke_vt::{
+        engine::EngineEffect as E,
+        replica::{Layout, Operation, Surface},
+    };
+    // What a snapshot reports of copies, and whether the bell rang.
+    fn effects(snapshot: &Snapshot) -> (Vec<&str>, bool) {
+        let events = || snapshot.update.events.iter().map(|e| &e.effect);
+        let copies = events().filter_map(|e| match e {
+            E::Clipboard { text, .. } => Some(text.as_str()),
+            _ => None,
+        });
+        (copies.collect(), events().any(|e| matches!(e, E::Bell)))
+    }
+    let layout = Layout {
+        cols: 80,
+        rows: 24,
+        epoch: 1,
+    };
+    bounded(async {
+        for opened_in_front in [true, false] {
+            let port = port();
+            let fake = Fake::new();
+            let mut surface = Surface::new(Default::default(), 80, 24).unwrap();
+            let x = [Operation::Draw(b"\x1b]52;c;eA==\x07\x07")];
+            surface.commit(0, 1, 0, Some(1), x).unwrap();
+            let paint = surface.prepare(layout, false).unwrap().unwrap();
+            let (control, offer, receipt) = crate::udp::offered(paint, layout, 1);
+            assert!(fake.presentation.set(control).is_ok());
+            let mut live = fake.live();
+            live.origin = Origin::Rendered;
+            let (connected, wait) = oneshot::channel::<()>();
+            let link = connector(async move {
+                let _ = wait.await;
+                Ok(live)
+            });
+            let session = open(&port, op(1), link).await;
+            let front = |visible, epoch| {
+                session.turn(move |d| {
+                    let context = Context {
+                        visible,
+                        epoch,
+                        ..d.context
+                    };
+                    d.context(context, 0)
+                })
+            };
+            // The host says who is in front while the link is still coming up,
+            // and has no reason to say it again when it is.
+            front(opened_in_front, 1).await.unwrap().unwrap();
+            connected.send(()).unwrap();
+            until(&port, op(1), ready(op(1))).await;
+            let seen = session.turn(|d| d.snapshot(0).through).await.unwrap();
+            fake.push(Ok(Received::Paint(offer)));
+            surface.confirm(receipt.await.unwrap()).unwrap();
+            let first = session.next(seen).await.unwrap();
+            let copied = if opened_in_front { vec!["x"] } else { vec![] };
+            assert_eq!(effects(&first), (copied, true));
+
+            // Coming to the front admits what is copied from then on.
+            front(true, 2).await.unwrap().unwrap();
+            let y = [Operation::Draw(b"\x1b]52;c;eQ==\x07")];
+            surface.commit(1, 2, 1, Some(2), y).unwrap();
+            let paint = surface.prepare(layout, false).unwrap().unwrap();
+            let (control, offer, receipt) = crate::udp::offered(paint, layout, 2);
+            session
+                .turn(move |d| d.presentation = Some(control))
+                .await
+                .unwrap();
+            fake.push(Ok(Received::Paint(offer)));
+            surface.confirm(receipt.await.unwrap()).unwrap();
+            let second = session.next(first.through).await.unwrap();
+            assert_eq!(effects(&second), (vec!["y"], false));
+            fake.end(None);
+            until(&port, op(1), terminal(op(1))).await;
+            finish(&port, op(1), &session).await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_end_without_a_last_drawing_returns_the_copy_kept_for_it() {
     bounded(async {
         for (broken, stopped) in [(false, false), (true, false), (true, true)] {

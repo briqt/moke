@@ -388,7 +388,9 @@ impl Display {
 
     pub(super) fn enter_drawn_mode(&mut self) -> moke_vt::Result<()> {
         self.publish_view();
-        self.render(b"\x1b[?1h".to_vec(), None)?;
+        // Calling this hidden would bar the session from the clipboard until
+        // the host next says who is in front.
+        self.render(b"\x1b[?1h".to_vec(), self.visible())?;
         let budget = self.port.screen_budget.clone();
         self.apply(Mutation::Drawn(Some(budget)))
     }
@@ -396,7 +398,7 @@ impl Display {
     pub(super) fn leave_drawn_mode(&mut self) -> moke_vt::Result<()> {
         // Resetting the scrolling region homes the cursor. Save it first,
         // then clear the restored pen without clearing text or history.
-        self.render(b"\x1b7\x1b[r\x1b8\x1b[0m\x1b[?9;1000;1002;1003;1005;1006;1015;1016l\x1b[?1;66;1004;2004;5l\x1b>\x1b[?25h".to_vec(), None)?;
+        self.render(b"\x1b7\x1b[r\x1b8\x1b[0m\x1b[?9;1000;1002;1003;1005;1006;1015;1016l\x1b[?1;66;1004;2004;5l\x1b>\x1b[?25h".to_vec(), self.visible())?;
         // Nobody draws the rows of a new size again, so they move as usual.
         self.apply(Mutation::Drawn(None))?;
         if let Some(size) = self.deferred_size.take() {
