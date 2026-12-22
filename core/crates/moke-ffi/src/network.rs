@@ -159,10 +159,10 @@ use moke_domain::RouteDecision;
 use moke_domain::network::codes::{NetCode, Recovery};
 use moke_domain::network::devices::Device;
 use moke_domain::network::login::Flow;
-use moke_domain::network::machine::{Completion, Marker, NodeState, Prepared};
+use moke_domain::network::machine::NodeState;
 use moke_domain::network::view::{Preflight, TailnetPhase};
 use moke_kernel::control::{Admission, OperationId};
-use moke_kernel::network::{Live, LoginDraft, LoginError, LoginView, NetworkView};
+use moke_kernel::network::{LoginDraft, LoginError, LoginView, NetworkView};
 use moke_kernel::store::{StoreBytes, StoreResult, StoreStatus};
 
 /// Facts about this device that network identities use.
@@ -170,50 +170,6 @@ use moke_kernel::store::{StoreBytes, StoreResult, StoreStatus};
 pub struct NetworkFacts {
     /// The device model, for generated device names.
     pub model: String,
-}
-
-/// The identity a storage step prepared for a login.
-#[derive(uniffi::Record)]
-pub struct NetworkPrepared {
-    pub network: String,
-    pub revision: i32,
-    pub epoch: u64,
-    pub tailnet: bool,
-    pub control: String,
-    pub invalid_control: bool,
-}
-
-impl From<NetworkPrepared> for Prepared {
-    fn from(p: NetworkPrepared) -> Self {
-        Self {
-            network: p.network,
-            revision: p.revision,
-            epoch: p.epoch,
-            tailnet: p.tailnet,
-            control: p.control,
-            invalid_control: p.invalid_control,
-        }
-    }
-}
-
-impl From<Prepared> for NetworkPrepared {
-    fn from(p: Prepared) -> Self {
-        Self {
-            network: p.network,
-            revision: p.revision,
-            epoch: p.epoch,
-            tailnet: p.tailnet,
-            control: p.control,
-            invalid_control: p.invalid_control,
-        }
-    }
-}
-
-#[derive(uniffi::Enum)]
-pub enum LoginMarker {
-    Unread,
-    Absent,
-    Present,
 }
 
 #[derive(uniffi::Enum)]
@@ -235,64 +191,6 @@ impl From<NodeState> for NodeStateKind {
             NodeState::NeedsMachineAuth => Self::NeedsMachineAuth,
             NodeState::Running => Self::Running,
             NodeState::Other => Self::Other,
-        }
-    }
-}
-
-/// A login attempt that a sample of its own node completed.
-#[derive(uniffi::Record)]
-pub struct NetworkCompletion {
-    pub attempt: u64,
-    pub prepared: NetworkPrepared,
-}
-
-/// A network as it is now.
-#[derive(uniffi::Record)]
-pub struct NetworkSnapshot {
-    pub network: String,
-    pub running: bool,
-    pub marker: LoginMarker,
-    pub expired: bool,
-    pub leases: u32,
-    pub proxies: std::collections::HashMap<i32, u32>,
-    pub state: Option<NodeStateKind>,
-    pub control: Option<String>,
-    pub ips: Vec<String>,
-    pub login_name: String,
-    pub tailnet: String,
-    pub ever_logged_in: bool,
-    pub fault: bool,
-    pub retiring: bool,
-    pub completed: Option<NetworkCompletion>,
-}
-
-impl From<Live> for NetworkSnapshot {
-    fn from(l: Live) -> Self {
-        Self {
-            network: l.network,
-            running: l.running,
-            marker: match l.marker {
-                Marker::Unread => LoginMarker::Unread,
-                Marker::Absent => LoginMarker::Absent,
-                Marker::Present => LoginMarker::Present,
-            },
-            expired: l.expired,
-            leases: l.leases,
-            proxies: l.proxies,
-            control: l.control,
-            ips: l.details.ips,
-            login_name: l.details.login_name,
-            tailnet: l.details.tailnet,
-            ever_logged_in: l.details.ever_logged_in,
-            state: l.state.map(Into::into),
-            fault: l.fault,
-            retiring: l.retiring,
-            completed: l
-                .completed
-                .map(|Completion { attempt, prepared }| NetworkCompletion {
-                    attempt,
-                    prepared: prepared.into(),
-                }),
         }
     }
 }
@@ -328,10 +226,14 @@ pub fn network_failure_recovery(code: String) -> Option<Recovery> {
 /// Why a login failed after its network was saved.
 #[derive(uniffi::Enum)]
 pub enum NetworkLoginReason {
-    Store { status: StoreStatus },
+    Store {
+        status: StoreStatus,
+    },
     /// What still uses the network has to end first.
     InUse,
-    Network { code: String },
+    Network {
+        code: String,
+    },
 }
 
 /// What a network's page shows of its latest login.
@@ -533,16 +435,6 @@ impl Kernel {
     pub async fn network_wait_verified(&self, root: OperationId, id: String) -> bool {
         network().wait_verified(root, &id).await
     }
-    /// Each network as it is now; `refresh` reads unread login markers and
-    /// samples running nodes first.
-    pub async fn network_live(&self, ids: Vec<String>, refresh: bool) -> Vec<NetworkSnapshot> {
-        network()
-            .live(ids, refresh)
-            .await
-            .into_iter()
-            .map(Into::into)
-            .collect()
-    }
     /// The devices the tailnet node of `id` sees.
     pub async fn network_devices(
         &self,
@@ -554,24 +446,6 @@ impl Kernel {
         }
         let devices = network().devices(&id).await.map_err(failed)?;
         Ok(devices.into_iter().map(Into::into).collect())
-    }
-    /// Starts login attempt `attempt` for the identity `prepared`; the URL
-    /// to open, empty when there is none.
-    pub async fn network_login_begin(
-        &self,
-        id: String,
-        attempt: u64,
-        prepared: NetworkPrepared,
-        auth_key: Secret,
-    ) -> Result<String, NetworkFailure> {
-        network()
-            .login_begin(&id, attempt, prepared.into(), auth_key)
-            .await
-            .map_err(failed)
-    }
-    /// Ends login attempt `attempt` and every earlier one.
-    pub async fn network_login_end(&self, id: String, attempt: u64) {
-        network().login_end(&id, attempt)
     }
     /// Saves the tailnet `entry` and logs in to it. Returns the result of
     /// the save; the login goes on by itself and shows in `network_changes`.
