@@ -946,9 +946,9 @@ fn rendered_rows_enter_history_once() {
             let (op, _, hooks) = open(&kernel, 1, direct(&kernel), Hooks::default()).await;
             let opened = ready(&kernel, op, &hooks).await;
             let s = &opened.session;
-            // Hold each row on the bottom line before advancing. Leaving a
-            // blank prompt line allows a partial-region update instead.
-            type_line(s, "stty -echo; for i in $(seq 1 30); do printf '\\nrecord-%02d-end' $i; read x; done; stty size").await;
+            // Ordinary line output. The cursor waits on a blank last line, so
+            // each scroll moves only the rows above it.
+            type_line(s, "stty -echo; for i in $(seq 1 30); do printf 'record-%02d-end\\n' $i; read x; done; stty size").await;
             for i in 1..=30 {
                 screen_shows(s, &format!("record-{i:02}-end")).await;
                 if i < 30 {
