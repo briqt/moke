@@ -21,6 +21,7 @@ import com.briqt.moke.localized
 import com.briqt.moke.net.NetworkCuts
 import com.briqt.moke.net.NetworkException
 import com.briqt.moke.net.RecoveryKind
+import com.briqt.moke.terminal.KnownHosts
 import com.briqt.moke.terminal.sftp.DecodedText
 import com.briqt.moke.terminal.sftp.FileEvidence
 import com.briqt.moke.terminal.sftp.EnqueueResult
@@ -29,6 +30,7 @@ import com.briqt.moke.terminal.sftp.KernelFiles
 import com.briqt.moke.terminal.sftp.LineEnding
 import com.briqt.moke.terminal.sftp.RemoteEntry
 import com.briqt.moke.terminal.sftp.RemoteFileContent
+import com.briqt.moke.terminal.sftp.RemoteListing
 import com.briqt.moke.terminal.sftp.SaveReply
 import com.briqt.moke.terminal.sftp.TextCharset
 import com.briqt.moke.terminal.sftp.ViewerFormat
@@ -115,10 +117,12 @@ internal class HeldSave {
 
     @Implementation suspend fun ensureConnected() = Unit
     @Implementation suspend fun homePath() = "/"
-    @Implementation suspend fun list(path: String) = listOf(
-        RemoteEntry("sub", "/sub", true, false, 0, 1, "", ReflectionHelpers.getField(page, "target")),
-        RemoteEntry("doc", "/doc", false, false, 2, 1, "", ReflectionHelpers.getField(page, "target")),
-    )
+    @Implementation suspend fun list(path: String): RemoteListing {
+        val origin = FileOrigin(ReflectionHelpers.getField(page, "target"), HostKeys(key, null))
+        return RemoteListing(listOf(
+            RemoteEntry("sub", "/sub", true, false, 0, 1, "", origin), RemoteEntry("doc", "/doc", false, false, 2, 1, "", origin),
+        ), origin)
+    }
 
     @Implementation
     suspend fun inspectAndRead(path: String, confirmed: Boolean, onProgress: (Long, Long) -> Unit, server: HostKeys?): RemoteFileContent {
@@ -183,7 +187,7 @@ class EditorDraftTest {
             val route = saved.route as Route.Ok
             controller.open(route.host, route.jump, route.network, null, networkEpoch = saved.epoch - behind, binding = saved.root)
             until { controller.state.value.path.isNotEmpty() }
-            controller.openViewerPath("/doc", "doc", controller.state.value.origin)
+            controller.openViewerPath("/doc", "doc", controller.state.value.origin?.target)
             until { state.content != null }
             controller.setViewerDocMode(DocViewMode.EDIT)
             test()
@@ -401,6 +405,38 @@ class EditorDraftTest {
         running.await()
     }
 
+    /** The listing goes with its host key. The document and what it waits for stay. */
+    @Test(timeout = 30_000)
+    fun aSaveStillEndsAfterTheHostKeyWasCleared() {
+        val id = KnownHosts.idOf(host.host, host.port, network.id)
+        for (result in listOf(SaveResult.Committed(opened), SaveResult.Conflict(opened, false))) document {
+            controller.updateViewerEditorState(state.savedCount, true, true, false)
+            val sent = save("B\n")
+            assertTrue(controller.keyCleared(id))
+            assertEquals("", controller.state.value.path)
+            assertTrue(state.saving && state.unsaved)
+            sent.ends(result)
+            assertEquals(result is SaveResult.Committed, state.savedCount == 1)
+            // Its page is still there to take the answer.
+            assertEquals(result is SaveResult.Conflict, state.pendingSave != null)
+            assertEquals("" to emptyList<RemoteEntry>(), controller.state.value.path to controller.state.value.entries)
+            assertFalse(controller.keyCleared(id))
+        }
+        for (read in listOf<() -> Unit>(
+            { controller.closeViewer(); controller.openViewerPath("/doc", "doc", controller.state.value.origin?.target) },
+            { controller.loadViewerTail() }, { controller.refreshViewer() },
+        )) document {
+            controller.setViewerDocMode(DocViewMode.SOURCE)
+            val before = state.content
+            read()
+            assertTrue(state.loading || state.refreshing)
+            assertTrue(controller.keyCleared(id))
+            until { !state.loading && !state.refreshing }
+            assertNotNull(state.content)
+            assertNotSame(before, state.content)
+        }
+    }
+
     @Test(timeout = 30_000)
     fun aDocumentIsNotReplacedByWhatAnotherServerHolds() = document {
         controller.setViewerDocMode(DocViewMode.SOURCE)
@@ -417,21 +453,21 @@ class EditorDraftTest {
     fun anEntryIsTakenFromWhereItWasListed() = document {
         controller.closeViewer()
         val held = listedDoc
-        val destination = checkNotNull(controller.captureDownloadTarget(held.origin))
+        val destination = checkNotNull(controller.captureDownloadTarget(held.origin?.target))
         revokeNetwork()
-        assertNotNull(share(held.origin))
+        assertNotNull(share(held.origin?.target))
         assertTrue(app.kernelStores.putHost(host.copy(port = 2222), true) is Saved)
         // The settings change under the listing, and then the listing with them.
-        assertEquals(destination, controller.captureDownloadTarget(held.origin))
+        assertEquals(destination, controller.captureDownloadTarget(held.origin?.target))
         val route = attachAgain()
         assertEquals(EnqueueResult.TargetChanged, ended { app.transfers.enqueueDownload(route.host, held, null, destination) })
         until { !controller.state.value.loading }
-        assertNull(controller.captureDownloadTarget(held.origin))
+        assertNull(controller.captureDownloadTarget(held.origin?.target))
         HeldSave.reader = null
-        assertNull(share(held.origin))
+        assertNull(share(held.origin?.target))
         assertNull(HeldSave.reader)
-        assertTrue(checkNotNull(controller.captureDownloadTarget(listedDoc.origin)).matches(route))
-        assertNotNull(share(listedDoc.origin))
+        assertTrue(checkNotNull(controller.captureDownloadTarget(listedDoc.origin?.target)).matches(route))
+        assertNotNull(share(listedDoc.origin?.target))
     }
 
     @Test(timeout = 30_000)
@@ -497,7 +533,7 @@ class EditorDraftTest {
     fun theSamePathOpenedAgainTakesNothingFromTheOldSave() = document {
         controller.updateViewerEditorState(state.savedCount, true, true, false)
         val old = save("B\n")
-        controller.openViewerPath("/doc", "doc", controller.state.value.origin)
+        controller.openViewerPath("/doc", "doc", controller.state.value.origin?.target)
         until { state.content != null }
         assertTrue("nobody waits for the old save any more", withTimeout(10_000) { old.left.await() } is CancellationException)
         assertEquals(0, state.savedCount)

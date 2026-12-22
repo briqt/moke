@@ -182,7 +182,7 @@ class FilesCwdResolutionTest {
     fun `resolveInitialDirectory propagates handshake errors once and falls back only on live SFTP status`(): Unit = runBlocking {
         // 1. Handshake/auth error must propagate immediately without second connect attempt.
         var connectCalls = 0
-        val failingHandshake = object : InitialDirectoryOps<String> {
+        val failingHandshake = object : InitialDirectoryOps<List<String>> {
             override suspend fun ensureConnected() {
                 connectCalls++
                 throw IOException("Auth fail")
@@ -201,7 +201,7 @@ class FilesCwdResolutionTest {
         // 2. Deleted/non-directory/container SFTP status falls back to homePath() and clears terminalPath.
         for (code in listOf(SftpStatus.NO_SUCH_FILE, SftpStatus.PERMISSION_DENIED, SftpStatus.FAILURE)) {
             var connects = 0
-            val ops = object : InitialDirectoryOps<String> {
+            val ops = object : InitialDirectoryOps<List<String>> {
                 override suspend fun ensureConnected() { connects++ }
                 override suspend fun canonicalize(path: String): String = path
                 override suspend fun list(path: String): List<String> {
@@ -213,12 +213,12 @@ class FilesCwdResolutionTest {
             val res = resolveInitialDirectory(ops, "", "") { "/container/missing" to { true } }
             assertEquals(1, connects)
             assertEquals("/home/deploy", res.path)
-            assertEquals(listOf("home-item"), res.entries)
+            assertEquals(listOf("home-item"), res.listing)
             assertEquals("", res.terminalPath)
         }
 
         // 3. Broken connection during list propagates instead of pretending homePath succeeded.
-        val droppedConn = object : InitialDirectoryOps<String> {
+        val droppedConn = object : InitialDirectoryOps<List<String>> {
             override suspend fun ensureConnected() {}
             override suspend fun canonicalize(path: String): String = path
             override suspend fun list(path: String): List<String> {
@@ -232,7 +232,7 @@ class FilesCwdResolutionTest {
         assertTrue(dropped is SftpStatusException)
 
         // 4. Stale hint invalidated during canonicalize falls back to homePath() with empty terminalPath.
-        val staleHintOps = object : InitialDirectoryOps<String> {
+        val staleHintOps = object : InitialDirectoryOps<List<String>> {
             override suspend fun ensureConnected() {}
             override suspend fun canonicalize(path: String): String = "/srv/old"
             override suspend fun list(path: String): List<String> = listOf("in-$path")
@@ -245,7 +245,7 @@ class FilesCwdResolutionTest {
         // 5. Valid hint opens canonical directory and sets terminalPath.
         val validRes = resolveInitialDirectory(staleHintOps, "", "") { "/srv/old" to { true } }
         assertEquals("/srv/old", validRes.path)
-        assertEquals(listOf("in-/srv/old"), validRes.entries)
+        assertEquals(listOf("in-/srv/old"), validRes.listing)
         assertEquals("/srv/old", validRes.terminalPath)
     }
 

@@ -1,6 +1,5 @@
 package com.briqt.moke.terminal.sftp
 
-import com.briqt.moke.core.uniffi.EffectiveTarget
 import com.briqt.moke.core.uniffi.SftpAttrs
 import com.briqt.moke.data.RouteUnavailable
 import com.briqt.moke.net.NetworkException
@@ -86,9 +85,15 @@ data class RemoteEntry(
     val mtime: Long,
     /** rwxr-xr-x 形式；解析不出时为空串。 */
     val permissions: String,
-    /** 从哪个目标列出来的；页面换了目标，就不能再对它做任何操作。 */
-    val origin: EffectiveTarget?,
+    /** 从哪个目标、哪台服务器列出来的；页面换了目标，就不能再对它做任何操作，换了服务器，就不能再改动它。 */
+    val origin: FileOrigin?,
 )
+
+/** 一次列目录的结果。空目录也知道是谁给的。 */
+class RemoteListing(val entries: List<RemoteEntry>, val origin: FileOrigin)
+
+/** 连上的不是给出这些内容的那台服务器；什么都没有发出去。 */
+class OtherServerException(message: String) : java.io.IOException(message)
 
 /** 续传判定用的远端文件身份。 */
 data class RemoteStat(val size: Long, val mtime: Long, val isDir: Boolean)

@@ -1,5 +1,6 @@
 package com.briqt.moke.ui
 
+import android.content.SharedPreferences
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
@@ -20,10 +21,13 @@ import com.briqt.moke.data.StoreResult.Saved
 import com.briqt.moke.data.routeSpec
 import com.briqt.moke.data.summary
 import com.briqt.moke.localized
+import com.briqt.moke.terminal.HostKeyChangePrompt
+import com.briqt.moke.terminal.HostKeyPrompt
 import com.briqt.moke.net.NetHost
 import com.briqt.moke.net.NetHostTest
 import com.briqt.moke.terminal.KnownHosts
 import com.briqt.moke.terminal.sftp.KernelFiles
+import com.briqt.moke.terminal.sftp.RemoteEntry
 import com.briqt.moke.terminal.sftp.RemoteFileContent
 import com.briqt.moke.terminal.sftp.fileRoute
 import com.briqt.moke.terminal.withTrustedHostKey
@@ -41,9 +45,11 @@ import kotlin.concurrent.thread
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
@@ -67,6 +73,7 @@ import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.annotation.RealObject
 import org.robolectric.shadow.api.Shadow
+import org.robolectric.util.ReflectionHelpers
 import org.robolectric.util.ReflectionHelpers.ClassParameter
 
 /** Counts what a connection is given to log in with. */
@@ -102,6 +109,7 @@ class LoginSaveTest {
     private val relay = Relay()
     private lateinit var vm: MokeViewModel
     private val state get() = vm.fileViewerState.value
+    private val list get() = vm.filesState.value
 
     @Before fun bridge() {
         HeldSave.reset()
@@ -318,7 +326,8 @@ class LoginSaveTest {
             assertTrue(app.kernelStores.putHost(other, false) is Saved)
             withTrustedHostKey(KnownHosts.idOf(other.host, other.port)) {
                 KernelFiles(other.summary(), null, app).use { there ->
-                    val made = ended { there.createEmptyFile(ended { there.homePath() }, name) }.first.path
+                    val (created, by) = ended { there.homePath().let { there.createEmptyFile(it, name, there.list(it).origin.server) } }
+                    val made = created.path
                     try {
                         val asked = CountedAccess.asked.get()
                         val dials = relay.dials.size
@@ -336,7 +345,7 @@ class LoginSaveTest {
                         saved("third\n", 3)
                         assertTrue(CountedAccess.asked.get() > asked)
                     } finally {
-                        ended { there.deleteEntry(made, isDir = false, isLink = false) }
+                        ended { there.deleteEntry(made, isDir = false, isLink = false, by.server) }
                     }
                 }
             }
@@ -358,6 +367,103 @@ class LoginSaveTest {
         }
     }
 
+    /**
+     * One address, first with one machine behind it and then with another that holds the same names, as after a server
+     * was set up again. What the first one listed is changed on neither.
+     */
+    @Test(timeout = 180_000)
+    fun whatOneMachineListedIsNotChangedOnTheNext() = nextMachine(recorded = true)
+
+    /** The key of the first machine was trusted, but could not be recorded. */
+    @Test(timeout = 180_000)
+    fun norWithNoRecordOfTheFirstMachine() = nextMachine(recorded = false)
+
+    private fun nextMachine(recorded: Boolean): Unit = runBlocking {
+        val servers = listOf("MOKE_SSH_IT", "MOKE_SSH_IT_JUMP").map { System.getenv(it) }
+        assumeTrue(servers.all { it != null })
+        val id = KnownHosts.idOf(host.host, host.port, network.id)
+        val direct = servers.map { Host(host = it.substringBeforeLast(':'), port = it.substringAfterLast(':').toInt(), username = "dev", password = "devpass") }
+        for (it in direct) assertTrue(app.kernelStores.putHost(it, false) is Saved)
+        login(first = true)
+        val questions = CopyOnWriteArrayList<String>()
+        val answering = launch(Dispatchers.Default) {
+            HostKeyPrompt.pending.collect { if (it != null) { questions += it.target; HostKeyPrompt.resolve(it.id, true) } }
+        }
+        val pages = direct.map { KernelFiles(it.summary(), null, app) }
+        // The write fails, and putting back what was there does not.
+        val writes = AtomicInteger()
+        if (!recorded) ReflectionHelpers.setField(app.knownHosts, "persist", { edit: SharedPreferences.Editor -> edit.commit() && writes.incrementAndGet() % 2 == 0 })
+        suspend fun refresh() {
+            val before = list
+            vm.filesRefresh()
+            until { list !== before && !list.loading }
+        }
+        try {
+            val homes = pages.map { page -> ended { page.homePath() } }
+            assertEquals(homes[0], homes[1])
+            var opened = false
+            for (use in listOf<suspend (RemoteEntry) -> Boolean>({ vm.filesRename(it, it.name + "-renamed") }, { vm.filesDelete(it) })) {
+                // Refused before the user cleared the key of the first machine, or after.
+                for (cleared in if (recorded) listOf(false, true) else listOf(true)) {
+                    val name = "next-${UUID.randomUUID()}.txt"
+                    relay.server = servers[0]
+                    app.knownHosts.stored(id)?.let { assertTrue(vm.clearFingerprint(host.summary(), it)) }
+                    for ((page, home) in pages.zip(homes)) ended { page.createEmptyFile(home, name, page.list(home).origin.server) }
+                    suspend fun held(by: Int) = ended { pages[by].list(homes[by]) }.entries.map { it.name }.filter { it.startsWith(name) }
+                    if (!opened) { open(host); opened = true } else { vm.openFiles(host.summary()) }
+                    until { list.path.isNotEmpty() && !list.loading }
+                    assertEquals("", list.error)
+                    val entry = list.entries.single { it.name == name }
+                    val first = app.knownHosts.stored(id)
+                    assertEquals(recorded, first != null)
+
+                    relay.lead(servers[1])
+                    // As if it was cleared elsewhere. The listing is still there, and any key would do now.
+                    if (recorded && cleared) assertEquals(KnownHosts.Commit.Written, app.kernelStores.fingerprint(id, first))
+                    questions.clear()
+                    val asked = CountedAccess.asked.get()
+                    val dials = relay.dials.size
+                    assertFalse(ended { use(entry) })
+                    assertEquals(app.localized(R.string.files_listing_other_key), list.error)
+                    assertEquals("" to emptyList<RemoteEntry>(), list.path to list.entries)
+                    assertEquals("it was dialed and turned away", setOf(servers[1]), relay.dials.drop(dials).toSet())
+                    assertEquals("nothing to log in with was asked for", asked, CountedAccess.asked.get())
+                    assertEquals("nor was the user", emptyList<String>(), questions.toList())
+                    assertNull(HostKeyChangePrompt.pending.value)
+
+                    // The user opens it again, and trusts the new key after clearing the old one.
+                    if (recorded && !cleared) {
+                        refresh()
+                        until { HostKeyChangePrompt.pending.value != null }
+                        assertEquals(emptyList<RemoteEntry>(), list.entries)
+                        ended { vm.clearChangedFingerprint(checkNotNull(HostKeyChangePrompt.pending.value)).join() }
+                    }
+                    refresh()
+                    assertEquals("", list.error)
+                    assertEquals(listOf(id), questions.toList())
+                    // The new machine is listed now, over a connection that is there, and what is left of before is refused.
+                    val now = list.entries.single { it.name == name }
+                    assertFalse(ended { use(entry) })
+                    assertEquals(app.localized(R.string.files_listing_other_key), list.error)
+                    assertEquals(listOf(name), held(0))
+                    assertEquals(listOf(name), held(1))
+                    // Not so what it listed itself.
+                    refresh()
+                    assertEquals(now.origin, list.origin)
+                    assertTrue(list.error, ended { use(now) })
+                    assertEquals(listOf(name), held(0))
+                    assertNotEquals(listOf(name), held(1))
+                    for ((by, page) in pages.withIndex()) for (left in held(by)) {
+                        ended { page.deleteEntry(homes[by] + "/" + left, isDir = false, isLink = false, page.list(homes[by]).origin.server) }
+                    }
+                }
+            }
+        } finally {
+            pages.forEach { it.close() }
+            answering.cancel()
+        }
+    }
+
     /** The local end of a dial: a SOCKS server that leads to [server], whatever address is asked for. */
     private class Relay : AutoCloseable {
         private val local = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
@@ -365,6 +471,11 @@ class LoginSaveTest {
         val ticket = """{"addr":"127.0.0.1:${local.localPort}","username":"user","password":"pass"}"""
         val dials = CopyOnWriteArrayList<String>()
         @Volatile var server = ""
+        /** Another machine takes the address over. */
+        fun lead(to: String) {
+            server = to
+            sockets.forEach { it.close() }
+        }
 
         init {
             thread(isDaemon = true) {

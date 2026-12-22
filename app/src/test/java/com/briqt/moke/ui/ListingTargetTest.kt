@@ -1,24 +1,33 @@
 package com.briqt.moke.ui
 
 import android.os.Looper
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.EffectiveTarget
 import com.briqt.moke.core.uniffi.HostKeys
+import com.briqt.moke.core.uniffi.SaveEvidence
+import com.briqt.moke.core.uniffi.SaveResult
+import com.briqt.moke.core.uniffi.SftpAttrs
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.StoreResult.Saved
 import com.briqt.moke.data.summary
 import com.briqt.moke.localized
+import com.briqt.moke.terminal.KnownHosts
+import com.briqt.moke.terminal.store
 import com.briqt.moke.terminal.sftp.DecodedText
 import com.briqt.moke.terminal.sftp.FileEvidence
 import com.briqt.moke.terminal.sftp.FileOrigin
 import com.briqt.moke.terminal.sftp.KernelFiles
 import com.briqt.moke.terminal.sftp.LineEnding
+import com.briqt.moke.terminal.sftp.OtherServerException
 import com.briqt.moke.terminal.sftp.RemoteEntry
 import com.briqt.moke.terminal.sftp.RemoteFileContent
 import com.briqt.moke.terminal.sftp.RemoteFileSnapshot
+import com.briqt.moke.terminal.sftp.RemoteListing
+import com.briqt.moke.terminal.sftp.SaveReply
 import com.briqt.moke.terminal.sftp.SftpAttributes
 import com.briqt.moke.terminal.sftp.TextCharset
 import com.briqt.moke.terminal.sftp.ViewerFormat
@@ -31,12 +40,16 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -59,9 +72,18 @@ internal class NotedFiles {
         @Volatile var failing: Exception? = null
         /** Listings wait for this after they were noted. */
         @Volatile var gate: CompletableDeferred<Unit>? = null
+        /** The host key of whatever is at the address now. */
+        @Volatile var key = "SHA256:first"
+        @Volatile var size = 2L
     }
     @RealObject private lateinit var page: KernelFiles
     private val target: EffectiveTarget get() = ReflectionHelpers.getField(page, "target")
+    private val origin get() = FileOrigin(target, HostKeys(key, null))
+    /** As the kernel does before it asks the user or the server for anything. */
+    private fun change(server: HostKeys, what: String) {
+        if (server != origin.server) throw OtherServerException("another server")
+        note(what)
+    }
     private fun note(what: String) {
         asked += "${target.host.endpoint.address} $what"
         failing?.let { throw it }
@@ -69,36 +91,53 @@ internal class NotedFiles {
 
     @Implementation suspend fun ensureConnected() = Unit
     @Implementation suspend fun homePath() = "/"
-    @Implementation suspend fun list(path: String): List<RemoteEntry> {
+    @Implementation suspend fun list(path: String): RemoteListing {
         note("list $path")
         gate?.await()
-        return listOf(
-            RemoteEntry("sub", "/sub", true, false, 0, 1, "", target), RemoteEntry("doc", "/doc", false, false, 2, 1, "", target),
-        )
+        val origin = origin
+        return RemoteListing(listOf(
+            RemoteEntry("sub", "/sub", true, false, 0, 1, "", origin), RemoteEntry("doc", "/doc", false, false, size, 1, "", origin),
+        ), origin)
     }
-    @Implementation suspend fun createEmptyFile(dirPath: String, rawName: String): Pair<RemoteFileSnapshot, FileOrigin> {
-        note("create $rawName")
-        return RemoteFileSnapshot("/$rawName", rawName, 0, 1, false, false, 0, "") to FileOrigin(target, HostKeys("SHA256:any", null))
+    @Implementation suspend fun createEmptyFile(dirPath: String, rawName: String, server: HostKeys): Pair<RemoteFileSnapshot, FileOrigin> {
+        change(server, "create $rawName")
+        return RemoteFileSnapshot("/$rawName", rawName, 0, 1, false, false, 0, "") to origin
     }
     @Implementation suspend fun canonicalize(path: String): String {
         note("resolve $path")
         return path
     }
-    @Implementation suspend fun mkdir(path: String) = note("mkdir $path")
+    @Implementation suspend fun mkdir(path: String, server: HostKeys) = change(server, "mkdir $path")
     @Implementation suspend fun exportShared(path: String, name: String): File {
         note("export $path")
         return File.createTempFile("shared", name)
     }
-    @Implementation suspend fun deleteEntry(path: String, isDir: Boolean, isLink: Boolean) = note("delete $path")
-    @Implementation suspend fun renameEntry(parentDir: String, currentName: String, newName: String): String {
-        note("rename $currentName $newName")
+    @Implementation suspend fun deleteEntry(path: String, isDir: Boolean, isLink: Boolean, server: HostKeys) = change(server, "delete $path")
+    @Implementation suspend fun renameEntry(parentDir: String, currentName: String, newName: String, server: HostKeys): String {
+        change(server, "rename $currentName $newName")
         return newName
+    }
+    @Implementation(methodName = "inspectUpload\$app") suspend fun inspectUpload(path: String, server: HostKeys): SftpAttributes? {
+        change(server, "inspect $path")
+        return SftpAttributes(2, 1, null, 0x8180u, null)
     }
     @Implementation suspend fun inspectAndRead(path: String, confirmed: Boolean, onProgress: (Long, Long) -> Unit, server: HostKeys?): RemoteFileContent {
         note("read $path")
-        val snapshot = RemoteFileSnapshot(path, path.substringAfterLast('/'), 2, 1, false, false, 0, "",
-            FileEvidence(path, SftpAttributes(2, 1, null, 0x8180u, null), null, null, null))
-        return RemoteFileContent.Text(snapshot, ViewerFormat.CODE_OR_TEXT, DecodedText("A\n", TextCharset.UTF_8, false, LineEnding.LF))
+        return RemoteFileContent.Text(snapshot(path), ViewerFormat.CODE_OR_TEXT, DecodedText("A\n", TextCharset.UTF_8, false, LineEnding.LF), origin)
+    }
+    private fun snapshot(path: String) = RemoteFileSnapshot(path, path.substringAfterLast('/'), size, 1, false, false, 0, "",
+        FileEvidence(path, SftpAttributes(size, 1, null, 0x8180u, null), null, null, null))
+    @Implementation suspend fun readTail(path: String): RemoteFileContent.TailText {
+        note("end of $path")
+        return RemoteFileContent.TailText(snapshot(path), "A\n", 0)
+    }
+    @Implementation
+    suspend fun saveTextFile(
+        path: String, expected: FileEvidence, content: String, decodedMeta: DecodedText, reviewOnly: Boolean,
+        server: HostKeys, answers: ULong?,
+    ): SaveReply {
+        change(server, "save $path")
+        return SaveReply(SaveResult.Committed(SaveEvidence(path, SftpAttrs(size.toULong(), 1u, 0u, 0u, 0x8180u), null, null)))
     }
 }
 
@@ -116,6 +155,8 @@ class ListingTargetTest {
         NotedFiles.asked.clear()
         NotedFiles.failing = null
         NotedFiles.gate = null
+        NotedFiles.key = "SHA256:first"
+        NotedFiles.size = 2
     }
     @After fun finish() = finishTerminalApplication()
 
@@ -144,6 +185,12 @@ class ListingTargetTest {
             vm.closeFiles()
         }
     }
+    private suspend fun refreshed() {
+        val before = state
+        vm.filesRefresh()
+        until { state !== before && !state.loading }
+        assertEquals("", state.error)
+    }
     private suspend fun <T> ended(run: suspend () -> T): T = coroutineScope {
         val running = async(start = CoroutineStart.UNDISPATCHED) { run() }
         until { running.isCompleted }
@@ -155,7 +202,7 @@ class ListingTargetTest {
         { vm.filesDelete(held) }, { vm.filesRename(held, "other") },
         { vm.filesCreateFile("made.txt", held.origin) }, { vm.filesMkdir("made", held.origin) },
         { vm.filesNavigate("/sub", held.origin) }, { vm.filesGoto("/sub", held.origin) },
-        { vm.downloadFileForExternalApp(held.path, held.name, held.origin) }, { vm.download(held, null) },
+        { vm.downloadFileForExternalApp(held.path, held.name, held.origin?.target) }, { vm.download(held, null) },
         { vm.prepareUpload("/sub", held.origin) },
     )
 
@@ -192,7 +239,7 @@ class ListingTargetTest {
         // Nor does an old entry bring back a page of its own under what is listed now.
         ended { vm.filesPauseForRecovery() }
         store(host)
-        assertNull(ended { vm.downloadFileForExternalApp(held.path, held.name, held.origin) })
+        assertNull(ended { vm.downloadFileForExternalApp(held.path, held.name, held.origin?.target) })
         assertTrue(vm.filesPaused)
         store(host.copy(host = "new"))
         ended { vm.filesResumeForRecovery(host.id) }
@@ -203,6 +250,149 @@ class ListingTargetTest {
         ended { vm.retryFileViewer(host.id) }
         until { !vm.fileViewerState.value.loading }
         assertEquals(listOf("new read /made.txt"), NotedFiles.asked.toList())
+    }
+
+    /** The settings are the same, but another machine is at the address, and its key was trusted by now. */
+    @Test(timeout = 60_000)
+    fun whatOneServerListedIsNotChangedOnTheNext() = listing {
+        val uri = android.net.Uri.parse("content://picked/doc")
+        for (use in listOf<suspend (RemoteEntry) -> Any?>(
+            { ended { vm.filesDelete(it) } }, { ended { vm.filesRename(it, "other") } },
+            { ended { vm.filesCreateFile("made.txt", it.origin) } }, { ended { vm.filesMkdir("made", it.origin) } },
+            { vm.prepareUpload(state.path, it.origin).also { _ -> vm.uploadHere(listOf(uri)) } },
+        )) {
+            NotedFiles.key = "SHA256:first"
+            refreshed()
+            val held = entry("doc")
+            NotedFiles.key = "SHA256:second"
+            NotedFiles.asked.clear()
+            // Nothing says that the machine is another one until something is asked of it, or it was listed already.
+            for (known in listOf(false, true)) {
+                if (known) {
+                    refreshed()
+                    NotedFiles.asked.clear()
+                }
+                use(held)
+                until { state.error.isNotEmpty() }
+                assertEquals(app.localized(R.string.files_listing_other_key), state.error)
+                assertEquals("" to emptyList<RemoteEntry>(), state.path to state.entries)
+                // What is open about the listing goes with it.
+                assertNotEquals(held.origin, state.origin)
+                assertEquals(emptyList<String>(), NotedFiles.asked.toList())
+                assertNull(vm.uploadConflict.value)
+            }
+        }
+        assertTrue(vm.transfers.tasks.value.isEmpty())
+        // What it lists itself can be changed.
+        refreshed()
+        assertTrue(ended { vm.filesDelete(entry("doc")) })
+        assertEquals("", state.error)
+        assertTrue("old delete /doc" in NotedFiles.asked)
+    }
+
+    /** Forgets the key of [of] the way the user does, and says whether the listing went with it. */
+    private suspend fun cleared(of: Host): Boolean {
+        val shown = state
+        assertTrue(vm.clearFingerprint(of.summary(), "SHA256:first"))
+        if (state === shown) return false
+        assertEquals("" to emptyList<RemoteEntry>(), state.path to state.entries)
+        assertEquals(app.localized(R.string.files_listing_key_cleared), state.error)
+        assertFalse(state.loading || state.canUpload)
+        return true
+    }
+
+    @Test(timeout = 60_000)
+    fun aListingEndsWhenItsHostKeyIsCleared() {
+        val other = host.copy(host = "another")
+        for (of in listOf(host, other)) app.knownHosts.store(KnownHosts.idOf(of.host, of.port, proxy.id), "SHA256:first")
+        listing {
+            val origin = state.origin
+            assertTrue(vm.prepareUpload(state.path, origin))
+            vm.uploadHere(listOf(android.net.Uri.parse("content://picked/doc")))
+            until { vm.uploadConflict.value != null }
+            assertFalse(cleared(other))
+            assertNotNull(vm.uploadConflict.value)
+            assertTrue(cleared(host))
+            assertNull(vm.uploadConflict.value)
+            assertNotEquals(origin, state.origin)
+        }
+    }
+
+    /** What was asked for before the key was cleared is answered after it. */
+    @Test(timeout = 60_000)
+    fun aLateListingDoesNotComeBackAfterItsHostKeyWasCleared() = listing {
+        fun jobs() = vm.viewModelScope.coroutineContext.job.children.toSet()
+        for (ask in listOf<suspend () -> Unit>(
+            { vm.filesNavigate("/sub", state.origin) }, { vm.filesDelete(entry("doc")) }, { vm.filesMkdir("made", state.origin) },
+            { vm.filesCreateFile("made.txt", state.origin) }, { vm.filesGoto("/sub", state.origin) },
+            { vm.openFiles(host.summary()) }, { vm.filesRefresh() },
+            {
+                vm.openFileViewer(entry("doc"))
+                until { vm.fileViewerState.value.content != null }
+                vm.setFileViewerDocMode(DocViewMode.EDIT)
+                vm.updateFileViewerEditorState(0, true, true, false)
+                vm.saveFileViewerText("B\n")
+            },
+        )) {
+            NotedFiles.gate = null
+            vm.closeFiles()
+            vm.openFiles(host.summary())
+            until { state.path == "/" && !state.loading }
+            NotedFiles.asked.clear()
+            val before = jobs()
+            val gate = CompletableDeferred<Unit>().also { NotedFiles.gate = it }
+            coroutineScope {
+                val asking = launch(start = CoroutineStart.UNDISPATCHED) { ask() }
+                until { NotedFiles.asked.any { "list" in it } }
+                assertTrue(cleared(host))
+                val closed = state
+                gate.complete(Unit)
+                until { asking.isCompleted && (jobs() - before).isEmpty() }
+                assertEquals(closed, state)
+            }
+        }
+    }
+
+    /** The user let the new machine in, and reads and writes there what the old listing led to. */
+    @Test(timeout = 60_000)
+    fun anEntryIsCorrectedByTheServerThatListedItOnly() = listing {
+        val listed = state.origin
+        for ((key, seen) in listOf("SHA256:second" to 2L, "SHA256:first" to 7L)) {
+            NotedFiles.key = key
+            NotedFiles.size = 7
+            vm.openFileViewer(entry("doc"))
+            until { vm.fileViewerState.value.content != null }
+            vm.refreshFileViewer()
+            until { !vm.fileViewerState.value.refreshing }
+            assertEquals(seen, entry("doc").size)
+            vm.setFileViewerDocMode(DocViewMode.EDIT)
+            vm.updateFileViewerEditorState(0, true, true, false)
+            // The listing that follows a save has not come yet.
+            val gate = CompletableDeferred<Unit>().also { NotedFiles.gate = it }
+            NotedFiles.size = 9
+            NotedFiles.asked.clear()
+            vm.saveFileViewerText("B\n")
+            until { NotedFiles.asked.any { "list" in it } }
+            assertEquals(1, vm.fileViewerState.value.savedCount)
+            assertEquals(if (seen == 7L) 9L else 2L, entry("doc").size)
+            assertEquals(listed, state.origin)
+            vm.closeFileViewer()
+            // Who sent the end of a file is not known.
+            NotedFiles.gate = null
+            gate.complete(Unit)
+            until { entry("doc").size == 9L }
+            assertEquals(key, state.origin?.server?.target)
+            NotedFiles.size = 11
+            vm.openFileViewer(entry("doc"))
+            until { vm.fileViewerState.value.content != null }
+            vm.loadFileViewerTail()
+            until { vm.fileViewerState.value.content is RemoteFileContent.TailText }
+            assertEquals(9L, entry("doc").size)
+            vm.closeFileViewer()
+            NotedFiles.key = "SHA256:first"
+            NotedFiles.size = 2
+            refreshed()
+        }
     }
 
     @Test(timeout = 60_000)

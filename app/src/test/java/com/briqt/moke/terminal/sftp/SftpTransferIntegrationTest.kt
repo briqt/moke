@@ -118,12 +118,12 @@ class SftpTransferIntegrationTest {
                 provider.input.writeBytes(ByteArray(524_305) { (it % 251).toByte() })
                 KernelFiles(host.summary(), null, app).use { peer ->
                     val dir = peer.homePath()
-                    val (empty, origin) = peer.createEmptyFile(dir, name)
+                    val (empty, origin) = peer.createEmptyFile(dir, name, peer.list(dir).origin.server)
                     val path = empty.path
                     try {
-                        val stale = checkNotNull(peer.inspectUpload(path))
+                        val stale = checkNotNull(peer.inspectUpload(path, origin.server))
                         peer.saveTextFile(path, checkNotNull(empty.evidence), "x", DecodedText("", TextCharset.UTF_8, false, LineEnding.LF), false, origin.server)
-                        assertEquals(1L, peer.inspectUpload(path)?.size)
+                        assertEquals(1L, peer.inspectUpload(path, origin.server)?.size)
                         assertEquals(EnqueueResult.Added, queue.enqueueUpload(
                             host.summary(), listOf(Uri.parse(provider.upload)), dir, listOf(name), target, mapOf(name to stale),
                         ))
@@ -133,12 +133,12 @@ class SftpTransferIntegrationTest {
                         val ticket = checkNotNull(conflict.restartId) { conflict.error }
                         queue.retry(id, ticket + 1)
                         assertEquals(conflict, settled(id))
-                        assertEquals(1L, peer.inspectUpload(path)?.size)
+                        assertEquals(1L, peer.inspectUpload(path, origin.server)?.size)
                         queue.retry(id, ticket)
                         val done = settled(id)
                         assertEquals(done.error, TransferState.DONE, done.state)
                         assertEquals(provider.input.length(), done.done)
-                        val attrs = checkNotNull(peer.inspectUpload(path))
+                        val attrs = checkNotNull(peer.inspectUpload(path, origin.server))
                         val entry = RemoteEntry(name, path, false, false, done.done, checkNotNull(attrs.mtime), "", null)
                         assertEquals(EnqueueResult.Added, queue.enqueueDownload(host.summary(), entry, null, target))
                         val download = settled(queue.tasks.value.last().id)
@@ -175,7 +175,7 @@ class SftpTransferIntegrationTest {
                         assertEquals(verified.error, TransferState.DONE, verified.state)
                         assertEquals("", verified.actualTreeUri)
                         assertTrue(verified.appendSupported)
-                    } finally { peer.deleteEntry(path, isDir = false, isLink = false) }
+                    } finally { peer.deleteEntry(path, isDir = false, isLink = false, origin.server) }
                 }
             }
         } finally {

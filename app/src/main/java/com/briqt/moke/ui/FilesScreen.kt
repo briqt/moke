@@ -104,11 +104,11 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
-import com.briqt.moke.core.uniffi.EffectiveTarget
 import com.briqt.moke.data.FilesSort
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.core.uniffi.TransferLeftover
+import com.briqt.moke.terminal.sftp.FileOrigin
 import com.briqt.moke.terminal.sftp.RemoteEntry
 import com.briqt.moke.terminal.sftp.RemotePath
 import com.briqt.moke.terminal.sftp.TransferStorage
@@ -140,11 +140,11 @@ fun FilesScreen(
     sort: FilesSort,
     showHidden: Boolean,
     /** Each path and name goes with where it was shown, since another place may be listed when it arrives. */
-    onNavigate: (String, EffectiveTarget?) -> Unit,
+    onNavigate: (String, FileOrigin?) -> Unit,
     onRefresh: () -> Unit,
-    onGoto: suspend (String, EffectiveTarget?) -> Boolean,
-    onCreateFile: suspend (String, EffectiveTarget?) -> Boolean = { _, _ -> false },
-    onMkdir: suspend (String, EffectiveTarget?) -> Boolean,
+    onGoto: suspend (String, FileOrigin?) -> Boolean,
+    onCreateFile: suspend (String, FileOrigin?) -> Boolean = { _, _ -> false },
+    onMkdir: suspend (String, FileOrigin?) -> Boolean,
     onRename: suspend (RemoteEntry, String) -> Boolean = { _, _ -> false },
     onDelete: suspend (RemoteEntry) -> Boolean = { false },
     onOpenFile: (RemoteEntry) -> Unit = {},
@@ -174,7 +174,7 @@ fun FilesScreen(
     onRecover: (NetworkRecovery) -> Unit = { recovery ->
         recovery.network?.takeIf { recovery.kind == RecoveryKind.LOGIN_NETWORK }?.let(onLoginNetwork)
     },
-    onBeforePickUpload: (String, EffectiveTarget?) -> Boolean = { _, _ -> true },
+    onBeforePickUpload: (String, FileOrigin?) -> Boolean = { _, _ -> true },
     transferBarVisit: TransferBarVisitState = rememberTransferBarVisitState(state.host?.id ?: Unit, tasks),
 ) {
     val context = LocalContext.current

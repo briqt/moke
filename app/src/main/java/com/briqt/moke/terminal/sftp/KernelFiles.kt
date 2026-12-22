@@ -130,7 +130,7 @@ internal class KernelFiles(
     }
 
     private fun translate(failure: FileException): Throwable {
-        if (failure is FileException.OtherServer) return IOException(app.localized(R.string.sftp_save_other_key))
+        if (failure is FileException.OtherServer) return OtherServerException(app.localized(R.string.sftp_save_other_key))
         if (failure is FileException.OtherConnection) return IOException(app.localized(R.string.sftp_save_answer_stale))
         val recorded = (failure as? FileException.Connect)?.dial?.let { attempt.dialRecord(it) }
         return fileFailure(failure, recorded, app.localized(R.string.sftp_operation_failed)) {
@@ -150,45 +150,50 @@ internal class KernelFiles(
 
     suspend fun canonicalize(path: String): String = call { it.canonicalize(path) }
 
-    suspend fun list(path: String): List<RemoteEntry> = call { it.list(path) }.map {
-        RemoteEntry(it.name, it.path, it.isDir, it.isLink, it.size, it.mtime, it.permissions, target)
+    suspend fun list(path: String): RemoteListing {
+        val listing = call { it.list(path) }
+        val origin = FileOrigin(target, listing.server)
+        return RemoteListing(listing.entries.map {
+            RemoteEntry(it.name, it.path, it.isDir, it.isLink, it.size, it.mtime, it.permissions, origin)
+        }, origin)
     }
 
     suspend fun stat(path: String): RemoteStat? = call { it.stat(path) }?.let { RemoteStat(it.size, it.mtime, it.isDir) }
 
     suspend fun inspectSnapshot(path: String): RemoteFileSnapshot = call { it.snapshot(path) }.remote()
 
-    private suspend fun change(change: PageChange): PageChanged {
+    /** Every change says which [server] showed what it changes, and is made there or nowhere. */
+    private suspend fun change(server: HostKeys, change: PageChange): PageChanged {
         val serial = serials.incrementAndGet().toULong()
         return try {
-            call { it.change(serial, change) }
+            call { it.change(serial, server, change) }
         } finally {
             page?.ack(serial)
         }
     }
 
-    suspend fun mkdir(path: String) {
-        change(PageChange.Mkdir(path))
+    suspend fun mkdir(path: String, server: HostKeys) {
+        change(server, PageChange.Mkdir(path))
     }
 
     /** Creates an empty file exclusively, failing on any existing entry. */
-    suspend fun createEmptyFile(dirPath: String, rawName: String): Pair<RemoteFileSnapshot, FileOrigin> =
-        when (val created = change(PageChange.Create(dirPath, rawName))) {
+    suspend fun createEmptyFile(dirPath: String, rawName: String, server: HostKeys): Pair<RemoteFileSnapshot, FileOrigin> =
+        when (val created = change(server, PageChange.Create(dirPath, rawName))) {
             is PageChanged.Created -> created.snapshot.remote() to FileOrigin(target, created.server)
             PageChanged.Exists -> throw SftpEntryExistsException(app.localized(R.string.files_create_exists))
             else -> throw IllegalArgumentException("Invalid entry name")
         }
 
     /** Renames without replacing an existing entry; returns the new path. */
-    suspend fun renameEntry(parentDir: String, currentName: String, newName: String): String =
-        when (val renamed = change(PageChange.Rename(parentDir, currentName, newName))) {
+    suspend fun renameEntry(parentDir: String, currentName: String, newName: String, server: HostKeys): String =
+        when (val renamed = change(server, PageChange.Rename(parentDir, currentName, newName))) {
             is PageChanged.Path -> renamed.path
             else -> throw IllegalArgumentException("Invalid entry name")
         }
 
     /** Deletes a file, a link itself, or a real directory post-order. */
-    suspend fun deleteEntry(path: String, isDir: Boolean, isLink: Boolean) {
-        change(PageChange.Delete(path, isDir, isLink))
+    suspend fun deleteEntry(path: String, isDir: Boolean, isLink: Boolean, server: HostKeys) {
+        change(server, PageChange.Delete(path, isDir, isLink))
     }
 
     /**
@@ -209,7 +214,7 @@ internal class KernelFiles(
         val bytes = TextCodec.encodeText(content, decodedMeta.charset, decodedMeta.hasBom, decodedMeta.lineEnding)
         val draft = MessageDigest.getInstance("SHA-256").digest(bytes)
         return try {
-            val saved = change(PageChange.Save(expected.request(path, bytes, reviewOnly), server, answers)) as PageChanged.Saved
+            val saved = change(server, PageChange.Save(expected.request(path, bytes, reviewOnly), answers)) as PageChanged.Saved
             SaveReply(saved.result, draft, saved.content, saved.connection)
         } catch (_: InternalException) {
             // The answer itself was lost. A check cannot have written anything.
@@ -305,8 +310,8 @@ internal class KernelFiles(
         }
     }
 
-    /** The upload target's attributes, or null when missing; anything but a regular file is unverified. */
-    internal suspend fun inspectUpload(path: String): SftpAttributes? = call { it.inspect(path) }?.attributes()?.also {
+    /** The upload target's attributes on [server], or null when missing; anything but a regular file is unverified. */
+    internal suspend fun inspectUpload(path: String, server: HostKeys): SftpAttributes? = call { it.inspect(path, server) }?.attributes()?.also {
         if (it.type != SftpFileType.REGULAR || it.size == null || it.mtime == null) {
             throw IOException(app.localized(R.string.transfer_unverified))
         }

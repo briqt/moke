@@ -25,10 +25,12 @@ import com.briqt.moke.terminal.KernelTerminal
 import com.briqt.moke.terminal.TerminalStatusText
 import com.termux.view.TerminalView
 import com.briqt.moke.terminal.sftp.DirectoryPreviewException
+import com.briqt.moke.terminal.sftp.FileOrigin
 import com.briqt.moke.terminal.sftp.RemoteEntry
 import com.briqt.moke.terminal.sftp.RemoteFileContent
 import com.briqt.moke.terminal.sftp.RemoteFileSnapshot
 import com.briqt.moke.terminal.sftp.KernelFiles
+import com.briqt.moke.terminal.sftp.RemoteListing
 import com.briqt.moke.terminal.sftp.fileRoute
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
@@ -45,6 +47,8 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
+import org.robolectric.annotation.RealObject
+import org.robolectric.util.ReflectionHelpers
 import org.robolectric.annotation.GraphicsMode
 
 @Implements(CredentialCrypto::class, isInAndroidSdk = false)
@@ -66,6 +70,7 @@ class PreviewTestSftp {
         val connections = AtomicInteger()
     }
 
+    @RealObject private lateinit var page: KernelFiles
     private var connected = false
     private fun connect() {
         if (!connected) {
@@ -77,10 +82,10 @@ class PreviewTestSftp {
     @Implementation suspend fun homePath() = "/"
     @Implementation suspend fun canonicalize(path: String) = path
     @Implementation suspend fun ensureConnected() { connect(); operations.add("directory connection") }
-    @Implementation suspend fun list(path: String): List<RemoteEntry> {
+    @Implementation suspend fun list(path: String): RemoteListing {
         connect()
         operations.add("list $path")
-        return emptyList()
+        return RemoteListing(emptyList(), FileOrigin(ReflectionHelpers.getField(page, "target"), HostKeys("SHA256:any", null)))
     }
     @Implementation suspend fun inspectAndRead(
         path: String, confirmed: Boolean, onProgress: (Long, Long) -> Unit, server: HostKeys?,
@@ -126,7 +131,7 @@ class TerminalPreviewTest {
             vm.openFiles(host.summary())
             awaitState { vm.filesState.value.path == "/" }
             ops.clear()
-            vm.openFileViewer(RemoteEntry("retry", "/retry", false, false, 1, 0, "", app.fileRoute(host.id).target))
+            vm.openFileViewer(RemoteEntry("retry", "/retry", false, false, 1, 0, "", FileOrigin(checkNotNull(app.fileRoute(host.id).target))))
             awaitState { vm.fileViewerState.value.error.isNotEmpty() }
             assertEquals(RecoveryKind.RETRY, vm.fileViewerState.value.recovery?.kind)
             vm.retryFileViewer(host.id)

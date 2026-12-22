@@ -25,6 +25,8 @@ internal class FilesWork<C : Closeable> {
     private val lock = Any()
     private var page: Page<C>? = null
     private var operation = 0L
+    /** The last operation that was for an open document and not for the listing. */
+    private var document = 0L
 
     fun attach(connection: C): Ticket<C> = synchronized(lock) {
         check(page == null)
@@ -32,7 +34,11 @@ internal class FilesWork<C : Closeable> {
         page = next
         Ticket(next, ++operation)
     }
-    fun begin(): Ticket<C>? = synchronized(lock) { page?.let { Ticket(it, ++operation) } }
+    fun begin(forDocument: Boolean = false): Ticket<C>? = synchronized(lock) {
+        page?.let { Ticket(it, ++operation) }?.also { if (forDocument) document = it.operation }
+    }
+    /** Whatever was asked for the listing until now comes too late. What a document is waiting for does not. */
+    fun endListing() = synchronized(lock) { if (document != operation) operation++ }
     fun snapshot(): Ticket<C>? = synchronized(lock) { page?.let { Ticket(it, operation) } }
     fun isAttached(): Boolean = synchronized(lock) { page != null }
     fun detachPage(): Page<C>? = synchronized(lock) { operation++; page.also { page = null } }

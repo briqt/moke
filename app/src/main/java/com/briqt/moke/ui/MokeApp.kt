@@ -985,7 +985,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                     vm.openFileViewer(entry)
                     screen = Screen.FileViewer.FromFiles(s)
                 },
-                onOpenExternal = { entry -> vm.downloadFileForExternalApp(entry.path, entry.name, entry.origin) },
+                onOpenExternal = { entry -> vm.downloadFileForExternalApp(entry.path, entry.name, entry.origin?.target) },
                 onSort = { vm.setFilesSort(it) },
                 onShowHidden = { vm.setFilesShowHidden(it) },
                 onUpload = { vm.uploadHere(it) },
@@ -1113,7 +1113,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                         size = snap.size,
                         mtime = snap.mtime,
                         permissions = snap.permissions,
-                        origin = fileViewerState.origin,
+                        origin = fileViewerState.origin?.let { com.briqt.moke.terminal.sftp.FileOrigin(it) },
                     )
                     vm.download(entry, saved?.toUri())
                 },

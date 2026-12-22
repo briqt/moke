@@ -41,7 +41,7 @@ pub enum FileError {
     Directory,
     Busy,
     Gone,
-    /// Not the server the text came from. Nothing was sent.
+    /// Not the server the text or the listing came from. Nothing was sent.
     OtherServer,
     /// The connection the answered question was asked on ended. Nothing was
     /// sent.
@@ -85,6 +85,13 @@ pub struct PageEntry {
     pub size: i64,
     pub mtime: i64,
     pub permissions: String,
+}
+
+/// What a directory holds and who said so.
+#[derive(uniffi::Record)]
+pub struct PageListing {
+    pub entries: Vec<PageEntry>,
+    pub server: HostKeys,
 }
 
 #[derive(uniffi::Record)]
@@ -185,8 +192,6 @@ pub enum PageChange {
     },
     Save {
         request: SaveRequest,
-        /// Who the text came from. It is sent to nobody else.
-        server: HostKeys,
         /// The connection of the question this save answers, which it stays
         /// on.
         answers: Option<u64>,
@@ -332,11 +337,10 @@ impl FilePage {
     pub async fn canonicalize(&self, path: String) -> Result<String, FileError> {
         Ok(self.0.canonicalize(path).await?)
     }
-    pub async fn list(&self, path: String) -> Result<Vec<PageEntry>, FileError> {
-        Ok(self
-            .0
-            .list(path)
-            .await?
+    pub async fn list(&self, path: String) -> Result<PageListing, FileError> {
+        let listing = self.0.list(path).await?;
+        let entries = listing
+            .entries
             .into_iter()
             .map(|e| PageEntry {
                 name: e.name,
@@ -347,7 +351,11 @@ impl FilePage {
                 mtime: e.mtime,
                 permissions: e.permissions,
             })
-            .collect())
+            .collect();
+        Ok(PageListing {
+            entries,
+            server: listing.server,
+        })
     }
     pub async fn stat(&self, path: String) -> Result<Option<PageStat>, FileError> {
         Ok(self.0.stat(path).await?.map(|s| PageStat {
@@ -356,9 +364,14 @@ impl FilePage {
             is_dir: s.is_dir,
         }))
     }
-    /// The entry itself, not a link's target, or none when missing.
-    pub async fn inspect(&self, path: String) -> Result<Option<SftpAttrs>, FileError> {
-        Ok(self.0.inspect(path).await?)
+    /// The entry itself, not a link's target, or none when missing. Only
+    /// `server` is asked, where a file is about to be put.
+    pub async fn inspect(
+        &self,
+        path: String,
+        server: HostKeys,
+    ) -> Result<Option<SftpAttrs>, FileError> {
+        Ok(self.0.inspect(path, server).await?)
     }
     pub async fn snapshot(&self, path: String) -> Result<PageSnapshot, FileError> {
         Ok(self.0.snapshot(path).await?.into())
@@ -447,8 +460,14 @@ impl FilePage {
         Ok(self.0.probe(command).await?)
     }
     /// Runs `change` once for `serial`; a repeated serial returns the kept
-    /// result instead of running again.
-    pub async fn change(&self, serial: u64, change: PageChange) -> Result<PageChanged, FileError> {
+    /// result instead of running again. `server` is who showed what is
+    /// changed. The change is made there and nowhere else.
+    pub async fn change(
+        &self,
+        serial: u64,
+        server: HostKeys,
+        change: PageChange,
+    ) -> Result<PageChanged, FileError> {
         use kernel_page::Change as C;
         let change = match change {
             PageChange::Mkdir { path } => C::Mkdir { path },
@@ -471,17 +490,9 @@ impl FilePage {
                 is_dir,
                 is_link,
             },
-            PageChange::Save {
-                request,
-                server,
-                answers,
-            } => C::Save {
-                request,
-                server,
-                answers,
-            },
+            PageChange::Save { request, answers } => C::Save { request, answers },
         };
-        kept(&self.0.change(serial, change).await?)
+        kept(&self.0.change(serial, server, change).await?)
     }
     /// The kept result of `serial`, waiting while it runs; none once it is
     /// unknown or acknowledged.

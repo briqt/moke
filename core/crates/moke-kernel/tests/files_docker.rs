@@ -319,14 +319,16 @@ fn page_lists_previews_renames_and_deletes() {
     fixture.run(async {
         let home = page.home().await.unwrap();
         let dir = format!("{home}/files-{}", fixture.root.instance);
+        let server = page.list(home).await.unwrap().server;
         let kept = page
-            .change(1, Change::Mkdir { path: dir.clone() })
+            .change(1, server.clone(), Change::Mkdir { path: dir.clone() })
             .await
             .unwrap();
         assert!(matches!(done(&kept), Changed::Done));
         let kept = page
             .change(
                 2,
+                server.clone(),
                 Change::Create {
                     dir: dir.clone(),
                     name: "a.txt".into(),
@@ -336,15 +338,17 @@ fn page_lists_previews_renames_and_deletes() {
             .unwrap();
         let Changed::Created {
             snapshot: created,
-            server,
+            server: made_by,
         } = done(&kept)
         else {
             panic!("not created")
         };
+        assert_eq!(made_by, &server);
         let path = created.path.clone();
         let kept = page
             .change(
                 3,
+                server.clone(),
                 Change::Save {
                     request: SaveRequest {
                         path: path.clone(),
@@ -352,7 +356,6 @@ fn page_lists_previews_renames_and_deletes() {
                         bytes: b"hello\n".to_vec(),
                         review_only: false,
                     },
-                    server: server.clone(),
                     answers: None,
                 },
             )
@@ -368,7 +371,7 @@ fn page_lists_previews_renames_and_deletes() {
                 .trim(),
             "5891b5b522d5"
         );
-        let entries = page.list(dir.clone()).await.unwrap();
+        let entries = page.list(dir.clone()).await.unwrap().entries;
         let entry = entries.iter().find(|e| e.name == "a.txt").unwrap();
         assert_eq!((entry.size, entry.is_dir), (6, false));
 
@@ -403,6 +406,7 @@ fn page_lists_previews_renames_and_deletes() {
         let kept = page
             .change(
                 4,
+                server.clone(),
                 Change::Rename {
                     parent: dir.clone(),
                     current: "a.txt".into(),
@@ -425,6 +429,7 @@ fn page_lists_previews_renames_and_deletes() {
         let kept = page
             .change(
                 5,
+                server.clone(),
                 Change::Delete {
                     path: dir.clone(),
                     is_dir: true,
@@ -446,9 +451,11 @@ fn a_conflicting_save_is_not_written() {
     let page = &fixture.page;
     fixture.run(async {
         let home = page.home().await.unwrap();
+        let server = page.list(home.clone()).await.unwrap().server;
         let kept = page
             .change(
                 1,
+                server.clone(),
                 Change::Create {
                     dir: home,
                     name: format!("conflict-{}.txt", fixture.root.instance),
@@ -458,16 +465,18 @@ fn a_conflicting_save_is_not_written() {
             .unwrap();
         let Changed::Created {
             snapshot: created,
-            server,
+            server: made_by,
         } = done(&kept)
         else {
             panic!("not created")
         };
+        assert_eq!(made_by, &server);
         let path = created.path.clone();
         let stale = created.evidence.clone().unwrap();
         let save = |serial, bytes: &[u8]| {
             page.change(
                 serial,
+                server.clone(),
                 Change::Save {
                     request: SaveRequest {
                         path: path.clone(),
@@ -475,7 +484,6 @@ fn a_conflicting_save_is_not_written() {
                         bytes: bytes.to_vec(),
                         review_only: false,
                     },
-                    server: server.clone(),
                     answers: None,
                 },
             )
@@ -494,6 +502,7 @@ fn a_conflicting_save_is_not_written() {
         let kept = page
             .change(
                 4,
+                server.clone(),
                 Change::Delete {
                     path,
                     is_dir: false,

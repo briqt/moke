@@ -12,6 +12,7 @@ import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
 import com.briqt.moke.localized
 import com.briqt.moke.terminal.sftp.EnqueueResult
+import com.briqt.moke.terminal.sftp.FileOrigin
 import com.briqt.moke.terminal.sftp.TransferTask
 import com.briqt.moke.terminal.sftp.fileRoute
 import com.briqt.moke.data.HostSummary
@@ -312,7 +313,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     fun clearChangedFingerprint(request: HostKeyChangePrompt.Request) = viewModelScope.launch {
         val claimed = HostKeyChangePrompt.claim(request.id) ?: return@launch
         when (val commit = writes.fingerprint(claimed.target, claimed.saved)) {
-            KnownHosts.Commit.Written, KnownHosts.Commit.AlreadyDone -> Unit
+            KnownHosts.Commit.Written, KnownHosts.Commit.AlreadyDone -> keyCleared(claimed.target)
             // Show what is stored now; if that is already the server's current key there is nothing to clear.
             is KnownHosts.Commit.Conflict -> commit.current?.takeIf { it != claimed.current }
                 ?.let { HostKeyChangePrompt.offerIfIdle(claimed.target, it, claimed.current) }
@@ -699,6 +700,9 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun refusalOf(hostId: String, route: Route): java.io.IOException? =
         if (route is Route.Ok) application.connectCheck(hostId, route).failure(hostId) else RouteUnavailable(hostId, route)
 
+    /** 旧列表连同还没回答的覆盖确认一起结束。 */
+    private fun keyCleared(id: String) { if (filesController.keyCleared(id)) invalidateUploadSelection() }
+
     /** 该主机已记录的指纹（null=还没记录）。 */
     fun savedFingerprint(host: HostSummary): String? =
         if (host.isTelnet) null else knownHosts.stored(KnownHosts.idOf(host.host, host.port, host.fingerprintNamespace))
@@ -711,7 +715,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         if (host.isTelnet) return false
         val id = KnownHosts.idOf(host.host, host.port, host.fingerprintNamespace)
         val commit = writes.fingerprint(id, expected)
-        return commit == KnownHosts.Commit.Written || commit == KnownHosts.Commit.AlreadyDone
+        return (commit == KnownHosts.Commit.Written || commit == KnownHosts.Commit.AlreadyDone).also { if (it) keyCleared(id) }
     }
 
     /** 复制主机为新条目（label 加「副本」，新 id，清空最近连接时间与 tmux 绑定记忆）。 */
@@ -1038,7 +1042,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         if (!ready) _networkNotice.value = str(R.string.files_recovery_pending)
         return ready
     }
-    fun filesNavigate(path: String, origin: EffectiveTarget?) { invalidateUploadSelection(); filesController.navigate(path, origin) }
+    fun filesNavigate(path: String, origin: FileOrigin?) { invalidateUploadSelection(); filesController.navigate(path, origin) }
     fun filesRefresh() { invalidateUploadSelection(); refreshFiles(auto = false) }
 
     private fun refreshFiles(auto: Boolean) = viewModelScope.launch {
@@ -1069,9 +1073,9 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         return true
     }
 
-    suspend fun filesGoto(path: String, origin: EffectiveTarget?): Boolean { invalidateUploadSelection(); return filesController.goto(path, origin) }
-    suspend fun filesMkdir(name: String, origin: EffectiveTarget?): Boolean { invalidateUploadSelection(); return filesController.mkdir(name, origin) }
-    suspend fun filesCreateFile(name: String, origin: EffectiveTarget?): Boolean {
+    suspend fun filesGoto(path: String, origin: FileOrigin?): Boolean { invalidateUploadSelection(); return filesController.goto(path, origin) }
+    suspend fun filesMkdir(name: String, origin: FileOrigin?): Boolean { invalidateUploadSelection(); return filesController.mkdir(name, origin) }
+    suspend fun filesCreateFile(name: String, origin: FileOrigin?): Boolean {
         invalidateUploadSelection()
         return filesController.createFile(name, origin)
     }
@@ -1125,7 +1129,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     private var pendingUploadTarget: UploadTarget? = null
 
     /** Capture before the document picker: its result cannot choose a different page or directory. */
-    fun prepareUpload(directory: String, origin: EffectiveTarget?): Boolean {
+    fun prepareUpload(directory: String, origin: FileOrigin?): Boolean {
         _uploadConflict.value = null
         pendingUploadTarget = filesController.captureUploadTarget(directory, origin)
         return pendingUploadTarget != null
@@ -1203,7 +1207,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     /** [treeUri] 为 null=用默认落点（下载/Moke）。 */
     fun download(entry: com.briqt.moke.terminal.sftp.RemoteEntry, treeUri: android.net.Uri?) {
         val host = filesState.value.host ?: return
-        val destination = filesController.captureDownloadTarget(entry.origin) ?: return
+        val destination = filesController.captureDownloadTarget(entry.origin?.target) ?: return
         viewModelScope.launch {
             val result = transfers.enqueueDownload(host, entry, treeUri, destination)
             when {

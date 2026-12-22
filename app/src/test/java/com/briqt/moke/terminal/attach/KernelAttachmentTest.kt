@@ -86,7 +86,7 @@ class KernelAttachmentTest {
                         assertTrue(path.startsWith(result.directory + "/"))
                         val content = reader.inspectAndRead(path, server = null) as RemoteFileContent.Text
                         assertEquals("one batch", content.decoded.text)
-                        reader.deleteEntry(path, isDir = false, isLink = false)
+                        reader.deleteEntry(path, isDir = false, isLink = false, checkNotNull(content.origin).server)
                     }
                 }
             }

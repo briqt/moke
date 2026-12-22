@@ -28,6 +28,7 @@ import androidx.core.view.allViews
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.EffectiveTarget
+import com.briqt.moke.core.uniffi.HostKeys
 import com.briqt.moke.core.uniffi.SaveEvidence
 import com.briqt.moke.core.uniffi.SaveResult
 import com.briqt.moke.core.uniffi.SaveStage
@@ -63,6 +64,7 @@ import com.briqt.moke.terminal.sftp.TextCharset
 import com.briqt.moke.terminal.sftp.TransferStorage
 import com.briqt.moke.terminal.sftp.ViewerFormat
 import com.briqt.moke.terminal.TerminalController
+import com.briqt.moke.terminal.sftp.FileOrigin
 import com.termux.view.TerminalView
 import java.time.Duration
 import kotlinx.coroutines.CompletableDeferred
@@ -167,13 +169,13 @@ class RecoveryUiTest {
 
     /** A dialog or menu about one place goes away when another is listed, and stays when the same is listed again. */
     @Test fun whatIsAskedAboutAListingEndsWithIt() {
-        fun listing(address: String, size: Long = 1): FilesUiState {
+        fun listing(address: String, size: Long = 1, key: String = "SHA256:first"): FilesUiState {
             val host = Host(id = "h", host = address).summary()
-            val origin = EffectiveTarget(host.routeSpec(), null, null)
+            val origin = FileOrigin(EffectiveTarget(host.routeSpec(), null, null), HostKeys(key, null))
             return FilesUiState(host, "/a", listOf(RemoteEntry("doc", "/a/doc", false, false, size, 1, "", origin)), origin, browsingActive = true)
         }
         var state by mutableStateOf(listing("old"))
-        val asked = mutableListOf<Pair<String, EffectiveTarget?>>()
+        val asked = mutableListOf<Pair<String, FileOrigin?>>()
         steps({
             FilesScreen(
                 state = state, tasks = emptyList(), sort = FilesSort.NAME, showHidden = false, onNavigate = { path, from -> asked += path to from },
@@ -208,16 +210,19 @@ class RecoveryUiTest {
                 R.string.files_new_file to R.string.files_file_name, R.string.files_new_folder to R.string.files_folder_name,
                 R.string.files_goto to R.string.files_goto_hint, null to R.string.action_rename,
             )) {
-                state = listing("old")
-                if (menu == null) act(doc, SemanticsActions.OnLongClick) else {
-                    act(app.getString(R.string.action_more), SemanticsActions.OnClick)
-                    act(app.getString(menu), SemanticsActions.OnClick)
+                // Another place by its settings, or another machine at the same one.
+                for (next in listOf(listing("new"), listing("old", key = "SHA256:second"))) {
+                    state = listing("old")
+                    if (menu == null) act(doc, SemanticsActions.OnLongClick) else {
+                        act(app.getString(R.string.action_more), SemanticsActions.OnClick)
+                        act(app.getString(menu), SemanticsActions.OnClick)
+                    }
+                    assertTrue(app.getString(prompt), shows(prompt))
+                    state = listing("old", size = 2)
+                    assertTrue(app.getString(prompt), shows(prompt))
+                    state = next
+                    assertTrue(app.getString(prompt), !shows(prompt))
                 }
-                assertTrue(app.getString(prompt), shows(prompt))
-                state = listing("old", size = 2)
-                assertTrue(app.getString(prompt), shows(prompt))
-                state = listing("new")
-                assertTrue(app.getString(prompt), !shows(prompt))
             }
         }
     }
