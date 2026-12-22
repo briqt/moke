@@ -63,6 +63,8 @@ internal class KernelHost(
     @Volatile private var running: Kernel? = null
     private val owners = ConcurrentHashMap<ULong, KernelOwner>()
     internal val storage = Dispatchers.IO.limitedParallelism(4)
+    // A provider may hold the removal of a file for long, which must not take the threads that drain an attempt.
+    private val removals = Dispatchers.IO.limitedParallelism(4)
     private val cleanup = Dispatchers.IO.limitedParallelism(2)
     private val local = Dispatchers.IO.limitedParallelism(4)
     /** Answers the file requests of file owners; without it they fail. */
@@ -513,12 +515,14 @@ internal class KernelHost(
                     HostAnswer.Done
                 } else if (job.request == HostRequest.AttachSettle) {
                     owner?.settleAttachment(task.waiter) ?: HostAnswer.Settled(false)
-                } else if (job.request is HostRequest.Transfer) withContext(storage) {
+                } else if (job.request is HostRequest.Transfer) {
                     val call = (job.request as HostRequest.Transfer).call
-                    when (val source = task.owner) {
-                        is TransferOwner -> source.host.answer(call, { work.live(task, job) }) { task.handed = it }
-                        is HostAttempt -> source.transferHost?.answer(call, source) ?: HostAnswer.Failed
-                        else -> HostAnswer.Failed
+                    withContext(if (call is TransferCall.Measure || call is TransferCall.Discard) removals else storage) {
+                        when (val source = task.owner) {
+                            is TransferOwner -> source.host.answer(call, { work.live(task, job) }) { task.handed = it }
+                            is HostAttempt -> source.transferHost?.answer(call, source) ?: HostAnswer.Failed
+                            else -> HostAnswer.Failed
+                        }
                     }
                 } else if (file) withContext(local) {
                     val files = owner?.transferFiles ?: fileRequests ?: return@withContext HostAnswer.Failed

@@ -9,6 +9,7 @@ import android.provider.MediaStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
+import com.briqt.moke.core.uniffi.CheckpointState
 import com.briqt.moke.core.uniffi.OperationId
 import com.briqt.moke.core.uniffi.TransferDiscard
 import com.briqt.moke.core.uniffi.TransferItem
@@ -16,15 +17,27 @@ import com.briqt.moke.core.uniffi.TransferLeftover
 import com.briqt.moke.core.uniffi.TransferQueue
 import com.briqt.moke.core.uniffi.TransferStamp
 import com.briqt.moke.core.uniffi.startTransfers
+import com.briqt.moke.data.Host
+import com.briqt.moke.data.StoreResult.Saved
+import com.briqt.moke.data.summary
+import com.briqt.moke.ui.PreviewTestStorage
 import com.briqt.moke.ui.finishTerminalApplication
 import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -41,16 +54,25 @@ import org.robolectric.shadows.ShadowSystemClock
 
 /** Deletions through the real kernel and host, against a media provider the test controls. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], application = MokeApplication::class)
+@Config(sdk = [36], application = MokeApplication::class, shadows = [PreviewTestStorage::class])
 class TransferDiscardTest {
     /** Every entry is backed by [file]. The request after the first measurement runs [measured] first. */
     class Media : ContentProvider() {
         lateinit var file: File
         var measured: () -> Unit = {}
+        /** Holds every measurement or every deletion until [gate] opens. */
+        @Volatile var holds: String? = null
+        @Volatile var gate = CountDownLatch(0)
+        val entered = Semaphore(0)
         val deletions = AtomicInteger()
         private val opened = AtomicInteger()
 
         private fun step() { if (opened.compareAndSet(1, 2)) measured() }
+        private fun hold(stage: String) {
+            if (holds != stage) return
+            entered.release()
+            check(gate.await(60, TimeUnit.SECONDS))
+        }
         override fun onCreate() = true
         override fun getType(uri: Uri): String? = null
         override fun insert(uri: Uri, values: ContentValues?): Uri? = null
@@ -62,11 +84,13 @@ class TransferDiscardTest {
             if (deletions.get() == 0) addRow(arrayOf(1))
         }
         override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+            hold("measurement")
             opened.incrementAndGet()
             return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
         }
         override fun delete(uri: Uri, selection: String?, args: Array<out String>?): Int {
             step()
+            hold("deletion")
             return deletions.incrementAndGet()
         }
     }
@@ -79,7 +103,7 @@ class TransferDiscardTest {
     @After fun finish() = finishTerminalApplication()
 
     /** A queue with its own checkpoint, whose [failed] rows each recorded 2 of 4 bytes. */
-    private fun withQueue(failed: List<String>, block: suspend (TransferQueue) -> Unit): Unit = runBlocking {
+    private fun withQueue(failed: List<String>, block: suspend CoroutineScope.(TransferQueue) -> Unit): Unit = runBlocking {
         val kernel = app.kernelHost
         val store = SupervisorJob()
         val file = tmp.root.resolve("queue.preferences_pb")
@@ -104,6 +128,7 @@ class TransferDiscardTest {
             withTimeout(10_000) { queue.enqueue(rows, stale) }
             block(queue)
         } finally {
+            media.gate.countDown()
             try {
                 withTimeout(10_000) { queue.stop() }
             } finally {
@@ -130,5 +155,41 @@ class TransferDiscardTest {
         assertEquals(TransferDiscard.FAILED, withTimeout(20_000) { queue.discard("one") })
         assertEquals(0, media.deletions.get())
         assertEquals(TransferLeftover.OWNED, queue.snapshot()!!.leftovers["one"])
+    }
+
+    @Test(timeout = 90_000)
+    fun aQueueStopsWhileTheProviderHoldsFourMeasurements() = stopsWhileHeld("measurement")
+
+    @Test(timeout = 90_000)
+    fun aQueueStopsWhileTheProviderHoldsFourDeletions() = stopsWhileHeld("deletion")
+
+    private fun stopsWhileHeld(stage: String) {
+        val ids = List(4) { "held $it" }
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
+            server.soTimeout = 20_000
+            val host = Host(host = "127.0.0.1", port = server.localPort, username = "u", password = "p")
+            withQueue(ids) { queue ->
+                assertTrue(app.kernelStores.putHost(host, false) is Saved)
+                val row = testRow("running").copy(
+                    hostId = host.id, localUri = "", done = 0, state = TransferState.QUEUED,
+                    destination = UploadDestination.from(host.summary(), null, null),
+                ).row()
+                queue.enqueue(listOf(TransferItem(row, null)), app.fileRoute(host.id).stamp)
+                // The attempt waits for a greeting that never comes, so stopping has to drain it.
+                val peer = runInterruptible(Dispatchers.IO) { server.accept() }
+                assertEquals(CheckpointState.RUNNING, queue.snapshot()!!.rows.single { it.id == "running" }.state)
+                media.gate = CountDownLatch(1)
+                media.holds = stage
+                val held = ids.map { id -> async { queue.discard(id) } }
+                try {
+                    assertTrue(runInterruptible(Dispatchers.IO) { media.entered.tryAcquire(ids.size, 20, TimeUnit.SECONDS) })
+                    withTimeout(20_000) { queue.stop() }
+                } finally {
+                    media.gate.countDown()
+                    peer.close()
+                }
+                withTimeout(20_000) { held.awaitAll() }
+            }
+        }
     }
 }
