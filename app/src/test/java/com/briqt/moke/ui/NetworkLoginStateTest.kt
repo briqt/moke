@@ -163,6 +163,11 @@ class NetworkLoginStateTest {
 
         // A tap that came too early waits and then goes on by itself.
         val early = async(start = CoroutineStart.UNDISPATCHED) { vm.preflight(target.summary()) }
+        // By now it was answered as well, and still nobody can tell.
+        repeat(5) {
+            assertEquals(ConnectCheck.Checking, app.connectCheck(target.id))
+            shadowOf(Looper.getMainLooper()).idle()
+        }
         assertFalse(early.isCompleted)
         assertTrue(markers.delete())
         until { early.isCompleted }
