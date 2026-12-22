@@ -493,7 +493,10 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
             onOpenHostFiles = openHostFiles,
             onDuplicateHost = { vm.duplicate(it) },
             onDeleteHost = { vm.delete(it) },
-            onConnectHost = { host -> launchSessionRequest("host:${host.id}", s) { vm.openSession(host) } },
+            // Read as it is now: a notification may have left the hosts since this page was last drawn.
+            onConnectHost = { host ->
+                if (homeTab == HomeTab.Connections) launchSessionRequest("host:${host.id}", s) { vm.openSession(host) }
+            },
             onReorderHosts = { vm.reorderHosts(it) },
             onOpenSession = { id -> screen = Screen.Terminal(id) },
             onOpenSessionFiles = { ts ->

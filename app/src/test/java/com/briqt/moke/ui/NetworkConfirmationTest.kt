@@ -20,7 +20,12 @@ import com.briqt.moke.data.Host
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.StoreResult.Saved
+import com.briqt.moke.data.summary
 import com.briqt.moke.localized
+import com.briqt.moke.net.ConnectCheck
+import com.briqt.moke.net.NetHost
+import com.briqt.moke.net.NetHostTest
+import com.briqt.moke.net.connectCheck
 import com.briqt.moke.sync.BackupFile
 import com.briqt.moke.sync.BackupPreview
 import com.briqt.moke.sync.OpenOutcome
@@ -29,8 +34,14 @@ import com.briqt.moke.sync.RemoteFile
 import com.briqt.moke.sync.SyncOutcome
 import com.briqt.moke.terminal.sftp.fileRoute
 import com.briqt.moke.ui.theme.MokeTheme
+import java.io.File
+import java.nio.file.Files
 import java.time.Duration
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
@@ -129,6 +140,58 @@ class NetworkConfirmationTest {
             assertTrue(kernel.filesCancel(upload) != null && kernel.filesDrain(upload))
             until { all -> !all.show(warning) }
             assertTrue(shown().show(title))
+        }
+    }
+
+    /** A check settles right after a notification led to the sessions, before the page is drawn again. */
+    @Test(timeout = 60_000)
+    fun aTapEndsWhenANotificationLeadsElsewhere(): Unit = runBlocking {
+        val home = Files.createTempDirectory("moke-tap").toFile()
+        val read = CountDownLatch(1)
+        val kernelHost = app.kernelHost
+        kernelHost.netRequests = NetHost(app, kernelHost.scope, kernelHost::networkPathChanged, bridge = object : NetHostTest.Bridge() {
+            override fun stop(instance: String) = Unit
+            override fun leases(instance: String) = 0L
+        }, home = { check(read.await(30, TimeUnit.SECONDS)); home }, snapshot = { "{}" }, observe = {}, evicted = kernelHost::evicted)
+        val network = NetworkEntry(name = "Lab-" + UUID.randomUUID().toString().take(8), kind = NetworkKind.TAILSCALE)
+        val host = Host(host = "tap-" + network.id.take(8), username = "user", networkId = network.id)
+        File(home, "tailnet-login").mkdirs()
+        File(home, "tailnet-login/${network.id}").writeText("1")
+        try {
+            app.maintenance?.join()
+            assertTrue(app.kernelStores.putNetwork(network, false) is Saved)
+            assertTrue(app.kernelStores.putHost(host, false) is Saved)
+            val vm = MokeViewModel(app)
+            page({ MokeApp(vm) }) {
+                tap(host.summary().displayName)
+                shown()
+                vm.requestOpenSessions()
+                // Up to the notification and not a frame further.
+                withTimeout(12_000) {
+                    while (vm.openSessionsRequest.value != null) {
+                        Snapshot.sendApplyNotifications()
+                        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1))
+                        yield()
+                    }
+                }
+                read.countDown()
+                repeat(5) {
+                    val check = async(Dispatchers.Default) { app.connectCheck(host.id) }
+                    while (!check.isCompleted) {
+                        shadowOf(Looper.getMainLooper()).idle()
+                        yield()
+                    }
+                    assertEquals(ConnectCheck.Ok, check.await())
+                }
+                assertEquals(emptyList<Any>(), app.sessions.sessions.value)
+                until { all -> all.show(app.localized(R.string.empty_sessions_title)) }
+                tap(app.localized(R.string.nav_connections))
+                until { all -> all.show(host.summary().displayName) }
+                assertEquals(emptyList<Any>(), app.sessions.sessions.value)
+            }
+        } finally {
+            read.countDown()
+            home.deleteRecursively()
         }
     }
 
