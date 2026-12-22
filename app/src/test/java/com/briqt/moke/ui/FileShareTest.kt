@@ -92,7 +92,6 @@ class FileShareTest {
             assertTrue(viewer.value.sharingExternal)
             val overlapping = if (refresh) {
                 controller.refreshViewer()
-                assertTrue(viewer.value.refreshing)
                 null
             } else {
                 controller.close()

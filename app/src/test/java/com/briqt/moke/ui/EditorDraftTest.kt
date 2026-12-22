@@ -36,12 +36,15 @@ import com.briqt.moke.terminal.sftp.fileRoute
 import com.briqt.moke.terminal.sftp.freeze
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Before
@@ -61,6 +64,25 @@ import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.annotation.RealObject
 import org.robolectric.util.ReflectionHelpers
+
+/** Runs [block] while the store answers nobody, so that whoever reads a route is sure to wait for it. */
+internal suspend fun MokeApplication.withRoutesHeld(block: suspend () -> Unit) = coroutineScope {
+    val held = CompletableDeferred<Unit>()
+    val release = CompletableDeferred<Unit>()
+    val holder = launch(Dispatchers.Default) {
+        kernelHost.withStoreRoot(kernelHost.storeRoot) {
+            held.complete(Unit)
+            release.await()
+        }
+    }
+    try {
+        withTimeout(10_000) { held.await() }
+        block()
+    } finally {
+        release.complete(Unit)
+        holder.join()
+    }
+}
 
 /** Pages that open "/doc" and leave the end of every save to the test. */
 @Implements(KernelFiles::class, isInAndroidSdk = false)
@@ -416,9 +438,12 @@ class EditorDraftTest {
     fun aPageThatWasClosedIsNotAttachedAgain() = document {
         revokeNetwork()
         coroutineScope {
-            val copy = async(start = CoroutineStart.UNDISPATCHED) { controller.downloadForExternalApp("/doc", "doc", state.origin) }
-            assertFalse(copy.isCompleted)
-            controller.close()
+            lateinit var copy: Deferred<java.io.File?>
+            app.withRoutesHeld {
+                copy = async(start = CoroutineStart.UNDISPATCHED) { controller.downloadForExternalApp("/doc", "doc", state.origin) }
+                assertFalse(copy.isCompleted)
+                controller.close()
+            }
             until { copy.isCompleted }
         }
         assertNull(controller.state.value.host)

@@ -193,6 +193,7 @@ class NetworkConfirmationTest {
                 tap(app.localized(R.string.files_file_description, "doc"))
                 if (doubt == null) {
                     // A document that is only read leads to the login as well, and is read again after it.
+                    until { vm.fileViewerState.value.content != null }
                     HeldSave.unreadable = NetworkException("NEEDS_LOGIN", network.summary(), "")
                     tap(app.localized(R.string.action_more))
                     tap(app.localized(R.string.action_refresh))

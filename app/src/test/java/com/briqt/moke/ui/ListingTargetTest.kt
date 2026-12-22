@@ -208,12 +208,14 @@ class ListingTargetTest {
     @Test(timeout = 60_000)
     fun aLateRefreshDoesNotReplaceThePageOfAnOpenFile() = listing {
         store(host.copy(host = "new"))
-        vm.filesRefresh()
-        assertFalse("its settings are still being read", state.loading)
-        vm.openFileViewer(entry("doc"))
-        until { vm.fileViewerState.value.content != null }
-        vm.setFileViewerDocMode(DocViewMode.EDIT)
-        vm.updateFileViewerEditorState(0, true, true, false)
+        app.withRoutesHeld {
+            vm.filesRefresh()
+            assertFalse("its settings are still being read", state.loading)
+            vm.openFileViewer(entry("doc"))
+            until { vm.fileViewerState.value.content != null }
+            vm.setFileViewerDocMode(DocViewMode.EDIT)
+            vm.updateFileViewerEditorState(0, true, true, false)
+        }
         val draft = vm.fileViewerState.value
         // Read after the refresh read them.
         ended { app.fileRoute(host.id) }
