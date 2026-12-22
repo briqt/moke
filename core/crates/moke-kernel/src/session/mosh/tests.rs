@@ -112,9 +112,10 @@ fn a_detached_server_is_reported_for_capture_whatever_the_bootstrap_status() {
     assert!(matches!(finished(Some(127), None, None), (Booted::Missing,None)));
 }
 
+#[cfg(unix)]
 #[test]
-fn the_client_gets_a_numeric_address_it_accepts() {
-    use super::numeric;
+fn a_client_program_gets_a_numeric_address_it_accepts() {
+    use super::pty::numeric;
     use std::net::{SocketAddr, SocketAddrV6};
     let parsed = |text: &str| numeric(text.parse::<SocketAddr>().unwrap());
     assert_eq!(parsed("192.0.2.7:22"), "192.0.2.7");
@@ -126,20 +127,11 @@ fn the_client_gets_a_numeric_address_it_accepts() {
 
 #[tokio::test]
 async fn a_target_behind_a_jump_host_resolves_on_this_device() {
-    use super::{numeric, resolve};
-    assert_eq!(
-        numeric(resolve("192.0.2.7", 22).await.unwrap()),
-        "192.0.2.7"
-    );
-    assert_eq!(
-        numeric(resolve("2001:db8::1", 22).await.unwrap()),
-        "2001:db8::1"
-    );
+    let resolved = async |host| super::resolve(host, 22).await.unwrap().to_string();
+    assert_eq!(resolved("192.0.2.7").await, "192.0.2.7:22");
+    assert_eq!(resolved("2001:db8::1").await, "[2001:db8::1]:22");
     // IPv4, also where the system lists IPv6 first.
-    assert_eq!(
-        numeric(resolve("localhost", 22).await.unwrap()),
-        "127.0.0.1"
-    );
+    assert_eq!(resolved("localhost").await, "127.0.0.1:22");
 }
 
 #[test]
@@ -1244,7 +1236,6 @@ mod admission {
             startup: None,
             observer: None,
             suppress_login: true,
-            client: None,
             text: MoshText::default(),
         }
     }
@@ -1277,8 +1268,9 @@ mod admission {
     }
 
     async fn admit(port: &Port, seed: Seed) -> Admission {
-        let executor = SshExecutor::new(tokio::runtime::Handle::current());
-        port.open_mosh_with(op(1), op(2), executor, seed, options(), None, Arc::default())
+        let handle = tokio::runtime::Handle::current();
+        let pools = Pools::new(handle.clone(), 1, 1, 1);
+        port.open_mosh(op(1), op(2), SshExecutor::new(handle), pools, seed, options())
             .await
             .unwrap()
     }

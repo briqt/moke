@@ -1,7 +1,7 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The packaged client in a pseudoterminal subprocess. The thread that forks
+//! A client program in a pseudoterminal subprocess. The thread that forks
 //! is the only reaper. Reads and writes are driven by runtime readiness on a
 //! nonblocking master, so no worker or thread waits on them.
 use super::client::*;
@@ -11,6 +11,7 @@ use std::{
     fs::File,
     future::Future,
     io::{Read, Write},
+    net::SocketAddr,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     sync::{Arc, Mutex, atomic::AtomicBool, atomic::Ordering},
     time::Duration,
@@ -24,11 +25,24 @@ use tokio::{
 /// Ends the client and asks the server to end with it.
 const QUIT: [u8; 2] = [0x1e, b'.'];
 
-/// The packaged client and its environment. The key is added per launch.
+/// The client program and its environment. The key is added per launch.
 pub(crate) struct Program {
     pub(crate) path: String,
     pub(crate) cwd: String,
     pub(crate) env: Vec<String>,
+}
+
+/// An address as the program's numeric host: a mapped IPv4 address in its
+/// own form, a scoped IPv6 address with its zone.
+pub(super) fn numeric(addr: SocketAddr) -> String {
+    match addr {
+        SocketAddr::V4(v4) => v4.ip().to_string(),
+        SocketAddr::V6(v6) => match v6.ip().to_ipv4_mapped() {
+            Some(v4) => v4.to_string(),
+            None if v6.scope_id() != 0 => format!("{}%{}", v6.ip(), v6.scope_id()),
+            None => v6.ip().to_string(),
+        },
+    }
 }
 
 pub(crate) struct PtyLauncher {
@@ -208,7 +222,7 @@ impl Launcher for PtyLauncher {
         } = launch;
         let args = vec![
             "mosh-client".to_string(),
-            super::numeric(endpoint),
+            numeric(endpoint),
             endpoint.port().to_string(),
         ];
         #[cfg(test)]

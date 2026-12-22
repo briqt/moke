@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The mosh link: an SSH bootstrap, a resource guard, an on-demand control
-//! connection and a replaceable local client.
+//! connection and the datagram client in this process.
 mod client;
 mod guard;
 #[cfg(all(test, unix))]
 mod it;
-#[cfg_attr(not(test), allow(dead_code))]
 mod native;
-#[cfg(unix)]
+/// The client process this link used to run. No production build has it.
+#[cfg(all(test, unix))]
 mod pty;
 mod remote;
 mod slot;
@@ -17,6 +17,7 @@ mod slot;
 mod tests;
 
 use super::*;
+use crate::executor::Pools;
 use crate::platform::{DialApproval, Progress};
 use client::{ClientEvent, Launch, Launcher, Lifecycle, Reclaim};
 use guard::{Effect, Event, Guard};
@@ -27,20 +28,11 @@ use slot::Slot;
 use std::net::SocketAddr;
 use std::sync::Mutex;
 
-/// The packaged client: executable, working directory and environment.
-pub struct MoshClient {
-    pub program: String,
-    pub cwd: String,
-    pub env: Vec<String>,
-}
-
 /// How a mosh terminal starts, besides its seed.
 pub struct MoshOptions {
     pub startup: Option<String>,
     pub observer: Option<String>,
     pub suppress_login: bool,
-    /// `None` when no client is packaged.
-    pub client: Option<MoshClient>,
     pub text: MoshText,
 }
 
@@ -272,11 +264,12 @@ impl Port {
         op: OperationId,
         guard: OperationId,
         executor: SshExecutor,
+        pools: Pools,
         seed: Seed,
-        mut options: MoshOptions,
+        options: MoshOptions,
     ) -> Result<Admission, Closed> {
-        let launcher = options.client.take().and_then(|client| launcher(client, &self.handle));
-        self.open_mosh_with(op, guard, executor, seed, options, launcher, Arc::default())
+        let launcher: Arc<dyn Launcher> = Arc::new(native::Native { pools });
+        self.open_mosh_with(op, guard, executor, seed, options, Some(launcher), Arc::default())
             .await
     }
 
@@ -353,20 +346,6 @@ impl Port {
         self.open_guarded(op, seed, Membership::Control(executor), connector, companion)
             .await
     }
-}
-
-#[cfg(unix)]
-fn launcher(client: MoshClient, handle: &tokio::runtime::Handle) -> Option<Arc<dyn Launcher>> {
-    let program = pty::Program {
-        path: client.program,
-        cwd: client.cwd,
-        env: client.env,
-    };
-    Some(Arc::new(pty::PtyLauncher::new(program, handle.clone())))
-}
-#[cfg(not(unix))]
-fn launcher(_: MoshClient, _: &tokio::runtime::Handle) -> Option<Arc<dyn Launcher>> {
-    None
 }
 
 /// The guard task. It runs from admission until every resource is back,
@@ -772,21 +751,8 @@ impl Start {
     }
 }
 
-/// An address as the client's numeric host: a mapped IPv4 address in its
-/// own form, a scoped IPv6 address with its zone.
-fn numeric(addr: SocketAddr) -> String {
-    match addr {
-        SocketAddr::V4(v4) => v4.ip().to_string(),
-        SocketAddr::V6(v6) => match v6.ip().to_ipv4_mapped() {
-            Some(v4) => v4.to_string(),
-            None if v6.scope_id() != 0 => format!("{}%{}", v6.ip(), v6.scope_id()),
-            None => v6.ip().to_string(),
-        },
-    }
-}
-
-/// An address this device resolves `host` to, as the client takes it. IPv4
-/// comes first, as mosh itself prefers by default.
+/// An address this device resolves `host` to, which the client sends to.
+/// IPv4 comes first, as mosh itself prefers by default.
 async fn resolve(host: &str, port: u16) -> Result<SocketAddr, SshError> {
     let unknown = SshError::Io {
         kind: IoKind::UnknownHost,
@@ -825,14 +791,10 @@ impl Link for Mosh {
                     .map_err(|_| SshError::Io {
                         kind: IoKind::Other,
                     }),
-                Ok(ClientEvent::Output(display)) => Ok(Received::Output(Chunk {
-                    display,
-                    ..Chunk::default()
-                })),
-                Ok(ClientEvent::Exited(status)) => Ok(Received::Ended {
-                    exit: None,
-                    client: Some(status),
-                }),
+                #[cfg(test)]
+                Ok(ClientEvent::Output(_) | ClientEvent::Exited(_)) => {
+                    unreachable!("only a client process reports these")
+                }
                 Err(_) => {
                     self.client.quit();
                     Err(SshError::Io {

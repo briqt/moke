@@ -28,7 +28,7 @@ pub use local::{Local, PREVIEW_LIMIT};
 use moke_domain::{EffectiveTarget, RouteHost, TmuxCapability};
 use moke_ssh::{Pty, SshError, SshSession, runtime::SshExecutor};
 use moke_vt::{Size, Terminal, engine::Mutation};
-pub use mosh::{MoshClient, MoshOptions, MoshText};
+pub use mosh::{MoshOptions, MoshText};
 pub use ssh::{SshOptions, Start};
 pub(crate) use ssh::{address, command};
 use std::sync::{Mutex, atomic::Ordering};

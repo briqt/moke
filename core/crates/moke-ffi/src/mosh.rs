@@ -7,7 +7,7 @@ use crate::{Kernel, KernelError};
 use moke_domain::EffectiveTarget;
 use moke_kernel::{
     control::{Admission, OperationId},
-    session::{MoshClient, MoshOptions, MoshText, Text as TerminalText},
+    session::{MoshOptions, MoshText, Text as TerminalText},
 };
 
 #[uniffi::remote(Record)]
@@ -24,14 +24,6 @@ pub struct MoshText {
     pub client_starting: String,
 }
 
-/// The packaged client: executable, working directory and environment.
-#[derive(uniffi::Record)]
-pub struct MoshProgram {
-    pub program: String,
-    pub cwd: String,
-    pub env: Vec<String>,
-}
-
 #[derive(uniffi::Record)]
 pub struct MoshOpen {
     pub id: String,
@@ -40,8 +32,6 @@ pub struct MoshOpen {
     pub startup: Option<String>,
     pub observer: Option<String>,
     pub suppress_login: bool,
-    /// `None` when no client is packaged.
-    pub client: Option<MoshProgram>,
     pub mosh_text: MoshText,
     pub text: TerminalText,
     pub size: VtSize,
@@ -78,14 +68,13 @@ impl Kernel {
             startup: spec.startup,
             observer: spec.observer,
             suppress_login: spec.suppress_login,
-            client: spec.client.map(|c| MoshClient {
-                program: c.program,
-                cwd: c.cwd,
-                env: c.env,
-            }),
             text: spec.mosh_text,
         };
-        let executor = crate::runtime::kernel().ssh.clone();
-        Ok(self.0.open_mosh(op, guard, executor, seed, options).await?)
+        let kernel = crate::runtime::kernel();
+        let (executor, pools) = (kernel.ssh.clone(), kernel.pools.clone());
+        Ok(self
+            .0
+            .open_mosh(op, guard, executor, pools, seed, options)
+            .await?)
     }
 }

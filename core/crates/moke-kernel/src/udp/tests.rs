@@ -105,6 +105,24 @@ async fn relayed(socket: &UdpSocket, expected: u64) -> SocketAddr {
     addr
 }
 
+#[tokio::test]
+async fn a_socket_joins_the_family_of_its_target_and_keeps_its_scope() {
+    let open = |target: &str| path::Sockets::new(target.parse().unwrap(), 0).unwrap();
+    for (target, reached) in [
+        ("192.0.2.7:60001", "192.0.2.7:60001"),
+        // An IPv4 address a server socket reports in its IPv6 form.
+        ("[::ffff:192.0.2.7]:60001", "192.0.2.7:60001"),
+        ("[2001:db8::1]:60001", "[2001:db8::1]:60001"),
+        ("[fe80::1%3]:60001", "[fe80::1%3]:60001"),
+    ] {
+        let sockets = open(target);
+        assert_eq!(sockets.target.to_string(), reached);
+        let local = sockets.current.local_addr().unwrap();
+        assert_eq!(local.is_ipv4(), sockets.target.is_ipv4());
+        assert!(local.ip().is_unspecified());
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_unpolled_task_releases_the_cpu_slot_but_keeps_its_output() {
     bounded(async {

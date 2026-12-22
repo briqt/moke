@@ -1,9 +1,8 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The replaceable mosh client. A session sees drawn output, input, sizes and
-//! one exit; roaming stays inside the client. Process and descriptor details
-//! never leave an implementation.
+//! The mosh client as its session sees it: drawn output, input, sizes and one
+//! exit; roaming stays inside the client.
 use super::remote::MoshKey;
 use crate::session::Io;
 use moke_ssh::Pty;
@@ -18,10 +17,13 @@ pub(crate) struct Launch {
 }
 
 pub(crate) enum ClientEvent {
-    /// What the client drew.
-    Output(Vec<u8>),
     Presentation(crate::udp::Event),
-    /// Exactly once and last, after all output. Negative values are signals.
+    /// What a client process drew.
+    #[cfg(test)]
+    Output(Vec<u8>),
+    /// A client process ended: once and last, after all output. Negative
+    /// values are signals.
+    #[cfg(test)]
     Exited(i32),
 }
 

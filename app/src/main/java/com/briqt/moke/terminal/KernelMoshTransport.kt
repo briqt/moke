@@ -11,11 +11,7 @@ import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.localized
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
-import java.io.File
-import java.io.FileOutputStream
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 /** A mosh terminal served by the kernel. Its resources have a guard that outlives the session. */
 internal class KernelMoshTransport(
@@ -51,9 +47,8 @@ internal class KernelMoshTransport(
 
     override suspend fun open(kernel: Kernel, op: OperationId, seed: KernelSeed): Admission {
         val guard = checkNotNull(guardRoot)
-        val client = withContext(Dispatchers.IO) { program() }
         return kernel.openMosh(op, guard, MoshOpen(seed.id, target, epoch, startupCommand, observerNonce,
-            suppressLogin, client, moshText(), seed.text, seed.size, seed.cursor, seed.colors,
+            suppressLogin, moshText(), seed.text, seed.size, seed.cursor, seed.colors,
             autoForward.map { it.toUShort() }))
     }
 
@@ -107,45 +102,8 @@ internal class KernelMoshTransport(
     override val forwardScope: CoroutineScope get() = bridge.scope
     override fun overflowed(port: Int) = forwardOverflowed(port)
 
-    /** The packaged client, or `null` when this install has none. */
-    private fun program(): MoshProgram? {
-        val home = app.filesDir.absolutePath
-        val locale = listOf("TERM=xterm-256color", "LANG=en_US.UTF-8", "LC_ALL=en_US.UTF-8", "LC_CTYPE=en_US.UTF-8", "HOME=$home")
-        // An installed client uses its own system's terminal database.
-        clientOverride?.let { return MoshProgram(it, home, locale + "PATH=/usr/bin:/bin") }
-        val path = File(app.applicationInfo.nativeLibraryDir, "libmosh-client.so")
-            .takeIf { it.exists() }?.absolutePath ?: return null
-        val terminfo = ensureTerminfo()
-        return MoshProgram(path, home, locale + listOf("TERMINFO=${terminfo.absolutePath}", "PATH=/system/bin"))
-    }
-
-    /** The client finds no system terminal database; release the packaged one once. */
-    private fun ensureTerminfo(): File {
-        val dir = File(app.filesDir, "terminfo")
-        val marker = File(dir, ".ok")
-        if (!marker.exists()) {
-            copyAsset("terminfo", app.filesDir)
-            marker.writeText("1")
-        }
-        return dir
-    }
-
-    private fun copyAsset(path: String, destParent: File) {
-        val children = runCatching { app.assets.list(path) }.getOrNull() ?: emptyArray()
-        if (children.isEmpty()) {
-            val outFile = File(destParent, path)
-            outFile.parentFile?.mkdirs()
-            app.assets.open(path).use { input -> FileOutputStream(outFile).use { input.copyTo(it) } }
-        } else {
-            File(destParent, path).mkdirs()
-            for (c in children) copyAsset("$path/$c", destParent)
-        }
-    }
-
-    internal companion object {
-        private const val BOOTSTRAP_TIMEOUT_SECONDS = 10L
-        private const val SERVER_MISSING = "MoshServerMissing"
-        /** A test may point the transport at a client installed on its machine. */
-        @Volatile var clientOverride: String? = null
+    private companion object {
+        const val BOOTSTRAP_TIMEOUT_SECONDS = 10L
+        const val SERVER_MISSING = "MoshServerMissing"
     }
 }

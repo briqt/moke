@@ -69,7 +69,6 @@ fn options() -> MoshOptions {
         startup: None,
         observer: None,
         suppress_login: true,
-        client: None,
         text: MoshText {
             failed: "failed: {reason}".into(),
             unavailable: "unavailable".into(),
