@@ -114,7 +114,7 @@ The release workflow also builds mosh native artifacts, signs the APK and verifi
 
 ## Code conventions
 
-- Keep app-specific behavior in `app/` or behind `TerminalTransport`; minimize changes to the vendored Apache-2.0 terminal modules and document necessary modifications in their READMEs.
+- Keep app-specific behavior in `app/`, behind the `TerminalSession` and `TerminalEngine` interfaces of `terminal-view/`; minimize changes to the vendored Apache-2.0 terminal modules and document necessary modifications in their READMEs.
 - Use [Conventional Commits](https://www.conventionalcommits.org/) and the official Kotlin code style (`kotlin.code.style=official`).
 
 ## Release convention

@@ -114,7 +114,7 @@ CI 并行构建 Rust 核心和 Go 网络桥接，同时执行 Rust 测试与 Cli
 
 ## 代码约定
 
-- 应用定制优先放在 `app/` 或 `TerminalTransport` 后；尽量减少对内置 Apache-2.0 终端模块的修改，必要改动在模块 README 中说明。
+- 应用定制放在 `app/`，经 `terminal-view/` 的 `TerminalSession` 与 `TerminalEngine` 接口接入；尽量减少对内置 Apache-2.0 终端模块的修改，必要改动在模块 README 中说明。
 - 提交信息使用 [Conventional Commits](https://www.conventionalcommits.org/)，Kotlin 遵循官方代码风格（`kotlin.code.style=official`）。
 
 ## 发布规范
