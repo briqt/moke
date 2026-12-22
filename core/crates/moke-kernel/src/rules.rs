@@ -59,6 +59,11 @@ pub struct Context {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Source {
+    /// Typed on any keyboard.
+    Key,
+    /// A pointer button, reported to the program.
+    Mouse,
+    /// Text put in as a whole.
     User,
     Submit,
     Login,

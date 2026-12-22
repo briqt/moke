@@ -5,7 +5,8 @@
 use super::*;
 use crate::port::FRAME_BUDGET;
 use moke_vt::engine::{
-    EngineEffect, EngineEvent, EngineUpdate, FrozenFrame, VtFrameRequest, VtFrameStamp, VtInput,
+    EngineEffect, EngineEvent, EngineUpdate, FrozenFrame, VtExtraKey, VtFrameRequest, VtFrameStamp,
+    VtInput,
 };
 use std::collections::VecDeque;
 use tokio::sync::OwnedSemaphorePermit;
@@ -507,7 +508,7 @@ impl Display {
             self.claim = Some(claim);
         }
     }
-    pub fn input(&mut self, input: Input, source: Source) -> InputResult {
+    pub fn input(&mut self, input: Input, mut source: Source) -> InputResult {
         if self.stage != Stage::Ready {
             return if self.stage.terminal() || self.stage == Stage::Draining {
                 InputResult::Closed
@@ -530,6 +531,9 @@ impl Display {
         let bytes = match input {
             Input::Bytes(data) => data,
             Input::Encode(value, count) => {
+                if source == Source::User {
+                    source = origin(&value);
+                }
                 if count == 0 || count > 1024 {
                     return InputResult::TooLarge;
                 }
@@ -616,6 +620,20 @@ impl Display {
     }
     pub fn terminal(&mut self) -> &mut Terminal {
         &mut self.terminal
+    }
+}
+/// What the user did to make this input.
+fn origin(input: &VtInput) -> Source {
+    let whole = |key: &VtExtraKey| matches!(key, VtExtraKey::Macro { .. });
+    match input {
+        VtInput::Paste { .. } => Source::User,
+        VtInput::Extra { key, .. } if whole(key) => Source::User,
+        VtInput::Combo { steps, .. } if steps.iter().any(|step| whole(&step.key)) => Source::User,
+        VtInput::Physical { .. }
+        | VtInput::Character { .. }
+        | VtInput::Extra { .. }
+        | VtInput::Combo { .. } => Source::Key,
+        VtInput::Mouse { .. } => Source::Mouse,
     }
 }
 pub enum Input {
