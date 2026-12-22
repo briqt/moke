@@ -1,6 +1,8 @@
-package com.termux.terminal;
+package com.termux.view;
 
-/** One main-thread terminal per session, created on its first size. */
+import com.termux.terminal.DrawSource;
+
+/** What a {@link TerminalView} draws and sends input to: one screen, its history and its input modes, on the main thread. */
 public interface TerminalEngine {
     /** Stable identity for one screen, including while the other screen is active. */
     interface Screen {
@@ -8,7 +10,6 @@ public interface TerminalEngine {
         int getActiveTranscriptRows();
         long getHistoryShift();
         long getHistoryGeneration();
-        String getTranscriptText();
     }
 
     interface Search {
@@ -34,23 +35,19 @@ public interface TerminalEngine {
 
     int MOUSE_LEFT_BUTTON = 0, MOUSE_LEFT_BUTTON_MOVED = 32;
     int KEYMOD_ALT = 0x80000000, KEYMOD_CTRL = 0x40000000, KEYMOD_SHIFT = 0x20000000, KEYMOD_NUM_LOCK = 0x10000000;
-    int MODE_SMART = 0, MODE_WHEEL = 1, MODE_ARROWS = 2;
-    int ACTION_ARROWS = 0, ACTION_WHEEL = 1, ACTION_LOCAL = 2, ACTION_NONE = 3;
 
     enum Control { MODE, SAVE_MODE, RESTORE_MODE, SAVE_CURSOR, RESTORE_CURSOR, SCREEN, RESET }
-    default void displayed(DrawSource frame) {}
-    default boolean sendKeyIntent(int keyCode, int modifiers) { return false; }
-    default void sendScrollIntent(boolean arrows, int units, int x, int y, long gesture) {}
-    default void cancelScroll(long gesture) {}
-    default void visibilityChanged() {}
-    default void viewport(long binding, int top, float fraction) {}
-    default boolean needsSearchRefresh() { return true; }
-    default void clearSearch() {}
+
+    /** Whether the engine handles the key; if not, the view goes on to look for a character. */
+    boolean sendKeyIntent(int keyCode, int modifiers);
+    void sendScrollIntent(boolean arrows, int units, int x, int y, long gesture);
+    void cancelScroll(long gesture);
+    /** Where a scroll gesture goes: a {@link MokeScroll} action for a {@link MokeScroll} mode. */
     int route(int mode, boolean selecting, boolean running);
-    void resize(int columns, int rows, int cellWidth, int cellHeight);
+    void sendMouseEvent(int button, int x, int y, boolean pressed);
+
     /** Monotonic sequence of resize requests issued on this engine; 0 before any resize. */
-    default long getResizeSequence() { return 0L; }
-    void resetPalette();
+    long getResizeSequence();
     void setResizeAnchor(int row, int column);
     int[] takeResizeAnchor();
 
@@ -58,29 +55,25 @@ public interface TerminalEngine {
     int getRows();
     Screen getScreen();
     long getScreenEpoch();
-    long getContentVersion();
     long getInputModeGeneration();
-    String getTitle();
     boolean isAlternateBufferActive();
     int getCursorRow();
     boolean isCursorEnabled();
-    void setCursorStyle();
     void setCursorBlinkingEnabled(boolean enabled);
     void setCursorBlinkState(boolean visible);
-
     boolean isMouseTrackingActive();
-    boolean isBracketedPasteMode();
-    void sendMouseEvent(int button, int x, int y, boolean pressed);
-    void paste(String text);
 
-    /** Inclusive selection endpoints. Spans are triples of row, start and inclusive end. */
-    String getSelectedText(int x1, int y1, int x2, int y2);
+    /** Whether {@link #search} has something new to report or to do. */
+    boolean needsSearchRefresh();
     Search search(String query);
+    void clearSearch();
     String visibleText(int firstRow);
 
-    /** Prepare the complete candidate, then acknowledge before exposing it to the renderer. */
-    DrawSource frame(long binding, int top, float fraction, int y1, int y2, int x1, int x2,
-                     int[] selection, int[] tap);
+    /** Shows the rows from top on, asking for a frame when they changed. */
+    void viewport(long binding, int top, float fraction);
+    /** Shows the same rows and returns the newest complete frame, or null while there is none for this size. */
+    DrawSource frame(long binding, int top, float fraction);
+    /** The frame was drawn. */
+    void displayed(DrawSource frame);
     void detachView(long binding);
-    void close();
 }

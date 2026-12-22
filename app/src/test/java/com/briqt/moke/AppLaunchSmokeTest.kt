@@ -250,7 +250,7 @@ class AppLaunchSmokeTest {
             val line = TerminalStatusText.connectFailed(app, "unavailable")
             // The leading line break leaves the first row empty; nothing else is written.
             until("failure line drawn") {
-                screen.frame(1, 0, 0f, -1, -1, -1, -1, null, null)?.let { screen.displayed(it) }
+                screen.frame(1, 0, 0f)?.let { screen.displayed(it) }
                 screen.visibleText(0).lines().withIndex().filter { it.value.isNotEmpty() }
                     .map { it.index to it.value } == listOf(1 to line)
             }

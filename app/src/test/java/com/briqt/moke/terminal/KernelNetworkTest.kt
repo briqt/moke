@@ -73,7 +73,7 @@ class KernelNetworkTest {
         val screen = tab.session.emulator as KernelScreen
         screen.viewport(1, 0, 0f)
         until {
-            screen.frame(1, 0, 0f, -1, -1, -1, -1, null, null)?.let { screen.displayed(it) }
+            screen.frame(1, 0, 0f)?.let { screen.displayed(it) }
             screen.visibleText(0).contains(app.localized(R.string.net_err_name_not_found, network.name))
         }
         val result = async { app.kernelStores.submit(StoreEdit.NetworkLogout(network.summary().routeSpec(), null)) }

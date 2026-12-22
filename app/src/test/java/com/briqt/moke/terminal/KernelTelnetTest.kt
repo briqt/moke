@@ -39,7 +39,7 @@ class KernelTelnetTest {
         val screen = ts.session.emulator as KernelScreen
         screen.viewport(1, 0, 0f)
         until(part) {
-            screen.frame(1, 0, 0f, -1, -1, -1, -1, null, null)?.let { screen.displayed(it) }
+            screen.frame(1, 0, 0f)?.let { screen.displayed(it) }
             screen.visibleText(0).contains(part)
         }
     }

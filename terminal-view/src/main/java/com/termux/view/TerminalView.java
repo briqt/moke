@@ -29,8 +29,7 @@ import android.view.inputmethod.InputConnection;
 import java.util.IdentityHashMap;
 
 import com.termux.terminal.DrawSource;
-import com.termux.terminal.TerminalEngine;
-import com.termux.terminal.TerminalEngine.Screen;
+import com.termux.view.TerminalEngine.Screen;
 
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
@@ -1633,8 +1632,7 @@ public final class TerminalView extends View {
             boolean trace = android.os.Trace.isEnabled() && getContext().getApplicationInfo().isProfileableByShell();
             if (trace) android.os.Trace.beginSection("Terminal.render.vtf1");
             try {
-                DrawSource frame = mEmulator.frame(mBindingGeneration, mTopRow, (float) mViewport.fraction(),
-                    -1, -1, -1, -1, null, null);
+                DrawSource frame = mEmulator.frame(mBindingGeneration, mTopRow, (float) mViewport.fraction());
                 if (frame == null) return;
                 if (frame != mInstalledFrame) {
                     mInstalledFrame = frame;

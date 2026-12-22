@@ -1,6 +1,6 @@
 package com.termux.view;
 
-import com.termux.terminal.TerminalEngine.Search;
+import com.termux.view.TerminalEngine.Search;
 
 /**
  * Which search targets move the view and what the find bar shows. A target waiting for its screen stays that one

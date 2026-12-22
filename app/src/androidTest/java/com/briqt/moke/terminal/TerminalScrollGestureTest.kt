@@ -325,7 +325,7 @@ class TerminalScrollGestureTest {
         output("\u001b[?1049h\u001b[?1l\u001b[?2004h")
         onMain {
             assertTrue(fixture.view.mEmulator.isAlternateBufferActive)
-            assertTrue(fixture.view.mEmulator.isBracketedPasteMode)
+            assertTrue((fixture.view.mEmulator as KernelScreen).isBracketedPasteMode)
         }
 
         for (request in listOf("\u001b[?1007l", "\u001b[?1007h")) {
@@ -373,7 +373,7 @@ class TerminalScrollGestureTest {
         output("\u001b[?2004l")
         onMain {
             assertEquals(generation, fixture.view.mEmulator.inputModeGeneration)
-            assertFalse(fixture.view.mEmulator.isBracketedPasteMode)
+            assertFalse((fixture.view.mEmulator as KernelScreen).isBracketedPasteMode)
         }
         touches(lastMove.copy(delayMs = 0), cancel.copy(delayMs = cancel.delayMs - lastMove.delayMs),
             pumpRemoteFrames = true, downTime = downTime)

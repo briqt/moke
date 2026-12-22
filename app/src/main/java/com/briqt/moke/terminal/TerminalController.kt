@@ -25,7 +25,7 @@ import com.termux.terminal.DrawSource
 import com.briqt.moke.data.KeyboardMode
 import com.briqt.moke.terminal.attach.Attachments
 import com.briqt.moke.terminal.attach.ClipPaste
-import com.termux.terminal.TerminalEngine
+import com.termux.view.TerminalEngine
 import com.termux.view.TerminalSession
 import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
@@ -469,7 +469,7 @@ open class TerminalController(
     private var evidenceCache: Pair<List<Any?>, SelectionEvidence>? = null
 
     /** Recomputed when the screen content, the history position or generation, or a directory anchor changes. */
-    private fun evidence(emulator: TerminalEngine?): SelectionEvidence {
+    private fun evidence(emulator: KernelScreen?): SelectionEvidence {
         val source = directoryEvidence()
         val anchor = currentPaneAnchor(emulator)
         val key = listOf(emulator, emulator?.contentVersion, emulator?.screen?.historyShift,
@@ -484,7 +484,7 @@ open class TerminalController(
         }
         return SelectionEvidence(directories, paneLines(), source.takeIf { directories.isNotEmpty() },
             anchor.takeIf { source?.pane == true && directories.isNotEmpty() },
-            (emulator as? KernelScreen)?.projectionBasis())
+            emulator?.projectionBasis())
             .also { evidenceCache = key to it }
     }
     internal fun current(link: ContentSelection): Boolean {

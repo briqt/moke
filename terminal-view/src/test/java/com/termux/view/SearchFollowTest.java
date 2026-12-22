@@ -1,6 +1,5 @@
 package com.termux.view;
 
-import com.termux.terminal.TerminalEngine;
 import org.junit.Test;
 
 import java.util.ArrayList;
@@ -8,9 +7,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import static com.termux.terminal.TerminalEngine.Search.GONE;
-import static com.termux.terminal.TerminalEngine.Search.PLACE;
-import static com.termux.terminal.TerminalEngine.Search.WAIT;
+import static com.termux.view.TerminalEngine.Search.GONE;
+import static com.termux.view.TerminalEngine.Search.PLACE;
+import static com.termux.view.TerminalEngine.Search.WAIT;
 import static org.junit.Assert.*;
 
 public class SearchFollowTest {

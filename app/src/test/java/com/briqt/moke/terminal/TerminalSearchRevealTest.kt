@@ -23,7 +23,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
-import com.termux.terminal.TerminalEngine
+import com.termux.view.TerminalEngine
 import com.termux.view.TerminalView
 import com.termux.view.textselection.TextSelectionCursorController
 import com.termux.view.textselection.TextSelectionHandleView

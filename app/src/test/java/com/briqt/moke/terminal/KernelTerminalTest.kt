@@ -68,11 +68,11 @@ class KernelTerminalTest {
             assertFalse(screen.press(0, 0, true, com.briqt.moke.core.uniffi.SelectionCaps(false, false, false),
                 SelectionEvidence()) { fail("An unbound screen must return the gesture") })
             assertNull(ShadowToast.getTextOfLatestToast())
-            ts.controller.setClipboard(screen.getSelectedText(0, 0, 0, 0))
+            ts.controller.setClipboard("")
             assertEquals(app.localized(R.string.terminal_copy_failed), ShadowToast.getTextOfLatestToast())
             screen.viewport(1, 0, 0f)
             until("localized rejection in retained screen") {
-                screen.frame(1, 0, 0f, -1, -1, -1, -1, null, null)?.let { screen.displayed(it) }
+                screen.frame(1, 0, 0f)?.let { screen.displayed(it) }
                 screen.visibleText(0).contains(app.localized(R.string.route_missing_host))
             }
         } finally {
@@ -124,10 +124,10 @@ class KernelTerminalTest {
             assertEquals(1,bells)
             val screen = next.emulator as KernelScreen
             screen.viewport(1,0,0f)
-            until("initial frame") { screen.frame(1,0,0f,-1,-1,-1,-1,null,null) != null }
+            until("initial frame") { screen.frame(1, 0, 0f) != null }
             // A long press on a drawn cell is held by the engine; a drag shows a newer revision of it, which the
             // toolbar's copy entry follows; the record clears with it.
-            fun draw() = screen.frame(1,0,0f,-1,-1,-1,-1,null,null)?.let { screen.displayed(it) }
+            fun draw() = screen.frame(1, 0, 0f)?.let { screen.displayed(it) }
             until("drawn output") { draw(); screen.visibleText(0).lines().any { it.startsWith("xxxx") } }
             val drawn = checkNotNull(screen.drawn)
             val row = drawn.firstRow() + screen.visibleText(0).lines().indexOfFirst { it.startsWith("xxxx") }
@@ -180,9 +180,9 @@ class KernelTerminalTest {
             val at = com.briqt.moke.core.uniffi.VtBasis(false, 3, 2, 100)
             fun placed(now: com.briqt.moke.core.uniffi.VtBasis, row: Int = -5, version: Long = 7) =
                 KernelScreen.place(at, version, row, now, 9, 50, 24).let { it.placement to it.row }
-            val place = com.termux.terminal.TerminalEngine.Search.PLACE
-            val wait = com.termux.terminal.TerminalEngine.Search.WAIT
-            val gone = com.termux.terminal.TerminalEngine.Search.GONE
+            val place = com.termux.view.TerminalEngine.Search.PLACE
+            val wait = com.termux.view.TerminalEngine.Search.WAIT
+            val gone = com.termux.view.TerminalEngine.Search.GONE
             assertEquals(place to -9, placed(at.copy(shift = 104)))
             assertEquals(wait, placed(at, version = 10).first)
             assertEquals(gone, placed(at.copy(historyGeneration = 3)).first)
@@ -242,7 +242,7 @@ class KernelTerminalTest {
                 resume.complete(Unit)
             }
             until("latest size after congestion") {
-                screen.frame(1, 0, 0f, -1, -1, -1, -1, null, null)?.columns() == 92
+                screen.frame(1, 0, 0f)?.columns() == 92
             }
             assertNull(ShadowToast.getTextOfLatestToast())
             screen.detachView(1)
@@ -251,7 +251,7 @@ class KernelTerminalTest {
             assertEquals(0,next.exitStatus)
             screen.viewport(2,0,0f)
             until("retained tail") {
-                screen.frame(2,0,0f,-1,-1,-1,-1,null,null)?.let { screen.displayed(it) }
+                screen.frame(2, 0, 0f)?.let { screen.displayed(it) }
                 screen.visibleText(0).contains("TAIL")
             }
             // Search pages through the long history as the view polls it, without frames drawn in between. Before
@@ -261,7 +261,7 @@ class KernelTerminalTest {
             val projected = handle.next(0uL).let { it.copy(gap = false, update = it.update.copy(events = emptyList())) }
             val newer = projected.copy(update = projected.update.copy(textVersion = projected.update.textVersion + 1,
                 searchRefreshNeeded = true))
-            var found: com.termux.terminal.TerminalEngine.Search? = null
+            var found: com.termux.view.TerminalEngine.Search? = null
             until("search over long history while changes arrive") {
                 screen.project(handle, newer)
                 screen.search("TAIL").also { found = it }.complete()
@@ -269,7 +269,7 @@ class KernelTerminalTest {
             val result = checkNotNull(found)
             assertTrue(result.count() > 0)
             val target = result.target(result.focus())
-            assertEquals(com.termux.terminal.TerminalEngine.Search.PLACE, result.placement(target))
+            assertEquals(com.termux.view.TerminalEngine.Search.PLACE, result.placement(target))
             assertEquals(screen.visibleText(0).lines().indexOfLast { it.contains("TAIL") }, result.row(target))
             assertTrue(screen.needsSearchRefresh())
             // A report at the text version a pass covered needs no further pass.
@@ -306,7 +306,7 @@ class KernelTerminalTest {
             next.updateSize(82, 25, 8, 16)
             screen.resetPalette()
             until("resize retained screen") {
-                screen.frame(2,0,0f,-1,-1,-1,-1,null,null)?.columns() == 82
+                screen.frame(2, 0, 0f)?.columns() == 82
             }
             assertFalse(first.dataReady.value)
             assertTrue(second.dataReady.value)

@@ -2,7 +2,6 @@ package com.briqt.moke.terminal
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
-import com.termux.terminal.TerminalEngine
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -32,7 +31,7 @@ class DirectoryEvidenceTest {
             session.updateSize(40, 12, 8, 16)
             val screen = checkNotNull(session.emulator)
             for ((uri, row) in reports) controller.onDirectoryAt(screen, uri, row, 0, false, 0, 0, 0)
-            val evidence = TerminalController::class.java.getDeclaredMethod("evidence", TerminalEngine::class.java)
+            val evidence = TerminalController::class.java.getDeclaredMethod("evidence", KernelScreen::class.java)
                 .apply { isAccessible = true }.invoke(controller, session.emulator) as SelectionEvidence
             return evidence.directories.map { Triple(it.path, it.fromRow, it.untilRow) }
         } finally {

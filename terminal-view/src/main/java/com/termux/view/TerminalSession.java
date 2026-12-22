@@ -1,7 +1,5 @@
 package com.termux.view;
 
-import com.termux.terminal.TerminalEngine;
-
 /** The terminal a {@link TerminalView} shows. Its host implements this; the view calls it on the main thread. */
 public interface TerminalSession {
     /** The engine to draw and to send input to, or null before the first size and once the host disposed of it. */

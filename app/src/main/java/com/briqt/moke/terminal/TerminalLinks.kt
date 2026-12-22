@@ -11,7 +11,7 @@ import com.briqt.moke.core.uniffi.VtBasis
 import com.briqt.moke.core.uniffi.VtEvidence
 import com.briqt.moke.core.uniffi.VtGridAnchor
 import com.briqt.moke.core.uniffi.VtLink
-import com.termux.terminal.TerminalEngine
+import com.termux.view.TerminalEngine
 
 /**
  * A working directory the session can vouch for. [pane] marks a multiplexer pane's directory; [key] changes

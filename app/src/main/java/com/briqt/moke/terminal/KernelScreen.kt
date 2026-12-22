@@ -4,10 +4,11 @@ import android.view.Choreographer
 import android.view.KeyEvent
 import com.briqt.moke.core.uniffi.*
 import com.termux.terminal.DrawSource
-import com.termux.terminal.TerminalEngine
-import com.termux.terminal.TerminalEngine.Control
-import com.termux.terminal.TerminalEngine.Screen
-import com.termux.terminal.TerminalEngine.Search
+import com.termux.view.MokeScroll
+import com.termux.view.TerminalEngine
+import com.termux.view.TerminalEngine.Control
+import com.termux.view.TerminalEngine.Screen
+import com.termux.view.TerminalEngine.Search
 import java.util.UUID
 import kotlinx.coroutines.*
 
@@ -39,7 +40,8 @@ internal class KernelScreen(
     private var dead = false
     private var blink = false
     private var blinkOn = true
-    private var title = ""
+    var title = ""
+        private set
     private var bracketed = false
     private var anchor: VtPoint? = null
     private var epoch = 0L
@@ -69,7 +71,7 @@ internal class KernelScreen(
         publishContext()
     }
     fun observeVisibility() = controller.observeTerminalVisibility(::visibilityChanged)
-    override fun visibilityChanged() { epoch++; publishContext() }
+    fun visibilityChanged() { epoch++; publishContext() }
 
     fun project(
         native: TerminalHandle,
@@ -211,8 +213,7 @@ internal class KernelScreen(
         }
     }
 
-    override fun frame(binding: Long, top: Int, fraction: Float, y1: Int, y2: Int, x1: Int, x2: Int,
-                       spans: IntArray?, tap: IntArray?): DrawSource? {
+    override fun frame(binding: Long, top: Int, fraction: Float): DrawSource? {
         viewport(binding, top, fraction)
         if (this.binding != binding || dead) return null
         val image = base ?: return null
@@ -256,7 +257,7 @@ internal class KernelScreen(
         search = null
         held = null
     }
-    override fun close() {
+    fun close() {
         dead = true
         controller.observeTerminalVisibility(null)
         scope.cancel()
@@ -266,13 +267,12 @@ internal class KernelScreen(
     }
     override fun getColumns() = size.columns
     override fun getRows() = size.rows
-    override fun getTitle() = title
-    override fun getContentVersion() = state?.textVersion ?: 0
+    val contentVersion: Long get() = state?.textVersion ?: 0
     override fun getScreenEpoch() = state?.screenEpoch ?: 0
     override fun getInputModeGeneration() = state?.inputGeneration ?: 0
     override fun isAlternateBufferActive() = state?.alternate == true
     override fun isMouseTrackingActive() = (state?.mouseMode?.toInt() ?: 0) != 0
-    override fun isBracketedPasteMode() = bracketed
+    val isBracketedPasteMode: Boolean get() = bracketed
     override fun isCursorEnabled() = base?.cursorEnabled() == true
     override fun setCursorBlinkState(visible: Boolean) { blinkOn = visible }
     override fun setCursorBlinkingEnabled(enabled: Boolean) { blink = enabled }
@@ -283,7 +283,6 @@ internal class KernelScreen(
         override fun getActiveRows() = activeTranscriptRows + size.rows
         override fun getHistoryShift() = state?.shift ?: 0
         override fun getHistoryGeneration() = state?.historyGeneration ?: 0
-        override fun getTranscriptText() = visibleText(top)
     }
     override fun visibleText(firstRow: Int): String {
         val image = shown?.takeIf { it.firstRow() == firstRow } ?: return ""
@@ -293,13 +292,13 @@ internal class KernelScreen(
     private fun change(kind: ScreenCommand, mutation: VtMutation) {
         transport.control(kind) { it.control(mutation) }
     }
-    override fun setCursorStyle() = change(ScreenCommand.CURSOR, VtMutation.CursorStyle(cursor()))
-    override fun resetPalette() = change(ScreenCommand.PALETTE, VtMutation.Palette(TerminalPalette.snapshot()))
+    fun setCursorStyle() = change(ScreenCommand.CURSOR, VtMutation.CursorStyle(cursor()))
+    fun resetPalette() = change(ScreenCommand.PALETTE, VtMutation.Palette(TerminalPalette.snapshot()))
     private var resizeSequence = 0L
     override fun getResizeSequence() = resizeSequence
     override fun setResizeAnchor(row: Int, column: Int) { anchor = VtPoint(row,column) }
     override fun takeResizeAnchor() = anchor?.let { anchor = null; intArrayOf(it.col, it.row) }
-    override fun resize(columns: Int, rows: Int, cellWidth: Int, cellHeight: Int) {
+    fun resize(columns: Int, rows: Int, cellWidth: Int, cellHeight: Int) {
         size = VtSize(columns, rows, cellWidth, cellHeight)
         val next = VtMutation.Resize(size, anchor)
         val owner = binding
@@ -536,9 +535,6 @@ internal class KernelScreen(
         }
     }
 
-    /** Selections are held by the engine; nothing is read from view coordinates. */
-    override fun getSelectedText(x1: Int, y1: Int, x2: Int, y2: Int) = ""
-
     private var queryId = 0L
     private var search: Results? = null
     internal val searchViewRevision: Long get() = search?.viewRevision ?: 0L
@@ -697,12 +693,12 @@ internal class KernelScreen(
     }
 
     override fun route(mode: Int, selecting: Boolean, running: Boolean): Int {
-        if (selecting) return TerminalEngine.ACTION_LOCAL
+        if (selecting) return MokeScroll.ACTION_LOCAL
         return when (routes.getOrNull(mode)) {
-            VtScrollRoute.LOCAL -> TerminalEngine.ACTION_LOCAL
-            VtScrollRoute.ARROWS -> if (running) TerminalEngine.ACTION_ARROWS else TerminalEngine.ACTION_NONE
-            VtScrollRoute.WHEEL -> if (running) TerminalEngine.ACTION_WHEEL else TerminalEngine.ACTION_NONE
-            else -> TerminalEngine.ACTION_NONE
+            VtScrollRoute.LOCAL -> MokeScroll.ACTION_LOCAL
+            VtScrollRoute.ARROWS -> if (running) MokeScroll.ACTION_ARROWS else MokeScroll.ACTION_NONE
+            VtScrollRoute.WHEEL -> if (running) MokeScroll.ACTION_WHEEL else MokeScroll.ACTION_NONE
+            else -> MokeScroll.ACTION_NONE
         }
     }
     override fun sendScrollIntent(arrows: Boolean, units: Int, x: Int, y: Int, gesture: Long) {
@@ -728,5 +724,5 @@ internal class KernelScreen(
     }
     override fun sendMouseEvent(button: Int, x: Int, y: Int, pressed: Boolean) =
         transport.send(VtInput.Mouse(button.toUByte(),x,y,pressed))
-    override fun paste(text: String) = transport.send(VtInput.Paste(text))
+    fun paste(text: String) = transport.send(VtInput.Paste(text))
 }
