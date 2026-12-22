@@ -1522,8 +1522,12 @@ async fn an_unanswered_link_ends_as_a_failed_connection_with_a_line_of_its_own()
             let shown = text(&session).await;
             if unanswered {
                 assert_eq!(state, (Stage::Ended, -1, "Unanswered".into()));
-                ordered(&shown, &["no answer", "interrupted"]);
-                assert!(!shown.contains("lost"), "{shown}");
+                // Like any failed connection: the reason alone, and no line
+                // for a session that ended.
+                assert_eq!(shown.matches("no answer").count(), 1, "{shown}");
+                for other in ["lost", "interrupted", "ended", "finished", "generic failure"] {
+                    assert!(!shown.contains(other), "{shown}");
+                }
             } else {
                 assert_eq!(state, (Stage::Ended, 1, String::new()));
                 ordered(&shown, &["lost", "interrupted"]);

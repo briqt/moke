@@ -88,8 +88,8 @@ internal class KernelMoshTransport(
             "Cancelled" to R.string.tailscale_ssh_auth_cancelled,
             "TimedOut" to R.string.tailscale_ssh_auth_timed_out,
             "Rejected" to R.string.tailscale_ssh_auth_rejected,
-        ).mapValues { TerminalStatusText.connectFailed(app, app.localized(it.value)) } +
-            (UNANSWERED to app.localized(R.string.mosh_no_answer))
+            UNANSWERED to R.string.mosh_no_answer,
+        ).mapValues { TerminalStatusText.connectFailed(app, app.localized(it.value)) }
         return TerminalText("", TerminalStatusText.connectFailed(app, app.localized(R.string.session_connect_failed)), errors,
             app.localized(R.string.mosh_interrupted), TerminalStatusText.sessionEnded(app, 0), TerminalStatusText.sessionEnded(app, 1), "",
             template(R.string.term_session_ended_code, "{code}"), template(R.string.term_session_ended_signal, "{signal}"))

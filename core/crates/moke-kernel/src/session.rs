@@ -508,9 +508,13 @@ async fn operate(
                     .ended_signal
                     .replace("{signal}", &signal.unsigned_abs().to_string()),
             )?,
-            None if d.display_code != 0 => {
+            // The link came up but the connection failed. Say why, as before it came up.
+            None if d.display_code < 0 => {
                 let line = seed.text.errors.get(&d.failure_key);
-                d.local(line.unwrap_or(&seed.text.disconnected))?;
+                d.local(line.unwrap_or(&seed.text.failed))?;
+            }
+            None if d.display_code != 0 => {
+                d.local(&seed.text.disconnected)?;
                 d.local(&seed.text.interrupted)?;
             }
             None => d.local(&seed.text.normal)?,
