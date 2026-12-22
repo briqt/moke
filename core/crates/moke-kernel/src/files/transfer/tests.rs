@@ -1239,9 +1239,14 @@ async fn a_deletion_past_its_deadline_holds_only_its_own_row_until_the_host_retu
         let work = discarding(&files, &port, run);
         let (id, _) = taken(&port).await;
         port.host_answer(id, measured(Some(2))).await.unwrap();
-        while port.dispatch(|l, _| l.len()).await.unwrap() < 2 {
+        for _ in 0..100 {
+            if port.dispatch(|l, _| l.len()).await.unwrap() == 2 {
+                break;
+            }
             tokio::task::yield_now().await;
         }
+        assert_eq!(port.dispatch(|l, _| l.len()).await.unwrap(), 2);
+        assert!(!work.is_finished());
         expire(&port).await;
         assert_eq!(work.await.unwrap(), Discarded::Failed);
         assert_eq!(shown(&files, run, "a"), Some(Some(Leftover::Owned)));
