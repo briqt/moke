@@ -99,15 +99,11 @@ fn host_plane(
                             HostRequest::Sync { .. } | HostRequest::Storage { .. } => "store".into(),
                             HostRequest::Prepare => "prepare".to_string(),
                             HostRequest::Route { jump, .. } => format!("route {jump}"),
-                            HostRequest::Gateway { jump } => format!("gateway {jump}"),
                             HostRequest::Diagnostic { .. } => "diagnostic".into(),
                             HostRequest::Verify { jump, .. } => format!("verify {jump}"),
                             HostRequest::Authenticate { jump } => format!("authenticate {jump}"),
                             HostRequest::Banner { jump, .. } => format!("banner {jump}"),
                             HostRequest::Authenticated { .. } => "authenticated".into(),
-                            HostRequest::Resolve => "resolve".into(),
-                            HostRequest::RelayOpen { .. } => "relay open".into(),
-                            HostRequest::RelayStart { .. } => "relay start".into(),
                             _ => "file".into(),
                         });
                         let answer = answer(&request);

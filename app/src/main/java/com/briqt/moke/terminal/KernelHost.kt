@@ -665,7 +665,7 @@ internal class Reclaims(
      * reader registers the close. Any other answer tries once.
      */
     suspend fun answered(op: OperationId, answer: HostAnswer, decision: Decision) {
-        val handedOver = answer is HostAnswer.Relay || answer is HostAnswer.Ticket || answer is HostAnswer.File || answer is HostAnswer.Attempt
+        val handedOver = answer is HostAnswer.File || answer is HostAnswer.Attempt
         if (!handedOver || decision == Decision.INVALID) attempt(op)
     }
 
@@ -1032,7 +1032,6 @@ internal class HostAttempt(
                     withdraw(request.approval)
                     HostAnswer.Done
                 }
-                is HostRequest.Gateway, HostRequest.Resolve, is HostRequest.RelayOpen, is HostRequest.RelayStart -> HostAnswer.Failed
                 is HostRequest.Transfer -> HostAnswer.Failed
                 HostRequest.AttachSettle -> HostAnswer.Settled(false)
                 // The file owner's host answers these.

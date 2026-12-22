@@ -34,9 +34,6 @@ pub enum HostRequest {
         jump: bool,
         approval: Option<u64>,
     },
-    Gateway {
-        jump: bool,
-    },
     Diagnostic { code: String, detail: String },
     Verify {
         jump: bool,
@@ -54,15 +51,6 @@ pub enum HostRequest {
     },
     Authenticated {
         approval: Option<u64>,
-    },
-    Resolve,
-    RelayOpen {
-        target: String,
-    },
-    RelayStart {
-        resource: u64,
-        port: u16,
-        key: String,
     },
     FileOpen {
         uri: String,
@@ -131,13 +119,6 @@ pub enum HostAnswer {
         epoch: u64,
         lineage: u64,
     },
-    Ticket {
-        resource: u64,
-        host: String,
-        port: u16,
-        username: String,
-        password: String,
-    },
     Verified {
         trusted: bool,
         changed: bool,
@@ -151,13 +132,6 @@ pub enum HostAnswer {
         passphrase: Option<String>,
     },
     Approval,
-    Resolved {
-        address: String,
-    },
-    Relay {
-        resource: u64,
-        port: u16,
-    },
     File {
         resource: u64,
         fd: i32,
@@ -215,19 +189,6 @@ impl HostAnswer {
                 trust_wait,
             },
             Self::Route { target, epoch, lineage } => K::Route { target, epoch, lineage },
-            Self::Ticket {
-                resource,
-                host,
-                port,
-                username,
-                password,
-            } => K::Ticket {
-                resource,
-                host,
-                port,
-                username,
-                password,
-            },
             Self::Verified {
                 trusted,
                 changed,
@@ -240,8 +201,6 @@ impl HostAnswer {
             Self::Password { value } => K::Password { value },
             Self::Key { pem, passphrase } => K::Key { pem, passphrase },
             Self::Approval => K::Approval,
-            Self::Resolved { address } => K::Resolved { address },
-            Self::Relay { resource, port } => K::Relay { resource, port },
             Self::File {
                 resource,
                 fd,

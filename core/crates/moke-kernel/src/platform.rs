@@ -28,11 +28,10 @@ use std::{
 use tokio::sync::{oneshot, watch};
 
 /// One request to the host platform. Connection requests (`Prepare`, `Route`,
-/// `Gateway`, `Diagnostic`) serve every link. `Verify`, `Authenticate`,
-/// `Banner` and `Authenticated` serve one secure shell hop. `Resolve`,
-/// `RelayOpen` and `RelayStart` serve a datagram link through a network.
-/// File requests serve the local files of a file owner. `Net` calls the
-/// network bridge or the local identity files for the network runtime.
+/// `Diagnostic`) serve every link. `Verify`, `Authenticate`, `Banner` and
+/// `Authenticated` serve one secure shell hop. File requests serve the local
+/// files of a file owner. `Net` calls the network bridge or the local identity
+/// files for the network runtime.
 #[derive(Clone)]
 pub enum HostRequest {
     Sync { call: SyncCall },
@@ -50,9 +49,6 @@ pub enum HostRequest {
     Route {
         jump: bool,
         approval: Option<u64>,
-    },
-    Gateway {
-        jump: bool,
     },
     Diagnostic { code: String, detail: String },
     Verify {
@@ -75,20 +71,6 @@ pub enum HostRequest {
     /// prompt of another dial.
     Authenticated {
         approval: Option<u64>,
-    },
-    /// The target's literal address inside its network, so that every
-    /// connection of one link reaches the same address.
-    Resolve,
-    /// Opens a datagram relay through the network to `target`. The relay is
-    /// a resource released with its request.
-    RelayOpen {
-        target: String,
-    },
-    /// Starts relaying to the server's port. `key` authenticates its packets.
-    RelayStart {
-        resource: u64,
-        port: u16,
-        key: String,
     },
     /// Opens a local file the user chose. Its descriptor is handed over.
     FileOpen {
@@ -137,13 +119,6 @@ pub enum HostAnswer {
         epoch: u64,
         lineage: u64,
     },
-    Ticket {
-        resource: u64,
-        host: String,
-        port: u16,
-        username: String,
-        password: String,
-    },
     Verified {
         trusted: bool,
         changed: bool,
@@ -157,14 +132,6 @@ pub enum HostAnswer {
         passphrase: Option<String>,
     },
     Approval,
-    Resolved {
-        address: String,
-    },
-    /// An open relay and its local port.
-    Relay {
-        resource: u64,
-        port: u16,
-    },
     /// A local file and the descriptor handed over with it.
     File {
         resource: u64,
@@ -225,18 +192,12 @@ impl HostRequest {
                 | (Self::NetworkRevoked { .. } | Self::NetworkCancelLogin { .. }, A::Done)
                 | (Self::Prepare, A::Commands { .. })
                 | (Self::Route { .. }, A::Route { .. })
-                | (Self::Gateway { .. }, A::Ticket { .. })
                 | (Self::Verify { .. }, A::Verified { .. })
                 | (
                     Self::Authenticate { .. },
                     A::Key { .. } | A::Password { .. } | A::Approval
                 )
-                | (
-                    Self::Banner { .. } | Self::Authenticated { .. } | Self::RelayStart { .. },
-                    A::Done
-                )
-                | (Self::Resolve, A::Resolved { .. })
-                | (Self::RelayOpen { .. }, A::Relay { .. })
+                | (Self::Banner { .. } | Self::Authenticated { .. }, A::Done)
                 | (
                     Self::FileOpen { .. } | Self::FileCreate { .. },
                     A::File { .. } | A::Refused { .. }
@@ -254,7 +215,6 @@ impl HostRequest {
             Self::Sync { call: SyncCall::Dav { .. } } => 90,
             Self::Verify { .. } => 150,
             Self::AttachSettle => 60,
-            Self::Gateway { .. } | Self::RelayOpen { .. } | Self::Resolve => 60,
             // A provider may need the user or a slow network.
             Self::FileOpen { .. } | Self::FileCreate { .. } | Self::FileStat { .. } => 300,
             _ => 30,
@@ -270,13 +230,11 @@ impl HostRequest {
             }
         )
     }
-    /// A gateway, a relay and an opened or created file hand over a resource.
+    /// A transfer attempt and an opened or created file hand over a resource.
     pub(crate) fn kind(&self) -> ReplyKind {
         if matches!(
             self,
-            Self::Gateway { .. }
-                | Self::Transfer { call: TransferCall::Attempt { .. } }
-                | Self::RelayOpen { .. }
+            Self::Transfer { call: TransferCall::Attempt { .. } }
                 | Self::FileOpen { .. }
                 | Self::FileCreate { .. }
         ) {
@@ -288,13 +246,11 @@ impl HostRequest {
 }
 
 impl HostAnswer {
-    /// How the control plane records this answer. A ticket, relay or file
+    /// How the control plane records this answer. A transfer attempt or file
     /// needs a resource.
     pub(crate) fn report(&self) -> Option<PlatformReply> {
         Some(match self {
-            Self::Ticket { resource, .. }
-            | Self::Attempt { resource, .. }
-            | Self::Relay { resource, .. }
+            Self::Attempt { resource, .. }
             | Self::File { resource, .. }
                 if *resource != 0 =>
             {
@@ -302,7 +258,7 @@ impl HostAnswer {
                     resource: *resource,
                 }
             }
-            Self::Ticket { .. } | Self::Relay { .. } | Self::File { .. } | Self::Attempt { .. } => return None,
+            Self::File { .. } | Self::Attempt { .. } => return None,
             Self::Failed | Self::Failure { .. } | Self::Refused { .. } => PlatformReply::Abandoned,
             _ => PlatformReply::Permission { granted: true },
         })
@@ -343,7 +299,7 @@ pub(crate) type SettleTo = (
     tokio::sync::mpsc::UnboundedSender<crate::network::bridge::Settled>,
 );
 
-/// Owned by the caller until a ticket is transferred to the socket.
+/// Owned by the caller until the resource it asked for is adopted.
 pub(crate) struct Child {
     pub port: Port,
     pub op: OperationId,
