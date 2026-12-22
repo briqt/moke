@@ -131,14 +131,35 @@ internal class NetHost(
     private val bridge: NetworkBridge = GoBridge(app),
     private val home: () -> File = { app.noBackupFilesDir },
     private val snapshot: () -> String = { InterfaceSnapshot.collect(app) },
-    private val observe: ((() -> Unit) -> Unit) = { registerPaths(app, it) },
+    private val observe: ((() -> Unit) -> Unit) = { report ->
+        app.getSystemService(ConnectivityManager::class.java)?.let { watchDefaultNetwork(it, report = report) }
+    },
     private val evicted: suspend (String, ULong) -> Boolean = { _, _ -> false },
 ) {
     private val files by lazy { IdentityFiles(home().toPath()) }
     private val paths = Dispatchers.IO.limitedParallelism(1)
     private class SnapshotUnavailable(cause: Throwable) : IOException("Interface snapshot unavailable", cause)
 
-    private val initialized by lazy {
+    /** Guards the bridge's start against a change that arrives meanwhile. */
+    private val starting = Any()
+    private var loaded = false
+
+    /** One watch for the application. A failed registration leaves it for the next request. */
+    private val watch by lazy {
+        observe {
+            scope.launch(paths) {
+                // A bridge that is starting may have read its interfaces before this change. One that never started needs none.
+                synchronized(starting) {
+                    if (loaded) runCatching { bridge.replaceInterfaces(snapshot()) }
+                }
+                pathChanged()
+            }
+        }
+    }
+
+    private val initialized by lazy(starting) {
+        // Watching starts before the snapshot, so no change falls between them.
+        watch
         // Throwing leaves the lazy value unset for the next request.
         val initial = try {
             snapshot()
@@ -146,20 +167,12 @@ internal class NetHost(
             throw SnapshotUnavailable(failure)
         }
         bridge.initialize(initial)
-        observe {
-            scope.launch(paths) {
-                runCatching { bridge.replaceInterfaces(snapshot()) }
-                    .onSuccess { pathChanged() }
-            }
-        }
+        loaded = true
         bridge
     }
 
-    /** Safe to call repeatedly, including before the first node is needed. */
-    suspend fun watchPaths() = withContext(paths) {
-        initialized
-        Unit
-    }
+    /** Reports path changes from now on, without loading the bridge. Safe to call repeatedly. */
+    suspend fun watchPaths() = withContext(Dispatchers.IO) { watch }
 
     suspend fun answer(instance: ULong, call: NetCall, deadline: ULong = ULong.MAX_VALUE): NetReply = withContext(NetworkLanes.forCall(call)) {
         try {
@@ -256,12 +269,25 @@ internal class NetHost(
     }
 }
 
-private fun registerPaths(app: Context, report: () -> Unit) {
-    val manager = app.getSystemService(ConnectivityManager::class.java) ?: return
+/** Reports each change of the default network after this call, but not the state the system repeats on registration. */
+internal fun watchDefaultNetwork(
+    manager: ConnectivityManager,
+    current: () -> Network? = { manager.activeNetwork },
+    report: () -> Unit,
+) {
+    // Looked up first: a change before the registration then differs from it.
+    var network = current()
+    var links = network?.let(manager::getLinkProperties)
+    fun moved(to: Network?, over: LinkProperties?) {
+        if (to == network && over == links) return
+        network = to
+        links = over
+        report()
+    }
+    // The system delivers these one at a time, and the links of a new network always follow its arrival.
     manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) = report()
-        override fun onLost(network: Network) = report()
-        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = report()
+        override fun onLost(lost: Network) = moved(null, null)
+        override fun onLinkPropertiesChanged(changed: Network, linkProperties: LinkProperties) = moved(changed, linkProperties)
     })
 }
 

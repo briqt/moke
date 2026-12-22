@@ -13,6 +13,8 @@ import com.briqt.moke.localized
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /** A mosh terminal served by the kernel. Its resources have a guard that outlives the session. */
 internal class KernelMoshTransport(
@@ -48,6 +50,14 @@ internal class KernelMoshTransport(
 
     override suspend fun open(kernel: Kernel, op: OperationId, seed: KernelSeed): Admission {
         val guard = checkNotNull(guardRoot)
+        // Its datagrams may go straight to the host, past the network bridge that otherwise starts this watch.
+        try {
+            app.kernelHost.netRequests?.watchPaths()
+        } catch (failure: Exception) {
+            currentCoroutineContext().ensureActive()
+            // The client still leaves a silent path by itself, only later.
+            Log.w("moke", "Network paths are not watched", failure)
+        }
         return kernel.openMosh(op, guard, MoshOpen(seed.id, target, epoch, startupCommand, observerNonce,
             suppressLogin, moshText(), seed.text, seed.size, seed.cursor, seed.colors,
             autoForward.map { it.toUShort() }))

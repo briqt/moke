@@ -103,6 +103,11 @@ async fn a_route_the_host_refused_keeps_the_words_of_the_host() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_path_change_moves_a_direct_link_at_once_without_any_network() {
+    exercise(Scenario::Direct).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_unfinished_review_cannot_keep_the_relay_past_the_deadline() {
     exercise(Scenario::Unreviewed).await;
 }
@@ -123,6 +128,7 @@ enum Scenario {
     Abandon,
     Stale,
     Unreviewed,
+    Direct,
     /// The host refuses this read of the route with a line of its own. With
     /// `moved` the first read is outdated as soon as it is answered.
     HostRefused {
@@ -365,6 +371,34 @@ async fn exercise(case: Scenario) {
                 budget: Default::default(),
                 hooks: Arc::default(),
             };
+            if case == Scenario::Direct {
+                let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                let cell = Arc::new(cell);
+                let launch = Launch {
+                    endpoint: server.local_addr().unwrap(),
+                    setup: Some(setup),
+                    key: key(),
+                    size: SIZE,
+                };
+                let pools = Pools::new(port.handle.clone(), 1, 1, 1);
+                let launched = Native { pools }.launch(launch, Reclaim::new(cell.clone())).await;
+                let link = launched.unwrap_or_else(|e| panic!("{e:?}"));
+                let mut buf = [0; 2048];
+                let first = server.recv_from(&mut buf).await.unwrap().1;
+                let changed = tokio::time::Instant::now();
+                net.path_changed();
+                while server.recv_from(&mut buf).await.unwrap().1 == first {}
+                // A silent path would move the link as well, but only later.
+                assert!(changed.elapsed() < Duration::from_secs(1));
+                let calls = bridge.calls();
+                let lists = |c: &NetCall| matches!(c, NetCall::RetireList | NetCall::IdentityList);
+                assert!(calls.iter().all(|(_, call)| lists(call)));
+                link.quit();
+                drop(link);
+                session.stop();
+                assert!(net.finish(root).await);
+                return;
+            }
             if case == Scenario::Abandon {
                 use crate::control::Outcome;
                 assert_eq!(

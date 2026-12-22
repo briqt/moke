@@ -1,8 +1,14 @@
 package com.briqt.moke.net
 
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.*
+import com.briqt.moke.data.Host
+import com.briqt.moke.data.summary
 import com.briqt.moke.terminal.KernelHost
 import com.briqt.moke.ui.PreviewTestStorage
 import com.briqt.moke.ui.finishTerminalApplication
@@ -14,14 +20,18 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowNetwork
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = MokeApplication::class, shadows = [PreviewTestStorage::class])
@@ -93,7 +103,7 @@ class NetHostTest {
         val starts = CountDownLatch(4)
         val unblock = CountDownLatch(1)
         var changed: (() -> Unit)? = null
-        val notified = CompletableDeferred<String>()
+        val notices = Channel<String>(Channel.UNLIMITED)
         val raw = """{ "code" : "BUSY", "detail":"hold" }"""
         override fun initialize(snapshot: String) {
             setups.incrementAndGet()
@@ -179,7 +189,7 @@ class NetHostTest {
                     }
                     host.netRequests = NetHost(
                         app, scope,
-                        pathChanged = { bridge.notified.complete(bridge.calls["interfaces"].orEmpty()) },
+                        pathChanged = { bridge.notices.send(bridge.calls["interfaces"].orEmpty()) },
                         bridge = bridge, home = { temporary.root },
                         snapshot = { snapshot(snapshots.incrementAndGet()) },
                         observe = {
@@ -223,7 +233,8 @@ class NetHostTest {
         assertEquals(NetReply.NotExecuted, ask(call))
         assertEquals(1, port.entries.values.single().answers.get())
         assertEquals(0, bridge.setups.get())
-        assertEquals(0, bridge.watchers.get())
+        // Watching starts first, so that no change is missed after the snapshot.
+        assertEquals(1, bridge.watchers.get())
         assertTrue(bridge.calls.isEmpty())
 
         assertEquals(NetReply.Done, ask(call))
@@ -345,7 +356,107 @@ class NetHostTest {
         assertEquals(1, bridge.watchers.get())
         assertEquals("interfaces-1", bridge.calls["init"])
         checkNotNull(bridge.changed).invoke()
-        assertEquals("interfaces-2", bridge.notified.await())
+        assertEquals("interfaces-2", bridge.notices.receive())
+    }
+
+    @Test(timeout = 65_000)
+    fun pathsAreWatchedOnceAndReportedWithoutLoadingTheBridge() = withReader {
+        val net = checkNotNull(host.netRequests)
+        repeat(2) { net.watchPaths() }
+        assertEquals(1, bridge.watchers.get())
+        checkNotNull(bridge.changed).invoke()
+        assertEquals("", bridge.notices.receive())
+        assertEquals(0, bridge.setups.get())
+        assertTrue(bridge.calls.isEmpty())
+        // The first network loads the bridge with the interfaces of that moment; later changes refresh them first.
+        assertEquals(NetReply.Done, ask(NetCall.SweepTickets))
+        assertEquals("interfaces-1", bridge.calls["init"])
+        assertEquals(1, bridge.watchers.get())
+        checkNotNull(bridge.changed).invoke()
+        assertEquals("interfaces-2", bridge.notices.receive())
+    }
+
+    /** A change behind a failed snapshot still matters to a terminal that needs no bridge. */
+    @Test(timeout = 65_000)
+    fun aChangeIsReportedEvenWhenItsInterfacesCannotBeRead() = withReader(snapshot = { attempt ->
+        if (attempt == 2) throw SocketException()
+        "interfaces-$attempt"
+    }) {
+        assertEquals(NetReply.Done, ask(NetCall.SweepTickets))
+        checkNotNull(bridge.changed).invoke()
+        assertEquals("", bridge.notices.receive())
+        checkNotNull(bridge.changed).invoke()
+        assertEquals("interfaces-3", bridge.notices.receive())
+    }
+
+    /** The application starts its own kernel, which must not outlive the test. */
+    @After fun finishApplication() = finishTerminalApplication(timeoutMs = 20_000L)
+
+    @Test fun onlyChangesAfterTheStartAreReported() {
+        val manager = ApplicationProvider.getApplicationContext<MokeApplication>()
+            .getSystemService(ConnectivityManager::class.java)
+        val shadow = shadowOf(manager)
+        val before = shadow.networkCallbacks.toSet()
+        val (wifi, cell) = ShadowNetwork.newInstance(101) to ShadowNetwork.newInstance(102)
+        fun links(name: String) = LinkProperties().apply { interfaceName = name }
+        shadow.setLinkProperties(wifi, links("wlan0"))
+        var reports = 0
+        watchDefaultNetwork(manager, current = { wifi }) { reports++ }
+        val callback = (shadow.networkCallbacks - before).single()
+        fun expect(count: Int, event: ConnectivityManager.NetworkCallback.() -> Unit) {
+            callback.event()
+            assertEquals(count, reports)
+        }
+        fun ConnectivityManager.NetworkCallback.arrive(network: Network, name: String) {
+            onAvailable(network)
+            onLinkPropertiesChanged(network, links(name))
+        }
+        // The system repeats the state it was asked about.
+        expect(0) { arrive(wifi, "wlan0") }
+        expect(1) { onLinkPropertiesChanged(wifi, links("wlan1")) }
+        // One switch is one change.
+        expect(2) { arrive(cell, "rmnet0") }
+        expect(3) { onLost(cell) }
+        expect(3) { onLost(cell) }
+        expect(4) { arrive(cell, "rmnet0") }
+        manager.unregisterNetworkCallback(callback)
+
+        // A change between the look and the registration is one of the changes.
+        watchDefaultNetwork(manager, current = { wifi }) { reports++ }
+        val late = (shadow.networkCallbacks - before).single()
+        late.arrive(cell, "rmnet0")
+        assertEquals(5, reports)
+        manager.unregisterNetworkCallback(late)
+    }
+
+    @Test(timeout = 65_000)
+    fun openingADirectMoshTerminalStartsTheWatch(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        finishTerminalApplication(timeoutMs = 20_000L)
+        val bridge = Bridge()
+        val host = app.kernelHost
+        val original = host.netRequests
+        host.netRequests = NetHost(app, host.scope, host::networkPathChanged, bridge = bridge, home = { temporary.root },
+            snapshot = { "{}" }, observe = { bridge.watchers.incrementAndGet() })
+        try {
+            app.maintenance?.join()
+            // Nothing listens here, so the terminal ends by itself.
+            val closed = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { it.localPort }
+            val target = Host(host = "127.0.0.1", port = closed, username = "user", useMosh = true)
+            assertTrue(app.kernelStores.putHost(target, false) is com.briqt.moke.data.StoreResult.Saved)
+            repeat(2) {
+                val tab = app.sessions.open(target.summary(), networkEpoch = 0, ephemeral = true)
+                tab.session.updateSize(80, 12, 8, 16)
+                withTimeout(20_000) {
+                    while (tab.alive.value) { shadowOf(Looper.getMainLooper()).idle(); yield() }
+                }
+                app.sessions.close(tab.id)
+            }
+            assertEquals(1, bridge.watchers.get())
+            assertEquals(0, bridge.setups.get())
+        } finally {
+            host.netRequests = original
+        }
     }
 
     @Test(timeout = 65_000)
