@@ -541,9 +541,15 @@ impl<S: Copy + PartialEq> Predictor<S> {
         };
         let text = under + usize::from(blank(under));
         let mut edge = at + 1;
-        // An editor that closes brackets and quotes goes over them.
-        let over = matches!(cells[under].0, Glyph::Char(closing)
-            if char == Some(closing) && ")]}>\"'`".contains(closing));
+        // An editor that closes brackets and quotes goes over them, and erases
+        // both of an empty pair.
+        let place = |set: &str, col: usize| match cells[col].0 {
+            Glyph::Char(char) => set.find(char),
+            _ => None,
+        };
+        let closing = place(")]}>\"'`", under);
+        let over = closing.is_some() && char.map(glyph) == Some(cells[under].0);
+        let pair = closing.is_some() && char.is_none() && closing == place("([{<\"'`", at);
         if !over && !blank(text) && !border(text) && cells[text].1 == style {
             // Up to a gap, which gives the room, or to a border.
             edge = (text + 1..cells.len())
@@ -554,6 +560,7 @@ impl<S: Copy + PartialEq> Predictor<S> {
         // be one too many.
         if self.drafts.len() > LIMIT
             || edge > self.kept
+            || pair
             || char.is_none() && self.known == 0 && blank(at)
             || cells[at..edge].iter().any(|cell| cell.0 == Glyph::Other)
         {

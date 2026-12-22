@@ -965,15 +965,12 @@ fn text_after_the_cursor_moves_along_on_display() {
         ("$ ab|c", "\x1b[Dx \x7f\x7f", "$ a|bc"),
         ("$ a b|c", "\x1b[Dx\x7f\x7f", "$ a|  c"),
         // An editor that closes brackets and quotes goes over them.
-        ("$ (|)", ")", "$ ()|"),
-        ("$ [|]", "]", "$ []|"),
-        ("$ {|}", "}", "$ {}|"),
-        ("$ <|>", ">", "$ <>|"),
-        ("$ \"|\"", "\"", "$ \"\"|"),
-        ("$ `|`", "`", "$ ``|"),
         ("$ '|' x", "'y", "$ ''y|x"),
         ("$ \"\"()\"|\"", "\"", "$ \"\"()\"\"|"),
         ("$ (|])", ")", "$ ()|])"),
+        ("$ a|\"b", "x", "$ ax|\"b"),
+        // It erases both of a pair, but no other.
+        ("$ (|])", "\x7fab", "$ ab|])"),
         // Then the row stays unknown until nothing is under way.
         (
             "$ a  b|\u{fffd}\u{fffd}",
@@ -990,6 +987,14 @@ fn text_after_the_cursor_moves_along_on_display() {
         assert!(d.predictor.waits());
         d.shown(d.typed);
         assert_eq!(d.shadow().cells, [], "{before:?} {keys:?}");
+    }
+    for pair in ["()", "[]", "{}", "<>", "\"\"", "''", "``"] {
+        let (opening, closing) = pair.split_at(1);
+        for (keys, after) in [(closing, format!("{pair}|")), ("\x7fab", "ab|".into())] {
+            let mut d = editing(&format!("{opening}|{closing}"), 20);
+            d.each(keys);
+            assert_eq!(d.line(0), after, "{keys:?}");
+        }
     }
     // Only what was typed is underlined.
     let mut d = editing("$ fo|o bar", 20);
@@ -1280,8 +1285,8 @@ enum Program {
     Password,
     /// Works on each key for a while.
     Slow,
-    /// Closes a bracket or a quote that is opened, and goes over it when it is
-    /// typed.
+    /// Closes a bracket or a quote that is opened, goes over it when it is
+    /// typed, and erases both of an empty pair.
     Pair,
     /// Has lines of text, and splits one at a return.
     Split,
@@ -1376,10 +1381,15 @@ impl Editor {
             }
             "\x7f" => {
                 self.page.cursor.col -= 1;
-                let (at, end) = (self.page.index(self.page.cursor), self.page.index(self.end));
-                self.page.text[at..end].rotate_left(1);
-                self.end.col -= 1;
-                self.page.set(self.end, ' ', 0);
+                let at = self.page.index(self.page.cursor);
+                let around = (self.page.text[at], self.page.text[at + 1]);
+                let pair = matches!(around, ('(', ')') | ('"', '"'));
+                for _ in 0..=usize::from(pair && self.program == Program::Pair) {
+                    let end = self.page.index(self.end);
+                    self.page.text[at..end].rotate_left(1);
+                    self.end.col -= 1;
+                    self.page.set(self.end, ' ', 0);
+                }
             }
             text => {
                 let (at, end) = (self.page.index(self.page.cursor), self.page.index(self.end));
