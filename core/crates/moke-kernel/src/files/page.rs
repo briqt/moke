@@ -1058,25 +1058,22 @@ impl<C: Connector, L: Local> Actor<C, L> {
         read: u64,
         leave: &Leave<'_>,
     ) -> Result<u64, FileError> {
-        // A requester that left never makes a connection, nor uses one.
-        if !leave.active() {
-            return Err(FileError::Cancelled);
-        }
-        let remote = self.client(&leave.stop()).await?;
-        if !leave.active() {
-            return Err(FileError::Cancelled);
-        }
-        let reservation = self.lane.reserve(&self.owner)?;
-        let opened = self
-            .local
-            .create(CreateKind::Shared { name }, read, reservation)
-            .await?;
-        let token = opened.token;
-        let result = with_file(&*remote, path, |file| {
-            self.stream(file, opened, None, read, -1, leave)
+        let (active, stop) = (|| leave.active(), leave.stop());
+        // As for a preview, each pass writes a new private copy.
+        self.browse(&active, &stop, |r| {
+            let kind = CreateKind::Shared { name: name.clone() };
+            async move {
+                let reservation = self.lane.reserve(&self.owner)?;
+                let opened = self.local.create(kind, read, reservation).await?;
+                let token = opened.token;
+                with_file(&*r, path, |file| {
+                    self.stream(file, opened, None, read, -1, leave)
+                })
+                .await?;
+                Ok(token)
+            }
         })
-        .await;
-        result.map(|_| token)
+        .await
     }
 
     /// Runs a streaming job. A requester that leaves is seen before the job
@@ -1706,23 +1703,25 @@ mod tests {
         assert_eq!(page.probe("pwd".into()).await, Ok(Some("/srv".into())));
         fs.fail("exec", reset());
         assert_eq!(page.probe("pwd".into()).await, Ok(None));
-        // An export is tried once.
+        // An export is replayed once as well, into a copy of its own. A
+        // server that answers has the last word.
         fs.file("/home/u/f", b"abc");
-        fs.fail("read", reset());
-        assert!(
-            page.export("/home/u/f".into(), "f".into(), 1)
-                .await
-                .is_err()
-        );
+        let export = |read| page.export("/home/u/f".into(), "f".into(), read);
         let connections = fs.connections();
-        let token = page
-            .export("/home/u/f".into(), "f".into(), 2)
-            .await
-            .unwrap();
+        fs.fail("read", reset());
+        let token = export(1).await.unwrap();
+        assert_eq!((fs.connections(), token), (connections + 1, 2));
         assert_eq!(
             std::fs::read(local.dir.join(token.to_string())).unwrap(),
             b"abc"
         );
+        fs.fail("read", reset());
+        fs.fail("read", reset());
+        assert_eq!(export(2).await, Err(operation(reset())));
+        assert_eq!(fs.connections(), connections + 2);
+        fs.fail("open", status(3));
+        assert_eq!(export(3).await, Err(operation(status(3))));
+        let connections = fs.connections();
         // A change may reconnect for its precheck, but runs once.
         fs.fail("lstat", reset());
         fs.fail("mkdir", reset());

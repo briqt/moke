@@ -426,6 +426,17 @@ fn page_lists_previews_renames_and_deletes() {
                 .len(),
             3
         );
+        // The server ended the connection. The file is handed over all the
+        // same, over a new one.
+        for read in [3, 4] {
+            let _ = page.probe("kill -9 $PPID".into()).await;
+            let token = page
+                .export(renamed.clone(), "c.txt".into(), read)
+                .await
+                .unwrap();
+            let copy = fixture.copies.lock().unwrap()[&token].clone();
+            assert_eq!(std::fs::read(copy).unwrap(), b"hello\n");
+        }
         let kept = page
             .change(
                 5,
