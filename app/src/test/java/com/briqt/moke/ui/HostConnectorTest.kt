@@ -46,6 +46,22 @@ class HostConnectorTest {
         assertEquals(listOf(a), connected)
     }
 
+    @Test fun aCancelledCheckNeitherConnectsNorAsks() {
+        for (late in listOf(MokeViewModel.Preflight.Ok, MokeViewModel.Preflight.Refused("checking"))) {
+            answer = CompletableDeferred()
+            connector.open(a)
+            connector.cancel()
+            answer.complete(late)
+            assertEquals(emptyList<HostSummary>(), connected)
+            assertNull(connector.prompt)
+        }
+        answer = CompletableDeferred(MokeViewModel.Preflight.Refused("missing"))
+        connector.open(a)
+        assertEquals(a, connector.prompt?.first)
+        connector.cancel()
+        assertNull(connector.prompt)
+    }
+
     @Test fun onlyTheLastTapConnectsAndNoneAfterThePageIsGone() {
         connector.open(a)
         connector.open(a)

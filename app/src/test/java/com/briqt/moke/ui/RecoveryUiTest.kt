@@ -22,6 +22,9 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.core.view.allViews
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.R
+import com.briqt.moke.data.GroupBy
+import com.briqt.moke.data.KeyboardMode
+import com.briqt.moke.data.SortBy
 import com.briqt.moke.data.AuthType
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.KeyEntry
@@ -38,6 +41,7 @@ import com.briqt.moke.terminal.PreviewTransport
 import com.briqt.moke.terminal.TerminalController
 import com.termux.view.TerminalView
 import java.time.Duration
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -271,6 +275,46 @@ class RecoveryUiTest {
         rendered().tap(R.string.control_self_hosted)
         login()
         assertEquals(4, sent.size)
+    }
+
+    @Test fun aTapStillBeingCheckedEndsWithItsTab() {
+        val host = Host(host = "target").summary()
+        var settled = CompletableDeferred<MokeViewModel.Preflight>()
+        var asked = 0
+        val connected = mutableListOf<String>()
+        var tab by mutableStateOf(HomeTab.Connections)
+        steps({
+            HomeScreen(
+                tab = tab, onTab = { tab = it }, hosts = listOf(host), credentialsUnreadable = false, sessions = emptyList(),
+                hostGroupOrder = emptyList(), hostCollapsedGroups = emptySet(), onReorderHostGroups = {}, onToggleHostGroupCollapse = {},
+                sessionGroupBy = GroupBy.HOST, sessionSortBy = SortBy.MANUAL, onSessionGroupBy = {}, onSessionSortBy = {},
+                sessionGroupOrder = emptyList(), sessionCollapsedGroups = emptySet(), onReorderSessionGroups = {},
+                onToggleSessionGroupCollapse = {}, onAddHost = {}, onEditHost = {}, onOpenHostFiles = {}, onDuplicateHost = {},
+                onDeleteHost = {}, onConnectHost = { connected += it.id }, onReorderHosts = {}, onOpenSession = {},
+                onCloseSession = {}, onCloseEndedSessions = {}, onDuplicateSession = {}, onReorderSessions = {},
+                keyboardMode = KeyboardMode.entries.first(), confirmClose = false, updateInfo = null, onOpenAppearance = {},
+                onOpenTerminalSettings = {}, onOpenAbout = {}, preflight = { _, _ -> asked++; settled.await() },
+            )
+        }) { rendered ->
+            val title = app.getString(R.string.preflight_refused_title)
+            // The user turns to another tab, and it settles in the same moment. Or a notification does, before it settles.
+            for ((round, late) in listOf(MokeViewModel.Preflight.Ok, MokeViewModel.Preflight.Refused("checking")).withIndex()) {
+                settled = CompletableDeferred()
+                generateSequence(rendered().last { it.text() == "target" }) { it.parent }
+                    .first { SemanticsActions.OnClick in it.config }.config[SemanticsActions.OnClick].action!!.invoke()
+                rendered()
+                assertEquals(round + 1, asked)
+                if (round == 0) rendered().tap(R.string.nav_settings) else {
+                    tab = HomeTab.Sessions
+                    rendered()
+                }
+                settled.complete(late)
+                assertTrue(rendered().none { it.text() == title })
+                tab = HomeTab.Connections
+                assertTrue(rendered().none { it.text() == title })
+                assertEquals(emptyList<String>(), connected)
+            }
+        }
     }
 
     @Test fun failedKeySaveShowsOneStorageDiagnostic() {

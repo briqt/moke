@@ -212,6 +212,9 @@ fun HomeScreen(
         HostConnector(preflightScope, { host, again -> currentPreflight(host, again) }) { currentConnect(it) }
     }
     val connect: (HostSummary) -> Unit = { connector.open(it) }
+    // 检查和提示只属于发起点击的这次「连接」页：离开就作废，切回来也不重放。
+    val switchTab: (HomeTab) -> Unit = { connector.cancel(); onTab(it) }
+    LaunchedEffect(tab) { if (tab != HomeTab.Connections) connector.cancel() }
     // Capture the actual current client/session at the request, not a later title or selection.
     val closeResources = LocalResources.current
     var pendingClose by remember { mutableStateOf<Pair<String, SessionCloseTarget>?>(null) }
@@ -276,7 +279,7 @@ fun HomeScreen(
             navTabs.forEach { spec ->
                 WideNavigationRailItem(
                     selected = tab == spec.tab,
-                    onClick = { onTab(spec.tab) },
+                    onClick = { switchTab(spec.tab) },
                     icon = { NavIcon(spec) },
                     label = { Text(spec.label, maxLines = 1) },
                     railExpanded = railExpanded,
@@ -337,7 +340,7 @@ fun HomeScreen(
                 navTabs.forEach { spec ->
                     androidx.compose.material3.ShortNavigationBarItem(
                         selected = tab == spec.tab,
-                        onClick = { onTab(spec.tab) },
+                        onClick = { switchTab(spec.tab) },
                         icon = { NavIcon(spec) },
                         label = { Text(spec.label, maxLines = 1) },
                     )
@@ -408,14 +411,14 @@ fun HomeScreen(
                 message = stringResource(if (p.expired) R.string.preflight_expired_message else R.string.preflight_login_message, p.network.name),
                 confirmLabel = stringResource(R.string.action_login),
                 onConfirm = { connector.recover(host, NetworkRecovery(RecoveryKind.LOGIN_NETWORK, p.network), onRecover) },
-                onDismiss = connector::dismiss,
+                onDismiss = connector::cancel,
             )
             is MokeViewModel.Preflight.Refused -> ConfirmDialog(
                 title = stringResource(R.string.preflight_refused_title),
                 message = p.reason,
                 confirmLabel = stringResource(p.recovery?.let { recoveryActionLabel(it, host.id) } ?: R.string.action_ok),
-                onConfirm = { p.recovery?.let { connector.recover(host, it, onRecover) } ?: connector.dismiss() },
-                onDismiss = connector::dismiss,
+                onConfirm = { p.recovery?.let { connector.recover(host, it, onRecover) } ?: connector.cancel() },
+                onDismiss = connector::cancel,
             )
             MokeViewModel.Preflight.Ok -> Unit
         }

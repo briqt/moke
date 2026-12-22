@@ -13,7 +13,7 @@ import kotlinx.coroutines.launch
 
 /**
  * 从点主机到打开会话：先检查，能连就连，不能连才提示。检查可能要等一会儿，所以只有最后一次点的算数，
- * 离开页面（[scope] 结束）就不再连接。
+ * 离开主机列表（[cancel] 或 [scope] 结束）就不再连接，也不再提示。
  */
 @Stable
 internal class HostConnector(
@@ -27,8 +27,7 @@ internal class HostConnector(
     private var job: Job? = null
 
     fun open(host: HostSummary, again: Boolean = false) {
-        prompt = null
-        job?.cancel()
+        cancel()
         job = scope.launch {
             when (val answer = preflight(host, again)) {
                 MokeViewModel.Preflight.Ok -> connect(host)
@@ -37,7 +36,11 @@ internal class HostConnector(
         }
     }
 
-    fun dismiss() { prompt = null }
+    /** 作废等待中的检查，收起提示。 */
+    fun cancel() {
+        job?.cancel()
+        prompt = null
+    }
 
     /** 「重试」就是重新检查并连接；其余恢复动作由页面处理。 */
     fun recover(host: HostSummary, recovery: NetworkRecovery, other: (HostSummary, NetworkRecovery) -> Unit) {
