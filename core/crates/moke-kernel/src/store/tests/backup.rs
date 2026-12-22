@@ -29,8 +29,8 @@ struct Disk {
     lose_release: bool,
     busy_layout: bool,
     after_keys: Option<Box<dyn FnOnce() + Send>>,
-    /// The login shown when a flow asked the host to end its own.
-    login_when_asked: Option<Option<crate::network::LoginView>>,
+    /// The login shown when the network's identity last advanced.
+    login_when_revoked: Option<Option<crate::network::LoginView>>,
 }
 #[derive(Clone)]
 struct Backend {
@@ -41,7 +41,13 @@ struct Backend {
 }
 
 impl Blobs for Backend {
-    async fn revoked(&self, _: String, _: u64) {}
+    async fn revoked(&self, id: String, _: u64) {
+        let runtime = self.disk.lock().unwrap().runtime.clone();
+        if let Some(runtime) = runtime {
+            let live = runtime.port.network.live(vec![id], true).await;
+            self.disk.lock().unwrap().login_when_revoked = Some(live[0].login);
+        }
+    }
     async fn request(&self, call: StoreCall) -> Result<StoreReply> {
         Ok(match call {
             StoreCall::Read { name, .. } => {
@@ -125,18 +131,8 @@ impl Blobs for Backend {
         self.cleanup.send((config.network, tx)).unwrap();
         rx.await.unwrap()
     }
-    async fn network(&self, request: HostRequest) -> Result<HostAnswer> {
-        match request {
-            HostRequest::NetworkCancelLogin { id, .. } => {
-                let runtime = self.disk.lock().unwrap().runtime.clone();
-                if let Some(runtime) = runtime {
-                    let live = runtime.port.network.live(vec![id], true).await;
-                    self.disk.lock().unwrap().login_when_asked = Some(live[0].login);
-                }
-                Ok(HostAnswer::Done)
-            }
-            _ => panic!(),
-        }
+    async fn network(&self, _: HostRequest) -> Result<HostAnswer> {
+        panic!("unexpected network request")
     }
     async fn sync(&self, call: SyncCall) -> Result<SyncReply> {
         if let SyncCall::NetworkRemovalsFinished { operation, .. } = call {

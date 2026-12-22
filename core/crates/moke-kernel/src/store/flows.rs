@@ -7,11 +7,7 @@
 //! never waits for a block to reload. A pending block ends it instead.
 
 use super::{exec::Cache, host::Blobs, *};
-use crate::{
-    control::OperationId,
-    platform::{HostAnswer, HostRequest},
-    port::Port,
-};
+use crate::{control::OperationId, port::Port};
 use moke_domain::{RouteNetwork, RouteNetworkConfig, control_url_has_private_parts, store::*};
 use moke_ssh::keys::{guess_kind_label, inspect, storage_id, with_comment_if_blank};
 use std::{
@@ -370,14 +366,6 @@ impl<B: Blobs> Flow<B> {
         })
     }
 
-    async fn ask(&self, request: HostRequest) -> Result<HostAnswer> {
-        tokio::select! {
-            biased;
-            _=self.stopped()=>Err(StoreStatus::Cancelled),
-            answer=self.backend.network(request)=>answer,
-        }
-    }
-
     async fn record(&self, id: &str) -> Result<(StoreView, Stored<RestoreNetwork>)> {
         let view = self.view(&[Block::Networks], false).await?;
         let mut records = edit::networks(view.raw(Block::Networks), &self.port)
@@ -534,22 +522,9 @@ impl<B: Blobs> Flow<B> {
             } else {
                 None
             };
-        // A login the kernel owns ends here and now, wherever it waits; one
-        // that runs on the host is asked to.
+        // A login of this network ends here and now, wherever it waits.
         if !matches!(intent, Intent::Prepare) {
             self.port.network.cancel_login(id);
-        }
-        if !matches!(intent, Intent::Prepare)
-            && !matches!(
-                self.ask(HostRequest::NetworkCancelLogin {
-                    id: id.to_owned(),
-                    operation: self.operation
-                })
-                .await?,
-                HostAnswer::Done
-            )
-        {
-            return Err(StoreStatus::Io);
         }
         let (view, mut row) = if let Some((row, epoch)) = checked {
             (self.check(&row, epoch).await?, row)

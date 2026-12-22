@@ -9,11 +9,18 @@ import com.briqt.moke.data.HostStore
 import com.briqt.moke.data.KeyEntry
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.summary
+import com.briqt.moke.net.NetHost
+import com.briqt.moke.net.NetHostTest
+import com.briqt.moke.net.RecoveryKind
+import com.briqt.moke.net.networkRecovery
 import com.briqt.moke.terminal.KernelHost
+import com.briqt.moke.terminal.sftp.KernelFiles
 import com.briqt.moke.data.StoreResult as EditResult
 import com.briqt.moke.data.kernel.LegacyBlobs
 import com.briqt.moke.ui.finishKernelHost
 import com.briqt.moke.ui.finishTerminalApplication
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import org.json.JSONArray
@@ -171,25 +178,35 @@ class KernelSyncTest {
             }
         }
 
+        // The last one is in use, so its removal waits until it has stopped.
+        val second = CompletableDeferred<Unit>()
+        val proceed = CountDownLatch(1)
+        host.netRequests = NetHost(app, host.scope, host::networkPathChanged, bridge = object : NetHostTest.Bridge() {
+            override fun openDial(instance: String, fileRoot: String?): String =
+                throw Exception("""{"code":"NAME_NOT_FOUND","detail":"unavailable"}""")
+            override fun leases(instance: String) = 0L
+            override fun stop(instance: String) {
+                second.complete(Unit)
+                check(proceed.await(10, TimeUnit.SECONDS))
+            }
+        }, snapshot = { "{}" }, observe = {}, evicted = host::evicted)
+        val user = Host(id = "user", host = "target", username = "user", networkId = retired.last())
+        check(app.kernelStores.putHost(user, false) is EditResult.Saved)
+        val page = KernelFiles(user.summary(), null, app, NetworkEntry(id = retired.last(), name = retired.last()).summary())
+        val dial = async { runCatching { page.ensureConnected() }.exceptionOrNull() }
+        until { dial.isCompleted }
+        assertEquals(RecoveryKind.EDIT_HOST, dial.await()?.networkRecovery()?.kind)
+        page.close()
+        until { page.retired.isCompleted }
+
         for (abandon in listOf(true, false)) {
             val categories = if (abandon) setOf(RestoreCategory.NETWORKS, RestoreCategory.HOSTS)
                 else setOf(RestoreCategory.NETWORKS)
             val plan = (sync.plan(file, categories, RestoreMode.REPLACE) as SyncOutcome.Ok).value
-            val cancelled = java.util.concurrent.CopyOnWriteArrayList<String>()
-            val listener = CoroutineScope(SupervisorJob())
-            val second = CompletableDeferred<Unit>()
-            val proceed = CompletableDeferred<Unit>()
             val blocked = CompletableDeferred<Unit>()
             val resume = CompletableDeferred<Unit>()
             val released = CompletableDeferred<Unit>()
             val lose = if (abandon) Block.LAYOUT else Block.NETWORKS
-            host.networkActions.register(listener) { id ->
-                cancelled.add(id)
-                if (id == retired.last()) {
-                    second.complete(Unit)
-                    runBlocking { withTimeout(10_000) { proceed.await() } }
-                }
-            }
             host.storeRequests = object : KernelHost.StoreRequests {
                 @Volatile var lost = false
                 override suspend fun answer(request: StoreCall, authorize: () -> Boolean): StoreReply {
@@ -213,13 +230,13 @@ class KernelSyncTest {
             }
             val applying = async { sync.apply(plan) }
             try {
-                until { second.isCompleted }
                 if (abandon) {
+                    until { second.isCompleted }
                     assertTrue(app.kernelStores.putNetwork(first, true) is EditResult.Saved)
                     assertFalse(app.kernelStores.setLayout(null, listOf("group")))
                     until { blocked.isCompleted }
                 }
-                proceed.complete(Unit)
+                proceed.countDown()
                 if (abandon) {
                     until { released.isCompleted }
                     assertFalse(applying.isCompleted)
@@ -231,11 +248,9 @@ class KernelSyncTest {
                 until { applying.isCompleted }
                 val outcome = applying.await().outcomes[RestoreCategory.NETWORKS]
                 assertEquals(if (abandon) StepOutcome.Partial(StepReason.STALE) else StepOutcome.Committed, outcome)
-                assertEquals(retired, cancelled.toList())
             } finally {
-                proceed.complete(Unit)
+                proceed.countDown()
                 resume.complete(Unit)
-                listener.cancel()
                 host.syncRequests = syncHost
                 host.storeRequests = adapter
             }

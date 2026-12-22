@@ -156,7 +156,7 @@ pub enum NetReply {
 
 use crate::Kernel;
 use moke_domain::RouteDecision;
-use moke_domain::network::codes::Recovery;
+use moke_domain::network::codes::{NetCode, Recovery};
 use moke_domain::network::devices::Device;
 use moke_domain::network::login::Flow;
 use moke_domain::network::machine::{Completion, Marker, NodeState, Prepared};
@@ -316,6 +316,13 @@ pub enum Recovery {
     EditNetwork,
     EditHost,
     Retry,
+}
+
+/// The recovery a network failure offers; `None` for a cancellation. An
+/// unknown code is an internal failure.
+#[uniffi::export]
+pub fn network_failure_recovery(code: String) -> Option<Recovery> {
+    NetCode::parse(&code).recovery()
 }
 
 /// Why a login failed after its network was saved.

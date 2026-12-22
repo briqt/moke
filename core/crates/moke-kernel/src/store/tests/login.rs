@@ -262,8 +262,9 @@ async fn e11_a_cancel_does_not_queue_behind_a_storage_flow() {
     j.submit(5, logout);
     let stopping = |c: &NetCall| matches!(c, NetCall::Stop { .. });
     j.bridge.wait(1, LIMIT, stopping).await.unwrap();
-    // The logout ended the login that waited for the browser, first thing.
-    let shown = j.f.flow.backend.disk.lock().unwrap().login_when_asked;
+    // The logout ended the login that waited for the browser before it did
+    // anything else.
+    let shown = j.f.flow.backend.disk.lock().unwrap().login_when_revoked;
     assert_eq!(shown, Some(None));
 
     let row = j.f.flow.backend.disk.lock().unwrap().docs[&Block::Networks][0].clone();

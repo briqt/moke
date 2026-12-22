@@ -44,29 +44,20 @@ class StoreMaintenanceTest {
             assertEquals("", host.loginCommand)
             assertEquals("", host.privateKeyPem)
             assertEquals(deterministicKeyId("inline", " p "), host.keyId)
-            val cancelled = mutableListOf<String>()
-            val lifetime = SupervisorJob()
-            app.kernelHost.networkActions.register(CoroutineScope(lifetime)) { cancelled.add(it) }
-            try {
-                val prepared = (stores.prepareNetwork(network.summary()) as StoreResult.Saved).value
-                assertEquals(1uL, prepared.epoch)
-                assertEquals(2, prepared.revision)
-                assertTrue(cancelled.isEmpty())
-                assertEquals("", app.hostStore.hosts.first().single { it.id == source.id }.tmuxSessionName)
-                val deletion = async { stores.submit(StoreEdit.NetworkDelete(network.summary().routeSpec())) }
-                while (!deletion.isCompleted) {
-                    shadowOf(app.mainLooper).idle()
-                    yield()
-                }
-                val result = deletion.await()
-                assertEquals(StoreStatus.SAVED, result.status)
-                assertEquals(NetworkCleanupResult.Absent, result.cleanup)
-                assertEquals(listOf("n"), cancelled)
-                assertTrue((app.networkStore.state.first() as ListState.Ready).items.none { it.id == network.id })
-                assertTrue(checkNotNull(stores.view()).epochs.getValue("n") > prepared.epoch)
-            } finally {
-                lifetime.cancel()
+            val prepared = (stores.prepareNetwork(network.summary()) as StoreResult.Saved).value
+            assertEquals(1uL, prepared.epoch)
+            assertEquals(2, prepared.revision)
+            assertEquals("", app.hostStore.hosts.first().single { it.id == source.id }.tmuxSessionName)
+            val deletion = async { stores.submit(StoreEdit.NetworkDelete(network.summary().routeSpec())) }
+            while (!deletion.isCompleted) {
+                shadowOf(app.mainLooper).idle()
+                yield()
             }
+            val result = deletion.await()
+            assertEquals(StoreStatus.SAVED, result.status)
+            assertEquals(NetworkCleanupResult.Absent, result.cleanup)
+            assertTrue((app.networkStore.state.first() as ListState.Ready).items.none { it.id == network.id })
+            assertTrue(checkNotNull(stores.view()).epochs.getValue("n") > prepared.epoch)
         }
     }
 

@@ -171,31 +171,23 @@ async fn a_lost_adoption_receipt_ends_the_flow_and_never_recreates_a_deleted_key
     .unwrap()
 }
 
-enum Request {
-    Cancel(
-        HostRequest,
-        oneshot::Sender<Result<HostAnswer, StoreStatus>>,
-    ),
-    Retire(
-        crate::network::Config,
-        oneshot::Sender<NetworkCleanupResult>,
-    ),
-}
-struct NetworkBackend(Fake, mpsc::UnboundedSender<Request>);
+type Cleanup = (
+    crate::network::Config,
+    oneshot::Sender<NetworkCleanupResult>,
+);
+struct NetworkBackend(Fake, mpsc::UnboundedSender<Cleanup>);
 impl host::Blobs for NetworkBackend {
     async fn retire(&self, config: crate::network::Config, _: bool) -> NetworkCleanupResult {
         let (tx, rx) = oneshot::channel();
-        self.1.send(Request::Retire(config, tx)).unwrap();
+        self.1.send((config, tx)).unwrap();
         rx.await.unwrap_or(NetworkCleanupResult::Failed)
     }
     async fn revoked(&self, _: String, _: u64) {}
     async fn request(&self, call: StoreCall) -> Result<StoreReply, StoreStatus> {
         self.0.request(call).await
     }
-    async fn network(&self, request: HostRequest) -> Result<HostAnswer, StoreStatus> {
-        let (tx, rx) = oneshot::channel();
-        self.1.send(Request::Cancel(request, tx)).unwrap();
-        rx.await.unwrap_or(Err(StoreStatus::Unknown))
+    async fn network(&self, _: HostRequest) -> Result<HostAnswer, StoreStatus> {
+        panic!("a network flow asks the host for nothing")
     }
 }
 async fn commit(rx: &mut mpsc::UnboundedReceiver<Job>, version: u64) {
@@ -275,15 +267,8 @@ async fn intents() {
                 }
             },
         );
-        let Request::Cancel(req, tx) = host.recv().await.unwrap() else {
-            panic!("expected cancellation")
-        };
-        assert!(matches!(req,HostRequest::NetworkCancelLogin{operation,..} if operation==serial));
-        assert!(tx.send(Ok(HostAnswer::Done)).is_ok());
         commit(&mut rx, serial).await;
-        let Request::Retire(prepared, tx) = host.recv().await.unwrap() else {
-            panic!("missing cleanup")
-        };
+        let (prepared, tx) = host.recv().await.unwrap();
         assert_eq!(prepared.epoch + 1, prepared.revision as u64);
         if serial == 4 {
             submit(
@@ -425,8 +410,8 @@ async fn intents() {
         _=rx.recv()=>panic!("obsolete cleanup authorized a write"),
     }
 
-    // While cancellation of login is blocked, another intent for the same
-    // identity cannot advance the epoch. Both waits can still be cancelled.
+    // While a cleanup is blocked, another intent for the same identity
+    // cannot advance the epoch. Both waits can still be cancelled.
     let proxy = RouteNetwork {
         id: "n".into(),
         revision: 1,
@@ -443,10 +428,12 @@ async fn intents() {
             preview: None,
         },
     );
-    let Request::Cancel(call, blocked) = host.recv().await.unwrap() else {
-        panic!("expected cancellation")
-    };
-    assert!(matches!(call, HostRequest::NetworkCancelLogin { .. }));
+    let (config, blocked) = host.recv().await.unwrap();
+    let current = store
+        .view(root, vec![Block::Networks], false, false)
+        .await
+        .unwrap();
+    assert_eq!(current.epochs["n"], config.epoch);
     submit(
         13,
         StoreEdit::NetworkPrepare {
@@ -460,52 +447,27 @@ async fn intents() {
         store.result(root, id(13)).await.unwrap().status,
         StoreStatus::Cancelled
     );
-    assert!(blocked.send(Err(StoreStatus::Busy)).is_ok());
+    assert!(store.cancel(root, id(12)));
     assert_eq!(
         store.result(root, id(12)).await.unwrap().status,
-        StoreStatus::Busy
+        StoreStatus::Cancelled
     );
+    assert!(blocked.is_closed());
     assert_eq!(
         store.view(root, vec![], false, false).await.unwrap().epochs,
         current.epochs
     );
-    let rows = edit::networks(current.blocks[0].bytes.as_ref().unwrap().as_ref(), &p).unwrap();
-    let logout = |serial, bytes: Vec<u8>| {
-        submit(
-            serial,
-            StoreEdit::NetworkLogout {
-                expected: proxy.clone(),
-                preview: Some(bytes.into()),
-            },
-        );
-    };
     // A rename does not advance the proxy revision.
-    logout(14, br#"{"id":"n","name":"previous"}"#.to_vec());
-    tokio::select! {
-        result = store.result(root, id(14)) => assert_eq!(result.unwrap().status, StoreStatus::Conflict),
-        _ = host.recv() => panic!("cancelled login on a different record"),
-    }
-    logout(15, rows[0].value().to_string().into_bytes());
-    let Request::Cancel(req, cancel) = host.recv().await.unwrap() else {
-        panic!("expected cancellation")
-    };
-    assert!(matches!(req, HostRequest::NetworkCancelLogin { .. }));
     submit(
-        16,
-        StoreEdit::NetworkPut {
-            entry: br#"{"id":"n","name":"later"}"#.to_vec().into(),
-            editing: true,
+        14,
+        StoreEdit::NetworkLogout {
+            expected: proxy,
+            preview: Some(br#"{"id":"n","name":"previous"}"#.to_vec().into()),
         },
     );
-    commit(&mut rx, 11).await;
-    assert_eq!(
-        store.result(root, id(16)).await.unwrap().status,
-        StoreStatus::Saved
-    );
-    assert!(cancel.send(Ok(HostAnswer::Done)).is_ok());
     tokio::select! {
-        result = store.result(root, id(15)) => assert_eq!(result.unwrap().status, StoreStatus::Conflict),
-        _ = host.recv() => panic!("cleaned a record changed during cancellation"),
+        result = store.result(root, id(14)) => assert_eq!(result.unwrap().status, StoreStatus::Conflict),
+        _ = host.recv() => panic!("cleaned a different record"),
     }
     assert_eq!(
         store.view(root, vec![], false, false).await.unwrap().epochs,
