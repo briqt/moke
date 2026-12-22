@@ -9,6 +9,7 @@
 use super::Config;
 use super::Retired;
 use super::actor::{Access, Actor, Claim, Purpose, Timer};
+use super::attempt::LoginError;
 use super::bridge::{NetCall, NetReply, Secret};
 use super::due::Work;
 use moke_domain::network::codes::NetCode;
@@ -94,6 +95,8 @@ pub(super) struct LoginRun {
     paged: bool,
     /// Logged the node out or asked for the page.
     acted: bool,
+    /// The node it was to replace is still used.
+    in_use: bool,
     reclaimed: bool,
     subscription: Option<Subscription>,
     result: Option<String>,
@@ -206,6 +209,7 @@ impl Actor {
             asked: false,
             paged: false,
             acted: false,
+            in_use: false,
             reclaimed: false,
             subscription: None,
             result: None,
@@ -247,7 +251,12 @@ impl Actor {
             );
             let result = if self.owns_attempt(run.attempt) {
                 // The attempt takes the result over; its task learns nothing.
-                let page = result.map(|url| run.paged.then(|| LoginUrl::new(url)));
+                let page = result
+                    .map(|url| run.paged.then(|| LoginUrl::new(url)))
+                    .map_err(|code| match code {
+                        NetCode::Busy if run.in_use => LoginError::InUse,
+                        code => LoginError::Net(code),
+                    });
                 self.attempt_started(run.attempt, page, run.acted);
                 Ok(String::new())
             } else {
@@ -687,6 +696,10 @@ impl Actor {
                 }
                 Err(code) => self.login_finish(Err(code)),
             },
+            Stop::Busy => {
+                self.login.as_mut().unwrap().in_use = true;
+                self.login_finish(Err(NetCode::Busy));
+            }
             Stop::Unsettled => self.login_finish(Err(NetCode::Busy)),
             Stop::Fault => self.login_finish(Err(NetCode::Internal)),
             _ => self.login_finish(Err(NetCode::Busy)),

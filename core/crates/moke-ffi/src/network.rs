@@ -329,6 +329,8 @@ pub fn network_failure_recovery(code: String) -> Option<Recovery> {
 #[derive(uniffi::Enum)]
 pub enum NetworkLoginReason {
     Store { status: StoreStatus },
+    /// What still uses the network has to end first.
+    InUse,
     Network { code: String },
 }
 
@@ -359,6 +361,9 @@ impl From<LoginView> for NetworkLogin {
                 (Flow::Browser { auto_open }, _) => NetworkLoginState::Browser { auto_open },
                 (Flow::Failed, Some(LoginError::Store(status))) => NetworkLoginState::Failed {
                     reason: NetworkLoginReason::Store { status },
+                },
+                (Flow::Failed, Some(LoginError::InUse)) => NetworkLoginState::Failed {
+                    reason: NetworkLoginReason::InUse,
                 },
                 (Flow::Failed, Some(LoginError::Net(code))) => NetworkLoginState::Failed {
                     reason: NetworkLoginReason::Network {

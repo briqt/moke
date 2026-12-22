@@ -26,6 +26,9 @@ use tokio::sync::{mpsc, oneshot};
 pub enum LoginError {
     /// The storage step that prepares the identity failed.
     Store(StoreStatus),
+    /// A new key or control server replaces the node, and what still runs
+    /// over it has to end first. Trying again later alone does not help.
+    InUse,
     Net(NetCode),
 }
 
@@ -123,7 +126,9 @@ impl Actor {
                     self.attempt_step(event);
                 }
             }
-            Msg::Unstarted { attempt, code } => self.attempt_started(attempt, Err(code), false),
+            Msg::Unstarted { attempt, code } => {
+                self.attempt_started(attempt, Err(code.into()), false)
+            }
             Msg::TakeUrl {
                 attempt,
                 auto,
@@ -268,7 +273,7 @@ impl Actor {
     pub(super) fn attempt_started(
         &mut self,
         attempt: u64,
-        result: Result<Option<LoginUrl>, NetCode>,
+        result: Result<Option<LoginUrl>, LoginError>,
         acted: bool,
     ) {
         // Out of time: only what the resume finds decides how it ends.
@@ -286,14 +291,18 @@ impl Actor {
         };
         self.attempt_step(match result {
             Ok(url) => Event::Started(url),
-            Err(NetCode::Cancelled) => Event::Cancel,
+            Err(LoginError::Net(NetCode::Cancelled)) => Event::Cancel,
             // Looking again at a node that started. Whatever refuses it for
             // now leaves the attempt to its next sample; only a record that
             // is gone or differs ends it.
-            Err(code) if stage == Stage::Browser && !acted && code != NetCode::RouteChanged => {
+            Err(reason)
+                if stage == Stage::Browser
+                    && !acted
+                    && reason != LoginError::Net(NetCode::RouteChanged) =>
+            {
                 Event::Started(None)
             }
-            Err(code) => Event::Failed(LoginError::Net(code)),
+            Err(reason) => Event::Failed(reason),
         });
     }
 

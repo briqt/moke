@@ -433,6 +433,40 @@ async fn e10_each_failed_step_ends_the_attempt_with_its_reason() {
     assert_eq!(steps.asked("save"), 4);
 }
 
+/// A new key replaces the node, which whatever still uses it holds up. Only
+/// that says to end it first; a refusal that passes by itself does not.
+#[tokio::test(start_paused = true)]
+async fn e10_a_node_still_in_use_is_named_as_the_reason() {
+    let rig = Rig::with(|c| match c {
+        NetCall::OpenDial { .. } => Some(dial("u")),
+        c => routine(c),
+    })
+    .await;
+    rig.put(tailnet("t"));
+    let _connection = within(rig.dial("t", 7)).await.unwrap().complete(true);
+    let steps = Steps::new(&rig.catalog, true);
+    let with_key = || LoginDraft {
+        auth_key: Secret::new("key-1"),
+        ..draft("t")
+    };
+    let failure = |rig: &Rig| rig.live("t").login.and_then(|l| l.failure);
+    for (answer, reason) in [
+        (r#"{"code":"BUSY"}"#, LoginError::InUse),
+        (r#"{"code":"INTERNAL"}"#, LoginError::Net(NetCode::Internal)),
+    ] {
+        rig.set_policy(move |c| match c {
+            NetCall::Stop { .. } => Some(NetReply::Error { raw: answer.into() }),
+            c => routine(c),
+        });
+        within(rig.net.login(steps.clone(), with_key())).await;
+        rig.shown("t", |v| v.login.is_some_and(|l| l.flow == Flow::Failed))
+            .await;
+        assert_eq!(failure(&rig), Some(reason));
+        rig.net.cancel_login("t");
+        rig.settle().await;
+    }
+}
+
 /// An expired node is logged out first. It must need login then: another
 /// answer, or none within the budget, ends the attempt, as there is nothing
 /// to wait for.
