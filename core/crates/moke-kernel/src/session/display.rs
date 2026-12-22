@@ -379,13 +379,17 @@ impl Display {
 
     pub(super) fn enter_drawn_mode(&mut self) -> moke_vt::Result<()> {
         self.publish_view();
-        self.render(b"\x1b[?1h".to_vec(), None)
+        self.render(b"\x1b[?1h".to_vec(), None)?;
+        let budget = self.port.screen_budget.clone();
+        self.apply(Mutation::Drawn(Some(budget)))
     }
 
     pub(super) fn leave_drawn_mode(&mut self) -> moke_vt::Result<()> {
         // Resetting the scrolling region homes the cursor. Save it first,
         // then clear the restored pen without clearing text or history.
         self.render(b"\x1b7\x1b[r\x1b8\x1b[0m\x1b[?9;1000;1002;1003;1005;1006;1015;1016l\x1b[?1;66;1004;2004;5l\x1b>\x1b[?25h".to_vec(), None)?;
+        // Nobody draws the rows of a new size again, so they move as usual.
+        self.apply(Mutation::Drawn(None))?;
         if let Some(size) = self.deferred_size.take() {
             self.control(Mutation::Resize { size, anchor: None })?;
         }
@@ -870,6 +874,84 @@ mod tests {
             display.queue = Writes::default();
             display.render(b"\x1b[5n\x1b[6n".to_vec(), None).unwrap();
             assert!(display.queue.take(display.context).is_none());
+        };
+        tokio::time::timeout(Duration::from_secs(5), exercise)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_drawn_screen_keeps_history_apart_until_its_peer_is_gone() {
+        use moke_vt::replica::{Operation::Draw, Surface};
+        let port = super::fake::port();
+        let budget = port.screen_budget.clone();
+        let mut d = Display::new(&super::fake::seed(), port, watch::channel(0).0).unwrap();
+        d.stage = Stage::Ready;
+        d.enter_drawn_mode().unwrap();
+        let mut surface = Surface::new(Default::default(), 80, 24).unwrap();
+        async fn paint(d: &mut Display, surface: &mut Surface, last: bool) {
+            let layout = d.layout();
+            let offer = surface.prepare(layout, last).unwrap().unwrap();
+            let (control, offer, receipt) = crate::udp::offered(offer, layout, 0);
+            d.presentation = Some(control);
+            d.paint(offer).unwrap();
+            surface.confirm(receipt.await.unwrap()).unwrap();
+        }
+        let commit = |surface: &mut Surface, base, bytes: &[u8]| {
+            surface
+                .commit(base, base + 1, base, None, [Draw(bytes)])
+                .unwrap()
+        };
+        let height = |d: &mut Display, rows| {
+            let size = Size { rows, ..d.size };
+            let seen = d.snapshot(0).through;
+            d.control(Mutation::Resize { size, anchor: None }).unwrap();
+            // Taking the screen away and back is nothing the peer did.
+            let next = d.snapshot(seen);
+            assert!(!next.gap && next.update.events.is_empty());
+            while let Some(write) = d.queue.take(d.context) {
+                assert!(matches!(write, Write::Resize { .. }));
+            }
+            d.update.history
+        };
+        let lines: Vec<_> = (1..=24).map(|i| format!("row {i}")).collect();
+        let text = |d: &Display| d.terminal.transcript_text().unwrap();
+        let exercise = async {
+            let first = lines.join("\r\n");
+            commit(&mut surface, 0, first.as_bytes());
+            paint(&mut d, &mut surface, false).await;
+            commit(&mut surface, 1, b"\r\nrow 25");
+            paint(&mut d, &mut surface, false).await;
+            let shown = text(&d);
+            assert_eq!((d.update.history, shown.matches("row ").count()), (1, 25));
+            // Nothing arrives while the size changes and returns.
+            for _ in 0..3 {
+                assert_eq!(height(&mut d, 14), 1);
+                assert!(text(&d).ends_with("row 25"));
+                assert_eq!(height(&mut d, 24), 1);
+                assert_eq!(text(&d), shown);
+            }
+            assert!(budget.used() > 0);
+            // The full drawing adds nothing, the next real movement one row.
+            paint(&mut d, &mut surface, false).await;
+            assert_eq!((d.update.history, text(&d)), (1, shown));
+            assert_eq!(budget.used(), 0);
+            commit(&mut surface, 2, b"\r\nrow 26");
+            paint(&mut d, &mut surface, false).await;
+            assert_eq!(d.update.history, 2);
+
+            // The last size waits for the last drawing and then for the peer
+            // to be gone, when rows move into history again.
+            d.stage = Stage::Draining;
+            assert_eq!(height(&mut d, 14), 2);
+            assert_eq!(d.size.rows, 24);
+            commit(&mut surface, 3, b"!");
+            paint(&mut d, &mut surface, true).await;
+            d.presentation = None;
+            d.leave_drawn_mode().unwrap();
+            assert_eq!((d.size.rows, d.update.history), (14, 12));
+            assert_eq!(height(&mut d, 24), 2);
+            assert!(text(&d).ends_with("row 26!"));
         };
         tokio::time::timeout(Duration::from_secs(5), exercise)
             .await

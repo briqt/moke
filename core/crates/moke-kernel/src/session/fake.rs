@@ -1598,3 +1598,55 @@ async fn contact_is_replayable_without_text_and_clears_at_drain() {
     })
     .await;
 }
+
+async fn apply(session: &Session, size: Size) {
+    let result = session.turn(move |d| {
+        let result = d.control(Mutation::Resize { size, anchor: None });
+        assert_eq!(d.size, size);
+        result
+    });
+    assert_eq!(result.await.unwrap(), Ok(None));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_drawn_screen_takes_every_size_whatever_the_room() {
+    use moke_vt::replica::Surface;
+    bounded(async {
+        let port = port();
+        let fake = Fake::new();
+        assert!(fake.presentation.set(crate::udp::test_control()).is_ok());
+        let mut live = fake.live();
+        live.origin = Origin::Rendered;
+        let session = open(&port, op(1), connector(async move { Ok(live) })).await;
+        until(&port, op(1), ready(op(1))).await;
+        let lines: Vec<_> = (0..10).map(|i| format!("{i:060}")).collect();
+        let shown = lines.join("\r\n").into_bytes();
+        session.turn(|d| d.feed(shown)).await.unwrap().unwrap();
+
+        // Other screens use so much that no copy is kept. The larger grid
+        // then takes more than one screen may, which only its rows show.
+        let other = Surface::new(port.screen_budget.clone(), 80, 24).unwrap();
+        let work: Vec<_> = (0..5).map(|_| other.reconstruct(0, []).unwrap()).collect();
+        let used = port.screen_budget.used();
+        let large = Size {
+            cols: 511,
+            rows: 256,
+            ..SIZE
+        };
+        for (sent, size) in [(2, large), (3, SIZE)] {
+            apply(&session, size).await;
+            let writes = fake.wait_writes(sent).await;
+            assert!(matches!(writes[sent - 1], Write::Resize { size: s, .. } if s == pty(size)));
+            assert_eq!(port.screen_budget.used(), used);
+        }
+        drop(work);
+        assert_eq!(session.turn(|d| d.stage).await.unwrap(), Stage::Ready);
+        assert_eq!(session.end.get(), None);
+        let lines: Vec<_> = lines.iter().map(String::as_str).collect();
+        ordered(&text(&session).await, &lines);
+        fake.end(None);
+        until(&port, op(1), terminal(op(1))).await;
+        finish(&port, op(1), &session).await;
+    })
+    .await;
+}

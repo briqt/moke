@@ -513,12 +513,17 @@ async fn operate(
     d.access = None;
     d.extension = None;
     drop(closer);
-    let exit_notice = result?;
     if d.stage != Stage::Closing {
         d.stage = Stage::Draining;
-        if d.presentation.take().is_some() {
-            d.leave_drawn_mode()?;
-        }
+    }
+    // However the link ended, its driver draws nothing more.
+    let left = match d.presentation.take() {
+        Some(_) => d.leave_drawn_mode(),
+        None => Ok(()),
+    };
+    let exit_notice = result?;
+    left?;
+    if d.stage != Stage::Closing {
         if let (Some(command), Some(code)) = (exit_notice, d.exit)
             && code != 0
         {
