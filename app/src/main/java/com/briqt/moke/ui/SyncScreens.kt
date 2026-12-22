@@ -807,7 +807,7 @@ private fun RestoreResultView(
         SectionHeader(stringResource(R.string.sync_result_login))
         SettingsGroup {
             result.needsLogin.forEach { e ->
-                val phase = tailnetPhase(e, live, loginFlows[e.id])
+                val phase = live.phase(e.id)
                 Row(
                     modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
                         .sizeIn(minHeight = 56.dp).padding(start = 16.dp, end = 8.dp),

@@ -209,7 +209,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
     val networks by vm.networks.collectAsState()
     val networkLive by vm.networkLive.collectAsState()
     val loginFlows by vm.loginFlows.collectAsState()
-    val loginUrl by vm.loginUrl.collectAsState()
+    val loginPages by vm.loginPages.collectAsState()
     val networkNotice by vm.networkNotice.collectAsState()
     val context = LocalContext.current
     val sessionConnectFailed by rememberUpdatedState(stringResource(R.string.session_connect_failed))
@@ -325,19 +325,17 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
         recovery.network?.let { entry -> screen = Screen.NetworkEdit(entry.kind, entry.id, back) }
     }
 
-    // Browser results are tied to the current request; returning to the app remains a user action.
-    LaunchedEffect(loginUrl) {
-        val request = loginUrl ?: return@LaunchedEffect
-        vm.consumeLoginUrl(request)?.let { openLoginPage(context, it) }
+    // Each login opens its page by itself once, however often this is rebuilt; returning to the app remains a user action.
+    loginPages.forEach { page ->
+        key(page.network) {
+            LaunchedEffect(page) { vm.autoLoginUrl(page)?.let { openLoginPage(context, it) } }
+        }
     }
+    val loginScope = rememberCoroutineScope()
     LaunchedEffect(networkNotice) {
         val text = networkNotice ?: return@LaunchedEffect
         vm.consumeNetworkNotice()
         android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_LONG).show()
-    }
-    // 回到连接列表时刷新一次本地可知的网络状态（卡片上的「未登录」、设置行的提示）。
-    LaunchedEffect(screen is Screen.Home, networks) {
-        if (screen is Screen.Home) vm.refreshNetworksOnce()
     }
 
     /** 绑定好 ViewModel 的网络表单：网络页路由与主机编辑的全屏层共用。 */
@@ -357,7 +355,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                 onWatch = vm::watchNetworks,
                 onSave = vm::saveNetwork,
                 onLogin = vm::loginTailnet,
-                onReopenLogin = vm::reopenLoginUrl,
+                onReopenLogin = { id -> loginScope.launch { vm.loginUrlAgain(id)?.let { openLoginPage(context, it) } } },
                 onCancelLogin = vm::cancelLogin,
                 onLogout = vm::logoutTailnet,
                 onDelete = vm::deleteNetwork,

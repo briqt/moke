@@ -118,6 +118,12 @@ internal class KernelStores(
     suspend fun putNetwork(entry: NetworkEntry, editing: Boolean) =
         submit(StoreEdit.NetworkPut(entry.toJson().bytes(), editing)).record(NetworkEntry::fromJson)
 
+    /** Saves a tailnet and logs in to it. Returns with the save; the kernel carries the login on by itself. */
+    suspend fun loginNetwork(entry: NetworkEntry, editing: Boolean, authKey: String): EditResult<NetworkEntry> {
+        val (kernel, source) = host.networkBinding()
+        return kernel.networkLogin(source, entry.toJson().bytes(), editing, authKey).record(NetworkEntry::fromJson)
+    }
+
     suspend fun prepareNetwork(entry: NetworkSummary): EditResult<Prepared> {
         val result = submit(StoreEdit.NetworkPrepare(entry.routeSpec()))
         return if (result.status.saved) EditResult.Saved(checkNotNull(result.prepared)) else result.status.failure()
@@ -220,7 +226,7 @@ internal fun <T> BlockView.records(decode: (JSONObject) -> T): List<T>? = runCat
     List(list.length()) { decode(list.getJSONObject(it)) }
 }.getOrNull()
 
-private fun StoreStatus.failure() = EditResult.Failed(when (this) {
+internal fun StoreStatus.failure() = EditResult.Failed(when (this) {
     StoreStatus.UNREADABLE -> StoreFailure.UNREADABLE
     StoreStatus.ENCRYPTION -> StoreFailure.ENCRYPTION
     StoreStatus.MISSING -> StoreFailure.MISSING

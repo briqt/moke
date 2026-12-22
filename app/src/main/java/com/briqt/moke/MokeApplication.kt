@@ -77,6 +77,10 @@ class MokeApplication : Application() {
     /** 网络（tailnet / 代理）运行时：第一次有连接走网络时才加载 Go。 */
     val networks: com.briqt.moke.net.NetworkManager by lazy { com.briqt.moke.net.NetworkManager(this) }
 
+    internal val networkStates by lazy {
+        com.briqt.moke.net.NetworkStates(kernelHost, appScope, com.briqt.moke.terminal.TerminalAlerts.appVisibleFlow)
+    }
+
     override fun onCreate() {
         super.onCreate()
         // 独立崩溃救援进程（:crash）绝不触碰 DataStore / Keystore / 原生库，

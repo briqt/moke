@@ -46,7 +46,10 @@ import com.briqt.moke.data.UserFont
 import com.briqt.moke.data.resolveRouteSummaries
 import com.briqt.moke.data.hostsUsingKey
 import com.briqt.moke.data.hostsUsingNetwork
+import com.briqt.moke.core.uniffi.NetworkLoginReason
+import com.briqt.moke.core.uniffi.NetworkNode
 import com.briqt.moke.data.RouteUnavailable
+import com.briqt.moke.data.kernel.failure
 import com.briqt.moke.net.ConnectCheck
 import com.briqt.moke.net.NetworkException
 import com.briqt.moke.net.connectCheck
@@ -79,9 +82,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -472,45 +472,49 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         .map { (it as? ListState.Ready)?.items.orEmpty() }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    /**
-     * 网络的运行时快照：本地是否登录过（看节点状态文件，不启动任何东西），运行中的 tailnet 再加
-     * 实时状态。只在有网络页面可见时轮询（[watchNetworks]），平时按需刷新一次。
-     */
+    /** 网络的运行时快照，来自内核的投影。投影跟着应用走：页面或 ViewModel 重建后直接接上当前状态。 */
     data class NetworkLive(
         val loggedIn: Map<String, Boolean> = emptyMap(),
         val status: Map<String, NetworkManager.NodeStatus> = emptyMap(),
         val leases: Map<String, Int> = emptyMap(),
         /** 本次运行中已得知登录失效的 tailnet（节点停了也记得）。 */
         val expired: Set<String> = emptySet(),
+        val phases: Map<String, TailnetPhase> = emptyMap(),
+        /** 运行中的 tailnet 节点最近一次的样子。 */
+        val nodes: Map<String, NetworkNode> = emptyMap(),
     )
 
-    private val _networkLive = MutableStateFlow(NetworkLive())
-    val networkLive: StateFlow<NetworkLive> = _networkLive.asStateFlow()
+    private val networkStates = application.networkStates
+
+    val networkLive: StateFlow<NetworkLive> = networkStates.networks.map(::networkLive)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, networkLive(networkStates.networks.value))
 
     data class LoginFlow(val url: String = "", val error: String? = null, val busy: Boolean = true, val attempt: Long = 0)
     data class LoginUrlRequest(val networkId: String, val attempt: Long, val url: String)
 
-    private val networkLogins by lazy {
-        NetworkLoginController(viewModelScope, ::saveNetwork, object : NetworkLoginBackend {
-            override suspend fun prepare(entry: NetworkSummary) = writes.prepareNetwork(entry)
-            override suspend fun begin(entry: NetworkSummary, prepared: com.briqt.moke.core.uniffi.NetworkPrepared,
-                authKey: String, attempt: Long) = networkManager.beginLogin(entry, prepared, authKey, attempt)
-            override fun end(entry: NetworkSummary, attempt: Long) = networkManager.endLogin(entry.id, attempt)
-        }) { t -> when (t) {
-            is NetworkLoginPreparationException -> str(storeFailureMessage(t.reason))
-            is NetworkException -> if (t.code == "BUSY") str(R.string.network_login_paused) else t.describe(getApplication())
-            else -> str(R.string.store_failure_io)
-        } }.also { controller ->
-            application.kernelHost.networkActions.register(viewModelScope, offline = { id ->
-                networks.value.firstOrNull { it.id == id }?.let {
-                    _networkNotice.value = str(R.string.network_logout_offline, it.name)
-                }
-            }) { id -> controller.cancel(id) }
+    val loginFlows: StateFlow<Map<String, LoginFlow>> = combine(networkStates.networks, networks) { states, _ ->
+        loginFlows(states, ::describeLogin)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, loginFlows(networkStates.networks.value, ::describeLogin))
+
+    private fun describeLogin(id: String, reason: NetworkLoginReason): String = when (reason) {
+        is NetworkLoginReason.Store -> str(storeFailureMessage(reason.status.failure().reason))
+        // 要先关掉使用它的会话；只有别的占用才是过一会儿就好。
+        NetworkLoginReason.InUse -> str(R.string.net_err_busy, networks.value.firstOrNull { it.id == id }?.name.orEmpty())
+        is NetworkLoginReason.Network -> networks.value.firstOrNull { it.id == id }.let { entry ->
+            if (reason.code == "BUSY" || entry == null) str(R.string.network_login_paused)
+            else NetworkException(reason.code, entry, "").describe(getApplication())
         }
     }
-    val loginFlows: StateFlow<Map<String, LoginFlow>> get() = networkLogins.flows
-    val loginUrl: StateFlow<LoginUrlRequest?> get() = networkLogins.url
-    fun consumeLoginUrl(request: LoginUrlRequest): String? = networkLogins.consume(request)
+
+    /** 正在等浏览器的登录。 */
+    val loginPages: StateFlow<List<LoginPage>> = networkStates.networks.map(::loginPages)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, loginPages(networkStates.networks.value))
+
+    /** 自动打开用的登录页地址：每次登录只给一次，之后为 null。 */
+    suspend fun autoLoginUrl(page: LoginPage): String? = networkStates.loginUrl(page.network, page.attempt, auto = true)
+
+    /** 用户要求重新打开登录页。 */
+    suspend fun loginUrlAgain(id: String): String? = networkStates.loginUrl(id, auto = false)
 
     /** 网络操作的一次性提示（如「已退出，但没能通知控制服务器」）。 */
     private val _networkNotice = MutableStateFlow<String?>(null)
@@ -521,27 +525,8 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         networkManager.devices(entry)
     }
 
-    private var watchers = 0
-    private var watchJob: kotlinx.coroutines.Job? = null
-
-    /** 网络页面可见时开（离开时关）：每 2 秒刷新一次快照。 */
-    fun watchNetworks(on: Boolean) {
-        watchers = (watchers + if (on) 1 else -1).coerceAtLeast(0)
-        if (watchers > 0 && watchJob == null) {
-            watchJob = viewModelScope.launch(Dispatchers.IO) {
-                while (currentCoroutineContext().isActive) {
-                    refreshNetworkLive()
-                    delay(2_000)
-                }
-            }
-        } else if (watchers == 0) {
-            watchJob?.cancel()
-            watchJob = null
-        }
-    }
-
-    /** 不在网络页面时也要知道「未登录」（设置行、主机卡片、连接前检查）：刷新一次本地状态。 */
-    fun refreshNetworksOnce() = viewModelScope.launch(Dispatchers.IO) { refreshNetworkLive() }
+    /** 网络页面可见时开（离开时关）。 */
+    fun watchNetworks(on: Boolean) = networkStates.watch(on)
 
     fun retryNetworkReads() {
         launchStartupTask { refreshNetworkReads() }
@@ -553,68 +538,44 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         keyStore.refresh()
         store.refresh()
         writes.migrateKeys()
-        refreshNetworksOnce()
         Unit
-    }
-
-    private suspend fun refreshNetworkLive() = coroutineScope {
-        val list = (networksState.value as? ListState.Ready)?.items ?: return@coroutineScope
-        val ids = list.map { it.id }.toSet()
-        _networkLive.update { live -> live.copy(
-            loggedIn = live.loggedIn.filterKeys { it in ids },
-            status = live.status.filterKeys { it in ids },
-            leases = live.leases.filterKeys { it in ids },
-            expired = live.expired.intersect(ids),
-        ) }
-        // Each entry publishes independently: one slow node must not delay another entry's local marker.
-        for (entry in list) launch(Dispatchers.IO) {
-            val snapshot = networkManager.live(entry, refresh = true)
-            if ((networksState.value as? ListState.Ready)?.items?.firstOrNull { it.id == entry.id } != entry) return@launch
-            val currentMarker = snapshot.loggedIn
-            val currentStatus = snapshot.status
-            val leases = snapshot.leases
-            _networkLive.update { live -> live.copy(
-                loggedIn = if (currentMarker == null) live.loggedIn - entry.id else live.loggedIn + (entry.id to currentMarker),
-                status = if (currentStatus == null) live.status - entry.id else live.status + (entry.id to currentStatus),
-                leases = live.leases + (entry.id to leases),
-                expired = if (snapshot.expired) live.expired + entry.id else live.expired - entry.id,
-            ) }
-            snapshot.completed?.let(networkLogins::complete)
-        }
     }
 
     /**
      * 保存网络。代理的连接参数变了就升版本：之后的新连接用新实例，已连着的留在旧实例上直到结束。
      * @return 保存后的条目（版本可能已加一）。
      */
-    suspend fun saveNetwork(entry: NetworkEntry, editing: Boolean): StoreResult<NetworkEntry> {
+    suspend fun saveNetwork(entry: NetworkEntry, editing: Boolean): StoreResult<NetworkEntry> =
+        savingNetwork(entry) { writes.putNetwork(entry, editing) }
+
+    /** 保存并登录：保存有结果就返回，登录由内核接着做，页面离开或重建都不影响它。 */
+    suspend fun loginTailnet(entry: NetworkEntry, authKey: String, editing: Boolean): StoreResult<NetworkEntry> =
+        if (entry.kind != NetworkKind.TAILSCALE || entry.summary().invalidControl) StoreResult.Failed(StoreFailure.INVALID)
+        else savingNetwork(entry) { writes.loginNetwork(entry, editing, authKey) }
+
+    private suspend fun savingNetwork(
+        entry: NetworkEntry, save: suspend () -> StoreResult<NetworkEntry>,
+    ): StoreResult<NetworkEntry> {
         val old = networks.value.firstOrNull { it.id == entry.id }
-        val result = writes.putNetwork(entry, editing)
-        if (result is StoreResult.Saved) {
-            val previous = old?.let { networkManager.live(it) }
-            if (old != null && result.value.revision != old.revision && previous != null && previous.leases > 0) {
+        val previous = networkStates.networks.value?.get(entry.id)
+        val result = save()
+        if (result is StoreResult.Saved && old != null && previous != null) {
+            if (result.value.revision != old.revision && previous.leases > 0u) {
                 _networkNotice.value = str(R.string.network_saved_sessions_unaffected)
             }
-            if (old != null && old.kind == NetworkKind.TAILSCALE && old.deviceName != entry.deviceName && previous?.running == true) {
+            if (old.kind == NetworkKind.TAILSCALE && old.deviceName != entry.deviceName && previous.running) {
                 _networkNotice.value = str(R.string.network_saved_device_name_next_start)
             }
-            refreshNetworksOnce()
         }
         return result
     }
 
-    suspend fun loginTailnet(entry: NetworkEntry, authKey: String, editing: Boolean): StoreResult<NetworkEntry> =
-        if (entry.kind != NetworkKind.TAILSCALE || entry.summary().invalidControl) StoreResult.Failed(StoreFailure.INVALID)
-        else networkLogins.login(entry, authKey, editing)
-
-    fun reopenLoginUrl(id: String) = networkLogins.reopen(id)
-    fun cancelLogin(entry: NetworkEntry) = networkLogins.cancel(entry.summary())
+    fun cancelLogin(entry: NetworkEntry) = networkStates.cancelLogin(entry.id)
 
     private suspend fun retireNetwork(
         entry: NetworkEntry, delete: Boolean,
     ): StoreResult<Prepared> {
         val result = writes.retireNetwork(entry.summary(), delete)
-        refreshNetworksOnce()
         return when (result) {
             is StoreResult.Failed -> result
             is StoreResult.Saved -> {
@@ -679,7 +640,6 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
                 // Reported below as failed.
             } finally {
                 sync.close(plan.file)
-                refreshNetworksOnce()
                 // Never leave the page on "restoring": an interrupted run is reported as failed.
                 _restoreRun.value = RestoreRun(visit, result
                     ?: com.briqt.moke.sync.ApplyResult(plan.categories.associateWith { com.briqt.moke.sync.StepOutcome.Failed }, emptyList(), false))
@@ -1378,6 +1338,11 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     // 放在类末尾：init 里要用到上面声明的 settings / appVersion / filesController，Kotlin 按声明顺序初始化，提前放会 NPE。
     init {
+        application.kernelHost.networkActions.register(viewModelScope, offline = { id ->
+            networks.value.firstOrNull { it.id == id }?.let {
+                _networkNotice.value = str(R.string.network_logout_offline, it.name)
+            }
+        }) {}
         transfers.uploadCompletions.onEach { (hostId, dir) ->
             val state = filesState.value
             if ((hostId.isEmpty() || state.host?.id == hostId && state.path == dir) && filesController.canAutoRefresh &&

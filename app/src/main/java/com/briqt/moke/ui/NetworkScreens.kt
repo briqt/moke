@@ -66,6 +66,7 @@ import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.ProxyType
 import com.briqt.moke.data.StoreFailure
 import com.briqt.moke.data.StoreResult
+import com.briqt.moke.core.uniffi.NetworkNode
 import com.briqt.moke.net.NetworkManager
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeMono
@@ -194,7 +195,7 @@ fun NetworksScreen(
                     if (tailnets.size >= MAX_TAILNET_ENTRIES) EmptyHint(stringResource(R.string.tailnet_limit, MAX_TAILNET_ENTRIES))
                     if (tailnets.isEmpty()) EmptyHint(stringResource(R.string.tailscale_empty))
                     tailnets.forEach { e ->
-                        val phase = tailnetPhase(e, live, loginFlows[e.id])
+                        val phase = live.phase(e.id)
                         NetworkCard(e, tailnetPhaseLabel(phase, live.leases[e.id] ?: 0), tailnetPhaseColor(phase)) { onOpen(e) }
                     }
                     NetworkSectionHeader(stringResource(R.string.section_proxy), stringResource(R.string.add_proxy), { onAdd(NetworkKind.PROXY) })
@@ -378,7 +379,7 @@ fun NetworkEditScreen(
         }
     }
     val flow = loginFlows[id]
-    val phase = if (kind == NetworkKind.TAILSCALE) tailnetPhase((savedEntry ?: base).summary(), live, flow, knownPersisted = savedEntry != null) else null
+    val phase = if (kind == NetworkKind.TAILSCALE) live.phase(id, saved = savedEntry != null) else null
     val controlLocked = !base.summary().invalidControl && phase != null && phase != TailnetPhase.NOT_LOGGED_IN
     val title = stringResource(when {
         savedEntry != null && kind == NetworkKind.TAILSCALE -> R.string.network_edit_tailnet
@@ -416,7 +417,7 @@ fun NetworkEditScreen(
                     if (controlLocked) InfoNote(stringResource(R.string.control_locked_note))
                     FormTextField(deviceName, { deviceName = it }, stringResource(R.string.field_device_name), error = deviceError, submitted = submitted,
                         hint = stringResource(R.string.device_name_hint), enabled = !submitting, modifier = Modifier.editorTarget(targets[2]))
-                    TailnetLoginPanel(phase!!, live.status[id], live.leases[id] ?: 0, flow, official, !submitting,
+                    TailnetLoginPanel(phase!!, live.nodes[id], live.leases[id] ?: 0, flow, official, !submitting,
                         useAuthKey, authKey, { authKey = it }, { useAuthKey = it },
                         saveBeforeLogin = tailnetLoginRequiresSave(savedEntry, current()),
                         authError = authError, authSubmitted = authSubmitted, authTarget = targets[8],
@@ -497,7 +498,7 @@ private fun LabeledChoices(label: String, options: List<String>, selected: Int, 
 @Composable
 private fun TailnetLoginPanel(
     phase: TailnetPhase,
-    status: NetworkManager.NodeStatus?,
+    status: NetworkNode?,
     leases: Int,
     flow: MokeViewModel.LoginFlow?,
     official: Boolean,
