@@ -20,7 +20,7 @@ use moke_domain::{
     valid_entry_name,
 };
 use moke_ssh::{
-    SftpAttrs, SshError,
+    IoKind, SftpAttrs, SshError,
     save::{SaveEvidence, SaveRequest, SaveResult},
 };
 use std::{
@@ -29,8 +29,12 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::{
+    sync::{mpsc, oneshot, watch},
+    time::timeout,
+};
 
 const READ: u32 = 1;
 const WRITE: u32 = 2;
@@ -45,6 +49,9 @@ const NO_SUCH_FILE: u32 = 2;
 const FAILURE: u32 = 4;
 const FILE_ALREADY_EXISTS: u32 = 11;
 const QUEUE: usize = 16;
+/// How long the precheck of a change waits on a connection an earlier job
+/// left, which may have died without a sign.
+const REUSED_CHECK: Duration = Duration::from_secs(10);
 
 /// One entry of a listing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -558,7 +565,8 @@ impl<C: Connector, L: Local> Actor<C, L> {
     }
 
     /// A read-only precheck that may reconnect once, then `mutate` once
-    /// with what the precheck saw.
+    /// with what the precheck saw. Only the precheck is ever given up: it
+    /// can be asked again elsewhere, whatever becomes of it.
     async fn change<T, V, P, PF, M, MF>(&self, precheck: P, mutate: M) -> Result<T, FileError>
     where
         P: Fn(Arc<C::Remote>) -> PF,
@@ -567,8 +575,18 @@ impl<C: Connector, L: Local> Actor<C, L> {
         MF: Future<Output = Result<T, FileError>>,
     {
         let checked = async {
+            let reused = self.link.lock().unwrap().is_some();
             let remote = self.client(&Stop::default()).await?;
-            let seen = precheck(remote.clone()).await?;
+            let check = precheck(remote.clone());
+            let seen = if reused {
+                let late = SshError::Io {
+                    kind: IoKind::Timeout,
+                };
+                let answer = timeout(REUSED_CHECK, check).await;
+                answer.unwrap_or_else(|_| Err(operation(late)))?
+            } else {
+                check.await?
+            };
             Ok((remote, seen))
         };
         let (remote, seen) = match checked.await {
@@ -1607,6 +1625,48 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(*kept, Ok(Changed::Done)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_the_precheck_of_a_change_gives_up_a_silent_connection() {
+        crate::files::fake::bounded(check_silent_connection()).await;
+    }
+
+    async fn check_silent_connection() {
+        let Harness { fs, page, .. } = harness();
+        let change = |serial| {
+            let page = page.clone();
+            let path = format!("/home/u/d{serial}");
+            tokio::spawn(async move { page.change(serial, Change::Mkdir { path }).await })
+        };
+        let long = REUSED_CHECK * 2;
+        // A connection just made has shown that it works.
+        fs.hold("lstat");
+        let first = change(1);
+        fs.entered("lstat", 1).await;
+        tokio::time::sleep(long).await;
+        assert_eq!(fs.connections(), 1);
+        fs.release("lstat");
+        assert!(matches!(*first.await.unwrap().unwrap(), Ok(Changed::Done)));
+
+        fs.hold("lstat");
+        fs.hold("mkdir");
+        let started = tokio::time::Instant::now();
+        let second = change(2);
+        fs.entered("lstat", 2).await;
+        tokio::time::sleep(REUSED_CHECK / 2).await;
+        assert_eq!(fs.connections(), 1);
+        fs.entered("lstat", 3).await;
+        assert_eq!(started.elapsed().as_secs(), REUSED_CHECK.as_secs());
+        assert_eq!((fs.connections(), fs.aborts()), (2, 1));
+        tokio::time::sleep(long).await;
+        fs.release("lstat");
+        // The write is never given up, however long its answer takes.
+        fs.entered("mkdir", 2).await;
+        tokio::time::sleep(long).await;
+        fs.release("mkdir");
+        assert!(matches!(*second.await.unwrap().unwrap(), Ok(Changed::Done)));
+        assert_eq!((fs.connections(), fs.calls("mkdir")), (2, 2));
     }
 
     #[tokio::test(start_paused = true)]
