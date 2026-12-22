@@ -284,10 +284,14 @@ impl Checkpoint {
                 let mut continued = same_size && y > 0 && self.rows[y - 1].wrapped;
                 if continued {
                     let last = &self.rows[y - 1].cells[cols - 1];
-                    if last.width == Width::Padding && row.cells[0].width != Width::Double {
-                        // The wide glyph that created the spacer was erased.
-                        // Recreate the wrap first, then clear its temporary
-                        // glyph on the continuation, never on the source row.
+                    let first = &row.cells[0];
+                    if last.width == Width::Padding
+                        && (first.width != Width::Double || first.style != last.style)
+                    {
+                        // The wide glyph that created the spacer was erased
+                        // or drawn over in another style. Recreate the wrap
+                        // first, then clear its temporary glyph on the
+                        // continuation, never on the source row.
                         write_pen(out, last.style);
                         out.extend_from_slice("\u{3000}\x1b[0m".as_bytes());
                         locate(out, y, 0);
@@ -487,6 +491,20 @@ mod tests {
                 previous = Some(next);
             }
         }
+    }
+
+    #[test]
+    fn restyling_a_wide_continuation_keeps_the_previous_line() {
+        let mut source = Replica::new(4, 4).unwrap();
+        let mut terminal = display(4, 4);
+        source
+            .draw("abc\x1b[41m界\x1b[2;1H\x1b[44m界\x1b[0m".as_bytes())
+            .unwrap();
+        let next = source.freeze(None).unwrap();
+        terminal
+            .feed(&next.paint(None, Scroll::None, 4, 4).unwrap())
+            .unwrap();
+        verify(&mut terminal, &next);
     }
 
     #[test]
