@@ -449,6 +449,7 @@ mod tests {
         for number in [0, numbers[0], numbers[2] + 1, u64::MAX] {
             assert_eq!(j.echoed(number, true), None, "{number}");
         }
+        assert_eq!(j.echoed(numbers[1], true), Some(2));
         assert_eq!(j.echoed(numbers[2], true), Some(3));
         // The frames that end a session have numbers above every input.
         assert_eq!(j.echoed(u64::MAX, false), Some(3));
