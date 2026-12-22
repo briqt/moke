@@ -1205,7 +1205,14 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         val host = filesState.value.host ?: return
         val destination = filesController.captureDownloadTarget(entry.origin) ?: return
         viewModelScope.launch {
-            handleEnqueue(host.id, transfers.enqueueDownload(host, entry, treeUri, destination))
+            val result = transfers.enqueueDownload(host, entry, treeUri, destination)
+            when {
+                result == EnqueueResult.TargetChanged -> _networkNotice.value = str(R.string.route_changed)
+                // The listing under an open document is not where to say it.
+                result is EnqueueResult.Refused && fileViewerState.value.active ->
+                    _networkNotice.value = result.route.refusalText(getApplication())
+                else -> handleEnqueue(host.id, result)
+            }
         }
     }
 

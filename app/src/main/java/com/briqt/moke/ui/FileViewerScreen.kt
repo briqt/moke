@@ -409,8 +409,9 @@ fun FileViewerScreen(
 
             val bannerError = state.saveError.ifBlank { if (content != null) state.error else "" }
             if (bannerError.isNotBlank()) {
-                // Only a save that was stopped can be helped from here; saving again is the retry.
-                ErrorBanner(bannerError, onClearSaveError, state.recovery.takeIf { isEditing }, hostId, onRecover)
+                // Only logging in helps from here. Doing the same again is the retry.
+                val recovery = state.recovery?.takeIf { it.kind == RecoveryKind.LOGIN_NETWORK || it.kind == RecoveryKind.VIEW_NETWORK }
+                ErrorBanner(bannerError, onClearSaveError, recovery, hostId, onRecover)
             }
 
             if (content is RemoteFileContent.Text && !content.decoded.canEdit) {

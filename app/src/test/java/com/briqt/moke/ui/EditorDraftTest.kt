@@ -4,6 +4,7 @@ import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.EffectiveTarget
 import com.briqt.moke.core.uniffi.HostKeys
 import com.briqt.moke.core.uniffi.OperationId
 import com.briqt.moke.core.uniffi.SaveEvidence
@@ -22,6 +23,7 @@ import com.briqt.moke.net.NetworkException
 import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.terminal.sftp.DecodedText
 import com.briqt.moke.terminal.sftp.FileEvidence
+import com.briqt.moke.terminal.sftp.EnqueueResult
 import com.briqt.moke.terminal.sftp.FileOrigin
 import com.briqt.moke.terminal.sftp.KernelFiles
 import com.briqt.moke.terminal.sftp.LineEnding
@@ -37,6 +39,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Before
@@ -68,7 +73,7 @@ internal class HeldSave {
     companion object {
         val opened = SaveEvidence("/doc", SftpAttrs(2uL, 1u, 0u, 0u, 0x8180u), null, null)
         var saves = Channel<Asked>(Channel.UNLIMITED)
-        var unreadable = false
+        var unreadable: Exception? = null
         var key = "SHA256:first"
         /** The only server the last read was to go to, if any. */
         var server: HostKeys? = null
@@ -77,7 +82,7 @@ internal class HeldSave {
         private var connections = 0uL
         fun reset() {
             saves = Channel(Channel.UNLIMITED)
-            unreadable = false
+            unreadable = null
             key = "SHA256:first"
             server = null
             reader = null
@@ -97,9 +102,16 @@ internal class HeldSave {
     suspend fun inspectAndRead(path: String, confirmed: Boolean, onProgress: (Long, Long) -> Unit, server: HostKeys?): RemoteFileContent {
         reader = page
         HeldSave.server = server
-        if (unreadable) throw java.io.IOException("unreadable")
+        unreadable?.let { throw it }
+        // As the kernel does before it logs in.
+        if (server != null && server != HostKeys(key, null)) throw java.io.IOException("another server")
         return RemoteFileContent.Text(opened.freeze().snapshot(), ViewerFormat.CODE_OR_TEXT, DecodedText("A\n", TextCharset.UTF_8, false, LineEnding.LF),
             FileOrigin(ReflectionHelpers.getField(page, "target"), HostKeys(key, null)))
+    }
+
+    @Implementation suspend fun readTail(path: String): RemoteFileContent.TailText {
+        reader = page
+        return RemoteFileContent.TailText(opened.freeze().snapshot(), "A\n", 0)
     }
 
     @Implementation suspend fun exportShared(path: String, name: String): java.io.File {
@@ -233,13 +245,13 @@ class EditorDraftTest {
         sent.ends(SaveResult.Unknown(SaveStage.RENAME, true))
         val said = state.saveError
         assertTrue(state.unsaved && said.isNotEmpty())
-        HeldSave.unreadable = true
+        HeldSave.unreadable = java.io.IOException("unreadable")
         controller.retryViewer()
         assertTrue("nothing was read yet", state.loading && state.unsaved)
         until { state.error.isNotEmpty() }
         assertTrue(state.unsaved)
         assertEquals(said, state.saveError)
-        HeldSave.unreadable = false
+        HeldSave.unreadable = null
         controller.retryViewer()
         until { state.content != null }
         assertFalse(state.unsaved)
@@ -339,6 +351,120 @@ class EditorDraftTest {
             assertEquals(said, state.saveError)
             assertTrue(state.dirty && state.unsettled == null)
             assertEquals(help, state.recovery?.kind)
+        }
+    }
+
+    /** What reads the open document again, or hands it on. */
+    private val readings: Map<String, suspend () -> Unit> = mapOf(
+        "refresh" to { controller.refreshViewer() },
+        "tail" to { controller.loadViewerTail() },
+        "share" to { share(state.origin) },
+    )
+
+    /** Back from the settings: a page reaches what they say now, and an open document stays. */
+    private suspend fun attachAgain(): Route.Ok {
+        val saved = app.fileRoute(host.id)
+        return (saved.route as Route.Ok).also {
+            controller.resume(it.host, it.jump, it.network, networkEpoch = saved.epoch, binding = saved.root)
+        }
+    }
+
+    private suspend fun share(origin: EffectiveTarget?) = ended { controller.downloadForExternalApp("/doc", "doc", origin) }
+    private val listedDoc get() = controller.state.value.entries.single { it.name == "doc" }
+    private fun download() = controller.captureDownloadTarget(state.origin)
+
+    private suspend fun <T> ended(run: suspend () -> T): T = coroutineScope {
+        val running = async(start = CoroutineStart.UNDISPATCHED) { run() }
+        until { running.isCompleted }
+        running.await()
+    }
+
+    @Test(timeout = 30_000)
+    fun aDocumentIsNotReplacedByWhatAnotherServerHolds() = document {
+        controller.setViewerDocMode(DocViewMode.SOURCE)
+        val shown = state.content
+        revokeNetwork()
+        HeldSave.key = "SHA256:second"
+        controller.refreshViewer()
+        until { !state.refreshing }
+        assertEquals("another server", state.saveError)
+        assertSame(shown, state.content)
+    }
+
+    @Test(timeout = 30_000)
+    fun anEntryIsTakenFromWhereItWasListed() = document {
+        controller.closeViewer()
+        val held = listedDoc
+        val destination = checkNotNull(controller.captureDownloadTarget(held.origin))
+        revokeNetwork()
+        assertNotNull(share(held.origin))
+        assertTrue(app.kernelStores.putHost(host.copy(port = 2222), true) is Saved)
+        // The settings change under the listing, and then the listing with them.
+        assertEquals(destination, controller.captureDownloadTarget(held.origin))
+        val route = attachAgain()
+        assertEquals(EnqueueResult.TargetChanged, ended { app.transfers.enqueueDownload(route.host, held, null, destination) })
+        until { !controller.state.value.loading }
+        assertNull(controller.captureDownloadTarget(held.origin))
+        HeldSave.reader = null
+        assertNull(share(held.origin))
+        assertNull(HeldSave.reader)
+        assertTrue(checkNotNull(controller.captureDownloadTarget(listedDoc.origin)).matches(route))
+        assertNotNull(share(listedDoc.origin))
+    }
+
+    @Test(timeout = 30_000)
+    fun aPageThatWasClosedIsNotAttachedAgain() = document {
+        revokeNetwork()
+        coroutineScope {
+            val copy = async(start = CoroutineStart.UNDISPATCHED) { controller.downloadForExternalApp("/doc", "doc", state.origin) }
+            assertFalse(copy.isCompleted)
+            controller.close()
+            until { copy.isCompleted }
+        }
+        assertNull(controller.state.value.host)
+    }
+
+    @Test(timeout = 60_000)
+    fun aDocumentThatIsOnlyReadGetsANewPageWhenItsOwnEnded() {
+        for ((name, read) in readings) document {
+            controller.setViewerDocMode(DocViewMode.SOURCE)
+            val destination = download()
+            revokeNetwork()
+            // A download dials for itself.
+            assertEquals(destination, checkNotNull(download()))
+            val before = HeldSave.reader
+            HeldSave.reader = null
+            read()
+            until { HeldSave.reader != null && !state.refreshing && !state.loading && !state.sharingExternal }
+            assertNotSame(name, before, HeldSave.reader)
+            assertEquals(name, "", state.saveError + state.error)
+            assertTrue(state.content != null)
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun aDocumentIsNotReadAgainFromAnotherPlace() {
+        for ((name, read) in readings) document {
+            controller.setViewerDocMode(DocViewMode.SOURCE)
+            val shown = state.content
+            assertTrue(app.kernelStores.putHost(host.copy(port = 2222), true) is Saved)
+            revokeNetwork()
+            HeldSave.reader = null
+            read()
+            until { (state.saveError + state.error).isNotEmpty() }
+            assertEquals(name, app.localized(R.string.viewer_other_target), state.saveError + state.error)
+            assertSame(shown, state.content)
+            assertFalse(state.refreshing || state.loading)
+            // Nor once a page is attached there.
+            attachAgain()
+            until { !controller.state.value.loading }
+            controller.clearViewerSaveError()
+            read()
+            until { (state.saveError + state.error).isNotEmpty() }
+            assertSame(shown, state.content)
+            assertNull(HeldSave.reader)
+            assertNull(download())
+            assertTrue(app.kernelStores.putHost(host, true) is Saved)
         }
     }
 

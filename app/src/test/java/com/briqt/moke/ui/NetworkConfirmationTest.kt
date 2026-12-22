@@ -191,6 +191,23 @@ class NetworkConfirmationTest {
             tap(app.localized(R.string.files_title))
             for (doubt in listOf(null, lost, unread)) {
                 tap(app.localized(R.string.files_file_description, "doc"))
+                if (doubt == null) {
+                    // A document that is only read leads to the login as well, and is read again after it.
+                    HeldSave.unreadable = NetworkException("NEEDS_LOGIN", network.summary(), "")
+                    tap(app.localized(R.string.action_more))
+                    tap(app.localized(R.string.action_refresh))
+                    until { all -> all.show(reason) }
+                    val shown = vm.fileViewerState.value.content
+                    tap(app.localized(R.string.action_login))
+                    until { all -> covered && all.show(app.localized(R.string.network_edit_tailnet)) }
+                    HeldSave.unreadable = null
+                    tap(app.localized(R.string.action_back))
+                    until { all -> !covered && !all.show(reason) }
+                    assertSame(shown, vm.fileViewerState.value.content)
+                    tap(app.localized(R.string.action_more))
+                    tap(app.localized(R.string.action_refresh))
+                    until { vm.fileViewerState.value.let { it.content !== shown && it.content != null && it.saveError.isEmpty() } }
+                }
                 tap(app.localized(R.string.viewer_mode_edit))
                 type()
                 when (doubt) {

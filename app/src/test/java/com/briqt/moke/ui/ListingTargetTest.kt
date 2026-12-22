@@ -189,6 +189,13 @@ class ListingTargetTest {
         // What the new machine lists is its own.
         assertFalse("another folder than the one shown with the button", vm.prepareUpload("/sub", state.origin))
         assertTrue(vm.prepareUpload("/", state.origin))
+        // Nor does an old entry bring back a page of its own under what is listed now.
+        ended { vm.filesPauseForRecovery() }
+        store(host)
+        assertNull(ended { vm.downloadFileForExternalApp(held.path, held.name, held.origin) })
+        assertTrue(vm.filesPaused)
+        store(host.copy(host = "new"))
+        ended { vm.filesResumeForRecovery(host.id) }
         assertTrue(ended { vm.filesDelete(entry("doc")) })
         assertEquals(listOf("new list /", "new delete /doc", "new list /"), NotedFiles.asked.toList())
         assertTrue(ended { vm.filesCreateFile("made.txt", state.origin) })

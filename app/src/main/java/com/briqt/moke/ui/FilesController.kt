@@ -70,6 +70,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -564,28 +565,19 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
         }
         if (cur.docMode == DocViewMode.EDIT) return
         val targetPath = cur.path
-        val text = (cur.content as? RemoteFileContent.Text)?.origin
-        val reading = if (text != null) begin(text) else begin(cur.origin)?.let { Reading(it, null) }
-        if (reading == null) {
-            _viewerState.update {
-                val refusal = configuration?.refusal.orEmpty()
-                it.copy(
-                    saveError = it.error.ifBlank { refusal.ifBlank { appContext.localized(R.string.session_connect_failed) } },
-                    recovery = configuration?.recovery,
-                )
-            }
-            return
-        }
         viewerJob?.cancel()
-        job?.cancel()
-        job = null
         _viewerState.update { it.copy(refreshing = true, error = "", saveError = "", recovery = null, loadedBytes = -1L, totalBytes = -1L) }
         val confirmed = cur.previewConfirmed
         val progress = progressReporter()
-        viewerJob = scope.launch {
+        // The page is taken before this returns if it is attached, whatever the scope runs on. That ends what else uses it.
+        viewerJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             val self = kotlin.coroutines.coroutineContext[Job]
             val unownedLoaded = AtomicReference<RemoteFileContent?>(null)
             var oldToCleanup: RemoteFileContent? = null
+            val text = (cur.content as? RemoteFileContent.Text)?.origin
+            val reading = (if (text != null) again(text) else again(cur.origin)?.let { Reading(it, null) }) ?: return@launch
+            job?.cancel()
+            job = null
             try {
                 val loaded = withContext(Dispatchers.IO) {
                     reading.read(targetPath, confirmed, progress, unownedLoaded::set)
@@ -747,18 +739,18 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
     fun loadViewerTail() {
         val cur = _viewerState.value
         if (!cur.active || cur.path.isBlank() || cur.loading || cur.refreshing || cur.unsaved || cur.saving) return
-        val ticket = begin(cur.origin) ?: return
         viewerJob?.cancel()
-        job?.cancel()
-        job = null
         val keepMounted = cur.content is RemoteFileContent.TailText
         _viewerState.update {
             if (keepMounted) it.copy(refreshing = true, error = "", saveError = "", recovery = null)
             else it.copy(loading = true, refreshing = false, error = "", saveError = "", recovery = null)
         }
-        viewerJob = scope.launch {
+        viewerJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             val self = kotlin.coroutines.coroutineContext[Job]
             var oldToCleanup: RemoteFileContent? = null
+            val ticket = again(cur.origin) ?: return@launch
+            job?.cancel()
+            job = null
             try {
                 val tail = withContext(Dispatchers.IO) {
                     val ioScope = this
@@ -848,7 +840,7 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
 
     /** The user is back from what a stopped save led to. Whether that helped shows when they save again. */
     fun viewerRecoveryClosed() = _viewerState.update {
-        it.copy(saveError = if (it.unsaved) appContext.saveAgain(it.unsettled, R.string.sftp_save_retry) else "", recovery = null)
+        it.copy(saveError = if (it.unsaved) appContext.saveAgain(it.unsettled, R.string.sftp_save_retry) else "", error = "", recovery = null)
     }
 
     fun dismissViewerConflict(requestId: Long) {
@@ -927,32 +919,69 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
     }
 
     /**
-     * The page a save of a text read from [origin] goes to. One that ended, or whose network was logged out or in since,
-     * is replaced where it is: the document stays, and the listing until it is shown again. [answer] is what the user said to a question,
-     * which a new page cannot take, nor one that is asked about another draft. Nothing is dialed here.
+     * Sees to it that there is a page for something of the host, which [leads] tells a target of. One that ended, or whose network was logged out or
+     * in since, is replaced where it is: the document stays, and the listing until it is shown again. [answer] is what the
+     * user said to a question, which a new page cannot take, nor one that is asked about another draft. Nothing is dialed
+     * here.
      */
-    private suspend fun pageFor(origin: FileOrigin, answer: EditorSave?): Verified {
-        val hostId = origin.target.host.id
+    private suspend fun attachFor(hostId: String, answer: EditorSave?, elsewhere: Int, leads: (EffectiveTarget?) -> Boolean) {
+        val before = configuration
         val saved = (appContext as MokeApplication).fileRoute(hostId)
         currentCoroutineContext().ensureActive()
+        if (configuration !== before) throw CancellationException("Another page was opened")
         val route = saved.route
         if (route == Route.Loading || route is Route.Unreadable) throw RouteUnavailable(hostId, route)
-        if (route !is Route.Ok || !leadsBack(origin, saved.target)) {
-            throw IOException(appContext.localized(R.string.sftp_save_other_target))
+        if (route !is Route.Ok || !leads(saved.target)) {
+            throw IOException(appContext.localized(elsewhere))
         }
         val current = work.isAttached() && configuration?.reaches(saved) == true
         if (answer != null && (!current || _viewerState.value.editRevision != answer.editRevision)) throw IOException(appContext.localized(R.string.sftp_save_answer_stale))
         if (!current) {
+            // The job that asks for the page outlives the one it replaces.
+            val asking = viewerJob
+            viewerJob = null
             disconnect()
+            viewerJob = asking
             bind(Configuration(route.host, route.jump, route.network, null, null, saved.epoch, saved.root), _state.value, loading = false)
         }
+    }
+
+    /** The page a save of a text read from [origin] goes to. */
+    private suspend fun pageFor(origin: FileOrigin, answer: EditorSave?): Verified {
+        attachFor(origin.target.host.id, answer, R.string.sftp_save_other_target) { leadsBack(origin, it) }
         return begin(origin) ?: throw IOException(appContext.localized(R.string.session_connect_failed))
+    }
+
+    /**
+     * Takes up again what was found at [origin], on a page that is attached again if it ended. Nowhere else is read
+     * instead: null once it is shown why not.
+     */
+    private suspend fun again(origin: EffectiveTarget?): FilesWork.Ticket<KernelFiles>? = again(origin, { same(origin, it) }) { begin(origin) }
+
+    private suspend fun again(origin: FileOrigin): Verified? = again(origin.target, { leadsBack(origin, it) }) { begin(origin) }
+
+    private suspend fun <T> again(origin: EffectiveTarget?, leads: (EffectiveTarget?) -> Boolean, begin: () -> T?): T? = try {
+        when {
+            work.isAttached() -> begin()
+            // The listing stays, so only what belongs to it brings back a page.
+            _viewerState.value.active || same(origin, _state.value.origin) -> {
+                attachFor(checkNotNull(origin).host.id, null, R.string.viewer_other_target, leads)
+                begin() ?: throw IOException(appContext.localized(R.string.session_connect_failed))
+            }
+            else -> null.also { refused() }
+        }
+    } catch (t: CancellationException) { throw t }
+    catch (t: Throwable) {
+        val text = t.connectFailureText(appContext)
+        if (!_viewerState.value.active) _state.update { it.copy(error = text, recovery = t.networkRecovery()) }
+        else _viewerState.update { it.copy(loading = false, refreshing = false, saveError = text, recovery = t.networkRecovery()) }
+        null
     }
 
     suspend fun downloadForExternalApp(remotePath: String, fileName: String, origin: EffectiveTarget?): File? =
         withContext(Dispatchers.Main.immediate) {
             if (_viewerState.value.let { it.active && (it.loading || it.refreshing || it.saving) }) return@withContext null
-            val ticket = begin(origin) ?: return@withContext null
+            val ticket = again(origin) ?: return@withContext null
             job?.cancel()
             job = null
             _viewerState.update { if (it.active) it.copy(sharingId = ticket.operation) else it }
@@ -972,7 +1001,7 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
             } catch (t: Throwable) {
                 if (_viewerState.value.active) {
                     val base = t.connectFailureText(appContext).ifBlank { t.javaClass.simpleName }
-                    work.commit(ticket) { _viewerState.update { it.copy(saveError = base) } }
+                    work.commit(ticket) { _viewerState.update { it.copy(saveError = base, recovery = t.networkRecovery()) } }
                 } else {
                     fail(ticket, t)
                 }
@@ -1070,9 +1099,12 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
 
     fun clearError() = _state.update { it.copy(error = "", loginNetwork = null, recovery = null) }
 
+    /** A download dials for itself, so the page may have ended. */
     fun captureDownloadTarget(origin: EffectiveTarget?): UploadDestination? {
-        val config = configuration?.takeIf { it.refusal == null && work.isAttached() } ?: return null
-        return config.destination.takeIf { admits(origin) }
+        val config = configuration ?: return null
+        if (config.refusal == null) return config.destination.takeIf { admits(origin) }
+        _state.update { it.copy(error = config.refusal, recovery = config.recovery) }
+        return null
     }
 
     /**

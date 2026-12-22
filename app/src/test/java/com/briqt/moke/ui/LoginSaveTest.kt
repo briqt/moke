@@ -51,8 +51,10 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -223,6 +225,35 @@ class LoginSaveTest {
 
     @Test(timeout = 90_000)
     @Config(shadows = [PreviewTestStorage::class, HeldSave::class])
+    fun onlyATextIsReadAgainAfterALogin(): Unit = runBlocking {
+        login(first = true)
+        document(host)
+        vm.setFileViewerDocMode(DocViewMode.SOURCE)
+        val shown = state.content
+        loginAgain()
+        until { vm.filesPaused }
+        for (read in listOf<suspend () -> Any?>(
+            { vm.loadFileViewerTail() }, { vm.downloadFileForExternalApp("/doc", "doc", state.origin) },
+        )) {
+            HeldSave.reader = null
+            ended { read() }
+            until { !state.loading && !state.refreshing }
+            assertEquals(app.localized(R.string.viewer_other_target), state.saveError)
+            assertSame(shown, state.content)
+            assertNull(HeldSave.reader)
+            vm.clearFileViewerSaveError()
+        }
+        vm.refreshFileViewer()
+        until { !state.refreshing }
+        assertEquals("" to "", state.saveError to state.error)
+        assertNotSame(shown, state.content)
+        assertEquals(HostKeys("SHA256:first", null), HeldSave.server)
+        // What was read just now can be handed on from there.
+        assertNotNull(ended { vm.downloadFileForExternalApp("/doc", "doc", state.origin) })
+    }
+
+    @Test(timeout = 90_000)
+    @Config(shadows = [PreviewTestStorage::class, HeldSave::class])
     fun nothingElseIsLetPassWithALogin(): Unit = runBlocking {
         login(first = true)
         val proxy = NetworkEntry(name = "Proxy-" + network.name, proxyHost = "proxy.example")
@@ -310,8 +341,15 @@ class LoginSaveTest {
                 }
             }
             vm.setFileViewerDocMode(DocViewMode.SOURCE)
+            loginAgain()
+            relay.server = servers[1]
             vm.refreshFileViewer()
             until { !state.refreshing }
+            assertEquals(app.localized(R.string.sftp_save_other_key), state.saveError)
+            relay.server = servers[0]
+            vm.refreshFileViewer()
+            until { !state.refreshing }
+            assertEquals("", state.saveError)
             assertEquals("third\n", (state.content as RemoteFileContent.Text).decoded.text)
             vm.closeFileViewer()
             ended { vm.filesResumeForRecovery(host.id) }
