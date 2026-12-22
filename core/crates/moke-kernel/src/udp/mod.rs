@@ -910,6 +910,17 @@ pub(crate) fn offered(
     })
 }
 
+/// A control whose link takes as many key bytes as the caller says.
+#[cfg(test)]
+pub(crate) fn test_taking() -> (Control, impl Fn(usize) + Send + Sync) {
+    let (ports, client) = Ports::new(Layout {
+        cols: 80,
+        rows: 24,
+        epoch: 1,
+    });
+    (client.control, move |keys| ports.take(keys))
+}
+
 #[cfg(test)]
 pub(crate) fn test_control() -> Control {
     test_health().0

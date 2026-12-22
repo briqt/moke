@@ -741,6 +741,7 @@ async fn serve(
         {
             d.generated(bytes, Source::Login);
         }
+        d.expire_predictions();
         // Leave the marker in place so adjacent changes replace it without moving
         // the deadline. Input, replies and forced reports end the wait immediately.
         let writable = !broken && writing.is_none();
@@ -785,6 +786,9 @@ async fn serve(
                     continue;
                 }
             }
+            if let Write::Data(bytes, source) = &item {
+                d.hand_over(bytes, *source);
+            }
             let link = live.link.clone();
             writing = Some(match item {
                 Write::Data(mut text, Source::Submit) if text.len() > 1 => Box::pin(async move {
@@ -806,6 +810,7 @@ async fn serve(
             .filter(|_| authorized == Some(true))
             .into_iter()
             .chain(defer.then_some(next_resize))
+            .chain(d.prediction_due())
             .min()
             .map(|v| v.saturating_sub(d.now()));
         let read = reading.get_or_insert_with(|| live.link.clone().read());
@@ -825,8 +830,12 @@ async fn serve(
             _=async {if let Some(left)=wait {tokio::time::sleep(left).await}else{std::future::pending().await}}=>{},
             result=async{writing.as_mut().unwrap().await}, if writing.is_some()=>{
                 writing=None;
-                // A peer may close its write window before we read the last data.
-                if matches!(result,Err(WriteError::Fatal(_))) {broken=true;}
+                match result {
+                    Ok(()) => d.check_taken(),
+                    // A peer may close its write window before we read the last data.
+                    Err(WriteError::Fatal(_)) => broken=true,
+                    Err(WriteError::Recoverable) => {}
+                }
             }
             result=read=>{
                 reading=None;
@@ -841,6 +850,7 @@ async fn serve(
                             live.login = Login::default();
                             d.stage = Stage::Draining;
                             d.queue = Writes::default();
+                            d.forget_predictions();
                             d.claim.take();
                             if let Some(insert) = d.insert.take() {
                                 let _ = insert.send(InputResult::Closed);

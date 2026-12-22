@@ -4,6 +4,7 @@
 //! The terminal has one mutable owner. Only frozen rows leave its inbox.
 use super::*;
 use crate::port::FRAME_BUDGET;
+use moke_vt::Frame;
 use moke_vt::engine::{
     EngineEffect, EngineEvent, EngineUpdate, FrozenFrame, VtExtraKey, VtFrameRequest, VtFrameStamp,
     VtInput,
@@ -150,6 +151,24 @@ impl Effects {
     }
 }
 
+/// Expects what the peer is going to show for the input it was sent. It sees
+/// the terminal and never changes it. Positions count the bytes of all input
+/// since the session began, whoever wrote it.
+pub(super) trait Predictor: Send {
+    /// Typed bytes are leaving. The last of them has the position `end`.
+    fn typed(&mut self, bytes: &[u8], end: u64, now: Duration, screen: &Frame);
+    /// The terminal has become a screen of the peer that shows the effect of
+    /// the input up to `echoed`, and perhaps of more.
+    fn shown(&mut self, echoed: u64, interval_ms: u64, now: Duration, screen: &Frame);
+    /// The time from `due` has come. The next one is later.
+    fn expire(&mut self, now: Duration, screen: &Frame);
+    fn due(&self) -> Option<Duration>;
+    /// Whether the program echoes has to be learned again.
+    fn part(&mut self);
+    /// Nothing expected so far holds any more.
+    fn clear(&mut self);
+}
+
 pub struct Display {
     pub(super) approval_cancelled: bool,
     pub(super) insert: Option<oneshot::Sender<InputResult>>,
@@ -160,6 +179,12 @@ pub struct Display {
     pub(super) established: bool,
     pub(super) presentation: Option<crate::udp::Control>,
     pub(super) mosh: Option<crate::udp::MoshHealth>,
+    /// None shows only what the peer sent, for the rest of the session.
+    pub(super) predictor: Option<Box<dyn Predictor>>,
+    /// The bytes of all input that left the queue for the link.
+    handed: u64,
+    /// The pane that the last input or screen belonged to.
+    followed: u64,
     layout_epoch: u64,
     deferred_size: Option<Size>,
     /// Given up when the terminal fails for good, which no caller of a turn
@@ -216,6 +241,9 @@ impl Display {
             established: false,
             presentation: None,
             mosh: None,
+            predictor: None,
+            handed: 0,
+            followed: 0,
             layout_epoch: 1,
             deferred_size: None,
             sound: None,
@@ -353,6 +381,12 @@ impl Display {
         self.context.visible.then_some(self.context.epoch as u64)
     }
 
+    fn change_layout(&mut self) {
+        self.layout_epoch += 1;
+        self.publish_view();
+        self.forget_predictions();
+    }
+
     pub(super) fn publish_view(&self) {
         if let Some(control) = &self.presentation {
             control.view(self.layout(), self.visible());
@@ -372,7 +406,8 @@ impl Display {
     }
 
     pub(super) fn paint(&mut self, offer: crate::udp::Offer) -> moke_vt::Result<()> {
-        offer.present(self.layout(), self.visible(), |delivery| {
+        let target = offer.target;
+        let presented = offer.present(self.layout(), self.visible(), |delivery| {
             if let Some(title) = delivery.title
                 && title.revision > self.drawn_title
             {
@@ -384,7 +419,91 @@ impl Display {
             }
             self.render(delivery.bytes, delivery.visibility)
         })?;
+        if let Some(target) = target.filter(|_| presented) {
+            self.follow_pane();
+            match target.echoed {
+                Some(echoed) => self.predict(|p, now, screen| {
+                    p.shown(echoed, target.interval_ms, now, screen);
+                }),
+                None => self.stop_predicting(),
+            }
+        }
         Ok(())
+    }
+
+    /// Input is leaving for the link and cannot be withdrawn any more.
+    pub(super) fn hand_over(&mut self, bytes: &[u8], source: Source) {
+        self.handed += bytes.len() as u64;
+        self.follow_pane();
+        match source {
+            Source::Key => {
+                let end = self.handed;
+                self.predict(|p, now, screen| p.typed(bytes, end, now, screen));
+            }
+            Source::Mouse | Source::Scroll(..) => {
+                if let Some(predictor) = &mut self.predictor {
+                    predictor.part();
+                }
+            }
+            Source::User
+            | Source::Submit
+            | Source::Login
+            | Source::Reply
+            | Source::Attachment(_) => self.forget_predictions(),
+        }
+    }
+
+    /// The link has taken all input it was handed. Positions mean nothing
+    /// unless both sides count the same.
+    pub(super) fn check_taken(&mut self) {
+        if let Some(control) = &self.presentation
+            && control.taken() != self.handed
+        {
+            self.stop_predicting();
+        }
+    }
+
+    pub(super) fn prediction_due(&self) -> Option<Duration> {
+        self.predictor.as_ref()?.due()
+    }
+
+    pub(super) fn expire_predictions(&mut self) {
+        if self.prediction_due().is_some_and(|due| due <= self.now()) {
+            self.predict(|p, now, screen| p.expire(now, screen));
+        }
+    }
+
+    pub(super) fn forget_predictions(&mut self) {
+        if let Some(predictor) = &mut self.predictor {
+            predictor.clear();
+        }
+    }
+
+    fn stop_predicting(&mut self) {
+        self.forget_predictions();
+        self.predictor = None;
+    }
+
+    /// Another pane may hold another program.
+    fn follow_pane(&mut self) {
+        let pane = *self.pane.lock().unwrap();
+        if std::mem::replace(&mut self.followed, pane) != pane
+            && let Some(predictor) = &mut self.predictor
+        {
+            predictor.part();
+        }
+    }
+
+    fn predict(&mut self, step: impl FnOnce(&mut dyn Predictor, Duration, &Frame)) {
+        let now = self.now();
+        let Some(predictor) = &mut self.predictor else {
+            return;
+        };
+        let version = self.terminal.version();
+        match self.terminal.read_rows(version, 0, self.size.rows.into()) {
+            Ok(screen) => step(&mut **predictor, now, &screen),
+            Err(_) => self.stop_predicting(),
+        }
     }
 
     pub(super) fn enter_drawn_mode(&mut self) -> moke_vt::Result<()> {
@@ -397,6 +516,7 @@ impl Display {
     }
 
     pub(super) fn leave_drawn_mode(&mut self) -> moke_vt::Result<()> {
+        self.forget_predictions();
         // Resetting the scrolling region homes the cursor. Save it first,
         // then clear the restored pen without clearing text or history.
         self.render(b"\x1b7\x1b[r\x1b8\x1b[0m\x1b[?9;1000;1002;1003;1005;1006;1015;1016l\x1b[?1;66;1004;2004;5l\x1b>\x1b[?25h".to_vec(), self.visible())?;
@@ -453,16 +573,14 @@ impl Display {
                 });
                 self.apply(Mutation::Resize { size, anchor })?;
                 self.size = size;
-                self.layout_epoch += 1;
-                self.publish_view();
+                self.change_layout();
                 if self.stage == Stage::Ready {
                     self.queue.resize(pty(size), false);
                 }
             }
             Mutation::Reset => {
                 self.apply(m)?;
-                self.layout_epoch += 1;
-                self.publish_view();
+                self.change_layout();
             }
             Mutation::Palette(_) | Mutation::CursorStyle(_) => self.apply(m)?,
             _ => return Err(moke_vt::Error::Bounds),

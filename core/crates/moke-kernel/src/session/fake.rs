@@ -15,6 +15,7 @@ pub(super) struct Fake {
     taken: watch::Sender<usize>,
     fail: std::sync::Mutex<Option<WriteError>>,
     presentation: std::sync::OnceLock<crate::udp::Control>,
+    taking: std::sync::OnceLock<Box<dyn Fn(usize) + Send + Sync>>,
     closes: AtomicUsize,
 }
 impl Fake {
@@ -28,6 +29,7 @@ impl Fake {
             taken: watch::Sender::new(0),
             fail: std::sync::Mutex::new(None),
             presentation: Default::default(),
+            taking: Default::default(),
             closes: AtomicUsize::new(0),
         })
     }
@@ -110,6 +112,9 @@ impl Link for Fake {
     }
     fn write(self: Arc<Self>, item: Write) -> Io<Result<(), WriteError>> {
         Box::pin(async move {
+            if let (Write::Data(bytes, _), Some(take)) = (&item, self.taking.get()) {
+                take(bytes.len());
+            }
             self.writes.send_modify(|w| w.push(item));
             if let Some(error) = self.fail.lock().unwrap().take() {
                 return Err(error);
@@ -1798,6 +1803,350 @@ async fn an_end_without_a_last_drawing_returns_the_copy_kept_for_it() {
             } else {
                 ordered(&text(&session).await, &["row 20", "interrupted"]);
             }
+            finish(&port, op(1), &session).await;
+        }
+    })
+    .await;
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Step {
+    /// The bytes, their end, and the first row of the screen.
+    Typed(&'static str, u64, String),
+    Shown(u64, u64, String),
+    Expired(Duration),
+    Part,
+    Clear,
+}
+#[derive(Default)]
+struct Steps {
+    seen: Vec<Step>,
+    due: Option<Duration>,
+}
+/// Records what it is told and is due when the test says.
+#[derive(Clone, Default)]
+struct Scripted(Arc<Mutex<Steps>>);
+impl Scripted {
+    fn add(&self, step: Step) {
+        self.0.lock().unwrap().seen.push(step);
+    }
+    fn take(&self) -> Vec<Step> {
+        std::mem::take(&mut self.0.lock().unwrap().seen)
+    }
+    fn due(&self, at: Option<Duration>) {
+        self.0.lock().unwrap().due = at;
+    }
+}
+impl display::Predictor for Scripted {
+    fn typed(&mut self, bytes: &[u8], end: u64, _: Duration, screen: &moke_vt::Frame) {
+        let bytes = String::from_utf8(bytes.to_vec()).unwrap().leak();
+        self.add(Step::Typed(bytes, end, first_row(screen)));
+    }
+    fn shown(&mut self, echoed: u64, interval_ms: u64, _: Duration, screen: &moke_vt::Frame) {
+        self.add(Step::Shown(echoed, interval_ms, first_row(screen)));
+    }
+    fn expire(&mut self, now: Duration, _: &moke_vt::Frame) {
+        self.due(None);
+        self.add(Step::Expired(now));
+    }
+    fn due(&self) -> Option<Duration> {
+        self.0.lock().unwrap().due
+    }
+    fn part(&mut self) {
+        self.add(Step::Part);
+    }
+    fn clear(&mut self) {
+        self.add(Step::Clear);
+    }
+}
+fn first_row(screen: &moke_vt::Frame) -> String {
+    assert_eq!(screen.rows.len(), usize::from(screen.size.rows));
+    let cells = screen.rows[0].cells.iter();
+    cells.map(|c| c.text.as_str()).collect::<String>().trim_end().into()
+}
+
+/// A ready drawn session on a cleared screen, with its ready size written.
+/// The link takes what it is handed.
+async fn drawn(port: &Port, serial: u64, predictor: Option<&Scripted>) -> (Arc<Fake>, Session) {
+    let fake = Fake::new();
+    let (control, taking) = crate::udp::test_taking();
+    assert!(fake.presentation.set(control).is_ok());
+    assert!(fake.taking.set(Box::new(taking)).is_ok());
+    let mut live = fake.live();
+    live.origin = Origin::Rendered;
+    let session = open(port, op(serial), connector(async move { Ok(live) })).await;
+    until(port, op(serial), ready(op(serial))).await;
+    fake.wait_writes(1).await;
+    let predictor = predictor.cloned();
+    session
+        .turn(move |d| {
+            d.feed(b"\x1b[H\x1b[J".to_vec()).unwrap();
+            if let Some(predictor) = predictor {
+                d.predictor = Some(Box::new(predictor));
+            }
+        })
+        .await
+        .unwrap();
+    (fake, session)
+}
+async fn intend(session: &Session, input: moke_vt::engine::VtInput, source: Source) {
+    let sent = session.turn(move |d| d.input(Input::Encode(input, 1), source));
+    assert_eq!(sent.await.unwrap(), InputResult::Accepted);
+}
+async fn type_key(session: &Session, key: char) {
+    let input = moke_vt::engine::VtInput::Character {
+        scalar: key.into(),
+        physical: false,
+        modifiers: 0,
+    };
+    intend(session, input, Source::User).await;
+}
+/// Lets the session draw one screen, unless its grid is another by then.
+/// Returns once the session is done with it.
+async fn draw(
+    fake: &Fake,
+    session: &Session,
+    surface: &mut moke_vt::replica::Surface,
+    bytes: &'static [u8],
+    target: Option<(Option<u64>, u64)>,
+) -> bool {
+    let layout = moke_vt::replica::Layout {
+        cols: 80,
+        rows: 24,
+        epoch: 1,
+    };
+    let base = surface.latest();
+    let operations = [moke_vt::replica::Operation::Draw(bytes)];
+    surface.commit(base, base + 1, base, None, operations).unwrap();
+    let paint = surface.prepare(layout, false).unwrap().unwrap();
+    let (_control, mut offer, receipt) = crate::udp::offered(paint, layout, 0);
+    offer.target = target.map(|(echoed, interval_ms)| crate::udp::Target { echoed, interval_ms });
+    fake.push(Ok(Received::Paint(offer)));
+    let presented = receipt.await;
+    session.turn(|_| ()).await.unwrap();
+    let drawn = presented.is_some();
+    if let Some(receipt) = presented {
+        surface.confirm(receipt).unwrap();
+    }
+    drawn
+}
+
+#[tokio::test(start_paused = true)]
+async fn all_input_is_counted_once_as_it_leaves_and_only_keys_are_predicted() {
+    use moke_vt::engine::{VtExtraKey, VtInput, VtKeyStep};
+    bounded(async {
+        let mut written = Vec::new();
+        for predicted in [true, false] {
+            let port = port();
+            let steps = Scripted::default();
+            let (fake, session) = drawn(&port, 1, predicted.then_some(&steps)).await;
+            let context = Context {
+                visible: true,
+                epoch: 1,
+                ..Context::default()
+            };
+            session
+                .turn(move |d| {
+                    d.context(context, 7).unwrap();
+                    d.feed(b"$ \x1b[?1000h\x1b[?1006h".to_vec()).unwrap();
+                })
+                .await
+                .unwrap();
+            let extra = |key| VtInput::Extra { key, modifiers: 0 };
+            let combo = |last| VtInput::Combo {
+                steps: [VtExtraKey::Chars { text: "g".into() }, last]
+                    .map(|key| VtKeyStep { key, modifiers: 0 })
+                    .into(),
+                modifiers: 0,
+            };
+            let paste = |text: &str| VtInput::Paste { text: text.into() };
+            let mouse = VtInput::Mouse {
+                button: 0,
+                x: 1,
+                y: 1,
+                pressed: true,
+            };
+            let physical = |key: &str| VtInput::Physical {
+                key: key.into(),
+                modifiers: 0,
+            };
+            let mode = session.turn(|d| d.snapshot(0).update.input_generation).await.unwrap();
+            let screen = || "$".to_string();
+            // Bytes count in the order they leave, whoever wrote them.
+            let mut sent = 1;
+            for (input, source, bytes, expected) in [
+                (extra(VtExtraKey::Chars { text: "l".into() }), Source::User, 1, Step::Typed("l", 1, screen())),
+                (paste("ab"), Source::User, 2, Step::Clear),
+                (physical("DEL"), Source::User, 1, Step::Typed("\x7f", 4, screen())),
+                (mouse, Source::User, 9, Step::Part),
+                // An arrow that a finger makes by scrolling is no key.
+                (physical("DPAD_UP"), Source::Scroll(7, mode), 3, Step::Part),
+                (extra(VtExtraKey::Macro { bytes: b"xy".to_vec() }), Source::User, 2, Step::Clear),
+                (combo(VtExtraKey::Chars { text: "t".into() }), Source::User, 2, Step::Typed("gt", 20, screen())),
+                (combo(VtExtraKey::Macro { bytes: b"xy".to_vec() }), Source::User, 3, Step::Clear),
+            ] {
+                intend(&session, input, source).await;
+                sent += 1;
+                let writes = fake.wait_writes(sent).await;
+                assert!(matches!(&writes[sent - 1], Write::Data(data, _) if data.len() == bytes));
+                if predicted {
+                    assert_eq!(steps.take(), [expected]);
+                }
+            }
+            // A line and its return are one input, although they leave apart.
+            let line = session.turn(|d| d.input(Input::Bytes(b"ls\r".to_vec()), Source::Submit));
+            assert_eq!(line.await.unwrap(), InputResult::Accepted);
+            fake.wait_writes(sent + 2).await;
+            // An attachment that is withdrawn at the last moment never left.
+            for (withdrawn, text) in [(true, "gone"), (false, "file")] {
+                let (entered, paused) = oneshot::channel();
+                let (release, resume) = oneshot::channel();
+                session
+                    .turn(move |d| d.before_claim = Some((entered, resume)))
+                    .await
+                    .unwrap();
+                let claim = AttachClaim::new();
+                let (result, ()) = tokio::join!(
+                    session.attach_insert(text.into(), context, claim.clone()),
+                    async {
+                        paused.await.unwrap();
+                        assert!(!withdrawn || claim.withdraw());
+                        release.send(()).unwrap();
+                    }
+                );
+                assert_eq!(result == InputResult::Accepted, !withdrawn);
+            }
+            type_key(&session, 'z').await;
+            written.push(fake.wait_writes(sent + 4).await);
+            if predicted {
+                let end = 23 + 3 + 4 + 1;
+                let last = Step::Typed("z", end, screen());
+                assert_eq!(steps.take(), [Step::Clear, Step::Clear, last]);
+                assert!(session.turn(|d| d.predictor.is_some()).await.unwrap());
+            }
+            fake.end(None);
+            until(&port, op(1), terminal(op(1))).await;
+            finish(&port, op(1), &session).await;
+        }
+        assert_eq!(written[0], written[1]);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_screen_that_was_drawn_settles_predictions_and_a_pane_change_parts_them() {
+    bounded(async {
+        let port = port();
+        let steps = Scripted::default();
+        let (fake, session) = drawn(&port, 1, Some(&steps)).await;
+        let mut surface = moke_vt::replica::Surface::new(Default::default(), 80, 24).unwrap();
+        assert!(draw(&fake, &session, &mut surface, b"$ ", Some((Some(0), 20))).await);
+        // The screen it is told of is the one just drawn.
+        assert_eq!(steps.take(), [Step::Shown(0, 20, "$".into())]);
+        assert!(draw(&fake, &session, &mut surface, b"\x1b]2;A\x07x", None).await);
+        assert_eq!(steps.take(), []);
+
+        session.publish_pane(5);
+        assert!(draw(&fake, &session, &mut surface, b"y", Some((Some(3), 90))).await);
+        assert_eq!(steps.take(), [Step::Part, Step::Shown(3, 90, "$ xy".into())]);
+        type_key(&session, 'a').await;
+        fake.wait_writes(2).await;
+        assert_eq!(steps.take(), [Step::Typed("a", 1, "$ xy".into())]);
+        session.publish_pane(6);
+        type_key(&session, 'b').await;
+        fake.wait_writes(3).await;
+        assert_eq!(steps.take(), [Step::Part, Step::Typed("b", 2, "$ xy".into())]);
+
+        // A new size ends all predictions, and so does a reset. A screen for
+        // the grid before is not drawn and settles nothing.
+        resize(&session, 81).await;
+        assert_eq!(steps.take(), [Step::Clear]);
+        session.turn(|d| d.control(Mutation::Reset)).await.unwrap().unwrap();
+        assert_eq!(steps.take(), [Step::Clear]);
+        assert!(!draw(&fake, &session, &mut surface, b"z", Some((Some(4), 90))).await);
+        assert_eq!(steps.take(), []);
+
+        // Nothing typed is under way any more once the link drains, or once
+        // it is gone without having drained.
+        fake.push(Ok(Received::Draining));
+        fake.consumed(5).await;
+        session.turn(|_| ()).await.unwrap();
+        assert_eq!(steps.take(), [Step::Clear]);
+        fake.end(None);
+        until(&port, op(1), terminal(op(1))).await;
+        assert_eq!(steps.take(), [Step::Clear]);
+        finish(&port, op(1), &session).await;
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_prediction_expires_when_it_is_due() {
+    bounded(async {
+        let port = port();
+        let steps = Scripted::default();
+        let (fake, session) = drawn(&port, 1, Some(&steps)).await;
+        let start = session.turn(|d| d.now()).await.unwrap();
+        let ms = |n| start + Duration::from_millis(n);
+        steps.due(Some(ms(250)));
+        // Any turn makes the session look at the time again.
+        session.turn(|_| ()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(249)).await;
+        session.turn(|_| ()).await.unwrap();
+        assert_eq!(steps.take(), []);
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(steps.take(), [Step::Expired(ms(250))]);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(steps.take(), []);
+        fake.end(None);
+        until(&port, op(1), terminal(op(1))).await;
+        finish(&port, op(1), &session).await;
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_that_cannot_predict_only_stops_predicting() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Cause {
+        Count,
+        Echo,
+        Screen,
+    }
+    bounded(async {
+        for cause in [Cause::Count, Cause::Echo, Cause::Screen] {
+            let port = port();
+            let steps = Scripted::default();
+            let (fake, session) = drawn(&port, 1, Some(&steps)).await;
+            let mut surface = moke_vt::replica::Surface::new(Default::default(), 80, 24).unwrap();
+            type_key(&session, 'a').await;
+            fake.wait_writes(2).await;
+            assert_eq!(steps.take(), [Step::Typed("a", 1, String::new())]);
+            match cause {
+                // The link has taken a byte the session never gave it.
+                Cause::Count => (fake.taking.get().unwrap())(1),
+                Cause::Echo => {
+                    assert!(draw(&fake, &session, &mut surface, b"a", Some((None, 20))).await);
+                }
+                // Taller than what can be read at once.
+                Cause::Screen => apply(&session, Size { rows: 257, ..SIZE }).await,
+            }
+            type_key(&session, 'b').await;
+            let resized = usize::from(cause == Cause::Screen);
+            fake.wait_writes(3 + resized).await;
+            session.turn(|_| ()).await.unwrap();
+            assert!(session.turn(|d| d.predictor.is_none()).await.unwrap(), "{cause:?}");
+            assert_eq!(steps.take().last(), Some(&Step::Clear), "{cause:?}");
+            // Everything else goes on.
+            type_key(&session, 'c').await;
+            let mut writes = fake.wait_writes(4 + resized).await;
+            writes.retain(|w| matches!(w, Write::Data(..)));
+            assert_eq!(writes, [b"a", b"b", b"c"].map(|b| Write::Data(b.to_vec(), Source::Key)));
+            let drawn = draw(&fake, &session, &mut surface, b"d", Some((Some(3), 20))).await;
+            assert_eq!(drawn, resized == 0);
+            assert_eq!(steps.take(), []);
+            fake.end(None);
+            until(&port, op(1), terminal(op(1))).await;
             finish(&port, op(1), &session).await;
         }
     })
