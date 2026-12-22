@@ -6,7 +6,7 @@
 use super::login::{PAGE, Steps, draft};
 use super::*;
 use crate::network::{
-    Lease, LoginDraft, LoginView, Runtime,
+    Lease, LoginDraft, LoginError, LoginView, Runtime,
     actor::{self, Actor, Inbox, Now, Purpose},
 };
 use crate::store::StoreStatus;
@@ -77,6 +77,8 @@ struct Lab {
     /// Samples that complete nothing: they returned while nothing could be
     /// admitted, or were the first after a login logged its node out.
     barred: HashSet<u64>,
+    /// The first sample after the logout of a login, and that login.
+    judged: HashMap<u64, u64>,
     /// The login whose logout ended, until the node is sampled again.
     logged_out: Option<u64>,
     /// What the open attempt showed after the step before.
@@ -143,6 +145,7 @@ impl Lab {
             unran: HashSet::new(),
             sampled: HashMap::new(),
             barred: HashSet::new(),
+            judged: HashMap::new(),
             logged_out: None,
             shown: None,
             deadlines: Rc::default(),
@@ -254,8 +257,9 @@ impl Lab {
                     assert!(of.is_none() || !a.m.instance(&instance).unwrap().logout);
                     self.sampled.insert(serial, (a.m.generation, of));
                     let by = a.login.as_ref().map(|r| r.attempt);
-                    if self.logged_out.take().is_some_and(|n| Some(n) == by) {
+                    if let Some(attempt) = self.logged_out.take().filter(|n| Some(*n) == by) {
                         self.barred.insert(serial);
+                        self.judged.insert(serial, attempt);
                     }
                 }
                 // Out of time, an attempt may only learn how it ended.
@@ -326,6 +330,18 @@ impl Lab {
             {
                 assert_ne!(open_attempt(a), Some(sampled), "still open after {serial}");
             }
+        }
+        // The first sample after a logout ends the login unless it needs one.
+        if let Some(s) = a
+            .facts()
+            .status
+            .filter(|s| s.state != NodeState::NeedsLogin)
+            && let Ok(serial) = u64::try_from(s.key_expiry - UNEXPIRED)
+            && let Some(attempt) = self.judged.get(&serial)
+            && self.owned.contains_key(attempt)
+            && a.elapsed() < self.deadlines.borrow()[attempt]
+        {
+            assert_ne!(open_attempt(a), Some(*attempt), "still open after {serial}");
         }
         let completed = a.m.completed.as_ref().map(|c| c.attempt);
         if completed != self.completed
@@ -1502,6 +1518,55 @@ async fn a_login_ends_with_the_node_it_waits_for() {
     assert_eq!(w.lab.count("StartNode"), 1);
 }
 
+/// What the first sample after a logout shows is judged in the step it
+/// returns in. A review of the route under way then does not put that off
+/// until a later sample shows something else.
+#[tokio::test(start_paused = true)]
+async fn a_logout_is_judged_by_the_first_sample_after_it() {
+    let mut w = Walk::new();
+    w.own_login(false);
+    w.settle_login();
+    w.lab.ok("StartNode");
+    w.lab.reply("Status", grants::expired());
+    w.lab.ok("Logout");
+    w.lab.catalog.lineage.fetch_add(1, Ordering::SeqCst);
+    w.lab.reply("Status", running(0));
+    let shown = |w: &Walk| w.lab.lanes[0].0.attempt.as_ref().and_then(|o| o.view());
+    let failed = Some(LoginError::Net(NetCode::NotReady));
+    assert_eq!(shown(&w).unwrap().failure, failed);
+    let _ = w.lab.lanes[0].0.to_self.send(Now::Tick);
+    w.lab.pump();
+    w.lab.reply("Status", node("NeedsLogin", false));
+    w.settle_login();
+    assert_eq!(shown(&w).unwrap().failure, failed);
+    assert_eq!(w.lab.count("LoginUrl"), 0);
+    assert!(w.lab.lanes[0].0.m.completed.is_none());
+}
+
+/// The page is asked for on the latest sample: one that no longer needs
+/// login while the request waits for room ends the login just the same.
+#[tokio::test(start_paused = true)]
+async fn a_later_sample_after_a_logout_is_judged_too() {
+    let mut w = Walk::new();
+    w.own_login(false);
+    w.settle_login();
+    w.lab.ok("StartNode");
+    w.lab.reply("Status", grants::expired());
+    w.lab.ok("Logout");
+    let _full = w.lab.full();
+    w.lab.reply("Status", node("NeedsLogin", false));
+    assert_eq!(open_attempt(&w.lab.lanes[0].0), Some(1));
+    let _ = w.lab.lanes[0].0.to_self.send(Now::Tick);
+    w.lab.pump();
+    w.lab.reply("OpenDial", dial("free"));
+    // The room is there, and the sample under way comes first.
+    assert_eq!(w.lab.count("LoginUrl"), 0);
+    w.lab.reply("Status", node("Starting", false));
+    w.settle_login();
+    assert_eq!(open_attempt(&w.lab.lanes[0].0), None);
+    assert_eq!(w.lab.count("LoginUrl"), 0);
+}
+
 /// Past its deadline an attempt sends nothing new and hands no page out,
 /// even while a resume still samples its node. That sample alone decides
 /// how it ends, whatever a page request still under way returns.
@@ -1852,7 +1917,8 @@ async fn admission_failure_and_overflow_do_not_lose_revocation() {
     }
     for epoch in 3..100 {
         let net = l.net.clone();
-        let mut r: Job<_> = Box::pin(async move { net.retire(STORE, "t", None, epoch, epoch != 5).await });
+        let mut r: Job<_> =
+            Box::pin(async move { net.retire(STORE, "t", None, epoch, epoch != 5).await });
         assert_eq!(poll(&mut r), Poll::Ready(Retired::Unfinished));
     }
     assert_eq!(l.lanes[0].1.now.len(), actor::MAILBOX + 1);

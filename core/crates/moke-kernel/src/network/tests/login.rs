@@ -439,7 +439,11 @@ async fn e10_each_failed_step_ends_the_attempt_with_its_reason() {
 #[tokio::test(start_paused = true)]
 async fn e10_an_expired_node_must_need_login_after_logout() {
     // Running and unexpired is no login either: the logout had no effect.
-    for answer in [Some(node("Starting", true)), Some(running(0)), None] {
+    let failed = NetReply::Error {
+        raw: r#"{"code":"INTERNAL"}"#.into(),
+    };
+    let answers = [node("Starting", true), running(0), failed];
+    for answer in answers.map(Some).into_iter().chain([None]) {
         let rig = Rig::new().await;
         rig.put(tailnet("t"));
         let out = Arc::new(AtomicBool::new(false));

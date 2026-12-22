@@ -488,17 +488,12 @@ impl Actor {
                     if run.subscription.is_some() {
                         return;
                     }
-                    let status = self.current_status(run);
+                    // After a logout every sample is judged as it returns: the
+                    // latest one found that the node needs login.
                     let url = if run.stage == Stage::AfterLogout {
-                        if let Err(code) = status
-                            .as_ref()
-                            .map(machine::after_logout)
-                            .unwrap_or(Err(NetCode::NotReady))
-                        {
-                            return self.login_finish(Err(code));
-                        }
                         true
                     } else {
+                        let status = self.current_status(run);
                         match machine::login_step(status.as_ref(), Self::unix_now()) {
                             LoginStep::FetchUrl => true,
                             LoginStep::Relogin => false,
@@ -751,8 +746,16 @@ impl Actor {
                 return;
             }
             Stage::Sampling => run.stage = Stage::Decide,
-            Stage::Reread => run.stage = Stage::AfterLogout,
-            Stage::Check | Stage::Switch | Stage::Decide | Stage::AfterLogout => {}
+            // Judged now: a review the next step may wait for must not let a
+            // later sample stand in for this one.
+            Stage::Reread | Stage::AfterLogout => {
+                let judged = status.map_or(Err(NetCode::NotReady), machine::after_logout);
+                if let Err(code) = judged {
+                    return self.login_finish(Err(code));
+                }
+                run.stage = Stage::AfterLogout;
+            }
+            Stage::Check | Stage::Switch | Stage::Decide => {}
             _ => return,
         }
         self.login_advance();
