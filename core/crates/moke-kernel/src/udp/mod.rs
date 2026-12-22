@@ -553,12 +553,15 @@ impl Driver {
                 turns = 0;
             }
             turns += 1;
-            let facts = *self.ports.facts.borrow_and_update();
+            // The time comes first, so whatever was published before a deadline
+            // is seen no later than the deadline itself.
             let now = sample(&*self.clock);
-            self.peer.tick(now);
+            let facts = *self.ports.facts.borrow_and_update();
             let ended = self.ports.end.is_none();
             let abandoned =
                 !ended && (facts.closed || !controls_open || self.ports.paint.is_closed());
+            // A withdrawn link ends for that reason, not for a deadline that
+            // passed before this turn. An end already reached stays as it is.
             if facts.revoked {
                 self.peer.interrupt(Error::Closed);
             }
@@ -573,6 +576,7 @@ impl Driver {
                 }
                 self.peer.close(now);
             }
+            self.peer.tick(now);
             if facts.paused && !matches!(self.peer.phase(), Phase::Interrupted | Phase::Finished) {
                 waiting = None;
                 if self.closing || ended {

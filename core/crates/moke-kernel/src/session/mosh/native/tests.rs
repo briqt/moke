@@ -108,6 +108,11 @@ async fn a_path_change_moves_a_direct_link_at_once_without_any_network() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_denied_review_is_no_missing_answer_even_past_the_first_screen_deadline() {
+    exercise(Scenario::Denied).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_unfinished_review_cannot_keep_the_relay_past_the_deadline() {
     exercise(Scenario::Unreviewed).await;
 }
@@ -128,6 +133,7 @@ enum Scenario {
     Abandon,
     Stale,
     Unreviewed,
+    Denied,
     Direct,
     /// The host refuses this read of the route with a line of its own. With
     /// `moved` the first read is outdated as soon as it is answered.
@@ -509,7 +515,7 @@ async fn exercise(case: Scenario) {
                     .len(),
                 1
             );
-            if case == Scenario::Unreviewed {
+            if let Scenario::Unreviewed | Scenario::Denied = case {
                 let hooks = setup.hooks.clone();
                 let cell = Arc::new(cell);
                 let launch = Launch {
@@ -521,13 +527,23 @@ async fn exercise(case: Scenario) {
                 let pools = Pools::new(port.handle.clone(), 1, 1, 1);
                 let launched = Native { pools }.launch(launch, Reclaim::new(cell.clone())).await;
                 let link = launched.unwrap_or_else(|e| panic!("{e:?}"));
-                // The host starts a review after a wake and never settles it.
+                let sent = || hooks.trace.sent.load(Ordering::Acquire);
+                // The host starts a review after a wake. It never settles it, or
+                // denies it before the driver runs again after the deadline.
                 session.begin_resume(9);
-                let sent = hooks.trace.sent.load(Ordering::Acquire);
+                if case == Scenario::Denied {
+                    session.reconcile_resume(9, false);
+                    tokio::time::advance(Duration::from_secs(16)).await;
+                }
+                let before = sent();
                 let link: Arc<dyn crate::session::Link> = Arc::new(super::super::Mosh { client: link });
                 assert!(matches!(link.clone().read().await, Ok(Received::Draining)));
-                assert!(matches!(link.read().await, Ok(Received::Unanswered)));
-                assert_eq!(hooks.trace.sent.load(Ordering::Acquire), sent);
+                match (case, link.read().await) {
+                    (Scenario::Unreviewed, Ok(Received::Unanswered)) => {}
+                    (Scenario::Denied, Err(SshError::Io { .. })) => {}
+                    _ => panic!("wrong reason"),
+                }
+                assert_eq!(sent(), before);
                 super::super::finish_guard(&port, guard, &cell).await;
                 assert_eq!(cell.hooks.reclaimed.load(Ordering::Acquire), 1);
                 let closed = bridge.find(|c| matches!(c, NetCall::CloseRelay { .. }));

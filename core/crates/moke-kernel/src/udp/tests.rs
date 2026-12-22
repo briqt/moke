@@ -468,6 +468,43 @@ async fn a_pause_that_is_never_reviewed_still_ends_at_the_protocol_deadline() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_withdrawn_link_never_blames_the_first_screen_deadline_unless_it_came_first() {
+    for (act, late) in [
+        (Control::revoke as fn(&Control), false),
+        (Control::close, false),
+        (Control::revoke, true),
+        (Control::close, true),
+    ] {
+        bounded(async {
+            let (pools, socket, driver, mut client, _) = setup(None).await;
+            let scenario = async {
+                packet(&socket, 0).await;
+                if !late {
+                    act(&client.control);
+                }
+                // The driver next runs with the deadline already behind it.
+                advance(Duration::from_millis(15_001)).await;
+                for _ in 0..64 {
+                    tokio::task::yield_now().await;
+                }
+                if late {
+                    act(&client.control);
+                }
+                assert!(matches!(client.reader.next().await, Event::Draining));
+                let Event::Ended(result) = client.reader.next().await else {
+                    panic!("no end")
+                };
+                let expected = if late { Error::NoAnswer } else { Error::Closed };
+                assert_eq!(result, Err(expected));
+            };
+            let (result, ()) = tokio::join!(driver.run(&pools), scenario);
+            assert!(result.is_err());
+        })
+        .await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_failed_silent_refresh_blocks_resume_until_the_next_success() {
     bounded(async {
         let (tx, mut rx) = mpsc::channel(1);
