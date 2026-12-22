@@ -943,7 +943,7 @@ fn rendered_rows_enter_history_once() {
             let s = &opened.session;
             // Ordinary line output. The cursor waits on a blank last line, so
             // each scroll moves only the rows above it.
-            type_line(s, "stty -echo; for i in $(seq 1 30); do printf 'record-%02d-end\\n' $i; read x; done; stty size").await;
+            type_line(s, "stty -echo; for i in $(seq 1 30); do printf 'record-%02d-end\\n' $i; read x; done; while read n; do printf '\\0337\\033[Hsize-%s-%s\\0338' $n \"$(stty size)\"; done; stty size").await;
             for i in 1..=30 {
                 screen_shows(s, &format!("record-{i:02}-end")).await;
                 if i < 30 {
@@ -961,6 +961,31 @@ fn rendered_rows_enter_history_once() {
                     .select(t.version(), point(span.start), point(span.start + 12))
                     .unwrap();
                 assert_eq!(copied, "record-01-end");
+            })
+            .await
+            .unwrap();
+            let above = |d: &mut Display| {
+                let t = d.terminal();
+                let hits = t.search(t.version(), "record-01-end").unwrap();
+                (t.history().unwrap(), hits.len(), hits[0][0].row)
+            };
+            let before = s.turn(above).await.unwrap();
+            send(s, vec![13]).await;
+            // As when a keyboard opens and closes. The remote answers each size
+            // in place, so only the size itself could move a row.
+            for n in 0..6 {
+                let rows = if n % 2 == 0 { 14 } else { 24 };
+                s.turn(move |d| {
+                    let size = Size { rows, ..d.size };
+                    d.control(Mutation::Resize { size, anchor: None }).unwrap();
+                })
+                .await
+                .unwrap();
+                send(s, format!("{n}\r").into_bytes()).await;
+                screen_shows(s, &format!("size-{n}-{rows} 80")).await;
+                assert_eq!(s.turn(above).await.unwrap(), before, "{rows} rows");
+            }
+            s.turn(|d| {
                 d.control(Mutation::Resize {
                     size: Size {
                         cols: 96,
@@ -973,7 +998,7 @@ fn rendered_rows_enter_history_once() {
             })
             .await
             .unwrap();
-            send(s, vec![13]).await;
+            send(s, vec![4]).await;
             screen_shows(s, "28 96").await;
             send(s,b"seq 1 160; printf '\\033[?1049hALT-VIEW'; read x; printf '\\033[?1049lBACK-VIEW'; exit\r".to_vec()).await;
             screen_shows(s, "ALT-VIEW").await;
