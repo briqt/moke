@@ -7,12 +7,15 @@ import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.Admission
+import com.briqt.moke.core.uniffi.Block
 import com.briqt.moke.core.uniffi.NetworkCleanupResult
 import com.briqt.moke.core.uniffi.NetworkFailure
 import com.briqt.moke.core.uniffi.OperationId
 import com.briqt.moke.core.uniffi.Phase
 import com.briqt.moke.core.uniffi.PreviewFormat
+import com.briqt.moke.core.uniffi.StoreCall
 import com.briqt.moke.core.uniffi.StoreEdit
+import com.briqt.moke.core.uniffi.StoreReply
 import com.briqt.moke.core.uniffi.StoreStatus
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.HostProtocol
@@ -57,6 +60,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.sync.Mutex
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
@@ -130,6 +134,7 @@ class KernelNetworkTest {
     private class Gateway : AutoCloseable {
         private val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         val ticket = """{"addr":"127.0.0.1:${server.localPort}","username":"user","password":"pass"}"""
+        /** The port of each dial that got through to a host. */
         val reached = CopyOnWriteArrayList<Int>()
         private val peers = CopyOnWriteArrayList<Socket>()
 
@@ -166,43 +171,93 @@ class KernelNetworkTest {
         }
     }
 
+    /**
+     * A retirement puts a terminal away from two sides. The kernel stops every one on the network. The host closes them
+     * too: one that is not ready yet as soon as the network's epoch moves, a ready one when the kernel names the network.
+     * For the former either side may come first, so each order is held in place once.
+     */
     @Test(timeout = 60_000)
     fun aRetiredNetworkEndsItsTerminalsWithoutAFault(): Unit = runBlocking {
         val host = app.kernelHost
-        val told = CompletableDeferred<Unit>()
+        val networks = List(2) { NetworkEntry(name = "Retired-" + java.util.UUID.randomUUID().toString().take(8), kind = NetworkKind.TAILSCALE) }
+        val told = networks.associate { it.id to CompletableDeferred<Unit>() }
         Gateway().use { gateway ->
             host.netRequests = NetHost(app, host.scope, host::networkPathChanged, bridge = object : NetHostTest.Bridge() {
                 override fun openDial(instance: String, fileRoot: String?) = gateway.ticket
                 override fun resolve(instance: String, target: String) = target
                 override fun leases(instance: String) = 0L
                 override fun stop(instance: String) {}
-            }, snapshot = { "{}" }, observe = {}, evicted = { id, epoch -> told.await(); host.evicted(id, epoch) })
-            prepare()
-            val telnet = Host(hostProtocol = HostProtocol.TELNET, host = "switch", port = 23, networkId = network.id)
-            val mosh = Host(host = "mosh", port = 24, username = "user", useMosh = true, networkId = network.id)
-            for (entry in listOf(telnet, mosh)) assertTrue(app.kernelStores.putHost(entry, false) is Saved)
-            val tabs = listOf(telnet, target, mosh).map { entry ->
-                app.sessions.open(entry.summary(), network = network.summary(), networkEpoch = 0, ephemeral = true).also {
-                    it.session.updateSize(80, 12, 8, 16)
-                    until { entry.port in gateway.reached }
+            }, snapshot = { "{}" }, observe = {}, evicted = { id, epoch -> told.getValue(id).await(); host.evicted(id, epoch) })
+            app.maintenance?.join()
+            retire(networks[0], gateway, told.getValue(networks[0].id), stoppedFirst = true)
+            retire(networks[1], gateway, told.getValue(networks[1].id), stoppedFirst = false)
+        }
+    }
+
+    private suspend fun retire(network: NetworkEntry, gateway: Gateway, told: CompletableDeferred<Unit>, stoppedFirst: Boolean) = coroutineScope {
+        val telnet = Host(label = "telnet", hostProtocol = HostProtocol.TELNET, host = "switch", port = 23, networkId = network.id)
+        val ssh = Host(label = "ssh", host = "target", username = "user", networkId = network.id)
+        val mosh = Host(label = "mosh", host = "target", port = 24, username = "user", useMosh = true, networkId = network.id)
+        assertTrue(app.kernelStores.putNetwork(network, false) is Saved)
+        val tabs = mutableListOf<TermSession>()
+        fun listed(tab: TermSession) = app.sessions.get(tab.id) != null
+        // The multiplexer hears of the new epoch through this queue. The kernel stops the terminals after this write.
+        val multiplexer: Mutex = app.sessions.tmux.hidden("ingress")
+        val stored = CompletableDeferred<Unit>()
+        var held = false
+        try {
+            for (entry in listOf(telnet, ssh, mosh)) {
+                assertTrue(app.kernelStores.putHost(entry, false) is Saved)
+                val dials = gateway.reached.size
+                tabs += app.sessions.open(entry.summary(), network = network.summary(), networkEpoch = 0, ephemeral = true)
+                tabs.last().session.updateSize(80, 12, 8, 16)
+                until { entry.port in gateway.reached.drop(dials) }
+            }
+            val ready = tabs.first()
+            val pending = tabs - ready
+            until { ready.dataReady.value }
+            ShadowToast.reset()
+            if (stoppedFirst) {
+                until { multiplexer.tryLock() }
+                held = true
+            } else app.kernelHost.storeRequests = object : KernelHost.StoreRequests {
+                override suspend fun answer(request: StoreCall, authorize: () -> Boolean): StoreReply {
+                    if (request is StoreCall.Write && request.name == Block.NETWORKS) stored.await()
+                    return app.legacyBlobs.answer(request, authorize)
                 }
             }
-            until { tabs[0].dataReady.value }
-            ShadowToast.reset()
-            val logout = async { app.kernelStores.submit(StoreEdit.NetworkLogout(network.summary().routeSpec(), null)) }
-            try {
-                // The kernel ends every terminal before the host learns that it is to close them.
+            // Gone from the store afterwards, which holds only so many.
+            val deletion = async { app.kernelStores.submit(StoreEdit.NetworkDelete(network.summary().routeSpec())) }
+            if (stoppedFirst) {
                 until { tabs.none { it.alive.value } }
                 assertEquals(tabs, app.sessions.sessions.value)
-                // Ended like any lost connection, or like one that never came up.
-                assertEquals(listOf(1, -1, -1), tabs.map { it.session.exitStatus })
-            } finally {
-                told.complete(Unit)
+                // Like a connection that never came up.
+                assertEquals(listOf(-1, -1), pending.map { it.session.exitStatus })
+                held = false
+                multiplexer.unlock()
+            } else {
+                until { pending.none(::listed) }
+                assertTrue(ready.alive.value)
+                stored.complete(Unit)
             }
-            until { logout.isCompleted && app.sessions.sessions.value.isEmpty() }
-            assertEquals(NetworkCleanupResult.Cleared(true), logout.await().cleanup)
+            until { !ready.alive.value && pending.all { !it.alive.value || !listed(it) } }
+            // Like any lost connection, and still there until the host is told.
+            assertEquals(1, ready.session.exitStatus)
+            assertTrue(listed(ready))
+            told.complete(Unit)
+            until { deletion.isCompleted && app.sessions.sessions.value.isEmpty() }
+            assertEquals(StoreStatus.SAVED to NetworkCleanupResult.Cleared(true), deletion.await().run { status to cleanup })
             assertEquals(List(3) { false }, tabs.map { it.controller.engineFailed.value })
             assertEquals(0, ShadowToast.shownToastCount())
+        } catch (failure: Throwable) {
+            val states = tabs.joinToString { "${it.host.label}(listed=${listed(it)} alive=${it.alive.value} ready=${it.dataReady.value} " +
+                "exit=${it.session.exitStatus} fault=${it.controller.engineFailed.value})" }
+            throw AssertionError("$failure; stoppedFirst=$stoppedFirst toasts=${ShadowToast.shownToastCount()} $states", failure)
+        } finally {
+            if (held) multiplexer.unlock()
+            stored.complete(Unit)
+            told.complete(Unit)
+            app.kernelHost.storeRequests = null
         }
     }
 
