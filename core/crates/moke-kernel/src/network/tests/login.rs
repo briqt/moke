@@ -466,6 +466,18 @@ async fn e10_a_node_still_in_use_is_named_as_the_reason() {
     .await;
     rig.put(tailnet("t"));
     let _connection = within(rig.dial("t", 7)).await.unwrap().complete(true);
+    // It logged in before, and that has expired.
+    rig.net.watch(true).await;
+    rig.shown("t", |v| v.logged_in == Some(true)).await;
+    let expired = |c: &NetCall| match c {
+        NetCall::Status { .. } => Some(NetReply::Json(
+            r#"{"state":"Running","keyExpiry":1,"haveNodeKey":true,"leases":1}"#.into(),
+        )),
+        c => routine(c),
+    };
+    rig.set_policy(expired);
+    rig.shown("t", |v| v.phase == Some(TailnetPhase::Expired))
+        .await;
     let steps = Steps::new(&rig.catalog, true);
     let with_key = || LoginDraft {
         auth_key: Secret::new("key-1"),
@@ -478,12 +490,21 @@ async fn e10_a_node_still_in_use_is_named_as_the_reason() {
     ] {
         rig.set_policy(move |c| match c {
             NetCall::Stop { .. } => Some(NetReply::Error { raw: answer.into() }),
-            c => routine(c),
+            c => expired(c),
         });
         within(rig.net.login(steps.clone(), with_key())).await;
-        rig.shown("t", |v| v.login.is_some_and(|l| l.flow == Flow::Failed))
-            .await;
+        // The marker is still there, yet at no time does it show as logged in.
+        rig.shown("t", |v| {
+            let phase = v.phase.unwrap();
+            assert!(
+                matches!(phase, TailnetPhase::Expired | TailnetPhase::Connecting),
+                "{phase:?}"
+            );
+            v.login.is_some_and(|l| l.flow == Flow::Failed)
+        })
+        .await;
         assert_eq!(failure(&rig), Some(reason));
+        assert_eq!(rig.live("t").facts.marker, Marker::Present);
         rig.net.cancel_login("t");
         rig.settle().await;
     }
