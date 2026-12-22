@@ -72,17 +72,6 @@ class NetworkManager(private val app: MokeApplication) {
         throw NetworkException.from(e, entry)
     }
 
-    internal suspend fun beginLogin(entry: NetworkSummary, prepared: NetworkPrepared, authKey: String, attempt: Long): String = try {
-        val (kernel, root) = app.kernelHost.networkBinding()
-        val url = kernel.networkLoginBegin(entry.id, attempt.toULong(), prepared, authKey)
-        if (app.kernelHost.networkSource != root) throw kotlinx.coroutines.CancellationException("Network binding changed")
-        url
-    } catch (e: NetworkFailure.Failed) {
-        throw NetworkException.from(e, entry)
-    }
-
-    internal fun endLogin(id: String, attempt: Long) = app.kernelHost.endLogin(id, attempt)
-
     data class NodeStatus(
         val state: String,
         val ips: List<String>,

@@ -144,14 +144,6 @@ internal class KernelHost(
         return kernel to source
     }
 
-    internal fun endLogin(id: String, attempt: Long) {
-        val kernel = running ?: return
-        val source = networkSource ?: return
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            if (running === kernel && networkSource == source) kernel.networkLoginEnd(id, attempt.toULong())
-        }
-    }
-
     private val cuts = MutableStateFlow<NetworkCuts?>(null)
     /** For file pages, which belong to an activity. The kernel has already ended their work. */
     internal val networkCuts: StateFlow<NetworkCuts?> = cuts.asStateFlow()
