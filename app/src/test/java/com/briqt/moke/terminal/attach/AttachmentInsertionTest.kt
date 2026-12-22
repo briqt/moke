@@ -663,6 +663,9 @@ class AttachmentInsertionTest {
             assertNull(ts.attachments.value)
             assertTrue(sizes.all { it == initial })
             assertEquals(0, transport.resizes)
+            // The count does follow the terminal's size.
+            view.setTextSize(24)
+            assertEquals(1, transport.resizes)
         } finally {
             owner.pause().stop().destroy()
             frames.idleFor(Duration.ofMillis(50))
