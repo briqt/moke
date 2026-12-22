@@ -929,6 +929,9 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     /** 当前文件页经过的网络。还没连接过的文件页内核不知道，确认提示要另外算上它。 */
     val filePageNetwork: StateFlow<String?> = filesController.activeNetwork
 
+    /** The listing is there, but the connection it came over is not. */
+    val filesPaused: Boolean get() = filesController.isPaused
+
     val downloadTreeUri: StateFlow<String> = settings.downloadTreeUri
         .stateIn(viewModelScope, SharingStarted.Eagerly, "")
     val filesShowHidden: StateFlow<Boolean> = settings.filesShowHidden
@@ -1105,6 +1108,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     fun confirmFileViewerConflictOverwrite(requestId: Long) = filesController.confirmViewerConflictOverwrite(requestId)
     fun dismissFileViewerConflict(requestId: Long) = filesController.dismissViewerConflict(requestId)
     fun clearFileViewerSaveError() = filesController.clearViewerSaveError()
+    fun fileViewerRecoveryClosed() = filesController.viewerRecoveryClosed()
     suspend fun downloadFileForExternalApp(remotePath: String, fileName: String, origin: EffectiveTarget?): java.io.File? =
         filesController.downloadForExternalApp(remotePath, fileName, origin)
     fun filesClearError() = filesController.clearError()

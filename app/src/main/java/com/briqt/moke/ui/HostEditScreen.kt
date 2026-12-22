@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -23,7 +22,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -44,8 +42,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.DraftAuth
 import com.briqt.moke.core.uniffi.DraftJump
@@ -560,24 +556,20 @@ fun HostEditScreen(
         )
     }
     creatingNetwork?.let { kind ->
-        Dialog(onDismissRequest = {}, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnBackPress = false, dismissOnClickOutside = false)) {
-            Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                networkEditor(kind, editingNetwork) { savedId ->
-                    creatingNetwork = null; editingNetwork = null
-                    if (savedId != null) networkId = savedId
-                }
+        FullScreenLayer {
+            networkEditor(kind, editingNetwork) { savedId ->
+                creatingNetwork = null; editingNetwork = null
+                if (savedId != null) networkId = savedId
             }
         }
     }
     creatingKeyMode?.let { mode ->
-        Dialog(onDismissRequest = {}, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnBackPress = false, dismissOnClickOutside = false)) {
-            Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                keyEditor(null, mode) { savedId ->
-                    creatingKeyMode = null
-                    if (savedId != null) {
-                        keyId = savedId
-                        authenticationChosen = true
-                    }
+        FullScreenLayer {
+            keyEditor(null, mode) { savedId ->
+                creatingKeyMode = null
+                if (savedId != null) {
+                    keyId = savedId
+                    authenticationChosen = true
                 }
             }
         }

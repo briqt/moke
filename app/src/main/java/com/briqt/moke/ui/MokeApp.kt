@@ -52,6 +52,7 @@ import com.briqt.moke.data.StoreResult
 import com.briqt.moke.data.summary
 import com.briqt.moke.data.ListState
 import com.briqt.moke.data.NetworkKind
+import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.KeyboardMode
 import com.briqt.moke.data.ThemeMode
 import com.briqt.moke.terminal.Tmux
@@ -213,6 +214,9 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
     val networkNotice by vm.networkNotice.collectAsState()
     val context = LocalContext.current
     val sessionConnectFailed by rememberUpdatedState(stringResource(R.string.session_connect_failed))
+    /** The network shown over an open document, which keeps its draft underneath. */
+    var networkOverDocument by remember(screen) { mutableStateOf<NetworkSummary?>(null) }
+    val documentBusy = screen is Screen.FileViewer && (fileViewerState.unsaved || fileViewerState.saving || networkOverDocument != null)
     val navigationVisit = remember(screen, homeTab) { Any() }
     LaunchedEffect(screen, homeTab) {
         val crumb = when (screen) {
@@ -383,11 +387,11 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
     }
 
     // 点后台保活通知：只有一个会话就直接进它，多个就进会话列表；停在文件页的先断开 SFTP。
-    LaunchedEffect(openSessionsRequest, screen, fileViewerState.unsaved, fileViewerState.saving) {
+    LaunchedEffect(openSessionsRequest, screen, documentBusy) {
         val req = openSessionsRequest ?: return@LaunchedEffect
         // Queue notification navigation until editing finishes instead of discarding a draft.
         if (screen is Screen.Edit || screen is Screen.NetworkEdit || screen is Screen.KeyEdit || screen is Screen.SyncSetup ||
-            (screen is Screen.FileViewer && (fileViewerState.unsaved || fileViewerState.saving))
+            documentBusy
         ) return@LaunchedEffect
         if (screen is Screen.Files || screen is Screen.FileViewer) vm.closeFiles()
         val list = vm.sessions.sessions.value
@@ -410,7 +414,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
     val shareUpload by vm.shareUpload.collectAsState()
     // Like notification navigation: wait until an edit or an unsaved file finishes instead of leaving it.
     val shareBlocked = screen is Screen.Edit || screen is Screen.NetworkEdit || screen is Screen.KeyEdit || screen is Screen.SyncSetup ||
-        (screen is Screen.FileViewer && (fileViewerState.unsaved || fileViewerState.saving))
+        documentBusy
     if (!shareBlocked) shareUpload?.let { request ->
         key(request) {
             fun finishShare(destination: Screen) {
@@ -1032,6 +1036,12 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                     viewerScope.launch {
                         try {
                             if (!vm.filesPauseForRecovery(recovery.network?.id) || screen != s) return@launch
+                            val viewer = vm.fileViewerState.value
+                            if (viewer.content != null) {
+                                // A save started meanwhile has a connection of its own again.
+                                if (!viewer.saving) networkOverDocument = recovery.network
+                                return@launch
+                            }
                             if (direct == null) vm.closeFileViewer()
                             when (recovery.kind) {
                                 RecoveryKind.LOGIN_NETWORK, RecoveryKind.VIEW_NETWORK, RecoveryKind.EDIT_NETWORK ->
@@ -1112,13 +1122,22 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                 onBack = {
                     if (direct == null) {
                         vm.closeFileViewer()
-                        screen = s.parent
+                        // The page of the listing may have ended under the document.
+                        if (vm.filesPaused) returnTo(s.parent) else screen = s.parent
                     } else {
                         vm.closeFiles()
                         returnTo(direct.parent)
                     }
                 },
             )
+            networkOverDocument?.let { entry ->
+                FullScreenLayer {
+                    networkEditor(entry.kind, entry.id) {
+                        networkOverDocument = null
+                        vm.fileViewerRecoveryClosed()
+                    }
+                }
+            }
         }
 
         is Screen.About -> AboutScreen(

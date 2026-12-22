@@ -1,6 +1,7 @@
 package com.briqt.moke.ui
 
 import com.briqt.moke.core.uniffi.SaveResult
+import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.terminal.sftp.FileEvidence
 import com.briqt.moke.terminal.sftp.RemoteFileContent
 import com.briqt.moke.terminal.sftp.SaveReply
@@ -63,16 +64,18 @@ internal fun FileViewerUiState.confirmation(id: Long): EditorSave? =
  * What the document keeps of a save. [attached] says whether the page that sent it is still the open one: a question
  * belongs to that page and its draft, everything else to the document. Editing goes on: only the editor knows whether
  * more was typed, see [savedShown]. Without an editor the last edit it reported has to do.
- * [again] asks to save once more to be asked, [ahead] says that only an earlier version was saved.
+ * [again] asks to save once more to be asked, [ahead] says that only an earlier version was saved, [recovery] is what
+ * may help a save that was stopped.
  */
 internal fun FileViewerUiState.finishSave(
     request: EditorSave, reply: SaveReply, message: String, attached: Boolean = true, again: String = "", ahead: String = "",
+    recovery: NetworkRecovery? = null,
 ): FileViewerUiState {
     val text = content as? RemoteFileContent.Text ?: return this
     if (!active || savingId != request.id || path != request.path || documentRevision != request.documentRevision) return this
     val editing = docMode == DocViewMode.EDIT
     val moved = editRevision != request.editRevision
-    val finished = copy(savingId = null, pendingSave = null, saveError = message)
+    val finished = copy(savingId = null, pendingSave = null, saveError = message, recovery = recovery)
     return when (val result = reply.result) {
         is SaveResult.Conflict -> if (!editing || moved || !attached) finished.copy(
             saveError = if (editing) "$again $message".trim() else message,
@@ -106,7 +109,7 @@ internal fun FileViewerUiState.finishSave(
  * [look] says so instead.
  */
 internal fun FileViewerUiState.leaveEditor(mode: DocViewMode, refresh: String, look: String = "") = copy(
-    docMode = mode, dirty = false, pendingSave = null, unsettled = null,
+    docMode = mode, dirty = false, pendingSave = null, unsettled = null, recovery = null,
     saveError = when {
         unsettled == null || content?.snapshot?.evidence != null -> ""
         unsettled.written -> refresh

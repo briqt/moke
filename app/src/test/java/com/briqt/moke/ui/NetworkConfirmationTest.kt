@@ -1,6 +1,8 @@
 package com.briqt.moke.ui
 
 import android.os.Looper
+import android.view.inspector.WindowInspector
+import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
@@ -15,6 +17,9 @@ import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.OperationId
+import com.briqt.moke.core.uniffi.SaveReason
+import com.briqt.moke.core.uniffi.SaveResult
+import com.briqt.moke.core.uniffi.SaveStage
 import com.briqt.moke.core.uniffi.openAttachment
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.NetworkEntry
@@ -25,6 +30,7 @@ import com.briqt.moke.localized
 import com.briqt.moke.net.ConnectCheck
 import com.briqt.moke.net.NetHost
 import com.briqt.moke.net.NetHostTest
+import com.briqt.moke.net.NetworkException
 import com.briqt.moke.net.connectCheck
 import com.briqt.moke.sync.BackupFile
 import com.briqt.moke.sync.BackupPreview
@@ -49,6 +55,8 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -74,13 +82,12 @@ class NetworkConfirmationTest {
         nodes(this).any { it.config.getOrNull(SemanticsProperties.Text)?.any { shown -> match(shown.text) } == true }
     private fun List<SemanticsNode>.show(text: String) = any { node -> node.shows { text in it } }
 
-    /** What is on show: the dialog in front, or the page itself. */
+    /** What is on show: the dialog or menu in front, or the page itself. */
     private inner class Page(private val activity: ComponentActivity) {
         fun shown(): List<SemanticsNode> {
             Snapshot.sendApplyNotifications()
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(64))
-            val window = ShadowDialog.getLatestDialog()?.takeIf { it.isShowing }?.window ?: activity.window
-            val root = window.decorView.allViews.filterIsInstance<RootForTest>().firstOrNull() ?: return emptyList()
+            val root = WindowInspector.getGlobalWindowViews().last().allViews.filterIsInstance<RootForTest>().firstOrNull() ?: return emptyList()
             root.measureAndLayoutForTest()
             root.updateSemanticsForTest()
             return nodes(root.semanticsOwner.unmergedRootSemanticsNode)
@@ -88,11 +95,19 @@ class NetworkConfirmationTest {
         suspend fun until(done: (List<SemanticsNode>) -> Boolean) = withTimeout(12_000) {
             while (!done(shown())) yield()
         }
-        suspend fun tap(text: String) {
-            fun List<SemanticsNode>.target() = lastOrNull { node -> SemanticsActions.OnClick in node.config && node.shows { it == text } }
+        private fun SemanticsNode.isLabelled(text: String) = shows { it == text } ||
+            nodes(this).any { text in it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+        /** Taps [text], in the row of [beside] where there are several. */
+        suspend fun tap(text: String, beside: String? = null) {
+            fun List<SemanticsNode>.target() = lastOrNull { node ->
+                SemanticsActions.OnClick in node.config && node.isLabelled(text) &&
+                    (beside == null || generateSequence(node) { it.parent }.take(5).any { row -> row.shows { it == beside } })
+            }
             until { it.target() != null }
             assertTrue(checkNotNull(shown().target()).config[SemanticsActions.OnClick].action!!.invoke())
         }
+        val editor: WebView get() = activity.window.decorView.allViews.filterIsInstance<WebView>().single()
+        val covered: Boolean get() = ShadowDialog.getLatestDialog()?.isShowing == true
     }
 
     private suspend fun page(content: @Composable () -> Unit, use: suspend Page.() -> Unit) {
@@ -140,6 +155,99 @@ class NetworkConfirmationTest {
             assertTrue(kernel.filesCancel(upload) != null && kernel.filesDrain(upload))
             until { all -> !all.show(warning) }
             assertTrue(shown().show(title))
+        }
+    }
+
+    /**
+     * The login a save asks for opens over the editor, which is there with its draft when the login is left. With an
+     * earlier save in doubt nothing says that the text was not saved, neither before the login nor after it.
+     */
+    @Test(timeout = 90_000)
+    @Config(shadows = [PreviewTestStorage::class, HeldSave::class])
+    fun aLoginOpensOverTheDraftThatNeedsIt(): Unit = runBlocking {
+        HeldSave.reset()
+        val network = NetworkEntry(name = "Lab-" + UUID.randomUUID().toString().take(8), kind = NetworkKind.TAILSCALE)
+        val host = Host(host = "edit-" + network.id.take(8), username = "user", networkId = network.id)
+        app.maintenance?.join()
+        assertTrue(app.kernelStores.putNetwork(network, false) is Saved)
+        assertTrue(app.kernelStores.putHost(host, false) is Saved)
+        val vm = MokeViewModel(app)
+        page({ MokeApp(vm) }) {
+            suspend fun save(): HeldSave.Asked {
+                vm.saveFileViewerText("B\n")
+                var asked: HeldSave.Asked? = null
+                until { asked = HeldSave.saves.tryReceive().getOrNull(); asked != null }
+                return checkNotNull(asked)
+            }
+            fun type(dirty: Boolean = true) = vm.updateFileViewerEditorState(vm.fileViewerState.value.savedCount, dirty, dirty, !dirty)
+            suspend fun HeldSave.Asked.ends(result: SaveResult) {
+                end.complete(result)
+                until { !vm.fileViewerState.value.saving }
+            }
+            val lost = app.localized(R.string.sftp_save_unanswered)
+            val unread = app.localized(R.string.sftp_save_unread)
+            val reason = app.localized(R.string.net_err_needs_login, network.name)
+            tap(app.localized(R.string.action_more), beside = host.summary().displayName)
+            tap(app.localized(R.string.files_title))
+            for (doubt in listOf(null, lost, unread)) {
+                tap(app.localized(R.string.files_file_description, "doc"))
+                tap(app.localized(R.string.viewer_mode_edit))
+                type()
+                when (doubt) {
+                    lost -> save().ends(SaveResult.Unknown(SaveStage.RENAME, false))
+                    unread -> save().let { sent ->
+                        type()
+                        sent.ends(SaveResult.CommittedNeedsRefresh(SaveReason.Failed))
+                        // Undone to what was written: only the check is left to do.
+                        type(dirty = false)
+                    }
+                }
+                val editor = editor
+                val first = save()
+                assertEquals(doubt != null, first.reviewOnly)
+                first.end.completeExceptionally(NetworkException("NEEDS_LOGIN", network.summary(), ""))
+                val said = if (doubt == null) app.localized(R.string.sftp_save_stopped, reason)
+                    else app.localized(R.string.sftp_save_unchecked, doubt, reason)
+                until { all -> all.show(said) }
+                val draft = vm.fileViewerState.value
+                tap(app.localized(R.string.action_login))
+                until { all -> covered && all.show(app.localized(R.string.network_edit_tailnet)) }
+                assertFalse("a login may have to replace what the old page still used", vm.filesState.value.browsingActive)
+                if (doubt == null) {
+                    // With no draft to protect, a notification still does not take the network page away.
+                    type(dirty = false)
+                    vm.requestOpenSessions()
+                    repeat(5) { shown(); yield() }
+                    assertTrue(covered && vm.openSessionsRequest.value != null)
+                    vm.consumeOpenSessions()
+                    type()
+                }
+                tap(app.localized(R.string.action_back))
+                val again = if (doubt == null) app.localized(R.string.sftp_save_retry) else app.localized(R.string.sftp_save_recheck, doubt)
+                until { all -> !covered && all.show(again) }
+                assertSame(editor, this.editor)
+                val left = vm.fileViewerState.value
+                assertSame(draft.content, left.content)
+                assertTrue(left.unsaved && left.docMode == DocViewMode.EDIT)
+                assertSame(draft.unsettled, left.unsettled)
+                assertFalse(shown().show(app.localized(R.string.action_login)))
+                assertTrue("nothing is saved by itself", HeldSave.saves.tryReceive().isFailure)
+                if (doubt == null) {
+                    val second = save()
+                    assertNotSame(first.page, second.page)
+                    second.ends(SaveResult.Committed(HeldSave.opened))
+                    vm.fileViewerSavedShown(1)
+                } else {
+                    tap(app.localized(R.string.action_back))
+                    tap(app.localized(R.string.action_discard_changes))
+                }
+                // Back in the listing, whose page ended with the login if nothing was saved after it.
+                until { !vm.fileViewerState.value.unsaved }
+                tap(app.localized(R.string.action_back))
+                tap(app.localized(R.string.files_folder_description, "sub"))
+                until { vm.filesState.value.path == "/sub" }
+            }
+            vm.closeFiles()
         }
     }
 

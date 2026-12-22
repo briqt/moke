@@ -797,7 +797,7 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
             if (mode != DocViewMode.EDIT) prev.leaveEditor(
                 mode, appContext.localized(R.string.sftp_save_refresh), appContext.localized(R.string.sftp_save_look),
             )
-            else prev.copy(docMode = mode, modeBeforeEdit = beforeEdit, saveError = "", pendingSave = null)
+            else prev.copy(docMode = mode, modeBeforeEdit = beforeEdit, saveError = "", recovery = null, pendingSave = null)
         }
     }
 
@@ -817,7 +817,12 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
     }
 
     fun clearViewerSaveError() {
-        _viewerState.update { it.copy(saveError = "", error = if (it.content != null) "" else it.error) }
+        _viewerState.update { if (it.content == null) it.copy(saveError = "") else it.copy(saveError = "", error = "", recovery = null) }
+    }
+
+    /** The user is back from what a stopped save led to. Whether that helped shows when they save again. */
+    fun viewerRecoveryClosed() = _viewerState.update {
+        it.copy(saveError = if (it.unsaved) appContext.saveAgain(it.unsettled, R.string.sftp_save_retry) else "", recovery = null)
     }
 
     fun dismissViewerConflict(requestId: Long) {
@@ -844,7 +849,7 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
             reviewOnly = confirmation == null && cur.unsettled != null,
         )
         // Claimed before anything is waited for: a second tap finds the first save under way.
-        if (!_viewerState.compareAndSet(cur, cur.copy(savingId = request.id, saveError = "", pendingSave = null))) return
+        if (!_viewerState.compareAndSet(cur, cur.copy(savingId = request.id, saveError = "", recovery = null, pendingSave = null))) return
         viewerJob?.cancel()
         job?.cancel()
         job = null
@@ -870,9 +875,13 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
                 }
                 val result = reply.result
                 val message = appContext.saveMessage(result, stopped, cur.unsettled, request.reviewOnly)
+                // Logging in leads back to the same place. Edited settings would not: the draft could not follow them.
+                val recovery = stopped?.networkRecovery()
+                    ?.takeIf { it.kind == RecoveryKind.LOGIN_NETWORK || it.kind == RecoveryKind.VIEW_NETWORK }
                 fun FileViewerUiState.finish(attached: Boolean) = finishSave(
                     request, reply, message, attached,
                     appContext.saveAgain(cur.unsettled, R.string.sftp_save_again), appContext.localized(R.string.sftp_save_ahead),
+                    recovery,
                 )
                 var refresh = false
                 val attached = ticket?.let { page ->

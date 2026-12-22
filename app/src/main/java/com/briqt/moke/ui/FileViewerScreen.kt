@@ -409,29 +409,8 @@ fun FileViewerScreen(
 
             val bannerError = state.saveError.ifBlank { if (content != null) state.error else "" }
             if (bannerError.isNotBlank()) {
-                Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
-                    CenteredItem {
-                        Row(
-                            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                bannerError,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.weight(1f),
-                            )
-                            IconButton(onClick = onClearSaveError) {
-                                Icon(
-                                    Icons.Filled.Close,
-                                    contentDescription = stringResource(R.string.action_close),
-                                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-                    }
-                }
+                // Only a save that was stopped can be helped from here; saving again is the retry.
+                ErrorBanner(bannerError, onClearSaveError, state.recovery.takeIf { isEditing }, hostId, onRecover)
             }
 
             if (content is RemoteFileContent.Text && !content.decoded.canEdit) {

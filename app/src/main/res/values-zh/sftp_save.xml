@@ -35,5 +35,6 @@
     <string name="sftp_save_unchecked">%1$s这次未能核对远端文件。%2$s</string>
     <string name="sftp_save_unwritten">%1$s这次没有写入。%2$s</string>
     <string name="sftp_save_recheck">%1$s再点一次「保存」可重新核对。</string>
+    <string name="sftp_save_retry">尚未保存，请再点一次「保存」。</string>
     <string name="sftp_save_look">上次的保存结果不明，请刷新查看远端文件现在的内容。</string>
 </resources>

@@ -19,6 +19,7 @@ import com.briqt.moke.data.summary
 import com.briqt.moke.localized
 import com.briqt.moke.net.NetworkCuts
 import com.briqt.moke.net.NetworkException
+import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.terminal.sftp.DecodedText
 import com.briqt.moke.terminal.sftp.FileEvidence
 import com.briqt.moke.terminal.sftp.FileOrigin
@@ -56,8 +57,6 @@ import org.robolectric.annotation.Implements
 import org.robolectric.annotation.RealObject
 import org.robolectric.util.ReflectionHelpers
 
-private val opened = SaveEvidence("/doc", SftpAttrs(2uL, 1u, 0u, 0u, 0x8180u), null, null)
-
 /** Pages that open "/doc" and leave the end of every save to the test. */
 @Implements(KernelFiles::class, isInAndroidSdk = false)
 internal class HeldSave {
@@ -67,6 +66,7 @@ internal class HeldSave {
         val left = CompletableDeferred<Throwable?>()
     }
     companion object {
+        val opened = SaveEvidence("/doc", SftpAttrs(2uL, 1u, 0u, 0u, 0x8180u), null, null)
         var saves = Channel<Asked>(Channel.UNLIMITED)
         var unreadable = false
         /** The page the document was read on. */
@@ -83,7 +83,10 @@ internal class HeldSave {
 
     @Implementation suspend fun ensureConnected() = Unit
     @Implementation suspend fun homePath() = "/"
-    @Implementation suspend fun list(path: String) = listOf(RemoteEntry("doc", "/doc", false, false, 2, 1, "", ReflectionHelpers.getField(page, "target")))
+    @Implementation suspend fun list(path: String) = listOf(
+        RemoteEntry("sub", "/sub", true, false, 0, 1, "", ReflectionHelpers.getField(page, "target")),
+        RemoteEntry("doc", "/doc", false, false, 2, 1, "", ReflectionHelpers.getField(page, "target")),
+    )
 
     @Implementation
     suspend fun inspectAndRead(path: String, confirmed: Boolean, onProgress: (Long, Long) -> Unit): RemoteFileContent {
@@ -111,6 +114,7 @@ internal class HeldSave {
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = MokeApplication::class, shadows = [PreviewTestStorage::class, HeldSave::class])
 class EditorDraftTest {
+    private val opened = HeldSave.opened
     private val app = ApplicationProvider.getApplicationContext<MokeApplication>()
     private val network = NetworkEntry(name = "n-" + java.util.UUID.randomUUID(), proxyHost = "proxy.example")
     private val host = Host(host = "document.example", username = "u", networkId = network.id)
@@ -314,14 +318,16 @@ class EditorDraftTest {
     @Test(timeout = 30_000)
     fun aSaveThatWasStoppedSaysWhy() = document {
         type()
-        for ((failure, said) in listOf(
-            NetworkException("NEEDS_LOGIN", network.summary(), "") to stopped(app.localized(R.string.net_err_needs_login, network.name)),
-            CancellationException() to app.localized(R.string.sftp_save_failed),
+        for ((failure, said, help) in listOf(
+            Triple(NetworkException("NEEDS_LOGIN", network.summary(), ""), stopped(app.localized(R.string.net_err_needs_login, network.name)), RecoveryKind.LOGIN_NETWORK),
+            Triple(NetworkException("PROXY_AUTH", network.summary(), ""), stopped(app.localized(R.string.net_err_proxy_auth, network.name)), null),
+            Triple(CancellationException(), app.localized(R.string.sftp_save_failed), null),
         )) {
             save("B\n").end.completeExceptionally(failure)
             until { !state.saving }
             assertEquals(said, state.saveError)
             assertTrue(state.dirty && state.unsettled == null)
+            assertEquals(help, state.recovery?.kind)
         }
     }
 

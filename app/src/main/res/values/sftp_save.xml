@@ -35,5 +35,6 @@
     <string name="sftp_save_unchecked">%1$s The remote file could not be checked this time. %2$s</string>
     <string name="sftp_save_unwritten">%1$s Nothing was written this time. %2$s</string>
     <string name="sftp_save_recheck">%1$s Tap Save again to check the file.</string>
+    <string name="sftp_save_retry">Not saved yet. Tap Save again.</string>
     <string name="sftp_save_look">The last save may not be complete. Refresh to see what the file holds now.</string>
 </resources>

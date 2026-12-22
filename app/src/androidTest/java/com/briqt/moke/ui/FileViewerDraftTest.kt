@@ -2,6 +2,7 @@ package com.briqt.moke.ui
 
 import android.webkit.WebView
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.view.allViews
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -35,6 +36,8 @@ class FileViewerDraftTest {
             ),
         )
     })
+    private val layer = mutableStateOf(false)
+    @Volatile private var covered = false
     @Volatile private var submitted: String? = null
     /** Reports of the editor that have not reached the application yet, while there is a list to keep them. */
     @Volatile private var late: MutableList<() -> Unit>? = null
@@ -126,8 +129,33 @@ class FileViewerDraftTest {
         }
     }
 
+    /** As the network page does while the user logs in for a save. */
+    @Test
+    fun aLayerOverTheEditorLeavesItsCaretAndItsHistory() {
+        MokeActivityFixture.open().use { fixture ->
+            fixture.edit()
+            fixture.type("B")
+            await("typed") { viewer.value.dirty }
+            fixture.onActivity { layer.value = true }
+            await("covered") { covered }
+            fixture.onActivity { layer.value = false }
+            await("uncovered") { !covered }
+            fixture.type("C")
+            assertEquals("BCA\n", fixture.text())
+            // One step or two, depending on how fast it was typed.
+            fixture.js("MokeViewer.undo();MokeViewer.undo()")
+            assertEquals("A\n", fixture.text())
+        }
+    }
+
     @androidx.compose.runtime.Composable
     private fun Page() {
+        if (layer.value) FullScreenLayer {
+            DisposableEffect(Unit) {
+                covered = true
+                onDispose { covered = false }
+            }
+        }
         fun update(change: FileViewerUiState.() -> FileViewerUiState) { viewer.value = viewer.value.change() }
         FileViewerScreen(
             state = viewer.value, hostId = "h", onRetry = {}, onLoadTail = {}, onToggleWrap = {},

@@ -930,45 +930,6 @@ private fun Crumbs(path: String, onNavigate: (String) -> Unit) {
     }
 }
 
-@Composable
-private fun ErrorBanner(
-    message: String,
-    onDismiss: () -> Unit,
-    recovery: NetworkRecovery?,
-    hostId: String?,
-    onRecover: (NetworkRecovery) -> Unit,
-) {
-    Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
-        CenteredItem {
-            Row(
-                modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.weight(1f),
-                )
-                if (recovery != null) {
-                    val label = recoveryActionLabel(recovery, hostId)
-                    TextButton(onClick = { onRecover(recovery) }) {
-                        Text(stringResource(label), color = MaterialTheme.colorScheme.onErrorContainer)
-                    }
-                }
-                IconButton(onClick = onDismiss) {
-                    Icon(
-                        Icons.Filled.Close,
-                        contentDescription = stringResource(R.string.action_close),
-                        tint = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun EntryRow(
