@@ -58,6 +58,13 @@ impl Facts {
             self
         }
     }
+
+    /// Whether the login has expired at `now` (Unix seconds): seen on a
+    /// dial or before the node stopped, or by the latest sample.
+    pub fn login_expired(&self, now: i64) -> bool {
+        let facts = self.effective();
+        facts.expired || facts.status.is_some_and(|s| sample_expired(&s, now))
+    }
 }
 
 /// The phase shown for a tailnet. A running node's own state comes first,
@@ -166,7 +173,7 @@ pub fn preflight(
         return Preflight::Ok;
     };
     let facts = tailnet(&network.id).effective();
-    if facts.expired || facts.status.is_some_and(|s| sample_expired(&s, now)) {
+    if facts.login_expired(now) {
         return Preflight::NeedsLogin { expired: true };
     }
     // An unread marker is no answer, even while an instance runs: read it

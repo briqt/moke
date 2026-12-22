@@ -47,6 +47,11 @@ impl fmt::Debug for LoginUrl {
     }
 }
 
+/// The key as entered, without the white space pasted around it.
+pub fn auth_key(entered: &str) -> &str {
+    entered.trim_matches(crate::whitespace)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
     /// The network record is being written.
@@ -93,6 +98,8 @@ pub enum Event<E> {
     /// The page the sampler asked for ([Attempt::fetch_url]); empty when
     /// there was nothing to open.
     Url(LoginUrl),
+    /// The request for a page certainly never ran: it may be made again.
+    NotAsked,
     /// The step in progress failed: preparing, starting, or the sampler's
     /// request for a page.
     Failed(E),
@@ -222,12 +229,17 @@ impl<E> Attempt<E> {
         self.stage() == Some(Stage::Browser)
     }
 
+    /// Whether a sample of the attempt's node calls for a page.
+    pub fn wants_page(&self, status: &NodeStatus) -> bool {
+        self.samples() && self.page == Page::Unasked && status.state == NodeState::NeedsLogin
+    }
+
     /// A sample of the attempt's node. The first time one needs login while
     /// the attempt has never asked for a page, it asks; `true` means ask now.
-    /// An attempt asks at most once, whether its start or its sampler asked.
+    /// An attempt asks at most once, whether its start or its sampler asked;
+    /// only a request that never ran ([Event::NotAsked]) does not count.
     pub fn fetch_url(&mut self, status: &NodeStatus) -> bool {
-        let ask =
-            self.samples() && self.page == Page::Unasked && status.state == NodeState::NeedsLogin;
+        let ask = self.wants_page(status);
         if ask {
             self.page = Page::Asking;
         }
@@ -349,6 +361,10 @@ impl<E: From<NetCode>> Attempt<E> {
             (Browser, Event::Url(url)) if self.page == Page::Asking => {
                 self.page = Page::Empty;
                 self.open(url);
+                Change::Moved
+            }
+            (Browser, Event::NotAsked) if self.page == Page::Asking => {
+                self.page = Page::Unasked;
                 Change::Moved
             }
             (Browser, Event::Failed(e)) if self.page == Page::Asking => self.finish(End::Failed(e)),

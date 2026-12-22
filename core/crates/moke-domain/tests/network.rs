@@ -1743,6 +1743,8 @@ enum L {
     Samples(bool),
     /// A status sample: whether the sampler asks for a page now.
     Fetch(NodeStatus, bool),
+    /// The same question without asking.
+    Wants(NodeStatus, bool),
     /// `take_url(attempt, auto)`.
     Take(u64, bool, Option<&'static str>),
 }
@@ -1759,6 +1761,7 @@ fn drive(name: &str, ops: &[L]) -> Login {
             L::Reason(want) => assert_eq!(a.failure(), want.as_ref(), "{at}"),
             L::Samples(want) => assert_eq!(a.samples(), *want, "{at}"),
             L::Fetch(status, want) => assert_eq!(a.fetch_url(status), *want, "{at}"),
+            L::Wants(status, want) => assert_eq!(a.wants_page(status), *want, "{at}"),
             L::Take(attempt, auto, want) => {
                 assert_eq!(a.take_url(*attempt, *auto).as_deref(), *want, "{at}")
             }
@@ -1884,6 +1887,25 @@ fn u5_a_login_attempt_saves_prepares_starts_and_waits_for_the_browser() {
                 At(Some(Browser)),
             ],
         ])),
+        ("a request for a page that certainly never ran is made again", lseq(&[
+            &to_browser(None),
+            &[
+                Step(E::NotAsked, Change::Ignored),
+                Wants(NEEDS_LOGIN, true),
+                Wants(RUNNING, false),
+                Fetch(NEEDS_LOGIN, true),
+                Wants(NEEDS_LOGIN, false),
+                Step(E::NotAsked, Change::Moved),
+                At(Some(Browser)),
+                Shows(Some(Flow::Busy)),
+                Fetch(NEEDS_LOGIN, true),
+                Step(E::Url(page(PAGE)), Change::Moved),
+                Shows(browser),
+                Step(E::NotAsked, Change::Ignored),
+                Wants(NEEDS_LOGIN, false),
+                Take(1, true, Some(PAGE)),
+            ],
+        ])),
         ("a node that already runs completes the attempt while it starts", lseq(&[
             &to_starting(),
             &[
@@ -1896,6 +1918,22 @@ fn u5_a_login_attempt_saves_prepares_starts_and_waits_for_the_browser() {
     ];
     for (name, ops) in rows {
         drive(name, &ops);
+    }
+}
+
+#[test]
+fn u5_an_auth_key_loses_the_space_pasted_around_it() {
+    // The platform's own notion of white space, which counts the no-break
+    // spaces and not the next-line control.
+    for (raw, key) in [
+        ("key-1", "key-1"),
+        (" \t\r\nkey-1\n", "key-1"),
+        ("\u{a0}\u{202f}key 1\u{2007}\u{3000}", "key 1"),
+        ("\u{1c}key-1\u{1f}", "key-1"),
+        ("\u{85}key-1", "\u{85}key-1"),
+        (" \u{a0} ", ""),
+    ] {
+        assert_eq!(login::auth_key(raw), key, "{raw:?}");
     }
 }
 
@@ -1921,8 +1959,10 @@ fn u5_a_login_attempt_ends_in_one_of_four_ways_or_by_a_failure() {
             Step(E::Prepared(prepared()), Change::Ignored),
             Step(E::Started(Some(page(PAGE))), Change::Ignored),
             Step(E::Url(page(PAGE)), Change::Ignored),
+            Step(E::NotAsked, Change::Ignored),
             Step(E::Failed(NetCode::Internal), Change::Ignored),
             Step(E::Completed(completion(1)), Change::Ignored),
+            Wants(NEEDS_LOGIN, false),
             Take(1, false, None),
             Samples(false),
         ]
@@ -2355,6 +2395,18 @@ fn u6_the_check_before_connecting_reads_an_unread_marker_first() {
     // connection, even under a later sample of a running node.
     let remembered = view::preflight(&tailnet, false, NOW, |_| sampled(RUNNING, true));
     assert_eq!(remembered, Preflight::NeedsLogin { expired: true });
+    // A view marks a login as expired exactly when the check says so.
+    for (f, now, want) in [
+        (sampled(RUNNING, true), NOW, true),
+        (sampled(LOGGED_OUT, false), NOW, true),
+        (sampled(RUNNING, false), NOW, false),
+        (facts(false, true, Present, false), NOW, true),
+        (facts(false, true, Present, true), NOW, false),
+    ] {
+        assert_eq!(f.login_expired(now), want, "{f:?}");
+        let check = view::preflight(&tailnet, true, now, |_| f);
+        assert_eq!(check == Preflight::NeedsLogin { expired: true }, want);
+    }
     let recoveries = [
         (Preflight::Ok, None),
         (Preflight::ReadMarker, None),
