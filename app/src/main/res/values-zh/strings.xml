@@ -735,6 +735,8 @@
     <string name="viewer_large_readonly_notice">文件较大 · 只读</string>
     <string name="viewer_large_markdown_notice">文件较大 · 只读，仅显示源码</string>
     <string name="viewer_render_gone_message">预览已中止，可能是文件过大或页面出错。</string>
+    <string name="viewer_editor_gone_message">编辑器已中止，未保存的修改已丢失。重新读取可查看远端现在的内容。</string>
+    <string name="viewer_read_again">重新读取</string>
     <string name="viewer_jump_top">跳到开头</string>
     <string name="viewer_jump_bottom">跳到末尾</string>
     <string name="viewer_view_tail_512k">查看末尾 512 KB</string>

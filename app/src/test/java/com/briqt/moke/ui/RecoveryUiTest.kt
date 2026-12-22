@@ -5,6 +5,8 @@ package com.briqt.moke.ui
 
 import android.app.Application
 import android.os.Looper
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
@@ -22,6 +24,10 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.core.view.allViews
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.SaveEvidence
+import com.briqt.moke.core.uniffi.SaveResult
+import com.briqt.moke.core.uniffi.SaveStage
+import com.briqt.moke.core.uniffi.SftpAttrs
 import com.briqt.moke.data.GroupBy
 import com.briqt.moke.data.KeyboardMode
 import com.briqt.moke.data.SortBy
@@ -40,6 +46,13 @@ import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.net.describe
 import com.briqt.moke.terminal.HostTerminalSession
 import com.briqt.moke.terminal.PreviewTransport
+import com.briqt.moke.terminal.sftp.DecodedText
+import com.briqt.moke.terminal.sftp.FileEvidence
+import com.briqt.moke.terminal.sftp.LineEnding
+import com.briqt.moke.terminal.sftp.RemoteFileContent
+import com.briqt.moke.terminal.sftp.SftpAttributes
+import com.briqt.moke.terminal.sftp.TextCharset
+import com.briqt.moke.terminal.sftp.ViewerFormat
 import com.briqt.moke.terminal.TerminalController
 import com.termux.view.TerminalView
 import java.time.Duration
@@ -61,6 +74,8 @@ import org.robolectric.shadows.ShadowDialog
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class RecoveryUiTest {
     private val app = ApplicationProvider.getApplicationContext<Application>()
+
+    private lateinit var page: ComponentActivity
 
     private fun nodes(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::nodes)
     private fun SemanticsNode.text() = config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text
@@ -87,7 +102,8 @@ class RecoveryUiTest {
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         try {
-            activity.get().setContent(content = content)
+            page = activity.get()
+            page.setContent(content = content)
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500))
             /** The page, or the dialog in front of it. */
             fun root() = (ShadowDialog.getLatestDialog()?.takeIf { it.isShowing }?.window ?: activity.get().window)
@@ -115,6 +131,49 @@ class RecoveryUiTest {
         fun text(code: String) = NetworkException(code, NetworkEntry(id = "n", name = "Home").summary(), "").describe(app)
         assertEquals("“Home” is temporarily unavailable. Try again shortly.", text("BUSY"))
         assertEquals("Too many networks are in use at once. Try again shortly or close some sessions.", text("LIMIT"))
+    }
+
+    /** The renderer dies under a save. What the save came to stays until the user reads the file again or leaves. */
+    @Test fun aCrashedEditorKeepsTheEndOfItsSave() {
+        val evidence = FileEvidence("/a", SftpAttributes(1, 1, null, 0x8180u, null), null, null, null)
+        val request = EditorSave(7, "/a", 1, 1, "B", evidence, false)
+        val wire = SaveEvidence("/a", SftpAttrs(1uL, 1u, null, null, 0x8180u), null, null)
+        for ((result, moved) in listOf(SaveResult.Unknown(SaveStage.RENAME, true) to false, SaveResult.Committed(wire) to true, SaveResult.Committed(wire) to false)) {
+            var state by mutableStateOf(FileViewerUiState(
+                active = true, path = "/a", name = "a", docMode = DocViewMode.EDIT, dirty = true, savingId = 7,
+                editRevision = if (moved) 2 else 1, documentRevision = 1,
+                content = RemoteFileContent.Text(evidence.snapshot(), ViewerFormat.CODE_OR_TEXT, DecodedText("A", TextCharset.UTF_8, false, LineEnding.LF)),
+            ))
+            val taken = mutableListOf<String>()
+            steps({
+                FileViewerScreen(
+                    state = state, hostId = "h", onRetry = { taken += "read" }, onLoadTail = {}, onToggleWrap = {},
+                    onSetDocMode = { taken += "mode" }, onSavedShown = { taken += "shown" }, onEditorLost = { state = state.editorLost() },
+                    onEditorState = { count, dirty, undo, redo -> state = state.editorChanged(count, dirty, undo, redo) }, onSave = {},
+                    onConfirmConflictOverwrite = {}, onDismissConflict = {}, onClearSaveError = {}, onDownload = {},
+                    onDownloadExternal = { _, _ -> null }, onRecover = {}, onBack = { taken += "back" },
+                )
+            }) { rendered ->
+                rendered()
+                val web = page.window.decorView.allViews.filterIsInstance<WebView>().single()
+                shadowOf(web).webViewClient.onRenderProcessGone(web, object : RenderProcessGoneDetail() {
+                    override fun didCrash() = true
+                    override fun rendererPriorityAtExit() = 0
+                })
+                rendered()
+                state = state.finishSave(request, result, if (result is SaveResult.Committed) "" else "in doubt")
+                val lost = result !is SaveResult.Committed || moved
+                val texts = rendered().mapNotNull { it.text() }
+                assertEquals(lost, app.getString(R.string.viewer_editor_gone_message) in texts)
+                assertEquals(!lost, app.getString(R.string.viewer_render_gone_message) in texts)
+                assertEquals(result !is SaveResult.Committed, "in doubt" in texts)
+                assertEquals(lost, state.unsaved)
+                rendered().tap(if (lost) R.string.viewer_read_again else R.string.action_retry)
+                val back = rendered().single { app.getString(R.string.action_back) in it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+                assertTrue(generateSequence(back) { it.parent }.first { SemanticsActions.OnClick in it.config }.config[SemanticsActions.OnClick].action!!.invoke())
+                assertEquals(listOf("read", "back"), taken)
+            }
+        }
     }
 
     @Test fun engineInitializationFailureRemainsVisibleWhenReturningToTheTerminal() {

@@ -746,6 +746,8 @@
     <string name="viewer_large_readonly_notice">Large file · Read-only</string>
     <string name="viewer_large_markdown_notice">Large file · Read-only, showing source</string>
     <string name="viewer_render_gone_message">Preview stopped. The file may be too large, or the page failed.</string>
+    <string name="viewer_editor_gone_message">The editor stopped and unsaved changes were lost. Read the file again to see what it holds now.</string>
+    <string name="viewer_read_again">Read again</string>
     <string name="viewer_jump_top">Go to top</string>
     <string name="viewer_jump_bottom">Go to bottom</string>
     <string name="viewer_view_tail_512k">View last 512 KB</string>

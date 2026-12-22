@@ -65,6 +65,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -126,7 +128,7 @@ data class FileViewerUiState(
     val saveError: String = "",
     val pendingSave: EditorSave? = null,
     val editRevision: Long = 0,
-    val reviewRequired: Boolean = false,
+    val unsettled: UnsettledSave? = null,
     val sharingId: Long? = null,
     val documentRevision: Int = 0,
     /** Saves that reached the file. After each one the editor compares and discards edits against its content. */
@@ -138,6 +140,9 @@ data class FileViewerUiState(
     val totalBytes: Long = -1L,
 ) {
     val saving: Boolean get() = savingId != null
+    /** Undone to the opened text, a draft shows no change while the file may hold what was sent. */
+    val unsaved: Boolean get() = dirty || unsettled != null
+    val canSave: Boolean get() = unsaved && !saving && (unsettled != null || content?.snapshot?.evidence != null)
     val sharingExternal: Boolean get() = sharingId != null
 }
 
@@ -399,13 +404,14 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         loadViewerCurrentPath()
     }
 
+    /** Reads the file again. Only an open editor has a draft to protect; what a crashed one left in doubt stays until the file was read. */
     fun retryViewer() {
         val cur = _viewerState.value
-        if (!cur.active || cur.path.isBlank() || cur.dirty || cur.saving) return
+        if (!cur.active || cur.path.isBlank() || cur.saving || cur.docMode == DocViewMode.EDIT && cur.unsaved) return
         viewerJob?.cancel()
         cleanupViewerContent(cur.content)
         _viewerState.update {
-            it.copy(loading = true, refreshing = false, error = "", saveError = "", pendingSave = null, recovery = null, content = null,
+            it.copy(loading = true, refreshing = false, error = "", pendingSave = null, recovery = null, content = null,
                 loadedBytes = -1L, totalBytes = -1L)
         }
         loadViewerCurrentPath()
@@ -522,7 +528,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
                             dirty = false,
                             canUndo = false,
                             canRedo = false,
-                            pendingSave = null, reviewRequired = false,
+                            pendingSave = null, unsettled = null,
                             documentRevision = prev.documentRevision + 1,
                         )
                     }
@@ -620,7 +626,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
                             dirty = false,
                             canUndo = false,
                             canRedo = false,
-                            pendingSave = null, reviewRequired = false,
+                            pendingSave = null, unsettled = null, saveError = "",
                             documentRevision = prev.documentRevision + 1,
                         )
                     }
@@ -659,7 +665,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
 
     fun loadViewerTail() {
         val cur = _viewerState.value
-        if (!cur.active || cur.path.isBlank() || cur.loading || cur.refreshing || cur.dirty || cur.saving) return
+        if (!cur.active || cur.path.isBlank() || cur.loading || cur.refreshing || cur.unsaved || cur.saving) return
         viewerJob?.cancel()
         job?.cancel()
         job = null
@@ -693,7 +699,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
                             docMode = DocViewMode.SOURCE,
                             modeBeforeEdit = DocViewMode.SOURCE,
                             dirty = false,
-                            pendingSave = null, reviewRequired = false,
+                            pendingSave = null, unsettled = null,
                             documentRevision = prev.documentRevision + 1,
                         )
                     }
@@ -732,11 +738,16 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
                 (prev.loading || prev.refreshing || prev.content?.snapshot?.evidence == null))
             ) return@update prev
             val beforeEdit = if (mode == DocViewMode.EDIT && prev.docMode != DocViewMode.EDIT) prev.docMode else prev.modeBeforeEdit
-            prev.copy(docMode = mode, modeBeforeEdit = beforeEdit, saveError = "", pendingSave = null)
+            // The editor is left for another mode only once its edits were given up.
+            if (mode != DocViewMode.EDIT) prev.leaveEditor(mode, appContext.localized(R.string.sftp_save_refresh))
+            else prev.copy(docMode = mode, modeBeforeEdit = beforeEdit, saveError = "", pendingSave = null)
         }
     }
 
-    fun viewerSavedShown(savedCount: Int) = _viewerState.update { it.savedShown(savedCount) }
+    fun viewerSavedShown(savedCount: Int) =
+        _viewerState.update { it.savedShown(savedCount, appContext.localized(R.string.sftp_save_refresh)) }
+
+    fun viewerEditorLost() = _viewerState.update { it.editorLost() }
 
     fun toggleViewerWrap() {
         _viewerState.update { it.copy(wrapLines = !it.wrapLines) }
@@ -766,10 +777,10 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
     private fun submitSave(body: String, confirmation: EditorSave?) {
         val cur = _viewerState.value
         val text = cur.content as? RemoteFileContent.Text ?: return
-        if (!cur.active || cur.saving || cur.loading || cur.refreshing || !cur.dirty ||
+        if (!cur.active || cur.saving || cur.loading || cur.refreshing || !cur.unsaved ||
             cur.docMode != DocViewMode.EDIT || !text.decoded.canEdit || cur.pendingSave !== confirmation
         ) return
-        val evidence = confirmation?.expected ?: text.snapshot.evidence ?: return
+        val evidence = confirmation?.expected ?: cur.unsettled?.expected ?: text.snapshot.evidence ?: return
         val ticket = work.begin()
         if (ticket == null) {
             _viewerState.update { it.copy(pendingSave = null, saveError = appContext.localized(R.string.session_connect_failed)) }
@@ -777,7 +788,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         }
         val request = EditorSave(
             ticket.operation, cur.path, cur.documentRevision, cur.editRevision, body, evidence,
-            reviewOnly = confirmation == null && cur.reviewRequired,
+            reviewOnly = confirmation == null && cur.unsettled != null,
         )
         if (!_viewerState.compareAndSet(cur, cur.copy(savingId = request.id, saveError = "", pendingSave = null))) return
         viewerJob?.cancel()
@@ -792,16 +803,19 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
                             s.saveTextFile(request.path, evidence, body, text.decoded, request.reviewOnly)
                         }
                     }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
                 } catch (_: Exception) {
+                    // Nothing was written. A cancelled job means the document is gone, not that the page ended.
+                    currentCoroutineContext().ensureActive()
                     SaveResult.NotWritten(SaveStage.VERIFY, SaveReason.Failed, false)
                 }
-                val message = appContext.saveMessage(result)
+                fun FileViewerUiState.finish(attached: Boolean) = finishSave(
+                    request, result, appContext.saveMessage(result), attached,
+                    appContext.localized(R.string.sftp_save_again), appContext.localized(R.string.sftp_save_ahead),
+                )
                 var refresh = false
-                work.commit(ticket) {
+                val attached = work.commit(ticket) {
                     val before = _viewerState.value
-                    val after = before.finishSave(request, result, message, appContext.localized(R.string.sftp_save_draft_changed))
+                    val after = before.finish(attached = true)
                     _viewerState.value = after
                     refresh = after.savedCount != before.savedCount
                     if (refresh && result is SaveResult.Committed) {
@@ -813,16 +827,10 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
                         }
                     }
                 }
+                if (!attached) _viewerState.update { it.finish(attached = false) }
                 if (refresh && _state.value.path.isNotBlank()) refreshDirectorySilently(_state.value.path)
             } finally {
-                if (viewerJob === self) {
-                    viewerJob = null
-                    _viewerState.update {
-                        if (it.savingId == request.id) it.copy(
-                            savingId = null, reviewRequired = true, saveError = appContext.localized(R.string.sftp_save_expired),
-                        ) else it
-                    }
-                }
+                if (viewerJob === self) viewerJob = null
             }
         }
     }
@@ -997,11 +1005,12 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
     private fun detach(): FilesWork.Page<KernelFiles>? {
         job?.cancel()
         job = null
-        viewerJob?.cancel()
-        viewerJob = null
-        _viewerState.update {
-            it.copy(pendingSave = null, savingId = null, sharingId = null, reviewRequired = it.reviewRequired || it.saving)
+        // A save under way ends with its page, and only its own result says whether the file was written.
+        if (!_viewerState.value.saving) {
+            viewerJob?.cancel()
+            viewerJob = null
         }
+        _viewerState.update { it.copy(pendingSave = null, sharingId = null) }
         _activeNetwork.value = null
         // Closing never blocks and runs on without this controller's scope, which may be gone already; its
         // prompts end here.
@@ -1022,7 +1031,6 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
      */
     internal fun cut(cuts: NetworkCuts) {
         if (work.snapshot()?.page?.connection?.endedBy(cuts) != true) return
-        val saving = _viewerState.value.saving
         disconnect()
         val ended = appContext.localized(R.string.session_connect_failed)
         _state.update { it.copy(loading = false, browsingActive = false, error = it.error.ifBlank { ended }) }
@@ -1030,7 +1038,6 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
             if (!it.active) it else it.copy(
                 loading = false, refreshing = false,
                 error = if (it.content == null) it.error.ifBlank { ended } else it.error,
-                saveError = if (saving) appContext.localized(R.string.sftp_save_expired) else it.saveError,
             )
         }
     }

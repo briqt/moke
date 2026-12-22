@@ -6,13 +6,16 @@ import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.EffectiveTarget
 import com.briqt.moke.core.uniffi.FileException
 import com.briqt.moke.core.uniffi.FilePage
+import com.briqt.moke.core.uniffi.InternalException
 import com.briqt.moke.core.uniffi.PageChange
 import com.briqt.moke.core.uniffi.PageChanged
 import com.briqt.moke.core.uniffi.PageProgress
 import com.briqt.moke.core.uniffi.PagePreview
 import com.briqt.moke.core.uniffi.PageSnapshot
 import com.briqt.moke.core.uniffi.PreviewFormat
+import com.briqt.moke.core.uniffi.SaveReason
 import com.briqt.moke.core.uniffi.SaveResult
+import com.briqt.moke.core.uniffi.SaveStage
 import com.briqt.moke.core.uniffi.SshException
 import com.briqt.moke.core.uniffi.openFilePage
 import com.briqt.moke.data.HostSummary
@@ -184,6 +187,7 @@ internal class KernelFiles(
         change(PageChange.Delete(path, isDir, isLink))
     }
 
+    /** Throws only when nothing was written: once the write began the kernel always answers with how it ended. */
     suspend fun saveTextFile(
         path: String,
         expected: FileEvidence,
@@ -191,9 +195,14 @@ internal class KernelFiles(
         decodedMeta: DecodedText,
         reviewOnly: Boolean,
     ): SaveResult {
-        // A failure before the save was dispatched throws; a dispatched save reports its own stage.
         val request = expected.request(path, content, decodedMeta, reviewOnly)
-        return (change(PageChange.Save(request)) as PageChanged.Saved).result
+        return try {
+            (change(PageChange.Save(request)) as PageChanged.Saved).result
+        } catch (_: InternalException) {
+            // The answer itself was lost. A check cannot have written anything.
+            if (reviewOnly) SaveResult.NotWritten(SaveStage.VERIFY, SaveReason.Failed, false)
+            else SaveResult.Unknown(SaveStage.WRITE, false)
+        }
     }
 
     /**

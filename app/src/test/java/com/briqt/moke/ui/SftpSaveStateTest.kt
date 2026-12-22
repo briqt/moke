@@ -61,14 +61,14 @@ class SftpSaveStateTest {
         assertNull(shown.copy(path = "/other").confirmation(7, 7))
         assertNull(shown.copy(documentRevision = 3).confirmation(7, 7))
         assertNull(shown.editorChanged(0, true, true, false).confirmation(7, 7))
-        val edited = current.editorChanged(0, true, true, false).finishSave(request, conflict, "", "changed")
+        val edited = current.editorChanged(0, true, true, false).finishSave(request, conflict, "", again = "changed")
         assertNull(edited.pendingSave)
         assertEquals("changed", edited.saveError)
     }
 
     @Test fun onlyTheEditorSaysThatNothingWasTypedSinceTheSave() {
         for (result in listOf(SaveResult.Committed(wire), SaveResult.CommittedNeedsRefresh(SaveReason.Failed))) {
-            val written = current.finishSave(request, result, "message")
+            val written = current.finishSave(request, result, "message", ahead = "ahead")
             assertEquals(1, written.savedCount)
             val text = written.content as RemoteFileContent.Text
             assertEquals(request.body, text.decoded.text)
@@ -76,21 +76,44 @@ class SftpSaveStateTest {
             assertSame(written, written.finishSave(request, result, ""))
             // Until then more may have been typed than was reported.
             assertEquals(DocViewMode.EDIT, written.docMode)
-            assertTrue(written.dirty)
-            assertSame(written, written.savedShown(0))
+            assertTrue(written.unsaved && written.canSave)
+            assertSame(written, written.savedShown(0, ""))
+            assertEquals(if (result is SaveResult.Committed) "message" else "ahead", written.saveError)
             // Undone to what was opened before the answer came, which is not what the file holds now.
             assertTrue(written.editorChanged(0, false, false, true).dirty)
             assertFalse(written.editorChanged(1, false, true, false).dirty)
             // The same text sent once more: the first save cannot settle what became of the second.
             val again = written.copy(savingId = 8)
-            assertSame(again, again.savedShown(1))
+            assertSame(again, again.savedShown(1, ""))
             val second = EditorSave(8, "/doc", 2, 1, request.body, wire.freeze(), false)
             val doubt = again.finishSave(second, SaveResult.PossiblyPartial(SaveStage.WRITE), "in doubt")
-            assertSame(doubt, doubt.savedShown(1))
+            assertSame(doubt, doubt.savedShown(1, ""))
 
-            val shown = written.savedShown(1)
+            val shown = written.savedShown(1, "refresh")
             assertEquals(DocViewMode.PREVIEW, shown.docMode)
-            assertFalse(shown.saving || shown.dirty)
+            assertFalse(shown.saving || shown.unsaved)
+            assertEquals(if (result is SaveResult.Committed) "" else "refresh", shown.saveError)
+        }
+    }
+
+    @Test fun aCrashedEditorGivesNothingUp() {
+        val lost = current.editorLost()
+        assertEquals(DocViewMode.PREVIEW, lost.docMode)
+        assertTrue(lost.saving && lost.unsaved)
+        fun FileViewerUiState.ends(result: SaveResult) = finishSave(request, result, "message", again = "save again")
+        for (result in listOf(
+            SaveResult.Unknown(SaveStage.RENAME, true), SaveResult.PossiblyPartial(SaveStage.WRITE),
+            SaveResult.NotWritten(SaveStage.OPEN, SaveReason.Denied, false), SaveResult.Conflict(wire, false),
+        )) {
+            val ended = lost.ends(result)
+            assertTrue(ended.unsaved)
+            assertEquals("message", ended.saveError)
+            assertNull(ended.pendingSave)
+        }
+        for (result in listOf(SaveResult.Committed(wire), SaveResult.CommittedNeedsRefresh(SaveReason.Failed))) {
+            // Everything the editor had reported was written, or it had moved on and that is lost.
+            assertFalse(lost.ends(result).unsaved)
+            assertTrue(current.editorChanged(0, true, true, false).editorLost().ends(result).unsaved)
         }
     }
 
@@ -104,7 +127,7 @@ class SftpSaveStateTest {
             assertEquals(0, failed.savedCount)
             assertTrue(failed.dirty && !failed.saving)
             assertSame(current.content, failed.content)
-            assertEquals(result !is SaveResult.NotWritten, failed.reviewRequired)
+            assertEquals(result !is SaveResult.NotWritten, failed.unsettled != null)
         }
     }
 

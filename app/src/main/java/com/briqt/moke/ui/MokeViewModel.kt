@@ -1097,6 +1097,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     fun loadFileViewerTail() = filesController.loadViewerTail()
     fun setFileViewerDocMode(mode: DocViewMode) = filesController.setViewerDocMode(mode)
     fun fileViewerSavedShown(savedCount: Int) = filesController.viewerSavedShown(savedCount)
+    fun fileViewerEditorLost() = filesController.viewerEditorLost()
     fun toggleFileViewerWrap() = filesController.toggleViewerWrap()
     fun updateFileViewerEditorState(savedCount: Int, dirty: Boolean, canUndo: Boolean, canRedo: Boolean) =
         filesController.updateViewerEditorState(savedCount, dirty, canUndo, canRedo)

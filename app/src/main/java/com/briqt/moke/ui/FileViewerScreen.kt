@@ -119,6 +119,8 @@ fun FileViewerScreen(
     onEditorState: (savedCount: Int, dirty: Boolean, canUndo: Boolean, canRedo: Boolean) -> Unit,
     /** The editor shows what save number `savedCount` wrote and has stopped taking input. */
     onSavedShown: (savedCount: Int) -> Unit,
+    /** The renderer died while editing, and the draft with it. */
+    onEditorLost: () -> Unit,
     onSave: (String) -> Unit,
     onConfirmConflictOverwrite: (Long) -> Unit,
     onDismissConflict: (Long) -> Unit,
@@ -146,16 +148,9 @@ fun FileViewerScreen(
 
     val content = state.content
     // A crashed WebView renderer (or a large document that failed to load) is replaced by a fallback
-    // card until the content is loaded again; documentRevision changes on every reload, even of equal content.
-    var rendererGone by remember(content, state.documentRevision) { mutableStateOf(false) }
+    // card until the document is loaded again. A save publishes other content without loading anything.
+    var rendererGone by remember(state.path, state.documentRevision) { mutableStateOf(false) }
     val isEditing = content is RemoteFileContent.Text && state.docMode == DocViewMode.EDIT
-    // Unsaved edits lived in the dead renderer: leave edit mode instead of offering Save/Undo that do nothing.
-    LaunchedEffect(rendererGone) {
-        if (rendererGone && isEditing) {
-            onEditorState(state.savedCount, false, false, false)
-            onSetDocMode(state.modeBeforeEdit)
-        }
-    }
     val contentFormat = when (content) {
         is RemoteFileContent.Text -> content.format
         is RemoteFileContent.LargeText -> content.format
@@ -189,7 +184,7 @@ fun FileViewerScreen(
 
     fun requestModeSwitch(target: DocViewMode) {
         if (state.saving || state.refreshing || state.loading || target == state.docMode) return
-        if (isEditing && state.dirty) {
+        if (isEditing && state.unsaved) {
             pendingDiscardTarget = DiscardTarget.SwitchMode(target)
         } else {
             keyboard?.hide()
@@ -208,7 +203,7 @@ fun FileViewerScreen(
         if (state.saving) return
         when {
             searchOpen -> closeSearch()
-            isEditing && state.dirty -> pendingDiscardTarget = DiscardTarget.SwitchMode(state.modeBeforeEdit)
+            isEditing && state.unsaved -> pendingDiscardTarget = DiscardTarget.SwitchMode(state.modeBeforeEdit)
             isEditing -> {
                 keyboard?.hide()
                 onSetDocMode(state.modeBeforeEdit)
@@ -309,12 +304,12 @@ fun FileViewerScreen(
                                 keyboard?.hide()
                                 trustedHandle.requestSave()
                             },
-                            enabled = !state.saving && state.dirty && content.snapshot.evidence != null,
+                            enabled = state.canSave,
                             modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
                         ) {
                             Text(stringResource(when {
                                 state.saving -> R.string.action_saving
-                                state.reviewRequired -> R.string.sftp_save_check
+                                state.unsettled != null -> R.string.sftp_save_check
                                 else -> R.string.action_save
                             }))
                         }
@@ -348,7 +343,7 @@ fun FileViewerScreen(
                         if (content is RemoteFileContent.Text && content.decoded.canEdit) {
                             IconButton(
                                 onClick = { requestModeSwitch(DocViewMode.EDIT) },
-                                enabled = !state.loading && !state.refreshing && content.snapshot.evidence != null,
+                                enabled = !rendererGone && !state.loading && !state.refreshing && content.snapshot.evidence != null,
                             ) {
                                 Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.viewer_mode_edit))
                             }
@@ -507,12 +502,16 @@ fun FileViewerScreen(
                     )
                     rendererGone && content != null -> {
                         // A page that crashes its renderer would crash again on retry: offer its source instead.
-                        val canShowSource = hasPreviewToggle && state.docMode == DocViewMode.PREVIEW
+                        val lost = state.unsaved && !state.saving
+                        val canShowSource = hasPreviewToggle && state.docMode == DocViewMode.PREVIEW && !state.unsaved
                         val download = InfoAction(stringResource(R.string.files_download)) { onDownload(content.snapshot) }
                         FileMetadataInfoCard(
                             snapshot = content.snapshot,
-                            message = stringResource(R.string.viewer_render_gone_message),
-                            primary = InfoAction(stringResource(R.string.action_retry), onClick = onRetry),
+                            message = stringResource(if (lost) R.string.viewer_editor_gone_message else R.string.viewer_render_gone_message),
+                            primary = InfoAction(
+                                stringResource(if (lost) R.string.viewer_read_again else R.string.action_retry),
+                                enabled = !state.saving, onClick = onRetry,
+                            ),
                             secondary = if (canShowSource) {
                                 InfoAction(stringResource(R.string.viewer_mode_source)) {
                                     rendererGone = false
@@ -560,7 +559,7 @@ fun FileViewerScreen(
                                 onSearchState = { cur, tot -> searchCurrent = cur; searchTotal = tot },
                                 onSubmitSave = onSave,
                                 modifier = Modifier.fillMaxSize(),
-                                onRenderProcessGone = { rendererGone = true },
+                                onRenderProcessGone = { rendererGone = true; onEditorLost() },
                                 restingJsMode = jsModeOf(content, state.modeBeforeEdit),
                                 onSavedShown = onSavedShown,
                             )
@@ -726,7 +725,6 @@ fun FileViewerScreen(
                 when (target) {
                     is DiscardTarget.SwitchMode -> {
                         if (content is RemoteFileContent.Text) trustedHandle.discardEdits(jsModeOf(content, target.mode))
-                        onEditorState(state.savedCount, false, false, false)
                         onSetDocMode(target.mode)
                     }
                 }

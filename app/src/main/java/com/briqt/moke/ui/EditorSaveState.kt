@@ -16,6 +16,17 @@ class EditorSave internal constructor(
     internal val reviewOnly: Boolean,
 )
 
+/**
+ * A save after which the file has to be checked before anything is written again. It outlives failed checks and
+ * dismissed questions; only a confirmed write or giving up the edit ends it.
+ */
+class UnsettledSave internal constructor(
+    /** The write itself was confirmed. Only what it left could not be read back. */
+    val written: Boolean,
+    /** What a check starts from. It need not belong to the text shown and never lets a save write. */
+    internal val expected: FileEvidence,
+)
+
 /** [count] is the save the editor compared its text with. That nothing differs from an earlier one says nothing about the file as it is now. */
 internal fun FileViewerUiState.editorChanged(count: Int, dirty: Boolean, undo: Boolean, redo: Boolean) =
     if (!active) this else copy(
@@ -24,41 +35,66 @@ internal fun FileViewerUiState.editorChanged(count: Int, dirty: Boolean, undo: B
 
 internal fun FileViewerUiState.confirmation(id: Long, operation: Long?): EditorSave? =
     pendingSave?.takeIf {
-        active && !saving && !loading && !refreshing && dirty && docMode == DocViewMode.EDIT &&
+        active && !saving && !loading && !refreshing && unsaved && docMode == DocViewMode.EDIT &&
             it.id == id && id == operation && it.path == path &&
             it.documentRevision == documentRevision && it.editRevision == editRevision
     }
 
-/** Editing goes on after a write: only the editor knows whether more was typed, see [savedShown]. */
-internal fun FileViewerUiState.finishSave(request: EditorSave, result: SaveResult, message: String, draftChanged: String = ""): FileViewerUiState {
+/**
+ * What the document keeps of a save. [attached] says whether the page that sent it is still the open one: a question
+ * belongs to that page and its draft, everything else to the document. Editing goes on: only the editor knows whether
+ * more was typed, see [savedShown]. Without an editor the last edit it reported has to do.
+ * [again] asks to save once more to be asked, [ahead] says that only an earlier version was saved.
+ */
+internal fun FileViewerUiState.finishSave(
+    request: EditorSave, result: SaveResult, message: String, attached: Boolean = true, again: String = "", ahead: String = "",
+): FileViewerUiState {
     val text = content as? RemoteFileContent.Text ?: return this
     if (!active || savingId != request.id || path != request.path || documentRevision != request.documentRevision) return this
-    val sameDraft = editRevision == request.editRevision && docMode == DocViewMode.EDIT
+    val editing = docMode == DocViewMode.EDIT
+    val moved = editRevision != request.editRevision
     val finished = copy(savingId = null, pendingSave = null, saveError = message)
     return when (result) {
-        is SaveResult.Conflict -> if (!sameDraft) finished.copy(
-            saveError = "$draftChanged $message".trim(),
+        is SaveResult.Conflict -> if (!editing || moved || !attached) finished.copy(
+            saveError = if (editing) "$again $message".trim() else message,
         ) else finished.copy(
             pendingSave = EditorSave(
                 request.id, path, documentRevision, editRevision, request.body, result.observed.freeze(), request.reviewOnly,
             ),
         )
         is SaveResult.NotWritten -> finished
-        is SaveResult.PossiblyPartial, is SaveResult.Unknown -> finished.copy(reviewRequired = true)
+        is SaveResult.PossiblyPartial, is SaveResult.Unknown ->
+            finished.copy(unsettled = UnsettledSave(written = false, request.expected))
         is SaveResult.Committed, is SaveResult.CommittedNeedsRefresh -> {
+            val unread = result is SaveResult.CommittedNeedsRefresh
             val updated = if (result is SaveResult.Committed) result.snapshot.freeze().snapshot()
             else text.snapshot.copy(size = -1, mtime = -1, permissionsMask = null, permissions = "", evidence = null)
             finished.copy(
                 content = text.copy(snapshot = updated, decoded = text.decoded.copy(text = request.body)),
-                dirty = true,
-                reviewRequired = false,
+                dirty = editing || moved,
+                unsettled = if (unread && (editing || moved)) UnsettledSave(written = true, request.expected) else null,
+                saveError = if (unread && (editing || moved)) ahead else message,
                 savedCount = savedCount + 1,
             )
         }
     }
 }
 
+/**
+ * Shows the document as the host holds it, with nothing left to save. Text whose file could not be read back has no
+ * evidence to edit from, which [refresh] says.
+ */
+internal fun FileViewerUiState.leaveEditor(mode: DocViewMode, refresh: String) = copy(
+    docMode = mode, dirty = false, pendingSave = null, unsettled = null,
+    saveError = if (unsettled != null && content?.snapshot?.evidence == null) refresh else "",
+)
+
 /** The editor holds exactly what save number [count] wrote and has stopped taking input. That does not settle a later save in doubt. */
-internal fun FileViewerUiState.savedShown(count: Int) =
-    if (!active || saving || savedCount != count || docMode != DocViewMode.EDIT || reviewRequired) this
-    else copy(docMode = modeBeforeEdit, dirty = false)
+internal fun FileViewerUiState.savedShown(count: Int, refresh: String) =
+    if (!active || saving || savedCount != count || docMode != DocViewMode.EDIT || unsettled?.written == false) this
+    else leaveEditor(modeBeforeEdit, refresh)
+
+/** The editor crashed with its text. That gives nothing up: what was unsaved or in doubt stays until the user reads the file again or leaves. */
+internal fun FileViewerUiState.editorLost() = if (docMode != DocViewMode.EDIT) this else copy(
+    docMode = modeBeforeEdit, canUndo = false, canRedo = false, pendingSave = null,
+)

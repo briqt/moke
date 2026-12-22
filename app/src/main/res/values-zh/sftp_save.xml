@@ -19,6 +19,6 @@
     <string name="sftp_save_missing_prompt">远端文件已不存在，是否重新创建？</string>
     <string name="sftp_save_recreate">重新创建</string>
     <string name="sftp_save_link">是否覆盖此链接当前指向的文件？</string>
-    <string name="sftp_save_draft_changed">草稿已变更，请重新保存以核对远端文件。</string>
-    <string name="sftp_save_expired">无法确认保存结果，请核对远端文件。</string>
+    <string name="sftp_save_again">未保存，请再次保存以核对远端文件。</string>
+    <string name="sftp_save_ahead">较早的版本已保存，之后的修改还没有。再次保存会先核对。</string>
 </resources>

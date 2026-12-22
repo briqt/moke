@@ -76,7 +76,7 @@ class SftpSaveIntegrationTest {
                         val saved = settled()
                         assertEquals(1, saved.savedCount)
                         files.viewerSavedShown(1)
-                        assertFalse(files.viewerState.value.dirty)
+                        assertFalse(files.viewerState.value.unsaved)
                         assertEquals(6L, files.state.value.entries.single { it.path == path }.size)
                         val loaded = other.inspectAndRead(path)
                         assertEquals("draft\n", (loaded as RemoteFileContent.Text).decoded.text)

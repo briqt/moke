@@ -30,6 +30,7 @@ import com.briqt.moke.net.NetHostTest
 import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.terminal.sftp.DecodedText
 import com.briqt.moke.terminal.sftp.EnqueueResult
+import com.briqt.moke.terminal.sftp.FileEvidence
 import com.briqt.moke.terminal.sftp.KernelFiles
 import com.briqt.moke.terminal.sftp.LineEnding
 import com.briqt.moke.terminal.sftp.RemoteEntry
@@ -46,6 +47,7 @@ import com.briqt.moke.ui.FilesController
 import com.briqt.moke.ui.FilesWork
 import com.briqt.moke.ui.MokeViewModel
 import com.briqt.moke.ui.PreviewTestStorage
+import com.briqt.moke.ui.UnsettledSave
 import com.briqt.moke.ui.finishTerminalApplication
 import java.io.File
 import java.io.DataInputStream
@@ -348,7 +350,7 @@ class KernelNetworkTest {
                 active = true, path = "/a", name = "a", docMode = DocViewMode.EDIT, dirty = true, canUndo = true,
                 content = RemoteFileContent.Text(RemoteFileSnapshot("/a", "a", 1, 1, false, false, null, ""), PreviewFormat.CODE_OR_TEXT,
                     DecodedText("a", TextCharset.UTF_8, false, LineEnding.LF)),
-                editRevision = 4, documentRevision = 2, reviewRequired = true,
+                editRevision = 4, documentRevision = 2, unsettled = UnsettledSave(written = false, FileEvidence("/a", null, null, null, null)),
             )
             old.hidden<MutableStateFlow<FileViewerUiState>>("_viewerState").value = draft
             val untouched = listOf(other, newer).map { it.state.value }

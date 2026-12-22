@@ -86,7 +86,7 @@ class FileViewerDraftTest {
             val before = reports.size
             fixture.written(request)
             fixture.onActivity { reports.take(before).forEach { it() } }
-            assertTrue("the opened text is not what the file holds now", viewer.value.dirty)
+            assertTrue("the opened text is not what the file holds now", viewer.value.unsaved)
             await("saved text compared") { reports.size > before }
             fixture.onActivity { late = null; reports.drop(before).forEach { it() } }
             assertTrue(viewer.value.dirty)
@@ -121,7 +121,7 @@ class FileViewerDraftTest {
             await("editing ended") { viewer.value.docMode == DocViewMode.SOURCE }
             fixture.type("C")
             assertEquals(request.body, fixture.text())
-            assertTrue(!viewer.value.dirty)
+            assertTrue(!viewer.value.unsaved)
         }
     }
 
@@ -130,12 +130,12 @@ class FileViewerDraftTest {
         fun update(change: FileViewerUiState.() -> FileViewerUiState) { viewer.value = viewer.value.change() }
         FileViewerScreen(
             state = viewer.value, hostId = "h", onRetry = {}, onLoadTail = {}, onToggleWrap = {},
-            onSetDocMode = { update { copy(docMode = it) } },
+            onSetDocMode = { update { leaveEditor(it, "") } },
             onEditorState = { count, dirty, undo, redo ->
                 val report = { update { editorChanged(count, dirty, undo, redo) } }
                 late?.add(report) ?: report()
             },
-            onSavedShown = { update { savedShown(it) } },
+            onSavedShown = { update { savedShown(it, "") } }, onEditorLost = { update { editorLost() } },
             onSave = { submitted = it }, onConfirmConflictOverwrite = {}, onDismissConflict = {}, onClearSaveError = {},
             onDownload = {}, onDownloadExternal = { _, _ -> null }, onRecover = {}, onBack = {},
         )

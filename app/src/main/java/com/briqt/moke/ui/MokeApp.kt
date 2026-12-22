@@ -383,11 +383,11 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
     }
 
     // 点后台保活通知：只有一个会话就直接进它，多个就进会话列表；停在文件页的先断开 SFTP。
-    LaunchedEffect(openSessionsRequest, screen, fileViewerState.dirty, fileViewerState.saving) {
+    LaunchedEffect(openSessionsRequest, screen, fileViewerState.unsaved, fileViewerState.saving) {
         val req = openSessionsRequest ?: return@LaunchedEffect
         // Queue notification navigation until editing finishes instead of discarding a draft.
         if (screen is Screen.Edit || screen is Screen.NetworkEdit || screen is Screen.KeyEdit || screen is Screen.SyncSetup ||
-            (screen is Screen.FileViewer && (fileViewerState.dirty || fileViewerState.saving))
+            (screen is Screen.FileViewer && (fileViewerState.unsaved || fileViewerState.saving))
         ) return@LaunchedEffect
         if (screen is Screen.Files || screen is Screen.FileViewer) vm.closeFiles()
         val list = vm.sessions.sessions.value
@@ -410,7 +410,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
     val shareUpload by vm.shareUpload.collectAsState()
     // Like notification navigation: wait until an edit or an unsaved file finishes instead of leaving it.
     val shareBlocked = screen is Screen.Edit || screen is Screen.NetworkEdit || screen is Screen.KeyEdit || screen is Screen.SyncSetup ||
-        (screen is Screen.FileViewer && (fileViewerState.dirty || fileViewerState.saving))
+        (screen is Screen.FileViewer && (fileViewerState.unsaved || fileViewerState.saving))
     if (!shareBlocked) shareUpload?.let { request ->
         key(request) {
             fun finishShare(destination: Screen) {
@@ -1089,6 +1089,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                 onToggleWrap = { vm.toggleFileViewerWrap() },
                 onEditorState = vm::updateFileViewerEditorState,
                 onSavedShown = { vm.fileViewerSavedShown(it) },
+                onEditorLost = { vm.fileViewerEditorLost() },
                 onSave = { content -> vm.saveFileViewerText(content) },
                 onConfirmConflictOverwrite = { vm.confirmFileViewerConflictOverwrite(it) },
                 onDismissConflict = { vm.dismissFileViewerConflict(it) },
