@@ -48,6 +48,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowChoreographer
+import org.robolectric.shadows.ShadowDialog
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
@@ -82,14 +83,17 @@ class RecoveryUiTest {
         try {
             activity.get().setContent(content = content)
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500))
-            val root = activity.get().window.decorView.allViews.filterIsInstance<RootForTest>().single()
+            /** The page, or the dialog in front of it. */
+            fun root() = (ShadowDialog.getLatestDialog()?.takeIf { it.isShowing }?.window ?: activity.get().window)
+                .decorView.allViews.filterIsInstance<RootForTest>().single()
             fun rendered(): List<SemanticsNode> {
                 // Allow asynchronous loads and the subsequent scaffold layout to complete.
                 repeat(8) {
                     Snapshot.sendApplyNotifications()
                     shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32))
-                    root.measureAndLayoutForTest()
+                    root().measureAndLayoutForTest()
                 }
+                val root = root()
                 root.updateSemanticsForTest()
                 return nodes(root.semanticsOwner.unmergedRootSemanticsNode)
             }
@@ -172,35 +176,101 @@ class RecoveryUiTest {
         }
     }
 
+    private val tailnet = NetworkEntry(name = "net", kind = NetworkKind.TAILSCALE, controlUrl = "https://a.example")
+    private var phase by mutableStateOf(TailnetPhase.NOT_LOGGED_IN)
+    /** The network cannot be saved, so nothing is sent. */
+    private var refused = false
+    /** What each login sent: the key and the control server. */
+    private val sent = mutableListOf<Pair<String, String>>()
+
+    private fun loginForm(script: (rendered: () -> List<SemanticsNode>) -> Unit) = steps({
+        NetworkEditScreen(
+            kind = tailnet.kind, initial = tailnet, networks = listOf(tailnet.summary()),
+            live = MokeViewModel.NetworkLive(phases = mapOf(tailnet.id to phase)), loginFlows = emptyMap(),
+            hostsUsing = { 0 }, moshHostsUsing = { 0 }, liveSessionsUsing = { 1 }, fileNetworks = emptySet(), onWatch = {},
+            onSave = { _, _ -> error("Unexpected save") },
+            onLogin = { saved, key, _ ->
+                if (refused) StoreResult.Failed(StoreFailure.IO) else { sent += key to saved.controlUrl; StoreResult.Saved(saved) }
+            },
+            onReopenLogin = {}, onCancelLogin = {}, onLogout = { phase = TailnetPhase.NOT_LOGGED_IN; StoreResult.Saved(Unit) },
+            onDelete = { error("Unexpected delete") }, onClose = { error("Unexpected close") },
+        )
+    }, script)
+
+    private fun SemanticsNode.type(text: String) = assertTrue(config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(text)))
+    private fun List<SemanticsNode>.fields() = filter { SemanticsActions.SetText in it.config }
+    private fun List<SemanticsNode>.typeKey(text: String) = fields().last().type(text)
+    /** The field below the name. */
+    private fun List<SemanticsNode>.typeServer(text: String) = fields()[1].type(text)
+
     @Test fun aKeyThatDidNotLogInYetIsKeptForTheNextTry() {
-        val entry = NetworkEntry(name = "net", kind = NetworkKind.TAILSCALE, controlUrl = "https://control.example")
-        fun live(phase: TailnetPhase) = MokeViewModel.NetworkLive(phases = mapOf(entry.id to phase))
-        var shown by mutableStateOf(live(TailnetPhase.EXPIRED))
-        val keys = mutableListOf<String>()
-        steps({
-            NetworkEditScreen(
-                kind = entry.kind, initial = entry, networks = listOf(entry.summary()), live = shown, loginFlows = emptyMap(),
-                hostsUsing = { 0 }, moshHostsUsing = { 0 }, liveSessionsUsing = { 1 }, fileNetworks = emptySet(), onWatch = {},
-                onSave = { _, _ -> error("Unexpected save") },
-                onLogin = { saved, key, _ -> keys += key; StoreResult.Saved(saved) },
-                onReopenLogin = {}, onCancelLogin = {}, onLogout = { error("Unexpected logout") },
-                onDelete = { error("Unexpected delete") }, onClose = { error("Unexpected close") },
-            )
-        }) { rendered ->
+        phase = TailnetPhase.EXPIRED
+        loginForm { rendered ->
             rendered().tap(R.string.field_auth_key)
-            val field = rendered().last { SemanticsActions.SetText in it.config }
-            assertTrue(field.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("key-1")))
+            rendered().typeKey("key-1")
             repeat(2) { rendered().tap(R.string.action_login) }
             rendered()
-            assertEquals(listOf("key-1", "key-1"), keys)
-            // It logged in: there is no key left to use for another login.
-            shown = live(TailnetPhase.ACTIVE)
+            assertEquals(listOf("key-1", "key-1"), sent.map { it.first })
+            // It logged in: there is no key left to use for another login. The node may have stopped again before the
+            // page saw it running.
+            for (done in listOf(TailnetPhase.ACTIVE, TailnetPhase.LOGGED_IN)) {
+                val logins = sent.size
+                phase = done
+                rendered()
+                phase = TailnetPhase.EXPIRED
+                rendered().tap(R.string.action_login)
+                rendered()
+                assertEquals(logins, sent.size)
+                rendered().typeKey("key-2")
+                rendered().tap(R.string.action_login)
+                rendered()
+                assertEquals(logins + 1, sent.size)
+            }
+
+            phase = TailnetPhase.LOGGED_IN
+            rendered().tap(R.string.action_logout)
+            rendered().tap(R.string.action_logout)
             rendered()
-            shown = live(TailnetPhase.EXPIRED)
+            assertEquals(TailnetPhase.NOT_LOGGED_IN, phase)
             rendered().tap(R.string.action_login)
             rendered()
-            assertEquals(2, keys.size)
+            assertEquals(4, sent.size)
         }
+    }
+
+    @Test fun aKeyIsOnlyForTheServerItWasSentTo() = loginForm { rendered ->
+        fun login() { rendered().tap(R.string.action_login); rendered() }
+        rendered().tap(R.string.field_auth_key)
+        // Not sent yet: it waits for the right address.
+        rendered().typeKey("key-1")
+        refused = true
+        login()
+        refused = false
+        rendered().typeServer("https://b.example")
+        rendered().tap(R.string.action_save_and_login)
+        login()
+        assertEquals(List(2) { "key-1" to "https://b.example" }, sent)
+        rendered().typeServer("https://c.example")
+        rendered().tap(R.string.action_save_and_login)
+        rendered()
+        assertEquals(2, sent.size)
+        // Nor does it come back with the address.
+        rendered().typeServer("https://b.example")
+        login()
+        assertEquals(2, sent.size)
+        rendered().typeKey("key-2")
+        login()
+        // Another key took its place, which was not sent yet.
+        rendered().typeKey("key-3")
+        rendered().typeServer("https://c.example")
+        rendered().tap(R.string.action_save_and_login)
+        rendered()
+        assertEquals(listOf("key-2" to "https://b.example", "key-3" to "https://c.example"), sent.drop(2))
+        // The official server is another one as well.
+        rendered().tap(R.string.control_official)
+        rendered().tap(R.string.control_self_hosted)
+        login()
+        assertEquals(4, sent.size)
     }
 
     @Test fun failedKeySaveShowsOneStorageDiagnostic() {

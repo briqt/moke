@@ -283,6 +283,8 @@ fun NetworkEditScreen(
     var deviceName by remember(id) { mutableStateOf(base.deviceName.ifBlank { if (initial == null) defaultDeviceName else "" }) }
     var useAuthKey by remember(id) { mutableStateOf(false) }
     var authKey by remember(id) { mutableStateOf("") }
+    /** The key last sent to log in, and the control server it was for. */
+    var sentKey by remember(id) { mutableStateOf<Pair<String, String>?>(null) }
     var proxyType by remember(id) { mutableStateOf(base.proxyType) }
     var proxyHost by remember(id) { mutableStateOf(base.proxyHost) }
     var proxyPort by remember(id) { mutableStateOf(if (initial == null) defaultPort(base.proxyType).toString() else base.proxyPort.toString()) }
@@ -320,9 +322,23 @@ fun NetworkEditScreen(
     // The key comes last.
     fun rawDraft() = listOf<Any>(name, official, controlUrl, deviceName, proxyType, proxyHost, proxyPort, username, password, extraCa, authKey)
     var baseline by remember(id) { mutableStateOf(rawDraft()) }
+    fun control() = if (official) NetworkEntry.OFFICIAL_CONTROL_URL else controlUrl.trim()
+    fun clearKey() {
+        baseline = baseline.dropLast(1) + ""
+        authKey = ""
+        sentKey = null
+    }
+    /** A key goes to the one server it was sent to. One that was not sent yet may still be for any. */
+    fun controlEdited() {
+        val (key, server) = sentKey ?: return
+        if (server == control()) return
+        val typed = authKey
+        clearKey()
+        if (typed.trim() != key) authKey = typed
+    }
     fun current(): NetworkEntry = when (kind) {
         NetworkKind.TAILSCALE -> (savedEntry ?: base).copy(name = name.trim(), kind = kind,
-            controlUrl = if (official) NetworkEntry.OFFICIAL_CONTROL_URL else controlUrl.trim(), deviceName = deviceName.trim())
+            controlUrl = control(), deviceName = deviceName.trim())
         NetworkKind.PROXY -> (savedEntry ?: base).copy(name = name.trim(), kind = kind, proxyType = proxyType,
             proxyHost = proxyHost.trim(), proxyPort = requireNotNull(portValue), username = username,
             password = if (proxyType == ProxyType.SOCKS4) "" else password,
@@ -342,6 +358,8 @@ fun NetworkEditScreen(
         actionFailure = false
         val editing = savedEntry != null
         val key = if (useKey) authKey.trim() else ""
+        val sentBefore = sentKey
+        if (useKey) sentKey = key to draft.controlUrl
         submitting = true
         failure = null
         scope.launch {
@@ -355,7 +373,8 @@ fun NetworkEditScreen(
                         if (login) { authSubmitted = false; baseline = rawDraft() }
                         else onClose(result.value.id)
                     }
-                    is StoreResult.Failed -> { failure = result.reason; targets[9].reveal(false) }
+                    // Not saved, so not sent either.
+                    is StoreResult.Failed -> { sentKey = sentBefore; failure = result.reason; targets[9].reveal(false) }
                 }
             } catch (cancelled: CancellationException) { throw cancelled
             } catch (_: Exception) { failure = StoreFailure.IO; targets[9].reveal(false)
@@ -373,7 +392,7 @@ fun NetworkEditScreen(
                 val result = if (delete) onDelete(entry) else onLogout(entry)
                 currentCoroutineContext().ensureActive()
                 when (result) {
-                    is StoreResult.Saved -> if (delete) onClose(null)
+                    is StoreResult.Saved -> if (delete) onClose(null) else clearKey()
                     is StoreResult.Failed -> { failure = result.reason; targets[9].reveal(false) }
                 }
             } catch (cancelled: CancellationException) { throw cancelled
@@ -384,8 +403,8 @@ fun NetworkEditScreen(
     val flow = loginFlows[id]
     val phase = if (kind == NetworkKind.TAILSCALE) live.phase(id, saved = savedEntry != null) else null
     LaunchedEffect(phase) {
-        // The key did its work. Nothing else in the draft changes with it.
-        if (phase == TailnetPhase.ACTIVE) { baseline = baseline.dropLast(1) + ""; authKey = "" }
+        // The key did its work. The node may have stopped again before this page saw it running.
+        if (phase == TailnetPhase.ACTIVE || phase == TailnetPhase.LOGGED_IN) clearKey()
     }
     val controlLocked = !base.summary().invalidControl && phase != null && phase != TailnetPhase.NOT_LOGGED_IN
     val title = stringResource(when {
@@ -418,8 +437,8 @@ fun NetworkEditScreen(
             when (kind) {
                 NetworkKind.TAILSCALE -> {
                     LabeledChoices(stringResource(R.string.field_control), listOf(stringResource(R.string.control_official), stringResource(R.string.control_self_hosted)),
-                        if (official) 0 else 1, { official = it == 0 }, enabled = !controlLocked && !submitting)
-                    if (!official) FormTextField(controlUrl, { controlUrl = it }, stringResource(R.string.field_control_url), error = urlError,
+                        if (official) 0 else 1, { official = it == 0; controlEdited() }, enabled = !controlLocked && !submitting)
+                    if (!official) FormTextField(controlUrl, { controlUrl = it; controlEdited() }, stringResource(R.string.field_control_url), error = urlError,
                         submitted = submitted, enabled = !controlLocked && !submitting, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next), modifier = Modifier.editorTarget(targets[1]))
                     if (controlLocked) InfoNote(stringResource(R.string.control_locked_note))
                     FormTextField(deviceName, { deviceName = it }, stringResource(R.string.field_device_name), error = deviceError, submitted = submitted,
