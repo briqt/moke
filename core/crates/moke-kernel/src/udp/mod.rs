@@ -578,9 +578,14 @@ impl Driver {
                 if self.closing || ended {
                     return Err(Error::Closed);
                 }
+                // A pause holds back datagrams and input, never a deadline: the
+                // review may take longer than the session may last. The next
+                // turn samples the time again and ends an expired session.
+                let delay = self.peer.timer_ms(now).unwrap_or(u64::MAX);
                 tokio::select! {
                     changed = self.ports.facts.changed() => controls_open = changed.is_ok(),
                     _ = self.ports.paint.closed() => return Err(Error::Closed),
+                    _ = wait(delay) => (),
                 }
                 continue;
             }
@@ -770,13 +775,17 @@ impl Driver {
                 result = async { (&mut self.backend.as_mut().unwrap().pending.as_mut().unwrap().1).await }, if refreshing => {
                     self.refresh_result(result);
                 }
-                _ = async {
-                    if delay == u64::MAX { pending::<()>().await; }
-                    tokio::time::sleep(Duration::from_millis(delay)).await
-                } => (),
+                _ = wait(delay) => (),
             }
         }
     }
+}
+
+async fn wait(delay: u64) {
+    if delay == u64::MAX {
+        pending::<()>().await;
+    }
+    tokio::time::sleep(Duration::from_millis(delay)).await
 }
 
 fn permanent(error: &io::Error) -> bool {

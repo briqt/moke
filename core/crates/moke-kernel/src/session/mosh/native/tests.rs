@@ -94,6 +94,11 @@ async fn a_network_refusal_is_explained_once_before_the_link_starts() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_unfinished_review_cannot_keep_the_relay_past_the_deadline() {
+    exercise(Scenario::Unreviewed).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn unrelated_writes_recheck_without_restarting_or_losing_a_refresh() {
     exercise(Scenario::Stale).await;
 }
@@ -108,8 +113,21 @@ enum Scenario {
     Invalid,
     Abandon,
     Stale,
+    Unreviewed,
     /// The proxy type, the relay's opening or its start is refused with this code.
     Refused(&'static str),
+}
+
+const SIZE: Pty = Pty {
+    cols: 80,
+    rows: 24,
+    px: 640,
+    py: 384,
+};
+
+fn key() -> super::super::remote::MoshKey {
+    let line = "MOSH CONNECT 1 AAAAAAAAAAAAAAAAAAAAAA";
+    super::super::remote::parse_connect(line).unwrap().key
 }
 
 fn refreshes(bridge: &FakeBridge) -> Vec<u64> {
@@ -412,6 +430,39 @@ async fn exercise(case: Scenario) {
                     .len(),
                 1
             );
+            if case == Scenario::Unreviewed {
+                let hooks = setup.hooks.clone();
+                let cell = Arc::new(cell);
+                let launch = Launch {
+                    endpoint: "127.0.0.1:1".parse().unwrap(),
+                    setup: Some(setup),
+                    key: key(),
+                    size: SIZE,
+                };
+                let pools = Pools::new(port.handle.clone(), 1, 1, 1);
+                let launched = Native { pools }.launch(launch, Reclaim::new(cell.clone())).await;
+                let link = launched.unwrap_or_else(|e| panic!("{e:?}"));
+                // The host starts a review after a wake and never settles it.
+                session.begin_resume(9);
+                let sent = hooks.trace.sent.load(Ordering::Acquire);
+                let ended = loop {
+                    let Ok(ClientEvent::Presentation(event)) = link.clone().next().await else {
+                        panic!("a process event")
+                    };
+                    if let udp::Event::Ended(result) = event {
+                        break result;
+                    }
+                };
+                assert!(ended.is_err());
+                assert_eq!(hooks.trace.sent.load(Ordering::Acquire), sent);
+                super::super::finish_guard(&port, guard, &cell).await;
+                assert_eq!(cell.hooks.reclaimed.load(Ordering::Acquire), 1);
+                let closed = bridge.find(|c| matches!(c, NetCall::CloseRelay { .. }));
+                assert_eq!(closed.len(), 1);
+                session.stop();
+                assert!(net.finish(root).await);
+                return;
+            }
             let control = udp::test_control();
             let (tx, rx) = mpsc::channel(1);
             let join = async {
@@ -566,10 +617,8 @@ async fn a_link_that_cannot_open_reports_its_own_reason() {
     let launch = Launch {
         endpoint: "127.0.0.1:1".parse().unwrap(),
         setup: Some(Setup::new(platform, Arc::default()).await.unwrap()),
-        key: super::super::remote::parse_connect("MOSH CONNECT 1 AAAAAAAAAAAAAAAAAAAAAA")
-            .unwrap()
-            .key,
-        size: Pty { cols: 80, rows: 24, px: 640, py: 384 },
+        key: key(),
+        size: SIZE,
     };
     let cell = Arc::new(Cell {
         guard: Default::default(),

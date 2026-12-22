@@ -405,6 +405,65 @@ async fn a_reserved_write_observes_drain_before_the_reader_finishes() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_pause_that_is_never_reviewed_still_ends_at_the_protocol_deadline() {
+    const DAY: u64 = 86_400_000;
+    // No first screen, a shutdown whose base never came, and a silent day.
+    for (shown, closing, limit) in [(false, false, 15_000), (false, true, 10_000), (true, false, DAY)] {
+        bounded(async {
+            let (pools, socket, driver, mut client, budget) = setup(None).await;
+            let scenario = async {
+                let from = packet(&socket, 0).await;
+                let packets: &[&[u8]] = match (shown, closing) {
+                    (true, _) => &[P1_0, P1_1],
+                    (_, true) => &[P2_0],
+                    _ => &[],
+                };
+                for bytes in packets {
+                    socket.send_to(bytes, from).await.unwrap();
+                }
+                if shown {
+                    let Event::Paint(first) = client.reader.next().await else {
+                        panic!("missing screen")
+                    };
+                    assert!(first.present(GRID, None, |_| Ok(())).unwrap());
+                }
+                if closing {
+                    assert!(matches!(client.reader.next().await, Event::Draining));
+                }
+                client.control.suspend();
+                // Nothing touches the controls from here on.
+                for _ in 0..64 {
+                    tokio::task::yield_now().await;
+                }
+                let mut buf = [0; 2049];
+                while socket.try_recv_from(&mut buf).is_ok() {}
+                advance(Duration::from_millis(limit - 1)).await;
+                for _ in 0..64 {
+                    tokio::task::yield_now().await;
+                }
+                assert!(client.reader.end.try_recv().is_err(), "ended early at {limit}");
+                advance(Duration::from_millis(2)).await;
+                let ended = loop {
+                    match client.reader.next().await {
+                        Event::Draining => {}
+                        Event::Paint(last) => {
+                            last.present(GRID, None, |_| Ok(())).unwrap();
+                        }
+                        Event::Ended(result) => break result,
+                    }
+                };
+                assert!(ended.is_err());
+                assert!(socket.try_recv_from(&mut buf).is_err(), "sent while paused");
+            };
+            let (result, ()) = tokio::join!(driver.run(&pools), scenario);
+            assert!(result.is_err());
+            assert_eq!(budget.used(), 0);
+        })
+        .await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_failed_silent_refresh_blocks_resume_until_the_next_success() {
     bounded(async {
         let (tx, mut rx) = mpsc::channel(1);
