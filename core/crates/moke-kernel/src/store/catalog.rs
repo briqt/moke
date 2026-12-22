@@ -1,7 +1,7 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::{Block, ReadState, Storage, edit};
+use super::{Block, ReadState, Storage, edit, exec::ReadPolicy};
 use crate::network::{Boxed, Catalog, Config, NetworkList, Setup, bridge::Secret};
 use crate::{control::OperationId, port::Port};
 use moke_domain::network::codes::NetCode;
@@ -69,7 +69,7 @@ impl Catalog for BoundCatalog {
             // is read again later, not waited for.
             let view = self
                 .storage
-                .view(self.root, vec![Block::Networks], false, false)
+                .read_view(self.root, vec![Block::Networks], ReadPolicy::Retry, false)
                 .await
                 .ok_or(NetCode::Busy)?;
             let block = view.block(Block::Networks);
@@ -90,7 +90,10 @@ impl Catalog for BoundCatalog {
         let id = host.to_owned();
         Box::pin(async move {
             let names = vec![Block::Hosts, Block::Networks, Block::Keys];
-            let Some(view) = self.storage.view(self.root, names, false, false).await else {
+            let read = self
+                .storage
+                .read_view(self.root, names, ReadPolicy::Retry, false);
+            let Some(view) = read.await else {
                 return RouteDecision::Loading;
             };
             let state = |name| match view.block(name).state {

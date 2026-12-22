@@ -78,6 +78,15 @@ impl Joined {
         j
     }
 
+    /// Every list fails to open once the networks were listed at startup.
+    async fn unreadable(docs: impl IntoIterator<Item = (Block, Value)>) -> Self {
+        let j = Self::new(docs).await;
+        j.f.flow.backend.disk.lock().unwrap().unreadable = true;
+        let names = vec![Block::Hosts, Block::Networks, Block::Keys];
+        j.f.flow.store.view(id(1), names, false, true).await;
+        j
+    }
+
     fn net(&self) -> &crate::network::Network {
         &self.f.flow.port.network
     }
@@ -195,6 +204,9 @@ async fn e10_a_login_saves_prepares_and_starts_a_new_network() {
     for bad in [
         json!({"id":"p","kind":"PROXY","name":"P"}),
         json!({"id":"y","kind":"TAILSCALE","name":"Y","controlUrl":"https://u:p@a.example"}),
+        json!({"id":"y","kind":"TAILSCALE","name":"Y","controlUrl":"http://a.example"}),
+        json!({"id":"y","kind":"TAILSCALE","name":"Y","controlUrl":"https://a.example:70000"}),
+        json!({"id":"y","kind":"TAILSCALE","name":"Y","controlUrl":"https://a.example","deviceName":"a.b"}),
     ] {
         let refused = j.login(bad, false).await.unwrap();
         assert_eq!(refused.status, StoreStatus::Invalid);
@@ -219,7 +231,10 @@ async fn e10_a_login_saves_prepares_and_starts_a_new_network() {
         assert_eq!(saved.unwrap().status, StoreStatus::Saved);
     }
     // A save the store refuses is the form's to show.
-    let refused = j.login(tailnet("gone", ""), true).await.unwrap();
+    let refused = j
+        .login(tailnet("gone", "https://a.example"), true)
+        .await
+        .unwrap();
     assert_eq!(refused.status, StoreStatus::Missing);
     let all = j.net().changes(0).await.networks;
     assert_eq!(all.len(), 4);
@@ -333,13 +348,50 @@ async fn e12_the_check_before_connecting_reads_the_stored_route() {
     let (answer, _) = j.net().preflight("plain").await;
     assert_eq!(answer, Preflight::Refused(Recovery::Retry));
     j.f.finish().await;
+}
 
-    let f = Fixture::new([], json!({}));
-    f.flow.backend.disk.lock().unwrap().unreadable = true;
-    let catalog = f.flow.store.network_catalog(&f.flow.port).unwrap();
-    assert!(matches!(
-        catalog.route("plain").await,
-        moke_domain::RouteDecision::Unreadable { .. }
-    ));
-    f.finish().await;
+/// The check does not wait for a write whose outcome is still unknown. Only
+/// a host that needs the list written is told that it is loading.
+#[tokio::test(start_paused = true)]
+async fn e12_an_unresolved_write_holds_no_check_up() {
+    let hosts = json!([{"id":"plain"}, {"id":"routed","networkId":"p"}]);
+    let mut j = Joined::new([(Block::Hosts, hosts)]).await;
+    j.f.flow.backend.disk.lock().unwrap().lose_network = true;
+    let entry = bytes(json!({"id":"p","kind":"PROXY","name":"P","proxyHost":"proxy.example"}));
+    let editing = false;
+    j.submit(2, StoreEdit::NetworkPut { entry, editing });
+    let resolve = j.f.resolve.recv().await.unwrap();
+    let loading = Preflight::Refused(Recovery::Retry);
+    for (host, answer) in [("plain", Preflight::Ok), ("routed", loading)] {
+        let check = tokio::time::timeout(LIMIT, j.net().preflight(host)).await;
+        assert_eq!(check.unwrap().0, answer, "{host}");
+    }
+    resolve.send(()).unwrap();
+    j.finish().await;
+}
+
+/// A list that could not be read once is read again by whoever asks next.
+/// Nobody else has to refresh it: neither a check nor a subscriber already
+/// waiting stays with the failure.
+#[tokio::test(start_paused = true)]
+async fn e12_an_unreadable_list_is_read_again() {
+    let hosts = json!([{"id":"plain","host":"server.example","username":"u"}]);
+    let j = Joined::unreadable([(Block::Networks, json!([])), (Block::Hosts, hosts)]).await;
+    for _ in 0..2 {
+        let (answer, decision) = j.net().preflight("plain").await;
+        assert_eq!(answer, Preflight::Refused(Recovery::Retry));
+        let unreadable = moke_domain::RouteDecision::Unreadable {
+            catalog: moke_domain::RouteCatalogKind::Hosts,
+        };
+        assert_eq!(decision, unreadable);
+    }
+    let net = j.net().clone();
+    let waiting = tokio::spawn(async move { net.changes(0).await });
+    tokio::time::advance(Duration::from_secs(3)).await;
+    assert!(!waiting.is_finished());
+    j.f.flow.backend.disk.lock().unwrap().unreadable = false;
+    let changes = tokio::time::timeout(LIMIT, waiting).await.unwrap().unwrap();
+    assert!(changes.networks.is_empty());
+    assert_eq!(j.net().preflight("plain").await.0, Preflight::Ok);
+    j.finish().await;
 }

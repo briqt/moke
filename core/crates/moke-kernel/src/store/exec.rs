@@ -16,6 +16,8 @@ use tokio::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReadPolicy {
     Immediate,
+    /// Immediate, but a block an earlier read could not open is read again.
+    Retry,
     Wait,
     Backup,
 }
@@ -371,7 +373,7 @@ impl<B: Blobs> Executor<B> {
                 {
                     return;
                 }
-                if policy != ReadPolicy::Immediate
+                if matches!(policy, ReadPolicy::Wait | ReadPolicy::Backup)
                     && names.iter().any(|n| self.cache.pending.contains(n))
                 {
                     if self.parked.len() < 64 {
@@ -386,10 +388,10 @@ impl<B: Blobs> Executor<B> {
                     return;
                 }
                 for name in &names {
-                    // A waiting caller asks again until its route is readable,
-                    // so an earlier failure to open a block cannot answer it.
-                    let retry =
-                        policy == ReadPolicy::Wait && self.cache.unreadable_before(*name, since);
+                    // These callers ask again until their blocks are readable,
+                    // so an earlier failure to open one cannot answer them.
+                    let retry = matches!(policy, ReadPolicy::Wait | ReadPolicy::Retry)
+                        && self.cache.unreadable_before(*name, since);
                     if !self.cache.pending.contains(name)
                         && (refresh || retry || !self.cache.blocks.contains_key(name))
                     {

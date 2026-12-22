@@ -7,7 +7,8 @@
 use super::{Storage, StoreBytes, StoreEdit, StoreResult, StoreStatus, edit};
 use crate::control::OperationId;
 use crate::network::{Boxed, LoginSteps};
-use moke_domain::store::{RestoreNetwork, RestoreNetworkKind, route_network};
+use moke_domain::network::{login::startable, url};
+use moke_domain::store::{RestoreNetwork, route_network};
 use moke_domain::{RouteNetwork, RouteNetworkConfig};
 use std::sync::Arc;
 
@@ -58,9 +59,11 @@ impl LoginSteps for Bound {
     fn tailnet(&self, entry: &StoreBytes) -> Option<RouteNetwork> {
         let row = edit::draft::<RestoreNetwork>(entry).ok()?.record;
         let network = route_network(&row);
-        (row.kind == RestoreNetworkKind::Tailscale
-            && !matches!(network.config, RouteNetworkConfig::InvalidControl))
-        .then_some(network)
+        let usable = matches!(
+            &network.config,
+            RouteNetworkConfig::Tailscale { control_url } if url::valid(control_url)
+        );
+        (usable && startable(&row.device_name, "")).then_some(network)
     }
 
     fn save(&self, entry: StoreBytes, editing: bool) -> Boxed<'_, StoreResult> {

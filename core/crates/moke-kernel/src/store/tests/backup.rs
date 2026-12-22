@@ -54,7 +54,7 @@ impl Blobs for Backend {
                     }
                 }
                 let d = self.disk.lock().unwrap();
-                if d.unreadable && name == Block::Hosts {
+                if d.unreadable && matches!(name, Block::Hosts | Block::Networks) {
                     StoreReply::Unreadable
                 } else if let Some(v) = d.docs.get(&name) {
                     StoreReply::Present {
