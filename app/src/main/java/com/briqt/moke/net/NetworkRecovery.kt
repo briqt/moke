@@ -1,5 +1,6 @@
 package com.briqt.moke.net
 
+import com.briqt.moke.core.uniffi.networkFailureRecovery
 import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.Route
 import com.briqt.moke.data.RouteUnavailable
@@ -19,15 +20,11 @@ data class NetworkRecovery(
     val targetHostId: String? = null,
 )
 
+/** Which recovery a failure offers is the kernel's to say. */
 val NetworkException.recovery: NetworkRecovery?
-    get() = when (code) {
-        "NEEDS_LOGIN", "LOGIN_EXPIRED" -> NetworkRecovery(RecoveryKind.LOGIN_NETWORK, network)
-        "NEEDS_MACHINE_AUTH" -> NetworkRecovery(RecoveryKind.VIEW_NETWORK, network)
-        "PROXY_AUTH", "PROXY_TLS", "PROXY_NO_UDP", "PROXY_REFUSED", "INVALID_ARGUMENT", "CONTROL_CHANGED" ->
-            NetworkRecovery(RecoveryKind.EDIT_NETWORK, network)
-        "NOT_IN_TAILNET", "NAME_NOT_FOUND", "ROUTE_CHANGED" -> NetworkRecovery(RecoveryKind.EDIT_HOST)
-        "CANCELLED" -> null
-        else -> NetworkRecovery(RecoveryKind.RETRY, network)
+    get() = networkFailureRecovery(code)?.let { recovery ->
+        val kind = RecoveryKind.valueOf(recovery.name)
+        NetworkRecovery(kind, network.takeIf { kind != RecoveryKind.EDIT_HOST })
     }
 
 /** Identity-based traversal also tolerates malformed/custom Throwable cause cycles. */

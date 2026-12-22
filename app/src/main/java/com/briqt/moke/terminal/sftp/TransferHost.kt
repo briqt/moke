@@ -4,6 +4,8 @@ import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.*
 import com.briqt.moke.data.MissingKind
 import com.briqt.moke.data.Route
+import com.briqt.moke.net.connectCheck
+import com.briqt.moke.net.failure
 import com.briqt.moke.terminal.FileRequests
 import com.briqt.moke.terminal.HostAttempt
 import com.briqt.moke.terminal.KernelOwner
@@ -32,6 +34,9 @@ internal class TransferHost(
         val binding = saved.binding ?: return HostAnswer.Failure(
             if (saved.route == Route.Missing(MissingKind.HOST)) strings.hostGone() else strings.routeRefusal(saved.route), null,
         )
+        app.connectCheck(call.host, binding.route).failure(call.host)?.let {
+            return HostAnswer.Failure(strings.describeFailure(it, null), null)
+        }
         val host = app.kernelHost
         val owner = HostAttempt(app, app.connectionAccess, binding) {}
         return host.submitOwned(owner) { _, root ->

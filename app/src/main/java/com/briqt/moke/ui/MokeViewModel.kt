@@ -46,7 +46,14 @@ import com.briqt.moke.data.UserFont
 import com.briqt.moke.data.resolveRouteSummaries
 import com.briqt.moke.data.hostsUsingKey
 import com.briqt.moke.data.hostsUsingNetwork
+import com.briqt.moke.data.RouteUnavailable
+import com.briqt.moke.net.ConnectCheck
 import com.briqt.moke.net.NetworkException
+import com.briqt.moke.net.connectCheck
+import com.briqt.moke.net.connectFailureText
+import com.briqt.moke.net.failure
+import com.briqt.moke.net.networkRecovery
+import com.briqt.moke.net.settledConnectCheck
 import com.briqt.moke.net.NetworkManager
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
@@ -93,6 +100,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
+
+/** How long a tap on a host waits for what is still being read. */
+private const val PREFLIGHT_WAIT_MS = 3_000L
 
 class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -715,27 +725,20 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         data class Refused(val reason: String, val recovery: NetworkRecovery? = null) : Preflight
     }
 
-    suspend fun preflight(host: HostSummary): Preflight {
-        val route = routeOf(host.id)
-        if (route !is Route.Ok) return Preflight.Refused(route.refusalText(getApplication()).orEmpty(), route.recovery)
-        val net = route.network ?: return Preflight.Ok
-        if (net.kind == NetworkKind.TAILSCALE) {
-            val snapshot = networkManager.live(net)
-            val expired = snapshot.expired
-            if (expired) return Preflight.NeedsLogin(net, expired = true)
-            if (!snapshot.running) {
-                when (snapshot.loggedIn) {
-                    false -> return Preflight.NeedsLogin(net, expired = false)
-                    null -> {
-                        refreshNetworksOnce()
-                        return Preflight.Refused(str(R.string.net_state_checking), NetworkRecovery(RecoveryKind.RETRY))
-                    }
-                    true -> Unit
-                }
-            }
+    /** 冷启动时列表和登录状态可能还没读完：先等一等，读到就继续，等不到才提示。[again] 是用户点了「重试」。 */
+    suspend fun preflight(host: HostSummary, again: Boolean = false): Preflight {
+        if (again) refreshNetworkReads()
+        return when (val check = application.settledConnectCheck(host.id, PREFLIGHT_WAIT_MS)) {
+            ConnectCheck.Ok -> Preflight.Ok
+            is ConnectCheck.NeedsLogin -> Preflight.NeedsLogin(check.network, check.expired)
+            is ConnectCheck.Refused -> Preflight.Refused(check.route.refusalText(getApplication()).orEmpty(), check.route.recovery)
+            ConnectCheck.Checking -> Preflight.Refused(str(R.string.net_state_checking), NetworkRecovery(RecoveryKind.RETRY))
         }
-        return Preflight.Ok
     }
+
+    /** 不必拨号就知道会失败的原因，和拨号失败时同一套说法与恢复动作；null 表示照常去连。 */
+    private suspend fun refusalOf(hostId: String, route: Route): java.io.IOException? =
+        if (route is Route.Ok) application.connectCheck(hostId, route).failure(hostId) else RouteUnavailable(hostId, route)
 
     /** 该主机已记录的指纹（null=还没记录）。 */
     fun savedFingerprint(host: HostSummary): String? =
@@ -851,15 +854,16 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
             val intent = source.tmux.reconnectIntent()
             val picker = intent == TmuxIntent.None && ok?.host?.persistence == SessionPersistence.TMUX
             val host = ok?.host ?: source.host
+            val refused = refusalOf(source.host.id, route)
             val session = sessions.open(
                 networkEpoch = saved.epoch,
                 host = host, suppressLogin = picker,
                 jumpHost = ok?.jump, network = ok?.network,
-                refusal = route.refusalText(getApplication()),
+                refusal = refused?.connectFailureText(getApplication()),
                 tmuxIntent = intent, rememberEpoch = epoch, observeTmux = picker || intent != TmuxIntent.None,
                 sshInsteadOfMosh = useSsh || source.sshInsteadOfMosh,
             ).also {
-                it.recovery.value = route.recovery
+                it.recovery.value = refused?.networkRecovery()
                 it.setTitleOverrides(source.customPrefix.value, source.customTitle.value)
             }
             if (picker) tmuxSheets.prepareSelection(session.scopeKey)
@@ -886,13 +890,14 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         // A host-card action starts a new choice, not an implicit attachment to saved memory.
         val intent = TmuxIntent.None
         val picker = TmuxLaunchPolicy.requestsPicker(route)
+        val refused = refusalOf(host.id, route)
         val ts = sessions.open(
             networkEpoch = saved.epoch,
             host = current, suppressLogin = picker,
-            jumpHost = ok?.jump, network = ok?.network, refusal = route.refusalText(getApplication()),
+            jumpHost = ok?.jump, network = ok?.network, refusal = refused?.connectFailureText(getApplication()),
             tmuxIntent = intent,
             rememberEpoch = epoch, observeTmux = picker,
-        ).also { it.recovery.value = route.recovery }
+        ).also { it.recovery.value = refused?.networkRecovery() }
         if (picker) tmuxSheets.prepareSelection(ts.scopeKey)
         return ts.id
     }
@@ -926,12 +931,13 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         val route = saved.route
         val ok = route as? Route.Ok
         touchHost(source.host)
+        val refused = refusalOf(source.host.id, route)
         val ts = sessions.open(
             networkEpoch = saved.epoch,
             host = ok?.host ?: source.host, jumpHost = ok?.jump, network = ok?.network,
-            refusal = route.refusalText(getApplication()), carryFrom = source.takeIf { sessions.routeMatches(it, saved) },
+            refusal = refused?.connectFailureText(getApplication()), carryFrom = source.takeIf { sessions.routeMatches(it, saved) },
             sshInsteadOfMosh = sessions.keepsSshFallback(source, saved),
-        ).also { it.recovery.value = route.recovery }
+        ).also { it.recovery.value = refused?.networkRecovery() }
         ts.id
     }
 

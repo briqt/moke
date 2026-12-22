@@ -15,7 +15,9 @@ import com.briqt.moke.data.Route
 import com.briqt.moke.core.uniffi.attachmentDirectory
 import com.briqt.moke.core.uniffi.attachmentInsertion
 import com.briqt.moke.localized
+import com.briqt.moke.net.connectCheck
 import com.briqt.moke.net.connectFailureText
+import com.briqt.moke.net.failure
 import com.briqt.moke.terminal.KernelScreen
 import com.briqt.moke.terminal.KernelTerminal
 import com.briqt.moke.terminal.RefusedTransport
@@ -301,8 +303,11 @@ class AttachmentUploads(
             AttachSource(source.uri.toString(), source.displayName, source.mime, fallback)
         }
         if (!isCurrent(ts)) throw CancellationException("session closed")
+        val app = appContext as MokeApplication
+        val route = Route.Ok(ts.host, ts.jumpHost, ts.network)
+        app.connectCheck(ts.host.id, route).failure(ts.host.id)?.let { throw it }
         return uploadAttachments(
-            appContext as MokeApplication, Route.Ok(ts.host, ts.jumpHost, ts.network), ts.scopeKey.networkEpoch,
+            app, route, ts.scopeKey.networkEpoch,
             batch.session, sources, batch.expected, storageRoot = ts.fileBinding,
             barrier = { withdraw -> barrier(ts, batch, withdraw) },
         ) { bytes ->

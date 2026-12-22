@@ -21,6 +21,8 @@ import com.briqt.moke.data.Route
 import com.briqt.moke.data.routeSpec
 import com.briqt.moke.localized
 import com.briqt.moke.net.NetworkCuts
+import com.briqt.moke.net.connectCheck
+import com.briqt.moke.net.failure
 import com.briqt.moke.net.fileDialsDrained
 import com.briqt.moke.terminal.FILE_RETIREMENT_MILLIS
 import com.briqt.moke.terminal.HostAttempt
@@ -90,6 +92,7 @@ internal class KernelFiles(
         page?.let { return@withLock it }
         val admitting = attempt
         val (op, opened) = try {
+            app.connectCheck(binding.route.host.id, binding.route).failure(binding.route.host.id)?.let { throw it }
             val route = if (resolveBeforeAdmission) app.fileRoute(binding.route.host.id) else null
             if (route != null && (route.target != target || route.binding?.networkEpoch != binding.networkEpoch ||
                     (networkId != null && expectedBinding != null && expectedBinding != route.root))) {

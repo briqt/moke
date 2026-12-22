@@ -6,6 +6,10 @@ import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.*
 import com.briqt.moke.core.uniffi.TmuxScope as CoreScope
 import com.briqt.moke.data.*
+import com.briqt.moke.net.connectCheck
+import com.briqt.moke.net.connectFailureText
+import com.briqt.moke.net.failure
+import com.briqt.moke.net.networkRecovery
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -203,6 +207,9 @@ internal class KernelTmuxBackend(
                     val key = if (effect is TmuxEffect.OpenTemp) effect.step.scope
                         else (effect as TmuxEffect.OpenSession).step.scope
                     retryRoute(key) { route, saved ->
+                        // Asked first: nothing may wait between the claim and the connection it stands for.
+                        val refused = (context.applicationContext as MokeApplication)
+                            .connectCheck(route.host.id, route).failure(route.host.id)
                         storeMutex.withLock {
                             when (claim(saved)) {
                                 TmuxClaim.Stale -> return@withLock true
@@ -210,6 +217,7 @@ internal class KernelTmuxBackend(
                                 is TmuxClaim.Claimed -> Unit
                             }
                             if (effect is TmuxEffect.OpenTemp) {
+                                refused?.let { throw it }
                                 val temporary = sessions.open(
                                     networkEpoch = saved.target.epoch,
                                     host = route.host.copy(persistence = SessionPersistence.NONE, forwardPorts = ""),
@@ -231,7 +239,9 @@ internal class KernelTmuxBackend(
                                     host = route.host, jumpHost = route.jump, network = route.network,
                                     tmuxIntent = TmuxIntent.Open(effect.target.ref(), effect.takeOver),
                                     rememberEpoch = effect.ticket.toLong(), sshInsteadOfMosh = effect.sshFallback,
+                                    refusal = refused?.connectFailureText(context),
                                 )
+                                destination.recovery.value = refused?.networkRecovery()
                                 finish(TmuxAnswer.Opened(destination.id))
                             }
                             false

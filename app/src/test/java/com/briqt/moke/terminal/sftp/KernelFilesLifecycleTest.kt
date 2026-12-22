@@ -13,7 +13,7 @@ import com.briqt.moke.core.uniffi.TransferStamp
 import com.briqt.moke.core.uniffi.startTransfers
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.NetworkEntry
-import com.briqt.moke.data.NetworkKind
+import com.briqt.moke.data.StoreResult.Saved
 import com.briqt.moke.data.summary
 import com.briqt.moke.localized
 import com.briqt.moke.net.NetworkRecovery
@@ -21,6 +21,7 @@ import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.terminal.KernelOwner
 import com.briqt.moke.ui.FilesController
 import com.briqt.moke.ui.FilesWork
+import com.briqt.moke.ui.PreviewTestStorage
 import com.briqt.moke.ui.finishTerminalApplication
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -199,9 +200,16 @@ class KernelFilesLifecycleTest {
     }
 
     @Test(timeout = 60_000)
+    @Config(shadows = [PreviewTestStorage::class])
     fun recoveryAfterRefreshWaitsForTheReplacedRootOnItsNetworkOnly(): Unit = runBlocking {
-        val network = NetworkEntry(kind = NetworkKind.TAILSCALE).summary()
-        val target = host.copy(networkId = network.id)
+        // A page on a network opens for stored records only.
+        val saved = NetworkEntry(name = "files")
+        val stored = Host(host = "127.0.0.1", port = 1, username = "u", networkId = saved.id)
+        app.maintenance?.join()
+        assertTrue(app.kernelStores.putNetwork(saved, false) is Saved)
+        assertTrue(app.kernelStores.putHost(stored, false) is Saved)
+        val network = saved.summary()
+        val target = stored.summary()
         val checking = CompletableDeferred<Unit>()
         val done = CompletableDeferred<Unit>()
         val first = KernelFiles(target, null, app, network, dialsDrained = {
@@ -220,7 +228,7 @@ class KernelFilesLifecycleTest {
 
             // Another network can recover without waiting for this one.
             val other = NetworkEntry().summary()
-            controller.resume(host.copy(networkId = other.id), null, other)
+            controller.resume(target.copy(networkId = other.id), null, other)
             assertTrue(controller.pauseForRecovery(2_000))
 
             // A refused binding has no attached page but still needs the old network for login.

@@ -75,6 +75,10 @@ internal class KernelHost(
     @Volatile var netRequests: NetHost? = null
     @Volatile var networkSource: OperationId? = null
 
+    internal data class NetworkBinding(val kernel: Kernel, val source: OperationId)
+    /** The network runtime while it takes work from outside: from its opening until the application closes it. */
+    internal val networkBindings = MutableStateFlow<NetworkBinding?>(null)
+
     internal suspend fun networkPathChanged() {
         running?.networkPathChanged()
     }
@@ -127,6 +131,8 @@ internal class KernelHost(
         networkSource = source
         if (kernel.networkOpen(source, NetworkFacts(android.os.Build.MODEL.orEmpty())) != Admission.ACCEPTED) {
             networkSource = null
+        } else {
+            networkBindings.value = NetworkBinding(kernel, source)
         }
         kernel
     }
@@ -169,6 +175,7 @@ internal class KernelHost(
     private suspend fun finishAfterTransfers() = producer.withLock {
         startup.withLock close@{
             val kernel = running ?: return@close
+            networkBindings.value = null
             if (shutdown == Shutdown.OPEN) shutdown = Shutdown.DRAINING
             if (shutdown == Shutdown.DRAINING) {
                 networkSource?.let { check(kernel.networkSeal(it)) }

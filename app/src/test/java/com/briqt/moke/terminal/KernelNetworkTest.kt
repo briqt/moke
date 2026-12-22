@@ -48,6 +48,7 @@ import com.briqt.moke.ui.MokeViewModel
 import com.briqt.moke.ui.PreviewTestStorage
 import com.briqt.moke.ui.finishTerminalApplication
 import com.briqt.moke.ui.networkPrepared
+import java.io.File
 import java.io.DataInputStream
 import java.io.IOException
 import java.net.InetAddress
@@ -93,6 +94,12 @@ class KernelNetworkTest {
         val saved = app.kernelStores.putNetwork(network, false)
         assertTrue(saved.toString(), saved is Saved)
         assertTrue(app.kernelStores.putHost(target, false) is Saved)
+    }
+
+    /** Both networks were logged in to before: file pages and transfers dial only then. */
+    private fun loggedIn() {
+        val markers = File(app.noBackupFilesDir, "tailnet-login").apply { mkdirs() }
+        for (each in listOf(network, sibling)) File(markers, each.id).writeText("1")
     }
 
     private fun MokeViewModel.usedNetworks() = transfers.networks.value + setOfNotNull(filePageNetwork.value)
@@ -308,6 +315,7 @@ class KernelNetworkTest {
             override fun leases(instance: String) = 0L
             override fun stop(instance: String) {}
         }, snapshot = { "{}" }, observe = {}, evicted = host::evicted)
+        loggedIn()
         prepare()
         val neighbor = Host(host = target.host, username = target.username, networkId = sibling.id)
         assertTrue(app.kernelStores.putNetwork(sibling, false) is Saved)
@@ -409,6 +417,7 @@ class KernelNetworkTest {
             override fun leases(instance: String) = 0L
             override fun stop(instance: String) {}
         }, snapshot = { "{}" }, observe = {}, evicted = host::evicted)
+        loggedIn()
         prepare()
         shadowOf(app.packageManager).addOrUpdateProvider(ProviderInfo().apply {
             authority = "documents"

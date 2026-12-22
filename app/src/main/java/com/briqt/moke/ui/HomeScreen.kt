@@ -92,6 +92,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -187,8 +188,8 @@ fun HomeScreen(
     onOpenKeys: () -> Unit = {},
     onOpenSync: () -> Unit = {},
     syncSubtitle: String = "",
-    /** 点主机连接前的本地检查（已删除的网络/跳板机、从没登录的 tailnet），见 [MokeViewModel.preflight]。 */
-    preflight: suspend (HostSummary) -> MokeViewModel.Preflight = { MokeViewModel.Preflight.Ok },
+    /** 点主机连接前的本地检查（已删除的网络/跳板机、从没登录的 tailnet），见 [MokeViewModel.preflight]；第二个参数是「重试」。 */
+    preflight: suspend (HostSummary, Boolean) -> MokeViewModel.Preflight = { _, _ -> MokeViewModel.Preflight.Ok },
     onLoginNetwork: (NetworkSummary) -> Unit = {},
     hostsState: ListState<HostSummary> = if (credentialsUnreadable) ListState.Unreadable else ListState.Ready(hosts),
     networkState: ListState<NetworkSummary> = ListState.Ready(networks),
@@ -204,16 +205,13 @@ fun HomeScreen(
         }
     },
 ) {
-    var pendingPreflight by remember { mutableStateOf<Pair<HostSummary, MokeViewModel.Preflight>?>(null) }
+    val currentPreflight by rememberUpdatedState(preflight)
+    val currentConnect by rememberUpdatedState(onConnectHost)
     val preflightScope = rememberCoroutineScope()
-    val connect: (HostSummary) -> Unit = { host ->
-        preflightScope.launch {
-            when (val p = preflight(host)) {
-                MokeViewModel.Preflight.Ok -> onConnectHost(host)
-                else -> pendingPreflight = host to p
-            }
-        }
+    val connector = remember(preflightScope) {
+        HostConnector(preflightScope, { host, again -> currentPreflight(host, again) }) { currentConnect(it) }
     }
+    val connect: (HostSummary) -> Unit = { connector.open(it) }
     // Capture the actual current client/session at the request, not a later title or selection.
     val closeResources = LocalResources.current
     var pendingClose by remember { mutableStateOf<Pair<String, SessionCloseTarget>?>(null) }
@@ -403,23 +401,23 @@ fun HomeScreen(
         )
     }
 
-    pendingPreflight?.let { (host, p) ->
+    connector.prompt?.let { (host, p) ->
         when (p) {
             is MokeViewModel.Preflight.NeedsLogin -> ConfirmDialog(
                 title = stringResource(if (p.expired) R.string.preflight_expired_title else R.string.preflight_login_title, p.network.name),
                 message = stringResource(if (p.expired) R.string.preflight_expired_message else R.string.preflight_login_message, p.network.name),
                 confirmLabel = stringResource(R.string.action_login),
-                onConfirm = { pendingPreflight = null; onRecover(host, NetworkRecovery(RecoveryKind.LOGIN_NETWORK, p.network)) },
-                onDismiss = { pendingPreflight = null },
+                onConfirm = { connector.recover(host, NetworkRecovery(RecoveryKind.LOGIN_NETWORK, p.network), onRecover) },
+                onDismiss = connector::dismiss,
             )
             is MokeViewModel.Preflight.Refused -> ConfirmDialog(
                 title = stringResource(R.string.preflight_refused_title),
                 message = p.reason,
                 confirmLabel = stringResource(p.recovery?.let { recoveryActionLabel(it, host.id) } ?: R.string.action_ok),
-                onConfirm = { pendingPreflight = null; p.recovery?.let { onRecover(host, it) } },
-                onDismiss = { pendingPreflight = null },
+                onConfirm = { p.recovery?.let { connector.recover(host, it, onRecover) } ?: connector.dismiss() },
+                onDismiss = connector::dismiss,
             )
-            MokeViewModel.Preflight.Ok -> pendingPreflight = null
+            MokeViewModel.Preflight.Ok -> Unit
         }
     }
 
