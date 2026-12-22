@@ -560,7 +560,8 @@ impl Preview {
             let names =
                 |rows: &[RestoreNetwork]| rows.iter().map(|n| n.name.clone()).collect::<Vec<_>>();
             out["networks"] = json!({"added":names(&p.added),"updated":p.updated.len(),"removed":names(&p.removed),
-                "reset":names(&p.identity_reset),"skipped":names(&p.skipped)});
+                "reset":names(&p.identity_reset),"skipped":names(&p.skipped),
+                "ended":p.ended().map(|n|&n.id).collect::<Vec<_>>()});
         }
         if let Some(p) = &c.fingerprints {
             out["fingerprints"] =
@@ -850,7 +851,7 @@ impl<B: Blobs> Flow<B> {
         let mut proofs = HashMap::new();
         let mut failed = vec![];
         let stale = |ids: &[String]| Ok(grade(!ids.is_empty(), Some(StepReason::Stale)));
-        for n in p.identity_reset.iter().chain(&p.removed) {
+        for n in p.ended() {
             let gate = gates.gate(&n.id);
             let result = {
                 let _guard = tokio::select! {biased;_=self.stopped()=>return Err(StoreStatus::Cancelled),g=gate.lock()=>g};

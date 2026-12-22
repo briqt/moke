@@ -179,6 +179,14 @@ pub struct RestoreNetworkPlan {
     pub skipped: Vec<RestoreNetwork>,
 }
 
+impl RestoreNetworkPlan {
+    /// Networks as they are on this device whose use ends: what is connected
+    /// through them is closed first.
+    pub fn ended(&self) -> impl Iterator<Item = &RestoreNetwork> {
+        self.identity_reset.iter().chain(&self.removed)
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct RestoreFingerprintPlan {
     pub result: HashMap<String, String>,

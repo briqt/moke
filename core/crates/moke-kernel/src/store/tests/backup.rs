@@ -692,6 +692,29 @@ async fn live_proof_cannot_follow_a_changed_jump_after_a_conflict() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_preview_identifies_the_networks_whose_use_a_restore_ends() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let proxy = |id: &str, port| json!({"id":id,"name":id,"kind":"PROXY","proxyPort":port});
+        let tailnet = |control| json!({"id":"reset","name":"T","kind":"TAILSCALE","controlUrl":control});
+        let mut f = Fixture::new(
+            [(
+                Block::Networks,
+                json!([proxy("gone", 1), proxy("edited", 1), tailnet("https://old.example")]),
+            )],
+            json!({"networks":[proxy("edited", 2), tailnet("https://new.example"), proxy("new", 1)]}),
+        );
+        f.preview().await;
+        let plan = &f.session.preview.as_ref().unwrap().1;
+        let summary = plan.summary(2, &f.session.file.as_ref().unwrap().1.snapshot);
+        assert_eq!(summary["networks"]["updated"], 2);
+        assert_eq!(summary["networks"]["ended"], json!(["reset", "gone"]));
+        f.finish().await;
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
 async fn replace_keeps_local_jumps_for_new_and_unchanged_hosts_in_preview_and_on_disk() {
     tokio::time::timeout(Duration::from_secs(10), async {
         for existing in [false, true] {

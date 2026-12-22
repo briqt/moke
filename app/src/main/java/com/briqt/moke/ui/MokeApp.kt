@@ -611,6 +611,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                 onDecrypt = vm.sync::open,
                 onRelease = vm.sync::close,
                 onPlan = vm.sync::plan,
+                liveSessionsUsing = vm::liveSessionsUsing,
                 fileNetworks = fileNetworks,
                 run = restoreRun?.takeIf { it.visit == s.visit },
                 busy = backupOp,

@@ -1,12 +1,8 @@
 package com.briqt.moke.ui
 
 import com.briqt.moke.R
-import com.briqt.moke.core.uniffi.OperationId
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.NetworkKind
-import com.briqt.moke.sync.BackupFile
-import com.briqt.moke.sync.BackupPreview
-import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -50,20 +46,6 @@ class NetworkPresentationTest {
     @Test fun `irrelevant proxy fields and revisions do not change tailnet login wording`() {
         assertFalse(tailnetLoginRequiresSave(saved, saved.copy(revision = 2, proxyHost = "proxy.example", password = "unused")))
         // Auth keys and login-method choices are deliberately absent from NetworkEntry and this comparison.
-    }
-
-    @Test fun `a restore warns about file work only when it removes or resets a network`() {
-        fun restore(networks: String?) = BackupPreview(BackupFile(OperationId(1uL, 1uL), 1uL, 0, 0, 0, 0, 0), emptySet(), JSONObject(
-            """{"preview":1,"settings":true,"keysRequired":false,"networksRequired":false,"danglingKeys":0,"danglingNetworks":0}""",
-        ).also { if (networks != null) it.put("networks", JSONObject(networks)) })
-        val removes = restore("""{"added":[],"updated":0,"removed":["Home"]}""")
-        val resets = restore("""{"added":[],"updated":1,"removed":[],"reset":["Home"]}""")
-        val keeps = listOf(restore(null), restore("""{"added":["New"],"updated":1,"removed":[],"reset":[]}"""))
-        for (plan in listOf(removes, resets)) {
-            assertTrue(stopsFiles(plan, setOf("tailnet")))
-            assertFalse(stopsFiles(plan, emptySet()))
-        }
-        for (plan in keeps) assertFalse(stopsFiles(plan, setOf("tailnet")))
     }
 
     @Test fun `running without business leases means connected not in use`() {

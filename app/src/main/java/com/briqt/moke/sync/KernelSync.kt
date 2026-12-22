@@ -34,6 +34,7 @@ class BackupDiff internal constructor(obj: JSONObject) {
     val layoutChanged = obj.optBoolean("layoutChanged")
     val identityReset = obj.strings("reset")
     val skipped = obj.strings("skipped")
+    val ended = obj.strings("ended")
     val isEmpty get() = added.isEmpty() && updated == 0 && removed.isEmpty()
 }
 
@@ -58,8 +59,8 @@ class BackupPreview internal constructor(
     val danglingNetworkRefs = obj.getInt("danglingNetworks")
     val removedNames = listOfNotNull(hosts, keys, networks).flatMap { it.removed }
     val hasRemovals = removedNames.isNotEmpty() || (fingerprints?.removed ?: 0) > 0
-    /** The restore removes a network on this device or resets its identity. */
-    val endsNetworks = networks?.let { it.removed.isNotEmpty() || it.identityReset.isNotEmpty() } == true
+    /** The networks on this device that the restore removes or whose identity it resets, by ID. */
+    val endedNetworks = networks?.ended.orEmpty()
     val hasChanges = settings || listOfNotNull(hosts, keys, networks).any { !it.isEmpty || it.layoutChanged } ||
         fingerprints?.let { it.added > 0 || it.updated > 0 || it.removed > 0 } == true
 }
