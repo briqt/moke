@@ -34,7 +34,12 @@ NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK:-}}"
 [ -d "$NDK" ] || { echo "找不到 NDK $NDK_VERSION，请设置 ANDROID_NDK_HOME"; exit 1; }
 grep -Fxq "Pkg.Revision = $NDK_VERSION" "$NDK/source.properties" || { echo "NDK 版本不是 $NDK_VERSION：$NDK"; exit 1; }
 
-export GOTOOLCHAIN=local GOWORK=off GOFLAGS="-trimpath -buildvcs=false" CGO_ENABLED=1 ANDROID_NDK_HOME="$NDK"
+# The stand-in below is found through PATH, which a colon would split.
+case "$REPO_ROOT" in *:*) echo "仓库路径不能含冒号：$REPO_ROOT"; exit 1 ;; esac
+
+export GOTOOLCHAIN=local GOWORK=off GOFLAGS="-trimpath -buildvcs=false -mod=readonly" CGO_ENABLED=1 ANDROID_NDK_HOME="$NDK"
+# Every step reads the pinned local module cache only, whatever the machine is set to.
+export GOPROXY=off GONOPROXY=none GOSUMDB=off GOVCS="*:off"
 mkdir -p "$WORK/bin" "$(dirname "$OUT")/netbridge-artifacts"
 STAGE="$(mktemp -d "$(dirname "$OUT")/netbridge-artifacts/aar.XXXXXXXX")"
 LINK_DIR=""
@@ -59,10 +64,9 @@ cc="$NDK/toolchains/llvm/prebuilt/$host_tag/bin/aarch64-linux-android30-clang"
 [ -x "$cc" ] || { echo "Missing Android arm64 compiler: $cc" >&2; exit 1; }
 (
   cd "$MODULE"
-  export GOPROXY=off GONOPROXY=none GOSUMDB=off GOVCS="*:off"
   format='{{with .Module}}{{if not .Main}}{{.Path}}{{"\t"}}{{.Version}}{{"\t"}}{{.Dir}}{{end}}{{end}}'
   list_deps() {
-    go list -mod=readonly -deps -f "$format" "$@" || {
+    go list -deps -f "$format" "$@" || {
       echo 'Offline dependency enumeration failed. Populate the cache with: (cd netbridge && go mod download)' >&2
       return 1
     }
@@ -131,12 +135,30 @@ rm "$STAGE/modules.tsv"
 
 (cd "$MODULE" && GOBIN="$WORK/bin" go install golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind)
 
+# gomobile builds in a temporary module and would let `go mod tidy` fill in its go.sum, reading
+# several hundred files that no checksum here covers. Give it this module's own go.mod and
+# go.sum instead. The build then fails on any input they do not lock, and needs no network.
+real_go="$(command -v go)"
+mkdir "$STAGE/bin"
+{
+  printf '#!/usr/bin/env bash\nset -euo pipefail\ngo=%q module=%q\n' "$real_go" "$MODULE"
+  cat <<'SHIM'
+[ "${1:-} ${2:-}" = 'mod tidy' ] || exec "$go" "$@"
+path="$(sed -n 's/^module //p' "$module/go.mod")"
+cp "$module/go.mod" "$module/go.sum" .
+exec "$go" mod edit -module=gobind -replace="$path=$module" \
+  -require="$path@v0.0.0-00010101000000-000000000000" go.mod
+SHIM
+} > "$STAGE/bin/go"
+chmod +x "$STAGE/bin/go"
+
 echo "==> gomobile bind（$want，NDK $NDK_VERSION，arm64，API 30）"
 candidate="$STAGE/netbridge.aar"
-(cd "$MODULE" && PATH="$WORK/bin:$PATH" gomobile bind \
+(cd "$MODULE" && PATH="$STAGE/bin:$WORK/bin:$PATH" gomobile bind \
   -target=android/arm64 -androidapi=30 -javapkg=com.briqt.moke.go \
   -ldflags="-s -w -buildid=" -o "$candidate" .)
-rm -f "${candidate%.aar}-sources.jar"
+rm -f "${candidate%.aar}-sources.jar" "$STAGE/bin/go"
+rmdir "$STAGE/bin"
 bash "$VERIFY" record "$candidate" "$inputs"
 
 # A single rename publishes the immutable AAR and its adjacent fingerprint as

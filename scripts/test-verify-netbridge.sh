@@ -26,9 +26,11 @@ cat > "$FIXTURE/tools/go" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 if [ "$*" = 'env GOVERSION' ]; then printf 'go1.27.2\n'; exit 0; fi
+# Every other call must stay on the locked modules in the local cache.
+[ "$GOPROXY $GONOPROXY $GOSUMDB $GOVCS" = 'off none off *:off' ] || { echo "go $1 may reach the network" >&2; exit 98; }
+[[ " $GOFLAGS " = *' -mod=readonly '* ]] || { echo "go $1 may use other modules" >&2; exit 98; }
 if [ "$*" = 'env GOMODCACHE' ]; then dirname "$TEST_MODULE"; exit 0; fi
 if [ "$1" = list ]; then
-  [ "$GOPROXY" = off ] && [ "$2" = -mod=readonly ] || exit 98
   if [ "${TEST_COLD_LIST:-}" = "${!#}" ]; then exit 37; fi
   if [ "${!#}" = . ]; then
     [ "$GOOS" = android ] && [ "$GOARCH" = arm64 ] && [ "$CGO_ENABLED" = 1 ] && [ -x "$CC" ] || exit 98
@@ -36,6 +38,15 @@ if [ "$1" = list ]; then
   else
     printf 'example.org/tool\tv1.0.0\t%s\n' "$(dirname "$TEST_MODULE")/tool"
   fi
+  exit 0
+fi
+if [ "$1 $2" = 'mod edit' ]; then
+  # The temporary module starts from the locked files, before anything is added.
+  cmp go.mod "$TEST_NETBRIDGE/go.mod"
+  cmp go.sum "$TEST_NETBRIDGE/go.sum"
+  want="-module=gobind -replace=fixture=$TEST_NETBRIDGE -require=fixture@v0.0.0-00010101000000-000000000000 go.mod"
+  [ "${*:3}" = "$want" ] || { echo "unexpected edit: $*" >&2; exit 98; }
+  : > edited
   exit 0
 fi
 [ "$1" = install ] || exit 99
@@ -52,6 +63,11 @@ while [ "$#" -gt 0 ]; do
 done
 [ -n "$out" ]
 printf 'bind\n' >> "$TEST_BIND_LOG"
+# Like the real tool, tidy a temporary module of its own.
+work="$(mktemp -d "$TEST_TIDY/XXXXXXXX")"
+printf 'module gobind\n' > "$work/go.mod"
+(cd "$work" && go mod tidy)
+[ -e "$work/edited" ] || { echo 'the temporary module was not given the locked files' >&2; exit 96; }
 printf 'fixture AAR bytes\n' > "$out"
 case "${TEST_BIND_MODE:-success}" in
   fail) printf 'partial build\n' > "$out"; exit 17 ;;
@@ -66,6 +82,10 @@ STUB
 chmod +x "$FIXTURE/tools/go" "$FIXTURE/tools/gomobile"
 export PATH="$FIXTURE/tools:$PATH" ANDROID_NDK_HOME="$FIXTURE/ndk"
 export TEST_TOOLS="$FIXTURE/tools" TEST_BIND_LOG="$FIXTURE/binds.log"
+export TEST_NETBRIDGE="$(cd "$FIXTURE/netbridge" && pwd)" TEST_TIDY="$FIXTURE/tidy"
+mkdir "$TEST_TIDY"
+# Settings of the machine that the build must not follow.
+export GOPROXY=https://proxy.invalid GONOPROXY=example.org GOPRIVATE=example.org GOSUMDB=sum.invalid GOVCS='*:all' GOFLAGS=-mod=mod
 export TEST_BIND_READY="$FIXTURE/ready" TEST_BIND_CONTINUE="$FIXTURE/continue"
 CHECK="$FIXTURE/scripts/verify-netbridge.sh"
 BUILD="$FIXTURE/scripts/build-netbridge.sh"
@@ -147,6 +167,12 @@ for pkg in . golang.org/x/mobile/cmd/gobind; do
   [ ! -e "$TEST_BIND_LOG" ] || fail 'offline listing failure reached bind'
 done
 printf 'PASS: offline cache failures explain how to populate the cache\n'
+
+mkdir "$FIXTURE/a:b"
+cp -R "$FIXTURE/scripts" "$FIXTURE/netbridge" "$FIXTURE/a:b/"
+if bash "$FIXTURE/a:b/scripts/build-netbridge.sh" > "$FIXTURE/colon.log" 2>&1; then fail 'a path that splits PATH was accepted'; fi
+grep -Fq "$FIXTURE/a:b" "$FIXTURE/colon.log" && [ ! -e "$TEST_BIND_LOG" ] || fail 'a path that splits PATH reached bind'
+printf 'PASS: rejected a repository path that would split PATH\n'
 
 # A full MPL grant permits its standard definition, but not a separate copyleft grant.
 mv "$TEST_MODULE/LICENSE" "$FIXTURE/approved-license"
