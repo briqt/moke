@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The terminal has one mutable owner. Only frozen rows leave its inbox.
+use super::predict::{Predictor, Screen};
 use super::*;
 use crate::port::FRAME_BUDGET;
-use moke_vt::Frame;
 use moke_vt::engine::{
-    EngineEffect, EngineEvent, EngineUpdate, FrozenFrame, VtExtraKey, VtFrameRequest, VtFrameStamp,
-    VtInput,
+    EngineEffect, EngineEvent, EngineUpdate, FrozenFrame, Shadow, VtExtraKey, VtFrameRequest,
+    VtFrameStamp, VtInput,
 };
 use std::collections::VecDeque;
 use tokio::sync::OwnedSemaphorePermit;
@@ -151,24 +151,6 @@ impl Effects {
     }
 }
 
-/// Expects what the peer is going to show for the input it was sent. It sees
-/// the terminal and never changes it. Positions count the bytes of all input
-/// since the session began, whoever wrote it.
-pub(super) trait Predictor: Send {
-    /// Typed bytes are leaving. The last of them has the position `end`.
-    fn typed(&mut self, bytes: &[u8], end: u64, now: Duration, screen: &Frame);
-    /// The terminal has become a screen of the peer that shows the effect of
-    /// the input up to `echoed`, and perhaps of more.
-    fn shown(&mut self, echoed: u64, interval_ms: u64, now: Duration, screen: &Frame);
-    /// The time from `due` has come. The next one is later.
-    fn expire(&mut self, now: Duration, screen: &Frame);
-    fn due(&self) -> Option<Duration>;
-    /// Whether the program echoes has to be learned again.
-    fn part(&mut self);
-    /// Nothing expected so far holds any more.
-    fn clear(&mut self);
-}
-
 pub struct Display {
     pub(super) approval_cancelled: bool,
     pub(super) insert: Option<oneshot::Sender<InputResult>>,
@@ -180,7 +162,7 @@ pub struct Display {
     pub(super) presentation: Option<crate::udp::Control>,
     pub(super) mosh: Option<crate::udp::MoshHealth>,
     /// None shows only what the peer sent, for the rest of the session.
-    pub(super) predictor: Option<Box<dyn Predictor>>,
+    pub(super) predictor: Option<Predictor>,
     /// The bytes of all input that left the queue for the link.
     handed: u64,
     /// The pane that the last input or screen belonged to.
@@ -422,9 +404,14 @@ impl Display {
         if let Some(target) = target.filter(|_| presented) {
             self.follow_pane();
             match target.echoed {
-                Some(echoed) => self.predict(|p, now, screen| {
-                    p.shown(echoed, target.interval_ms, now, screen);
-                }),
+                Some(echoed) => {
+                    // Output alone leaves nothing to compare it with.
+                    let waits = self.predictor.as_ref().is_some_and(Predictor::waits);
+                    let rows = if waits { self.size.rows } else { 0 };
+                    self.predict(rows, |p, now, screen| {
+                        p.shown(echoed, target.interval_ms, now, screen);
+                    });
+                }
                 None => self.stop_predicting(),
             }
         }
@@ -438,7 +425,9 @@ impl Display {
         match source {
             Source::Key => {
                 let end = self.handed;
-                self.predict(|p, now, screen| p.typed(bytes, end, now, screen));
+                self.predict(self.size.rows, |p, now, screen| {
+                    p.typed(bytes, end, now, screen);
+                });
             }
             Source::Mouse | Source::Scroll(..) => {
                 if let Some(predictor) = &mut self.predictor {
@@ -469,19 +458,28 @@ impl Display {
 
     pub(super) fn expire_predictions(&mut self) {
         if self.prediction_due().is_some_and(|due| due <= self.now()) {
-            self.predict(|p, now, screen| p.expire(now, screen));
+            self.predict(self.size.rows, |p, now, _| p.expire(now));
         }
     }
 
-    pub(super) fn forget_predictions(&mut self) {
+    fn forget_predictions(&mut self) {
         if let Some(predictor) = &mut self.predictor {
             predictor.clear();
         }
+        self.cast(None);
     }
 
-    fn stop_predicting(&mut self) {
-        self.forget_predictions();
+    pub(super) fn stop_predicting(&mut self) {
         self.predictor = None;
+        self.cast(None);
+    }
+
+    /// Replaces what is shown over the screen.
+    fn cast(&mut self, shadow: Option<Shadow>) {
+        if shadow.is_some() || self.terminal.shadowed() {
+            // This fails only without a terminal, and then nothing shows.
+            let _ = self.apply(Mutation::Shadow(shadow));
+        }
     }
 
     /// Another pane may hold another program.
@@ -494,14 +492,17 @@ impl Display {
         }
     }
 
-    fn predict(&mut self, step: impl FnOnce(&mut dyn Predictor, Duration, &Frame)) {
+    fn predict(&mut self, rows: u16, step: impl FnOnce(&mut Predictor, Duration, &Screen)) {
         let now = self.now();
         let Some(predictor) = &mut self.predictor else {
             return;
         };
-        let version = self.terminal.version();
-        match self.terminal.read_rows(version, 0, self.size.rows.into()) {
-            Ok(screen) => step(&mut **predictor, now, &screen),
+        match Screen::read(&mut self.terminal, rows) {
+            Ok(screen) => {
+                step(predictor, now, &screen);
+                let shadow = super::predict::shadow(predictor, &screen);
+                self.cast(shadow);
+            }
             Err(_) => self.stop_predicting(),
         }
     }
@@ -516,7 +517,7 @@ impl Display {
     }
 
     pub(super) fn leave_drawn_mode(&mut self) -> moke_vt::Result<()> {
-        self.forget_predictions();
+        self.stop_predicting();
         // Resetting the scrolling region homes the cursor. Save it first,
         // then clear the restored pen without clearing text or history.
         self.render(b"\x1b7\x1b[r\x1b8\x1b[0m\x1b[?9;1000;1002;1003;1005;1006;1015;1016l\x1b[?1;66;1004;2004;5l\x1b>\x1b[?25h".to_vec(), self.visible())?;
@@ -720,7 +721,7 @@ impl Display {
             // What is only expected must never keep the screen from being
             // shown. Start again without it and without its reservation.
             drop(permit.split(permit.num_permits()));
-            self.apply(Mutation::Shadow(None))?;
+            self.stop_predicting();
             let budget = &self.port.frame_budget;
             frame = self.terminal.freeze_charged(q, limit, |bytes| {
                 charge_frame(budget, &mut permit, base, bytes)
@@ -776,7 +777,7 @@ pub enum Input {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use moke_vt::engine::{Shadow, ShadowCell};
+    use moke_vt::engine::ShadowCell;
     #[test]
     fn frame_pressure_is_temporary_only_when_other_owners_can_release_enough() {
         use moke_vt::Error;
@@ -824,6 +825,7 @@ mod tests {
             cursor: Some(moke_vt::Point { row: 0, col: 5 }),
             cells: vec![cell],
         };
+        d.predictor = Some(Predictor::default());
         d.apply(Mutation::Shadow(Some(shadow))).unwrap();
         let expected = d.snapshot(0).update.view_revision;
         let request = VtFrameRequest {
@@ -837,7 +839,7 @@ mod tests {
             part: 0,
         };
         let frame = d.frame(request).unwrap();
-        assert!(!d.terminal.shadowed());
+        assert!(!d.terminal.shadowed() && d.predictor.is_none());
         // The host hears of a view it has not asked for yet, and the failed
         // attempt keeps no part of the budget.
         assert!(d.snapshot(0).update.view_revision > expected);

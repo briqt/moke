@@ -477,6 +477,17 @@ fn a_fast_connection_shows_nothing_and_a_switch_waits_for_the_last_answer() {
     d.interval = 20;
     d.shown(1);
     assert_eq!(d.line(0), "$ ab|");
+
+    // An arrow leaves only a cursor to wait for.
+    let mut d = Desk::trusted(20, 3);
+    d.keys(LEFT);
+    d.interval = 20;
+    for (echoed, expected) in [(d.typed - 1, "$ |a"), (d.typed, "$ a|")] {
+        assert!(d.predictor.waits());
+        d.shown(echoed);
+        assert_eq!(d.line(0), expected);
+    }
+    assert!(!d.predictor.waits());
 }
 
 #[test]

@@ -295,10 +295,15 @@ impl<S: Copy> Predictor<S> {
         self.cursors.retain(|cursor| cursor.end > echoed);
 
         // A guess on display does not go away because the connection got fast.
-        let pending = !(self.cells.is_empty() && self.cursors.is_empty());
-        self.slow = interval_ms > 30 || self.slow && (interval_ms > 20 || pending);
+        self.slow = interval_ms > 30 || self.slow && (interval_ms > 20 || self.waits());
         self.underline = interval_ms > 80 || self.underline && interval_ms > 50;
         self.expire(now);
+    }
+
+    /// Whether anything is left for a screen to decide. If not, `shown` and
+    /// `shadow` ask for no cell of it.
+    pub fn waits(&self) -> bool {
+        !(self.cells.is_empty() && self.cursors.is_empty())
     }
 
     /// The time from `due` has come. The next one is later.

@@ -9,6 +9,7 @@ pub(crate) mod fake;
 mod link;
 mod local;
 mod mosh;
+mod predict;
 mod ssh;
 mod telnet;
 use crate::{
@@ -693,6 +694,7 @@ async fn serve(
     let mut health = d.presentation.as_ref().map(crate::udp::Control::health);
     d.mosh = health.as_mut().map(|rx| *rx.borrow_and_update());
     if d.presentation.is_some() {
+        d.predictor = Some(Default::default());
         d.enter_drawn_mode()?;
     }
     d.nonce = ready.as_ref().and_then(|r| r.nonce.clone());
@@ -850,7 +852,7 @@ async fn serve(
                             live.login = Login::default();
                             d.stage = Stage::Draining;
                             d.queue = Writes::default();
-                            d.forget_predictions();
+                            d.stop_predicting();
                             d.claim.take();
                             if let Some(insert) = d.insert.take() {
                                 let _ = insert.send(InputResult::Closed);
