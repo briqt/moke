@@ -409,9 +409,6 @@ impl Drop for Exit {
 }
 
 impl Launcher for Native {
-    fn in_process(&self) -> bool {
-        true
-    }
     fn launch(&self, launch: Launch, reclaim: Reclaim) -> Io<Result<Arc<dyn Client>, ClientError>> {
         let pools = self.pools.clone();
         let (tx, rx) = oneshot::channel();

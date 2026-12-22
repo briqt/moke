@@ -354,7 +354,6 @@
     <string name="ssh_protocol_error">SSH 协议错误。</string>
     <string name="ssh_connection_lost">[SSH 连接中断: %1$s]</string>
     <string name="startup_command_exited">[moke] 启动命令 \"%1$s\" 已退出（%2$d）</string>
-    <string name="mosh_unavailable">这个安装包没有 mosh，请改用 SSH。</string>
     <string name="mosh_bootstrapping">[moke] 正在连接…</string>
     <string name="mosh_waiting_first">等待服务器首次响应…</string>
     <string name="mosh_waiting_server">等待服务器响应 · %1$d 秒</string>

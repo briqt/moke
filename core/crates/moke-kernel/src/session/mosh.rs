@@ -21,7 +21,7 @@ use crate::executor::Pools;
 use crate::platform::{DialApproval, Progress};
 use client::{ClientEvent, Launch, Launcher, Lifecycle, Reclaim};
 use guard::{Effect, Event, Guard};
-use moke_domain::{RouteNetworkConfig, tmux_capability, tmux_machine::TmuxReady, tmux_plan};
+use moke_domain::{tmux_capability, tmux_machine::TmuxReady, tmux_plan};
 use moke_ssh::{ConnectOptions, ExecOutcome, IoKind, SshConnect};
 pub use remote::MoshText;
 use slot::Slot;
@@ -268,8 +268,8 @@ impl Port {
         seed: Seed,
         options: MoshOptions,
     ) -> Result<Admission, Closed> {
-        let launcher: Arc<dyn Launcher> = Arc::new(native::Native { pools });
-        self.open_mosh_with(op, guard, executor, seed, options, Some(launcher), Arc::default())
+        let launcher = Arc::new(native::Native { pools });
+        self.open_mosh_with(op, guard, executor, seed, options, launcher, Arc::default())
             .await
     }
 
@@ -281,7 +281,7 @@ impl Port {
         executor: SshExecutor,
         seed: Seed,
         options: MoshOptions,
-        launcher: Option<Arc<dyn Launcher>>,
+        launcher: Arc<dyn Launcher>,
         hooks: Arc<Hooks>,
     ) -> Result<Admission, Closed> {
         let (work, effects) = mpsc::unbounded_channel();
@@ -400,7 +400,7 @@ struct Start {
     executor: SshExecutor,
     cell: Arc<Cell>,
     slot: Arc<Slot<SshSession>>,
-    launcher: Option<Arc<dyn Launcher>>,
+    launcher: Arc<dyn Launcher>,
     dial: Arc<Mutex<Option<String>>>,
     #[cfg_attr(not(test), allow(dead_code))]
     hooks: Arc<Hooks>,
@@ -535,39 +535,17 @@ impl Start {
         else {
             return Err(SshError::Callback.into());
         };
-        let Some(launcher) = self.launcher.clone() else {
-            return Err(failed("MoshUnavailable", text.unavailable.clone()).await);
-        };
         let target = platform.target.clone();
         let mut address = ssh::address(&target.host)?;
+        let mut setup = native::Setup::new(platform.clone(), self.hooks.clone()).await?;
         // Through a network without a jump host, datagrams take a relay.
-        let mut setup = if launcher.in_process() {
-            Some(native::Setup::new(platform.clone(), self.hooks.clone()).await?)
-        } else {
-            None
-        };
-        let mut relay = None;
-        if let (Some(network), None) = (&target.network, &target.jump) {
+        if target.network.is_some() && target.jump.is_none() {
             notice(text.via_network.clone()).await?;
-            if let Some(setup) = &mut setup {
-                if let Some(literal) = setup.open(&self.cell, &address.host, address.port).await? {
-                    address.host = literal.clone();
-                    *self.dial.lock().unwrap() = Some(literal);
-                }
-            } else {
-                let mut destination = address.host.clone();
-                if matches!(network.config, RouteNetworkConfig::Tailscale { .. }) {
-                    // The server binds to the address the bootstrap reached, so
-                    // the relay and every later connection use the same one.
-                    let literal = platform.resolve(&address.host, address.port).await?;
-                    address.host = literal.clone();
-                    destination = literal.clone();
-                    *self.dial.lock().unwrap() = Some(literal);
-                }
-                *self.cell.local_relay.lock().unwrap() = LocalRelay::Opening;
-                let lease = Arc::new(platform.relay(self.cell.guard_root, destination).await?);
-                *self.cell.local_relay.lock().unwrap() = LocalRelay::Held(lease.clone());
-                relay = Some(lease);
+            // The server binds to the address the bootstrap reaches, so the
+            // relay and every later connection use the same one.
+            if let Some(literal) = setup.open(&self.cell, &address.host, address.port).await? {
+                address.host = literal.clone();
+                *self.dial.lock().unwrap() = Some(literal);
             }
         }
         notice(text.bootstrapping.clone()).await?;
@@ -582,12 +560,10 @@ impl Start {
         );
         let route = Arc::new(connect.connect(self.executor.clone()).await?);
         platform.ask(platform.authenticated()).await?;
-        // The client takes only a numeric address. Directly, it is the one
-        // this connection reached, which the server binds to; through a jump
-        // host, the target as this device resolves it, before anything runs.
-        let datagrams = if let Some(lease) = &relay {
-            SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, lease.port))
-        } else if let Some(port) = setup.as_ref().and_then(native::Setup::port) {
+        // Directly, datagrams go to the address this connection reached, which
+        // the server binds to; through a jump host, to the target as this
+        // device resolves it, before anything runs.
+        let datagrams = if let Some(port) = setup.port() {
             SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port))
         } else if let Some(peer) = route.direct_peer() {
             peer
@@ -699,29 +675,25 @@ impl Start {
                 return Err(failed("MoshUnparsed", text.unparsed("", status)).await);
             }
         };
-        if let Some(setup) = &mut setup {
-            setup.start(server.port).await?;
-        } else if let Some(lease) = &relay {
-            platform.start_relay(lease, server.port, server.key.expose()).await?;
-        }
+        setup.start(server.port).await?;
         notice(
             text.client_starting
                 .replace("{port}", &server.port.to_string()),
         )
         .await?;
         let mut endpoint = datagrams;
-        if relay.is_none() && setup.as_ref().and_then(native::Setup::port).is_none() {
+        if setup.port().is_none() {
             endpoint.set_port(server.port);
         }
-        drop(relay);
         self.cell.report(Event::Launching);
         let launch = Launch {
             endpoint,
-            setup,
+            setup: Some(setup),
             key: server.key,
             size: pty(*size.borrow()),
         };
-        let client = match launcher
+        let client = match self
+            .launcher
             .launch(launch, Reclaim::new(self.cell.clone()))
             .await
         {
@@ -807,10 +779,10 @@ impl Link for Mosh {
     fn write(self: Arc<Self>, item: Write) -> Io<Result<(), WriteError>> {
         Box::pin(async move {
             match item {
-                Write::Wire(_) if self.client.presentation().is_some() => {
-                    Err(WriteError::Recoverable)
-                }
-                Write::Data(bytes, _) | Write::Wire(bytes) => {
+                // The client draws the screen itself, so a reply to what it
+                // drew is not input for the remote side.
+                Write::Wire(_) => Err(WriteError::Recoverable),
+                Write::Data(bytes, _) => {
                     self.client.clone().send(bytes).await.map_err(|_| {
                         WriteError::Fatal(SshError::Io {
                             kind: IoKind::Other,

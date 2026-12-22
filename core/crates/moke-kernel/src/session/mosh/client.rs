@@ -75,8 +75,5 @@ pub(crate) trait Client: Send + Sync + 'static {
 /// Dropping the future abandons the launch; resources it produced are still
 /// reclaimed before `reclaim` is released.
 pub(crate) trait Launcher: Send + Sync + 'static {
-    fn in_process(&self) -> bool {
-        false
-    }
     fn launch(&self, launch: Launch, reclaim: Reclaim) -> Io<Result<Arc<dyn Client>, ClientError>>;
 }

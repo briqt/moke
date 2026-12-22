@@ -71,7 +71,6 @@ fn options() -> MoshOptions {
         suppress_login: true,
         text: MoshText {
             failed: "failed: {reason}".into(),
-            unavailable: "unavailable".into(),
             server_missing: "missing".into(),
             bootstrap_timeout: "timeout".into(),
             unparsed: "unparsed".into(),
@@ -352,7 +351,7 @@ async fn open_seeded(
                 kernel.ssh.clone(),
                 seed,
                 options(),
-                Some(launcher),
+                launcher,
                 hooks.clone(),
             )
             .await
@@ -618,9 +617,6 @@ struct Held {
     gate: Gate,
 }
 impl Launcher for Held {
-    fn in_process(&self) -> bool {
-        true
-    }
     fn launch(
         &self,
         launch: Launch,
@@ -780,9 +776,6 @@ struct Roaming {
     traffic: watch::Sender<Vec<(usize, usize)>>,
 }
 impl Launcher for Roaming {
-    fn in_process(&self) -> bool {
-        true
-    }
     fn launch(
         &self,
         mut launch: Launch,

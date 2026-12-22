@@ -13,7 +13,6 @@ use moke_kernel::{
 #[uniffi::remote(Record)]
 pub struct MoshText {
     pub failed: String,
-    pub unavailable: String,
     pub server_missing: String,
     pub bootstrap_timeout: String,
     pub unparsed: String,

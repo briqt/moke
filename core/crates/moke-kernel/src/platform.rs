@@ -664,55 +664,6 @@ impl Platform {
             }
         }
     }
-
-    #[cfg(feature = "vt")]
-    pub(crate) async fn resolve(&self, host: &str, port: u16) -> Result<String, SshError> {
-        let grant = self.checked(Hop::Target).await?.ok_or(SshError::Callback)?;
-        self.diagnosed(
-            self.port
-                .network
-                .resolve(grant, host, port, &mut RouteReview(self, Hop::Target))
-                .await,
-        )
-        .await
-    }
-
-    #[cfg(feature = "vt")]
-    pub(crate) async fn relay(
-        &self,
-        guard: OperationId,
-        target: String,
-    ) -> Result<crate::network::RelayLease, SshError> {
-        let grant = self.checked(Hop::Target).await?.ok_or(SshError::Callback)?;
-        let holder = Holder {
-            root: guard,
-            kind: HolderKind::Guard,
-            revoke: self.dial.holder.revoke.clone(),
-        };
-        self.diagnosed(
-            self.port
-                .network
-                .open_relay(holder, grant, target, &mut RouteReview(self, Hop::Target))
-                .await,
-        )
-        .await
-    }
-
-    #[cfg(feature = "vt")]
-    pub(crate) async fn start_relay(
-        &self,
-        relay: &crate::network::RelayLease,
-        port: u16,
-        key: &str,
-    ) -> Result<(), SshError> {
-        self.diagnosed(
-            self.port
-                .network
-                .start_relay(relay, port, crate::network::bridge::Secret::new(key))
-                .await,
-        )
-        .await
-    }
 }
 
 impl AsyncHooks for Platform {

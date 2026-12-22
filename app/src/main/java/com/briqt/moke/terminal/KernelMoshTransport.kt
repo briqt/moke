@@ -58,7 +58,6 @@ internal class KernelMoshTransport(
     private fun moshText(): MoshText {
         return MoshText(
             failed = TerminalStatusText.connectFailed(app, "{reason}"),
-            unavailable = app.localized(R.string.mosh_unavailable),
             serverMissing = app.localized(R.string.mosh_server_missing),
             bootstrapTimeout = app.localized(R.string.mosh_bootstrap_timeout, BOOTSTRAP_TIMEOUT_SECONDS),
             unparsed = app.localized(R.string.mosh_bootstrap_unparsed),

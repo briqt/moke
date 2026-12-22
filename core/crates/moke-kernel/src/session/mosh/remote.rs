@@ -35,6 +35,7 @@ pub(crate) fn server_command(startup: Option<&str>, nonce: &str) -> Option<Strin
 /// The session key. It is never printed and is dropped after use.
 pub(crate) struct MoshKey(pub(super) zeroize::Zeroizing<Vec<u8>>);
 impl MoshKey {
+    #[cfg(test)]
     pub(crate) fn expose(&self) -> &str {
         std::str::from_utf8(&self.0).expect("validated key")
     }
@@ -253,7 +254,6 @@ pub(crate) fn parse_capture(output: &str, pid: i32, nonce: &str) -> Option<Ident
 pub struct MoshText {
     /// Wraps a failure reason as one connection failure line; holds `{reason}`.
     pub failed: String,
-    pub unavailable: String,
     pub server_missing: String,
     pub bootstrap_timeout: String,
     pub unparsed: String,
