@@ -204,7 +204,9 @@ impl Hints {
                     self.sequence = Sequence::Control(Parameters::default());
                     continue;
                 }
-                (Sequence::Escape, b']') => {
+                // Skip a title only while this scan is certain to be in step
+                // with the terminal, or it could skip an erase.
+                (Sequence::Escape, b']') if !matches!(self.region, Region::Unclear) => {
                     self.sequence = Sequence::Title { escaped: false };
                     (0, [0; 2])
                 }
@@ -224,6 +226,11 @@ impl Hints {
                         (0, ..) => (b, values),
                         _ => (0, values),
                     }
+                }
+                // Cancelled. What follows is text again.
+                (Sequence::Escape | Sequence::Control(_), 0x18 | 0x1a) => {
+                    self.region = Region::Unclear;
+                    continue;
                 }
                 (Sequence::Escape | Sequence::Control(_), _) => {
                     // The peer draws without other escapes or controls inside
@@ -1266,7 +1273,11 @@ mod tests {
             ("one row changes in place", "AABB", "ABBB", ""),
         ]
         .map(|(name, old, next, past)| (name, old, 0, place(next), next, past));
-        for (name, old, base, drawing, next, past) in own.into_iter().chain(inferred) {
+        let next = "BCDEXY";
+        let text = format!("\x1b[2\x18J{}", place(next));
+        let cancelled = [("cancelled erase", "ABCDEF", 0, text, next, "A")];
+        let all = own.into_iter().chain(inferred).chain(cancelled);
+        for (name, old, base, drawing, next, past) in all {
             let rows = old.len() as u16;
             let mut s = Surface::new(Budget::default(), 8, rows).unwrap();
             let mut t = term_with(rows);
@@ -1301,6 +1312,9 @@ mod tests {
         let redraw = place("CXYZ");
         for clear in [
             vec![Draw(b"\x1b[2J"), Draw(redraw.as_bytes())],
+            // The terminal leaves the escape, so this is no title.
+            vec![Draw(b"\x1b\x18]\x1b[2J"), Draw(redraw.as_bytes())],
+            vec![Draw(b"\x1b\x80]\x1b[2J"), Draw(redraw.as_bytes())],
             vec![Resize(8, 6), Resize(8, 4), Draw(redraw.as_bytes())],
         ] {
             let mut s = Surface::new(Budget::default(), 8, 4).unwrap();
