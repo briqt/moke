@@ -57,6 +57,7 @@ mod edit;
 mod exec;
 mod host;
 mod flows;
+mod login;
 mod registry;
 mod sync;
 pub use sync::{BackupCommand,SyncCall,SyncReply,DavOp};

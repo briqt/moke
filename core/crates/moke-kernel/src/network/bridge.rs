@@ -254,7 +254,7 @@ impl NetCall {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum NetReply {
     Done,
     /// Bridge output passed back unchanged, for the core to parse.
@@ -279,6 +279,29 @@ pub enum NetReply {
     /// The call never reached the bridge or the file system.
     NotExecuted,
     Backend(u64),
+}
+
+// A text may be a login page address, which is never printed.
+impl fmt::Debug for NetReply {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Done => f.write_str("Done"),
+            Self::Json(json) => f.debug_tuple("Json").field(json).finish(),
+            Self::Text(_) => f.write_str("Text(..)"),
+            Self::Count(n) => f.debug_tuple("Count").field(n).finish(),
+            Self::Port(port) => f.debug_tuple("Port").field(port).finish(),
+            Self::Exists(b) => f.debug_tuple("Exists").field(b).finish(),
+            Self::Ids(ids) => f.debug_tuple("Ids").field(ids).finish(),
+            Self::Dial { host, port, .. } => f
+                .debug_struct("Dial")
+                .field("host", host)
+                .field("port", port)
+                .finish_non_exhaustive(),
+            Self::Error { raw } => f.debug_struct("Error").field("raw", raw).finish(),
+            Self::NotExecuted => f.write_str("NotExecuted"),
+            Self::Backend(n) => f.debug_tuple("Backend").field(n).finish(),
+        }
+    }
 }
 
 /// What the host answered: a reply, or the generic failure that carries no

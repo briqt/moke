@@ -4,7 +4,11 @@
 use super::{Block, ReadState, Storage, edit};
 use crate::network::{Boxed, Catalog, Config, NetworkList, Setup, bridge::Secret};
 use crate::{control::OperationId, port::Port};
-use moke_domain::{control_url_has_private_parts, store::*};
+use moke_domain::network::codes::NetCode;
+use moke_domain::{
+    CatalogState, RouteDecision, RouteKey, control_url_has_private_parts, resolve_host_route,
+    store::*,
+};
 use std::sync::Arc;
 
 struct BoundCatalog {
@@ -59,8 +63,85 @@ impl Catalog for BoundCatalog {
         })
     }
 
+    fn networks(&self) -> Boxed<'_, Result<Vec<Config>, NetCode>> {
+        Box::pin(async move {
+            // The current state at once: a list behind an unresolved write
+            // is read again later, not waited for.
+            let view = self
+                .storage
+                .view(self.root, vec![Block::Networks], false, false)
+                .await
+                .ok_or(NetCode::Busy)?;
+            let block = view.block(Block::Networks);
+            match block.state {
+                ReadState::Missing => Ok(Vec::new()),
+                ReadState::Pending => Err(NetCode::Busy),
+                ReadState::Unreadable | ReadState::Failed => Err(NetCode::Internal),
+                ReadState::Values => Ok(edit::networks(view.raw(Block::Networks), &self.port)
+                    .map_err(|_| NetCode::Internal)?
+                    .iter()
+                    .map(|row| config(&row.record, view.epoch(&row.record.id)))
+                    .collect()),
+            }
+        })
+    }
+
+    fn route(&self, host: &str) -> Boxed<'_, RouteDecision> {
+        let id = host.to_owned();
+        Box::pin(async move {
+            let names = vec![Block::Hosts, Block::Networks, Block::Keys];
+            let Some(view) = self.storage.view(self.root, names, false, false).await else {
+                return RouteDecision::Loading;
+            };
+            let state = |name| match view.block(name).state {
+                ReadState::Values | ReadState::Missing => CatalogState::Ready,
+                ReadState::Pending => CatalogState::Loading,
+                ReadState::Unreadable | ReadState::Failed => CatalogState::Unreadable,
+            };
+            // Loading or unreadable is not the same as absent: rows count
+            // only when their list could be read and understood.
+            fn rows<T, R>(
+                state: CatalogState,
+                read: Result<Vec<T>, Error>,
+                row: impl Fn(&T) -> R,
+            ) -> (CatalogState, Vec<R>) {
+                match (state, read) {
+                    (CatalogState::Ready, Ok(rows)) => (state, rows.iter().map(row).collect()),
+                    (CatalogState::Ready, Err(_)) => (CatalogState::Unreadable, Vec::new()),
+                    (state, _) => (state, Vec::new()),
+                }
+            }
+            let hosts = rows(
+                state(Block::Hosts),
+                edit::hosts(view.raw(Block::Hosts)),
+                |h| route_host(&h.record),
+            );
+            let networks = rows(
+                state(Block::Networks),
+                edit::networks(view.raw(Block::Networks), &self.port),
+                |n| route_network(&n.record),
+            );
+            let keys = rows(
+                state(Block::Keys),
+                edit::credentials(view.raw(Block::Keys)),
+                |k| RouteKey {
+                    id: k.record.id.clone(),
+                    available: true,
+                },
+            );
+            resolve_host_route(
+                &id,
+                hosts.0,
+                &hosts.1,
+                networks.0,
+                &networks.1,
+                keys.0,
+                &keys.1,
+            )
+        })
+    }
+
     fn read(&self, network: &str) -> Boxed<'_, crate::network::CatalogRead> {
-        use moke_domain::network::codes::NetCode;
         let id = network.to_owned();
         Box::pin(async move {
             let Some(view) = self

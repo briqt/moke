@@ -32,6 +32,41 @@ struct Binding {
     slots: HashMap<u64, Slot>,
     flows: HashMap<u64, watch::Sender<bool>>,
     reads: u64,
+    /// Operations the kernel submitted itself.
+    own: u64,
+}
+/// The first number of the kernel's own operations. A host's numbers stay
+/// below it, so neither side can retire or repeat the other's.
+const OWN: u64 = 1 << 63;
+impl Binding {
+    /// Admits an operation with a new number, or not at all.
+    fn accept(
+        &mut self,
+        serial: u64,
+        flow: bool,
+        message: impl FnOnce(Option<watch::Receiver<bool>>) -> Message,
+    ) -> bool {
+        if self.slots.len() >= LIMIT || self.flows.len() >= LIMIT {
+            return false;
+        }
+        let Ok(permit) = self.tx.try_reserve() else {
+            return false;
+        };
+        self.slots.insert(
+            serial,
+            Slot {
+                result: watch::channel(None).0,
+                expires: None,
+            },
+        );
+        let cancel = flow.then(|| {
+            let (tx, rx) = watch::channel(false);
+            self.flows.insert(serial, tx);
+            rx
+        });
+        permit.send(message(cancel));
+        true
+    }
 }
 #[derive(Default)]
 struct State {
@@ -66,7 +101,7 @@ impl Storage {
     }
     pub(super) fn bind(&self, port: &Port, root: OperationId, backend: impl Blobs) -> Admission {
         let mut state = self.0.lock().unwrap();
-        if root.instance != port.instance() || root.serial == 0 || root.serial >= 1 << 63 {
+        if root.instance != port.instance() || root.serial == 0 || root.serial >= OWN {
             return Admission::Invalid;
         }
         if state.binding.is_some() {
@@ -91,6 +126,7 @@ impl Storage {
             slots: HashMap::new(),
             flows: HashMap::new(),
             reads: 0,
+            own: 0,
         });
         let worker = Executor::new(port.clone(), self.clone(), root, backend);
         port.handle.spawn(async move {
@@ -146,7 +182,7 @@ impl Storage {
         else {
             return Admission::Retired;
         };
-        if id.instance != root.instance || id.serial == 0 || id.serial >= 1 << 63 {
+        if id.instance != root.instance || id.serial == 0 || id.serial >= OWN {
             return Admission::Invalid;
         }
         if b.slots.contains_key(&id.serial) {
@@ -155,27 +191,36 @@ impl Storage {
         if id.serial <= b.high {
             return Admission::Retired;
         }
-        if b.slots.len() >= LIMIT || b.flows.len() >= LIMIT {
+        if !b.accept(id.serial, flow, message) {
             return Admission::Busy;
         }
-        let Ok(permit) = b.tx.try_reserve() else {
-            return Admission::Busy;
-        };
         b.high = id.serial;
-        b.slots.insert(
-            id.serial,
-            Slot {
-                result: watch::channel(None).0,
-                expires: None,
-            },
-        );
-        let cancel = flow.then(|| {
-            let (tx, rx) = watch::channel(false);
-            b.flows.insert(id.serial, tx);
-            rx
-        });
-        permit.send(message(cancel));
         Admission::Accepted
+    }
+    /// Submits an operation of the kernel's own on the binding `root`. Its
+    /// result, cancellation and retirement work like a host's.
+    pub(super) fn submit_own(
+        &self,
+        root: OperationId,
+        edit: StoreEdit,
+    ) -> Result<OperationId, StoreStatus> {
+        let mut state = self.0.lock().unwrap();
+        let b = state
+            .binding
+            .as_mut()
+            .filter(|b| b.root == root && !*b.stop.borrow())
+            .ok_or(StoreStatus::Cancelled)?;
+        let id = OperationId {
+            instance: root.instance,
+            serial: OWN + b.own,
+        };
+        let flow = edit.flow_key().is_some();
+        let message = |cancel| Message::Submit(id, Box::new(edit), cancel);
+        if !b.accept(id.serial, flow, message) {
+            return Err(StoreStatus::Busy);
+        }
+        b.own += 1;
+        Ok(id)
     }
     pub fn cancel(&self, root: OperationId, id: OperationId) -> bool {
         let state = self.0.lock().unwrap();

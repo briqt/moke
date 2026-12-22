@@ -9,6 +9,7 @@
 //! for each other.
 
 pub(crate) mod actor;
+mod attempt;
 pub mod bridge;
 pub mod due;
 pub mod fake;
@@ -17,6 +18,10 @@ mod login;
 mod reap;
 mod retire;
 pub mod scope;
+mod view;
+
+pub use attempt::{LoginDraft, LoginError, LoginSteps};
+pub use view::{Changes, LoginView, NetworkView};
 
 pub use due::{Connection, Holder, HolderKind, Lease, RelayLease};
 
@@ -25,9 +30,11 @@ use crate::control::{Admission, OperationId};
 use crate::files::registry::{NetworkCut, StoreBinding};
 use actor::{ActorRef, Now, Op, Revocation, Use, UseOp, UseReply};
 use bridge::{NetBridge, Secret};
+use moke_domain::RouteDecision;
 use moke_domain::network::codes::{NetCode, NetError};
 use moke_domain::network::devices::{Device, parse_devices};
 use moke_domain::network::machine::{Completion, Marker, NetKind, NodeState, Prepared};
+use moke_domain::network::view::Facts;
 use scope::{GoScope, ScopeHold};
 use std::collections::HashMap;
 use std::future::Future;
@@ -185,6 +192,17 @@ pub type CatalogRead = Result<Option<(Config, u64)>, NetCode>;
 pub trait Catalog: Send + Sync + 'static {
     fn tailnets(&self) -> Boxed<'_, NetworkList>;
 
+    /// Every stored network in its order, as it is now; an error while the
+    /// list cannot be read, which is not an empty list.
+    fn networks(&self) -> Boxed<'_, Result<Vec<Config>, NetCode>> {
+        Box::pin(async { Err(NetCode::Internal) })
+    }
+
+    /// The route of a host as it is stored now.
+    fn route(&self, _host: &str) -> Boxed<'_, RouteDecision> {
+        Box::pin(async { RouteDecision::Loading })
+    }
+
     /// The record of `network` and the lineage of the view it was read from;
     /// `Ok(None)` only when the record is known to be absent.
     fn read(&self, network: &str) -> Boxed<'_, CatalogRead>;
@@ -302,6 +320,10 @@ pub struct Live {
     pub fault: bool,
     pub retiring: bool,
     pub completed: Option<Completion>,
+    /// What views and checks are judged by; the fields above also cover
+    /// instances of an earlier identity that are still to be stopped.
+    pub facts: Facts,
+    pub login: Option<LoginView>,
 }
 
 impl Live {
@@ -319,6 +341,14 @@ impl Live {
             fault: false,
             retiring: false,
             completed: None,
+            facts: Facts {
+                running: false,
+                status: None,
+                expired: false,
+                marker: Marker::Unread,
+                elsewhere: false,
+            },
+            login: None,
         }
     }
 }
@@ -365,6 +395,7 @@ pub struct Network {
 }
 
 struct Hub {
+    board: Arc<view::Board>,
     scope: GoScope,
     bound: Mutex<Option<Arc<Runtime>>>,
     last: Mutex<Option<OperationId>>,
@@ -394,6 +425,7 @@ impl Network {
     pub fn with_scope(scope: GoScope) -> Self {
         Self {
             hub: Arc::new(Hub {
+                board: Arc::default(),
                 scope,
                 bound: Mutex::new(None),
                 last: Mutex::new(None),
@@ -427,7 +459,13 @@ impl Network {
             return Admission::Busy;
         };
         *last = Some(bind.root);
-        *bound = Some(Runtime::start(bind, hold, self.hub.files.clone()));
+        *bound = Some(Runtime::start(
+            bind,
+            hold,
+            self.hub.files.clone(),
+            self.hub.board.clone(),
+        ));
+        self.hub.board.changed();
         Admission::Accepted
     }
 
@@ -468,6 +506,7 @@ impl Network {
         }
         drop(bound);
         rt.release();
+        self.hub.board.changed();
         true
     }
 
@@ -855,6 +894,7 @@ pub(crate) struct Runtime {
     pub(crate) instance: u64,
     pub(crate) table: Mutex<Table>,
     actors: Mutex<HashMap<String, ActorRef>>,
+    board: Arc<view::Board>,
     due: AtomicU64,
     op: AtomicU64,
     /// The retire directory has been listed since binding.
@@ -873,8 +913,13 @@ pub(crate) struct Runtime {
 use due::{Gates, Table, Work};
 
 impl Runtime {
-    fn start(bind: Bind, hold: ScopeHold, files: FileOwners) -> Arc<Self> {
-        let (rt, hub_rx) = Self::build(bind, hold, files);
+    fn start(
+        bind: Bind,
+        hold: ScopeHold,
+        files: FileOwners,
+        board: Arc<view::Board>,
+    ) -> Arc<Self> {
+        let (rt, hub_rx) = Self::build(bind, hold, files, board);
         let task = rt.handle.spawn(reap::hub(rt.clone(), hub_rx));
         rt.tasks.lock().unwrap().push(task);
         rt
@@ -884,6 +929,7 @@ impl Runtime {
         bind: Bind,
         hold: ScopeHold,
         files: FileOwners,
+        board: Arc<view::Board>,
     ) -> (Arc<Self>, mpsc::UnboundedReceiver<reap::HubMsg>) {
         let (hub, hub_rx) = mpsc::unbounded_channel();
         let rt = Arc::new(Self {
@@ -897,6 +943,7 @@ impl Runtime {
             instance: bind.instance,
             table: Mutex::new(Table::default()),
             actors: Mutex::new(HashMap::new()),
+            board,
             due: AtomicU64::new(1),
             op: AtomicU64::new(1),
             listed: watch::Sender::new(Listing::Pending),
@@ -986,11 +1033,16 @@ impl Runtime {
             return Ok(actor.clone());
         }
         let (actor, task) = actor::spawn(self.clone(), id.into());
+        self.track(task);
+        actors.insert(id.into(), actor.clone());
+        Ok(actor)
+    }
+
+    /// Finishing waits for this task to exit.
+    fn track(&self, task: tokio::task::JoinHandle<()>) {
         let mut tasks = self.tasks.lock().unwrap();
         tasks.retain(|t| !t.is_finished());
         tasks.push(task);
-        actors.insert(id.into(), actor.clone());
-        Ok(actor)
     }
 
     pub(crate) fn path_changed(&self) {

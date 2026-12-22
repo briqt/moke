@@ -311,6 +311,10 @@ pub(crate) enum Now {
         marked: bool,
         ready: oneshot::Sender<()>,
     },
+    /// A login attempt the kernel owns.
+    Attempt(super::attempt::Msg),
+    /// What views ask for.
+    View(super::view::Msg),
 }
 
 #[derive(Clone)]
@@ -391,6 +395,8 @@ impl ActorRef {
 enum Intent {
     Use(u64),
     Login(u64),
+    /// The login page of an attempt that waits for the browser.
+    Page(u64),
     Borrow(Box<Op>),
     Maintenance {
         instance: String,
@@ -443,6 +449,10 @@ pub(super) enum Purpose {
         op: u64,
     },
     LoginUrl,
+    /// The page an attempt's sampler asked for.
+    PageUrl {
+        attempt: u64,
+    },
     MarkerRead {
         generation: u64,
         control: String,
@@ -520,6 +530,8 @@ pub(super) enum Timer {
     Retire,
     Evicted,
     Login,
+    /// Samples for visible pages and an attempt waiting for the browser.
+    Sampler,
 }
 
 /// Readiness polling of the tailnet instance.
@@ -564,6 +576,8 @@ pub(crate) struct Actor {
     pub(super) retire: RetireRun,
     pub(super) login: Option<LoginRun>,
     pub(super) parked: Option<LoginOp>,
+    pub(super) attempt: Option<super::attempt::Owned>,
+    pub(super) shown: super::view::Shown,
     /// The latest stored record an operation brought.
     pub(super) config: Option<Config>,
     pub(super) timers: Vec<(Duration, Timer)>,
@@ -627,6 +641,8 @@ pub(super) fn build(rt: Arc<Runtime>, id: String) -> (Actor, ActorRef, Inbox) {
         retire: RetireRun::default(),
         login: None,
         parked: None,
+        attempt: None,
+        shown: Default::default(),
         config: None,
         timers: Vec::new(),
         live,
@@ -664,6 +680,7 @@ impl Actor {
             mut now,
             mut settle,
         } = inbox;
+        self.watched();
         loop {
             self.publish();
             if self.gates.removed.load(Ordering::SeqCst)
@@ -673,6 +690,7 @@ impl Actor {
                 && self.pending.is_empty()
                 && self.login.is_none()
                 && self.parked.is_none()
+                && self.attempt.is_none()
                 && self.round.is_none()
                 && self.refreshes.is_empty()
                 && self.reclaims.is_empty()
@@ -711,6 +729,11 @@ impl Actor {
 
     pub(super) fn receive(&mut self, event: Result<Settled, Now>) {
         self.fire_due();
+        // The deadline of a login comes before whatever arrives with it,
+        // except that a resume looks at the node first.
+        if self.round.is_none() && !matches!(event, Err(Now::Resume { .. })) {
+            self.attempt_expire();
+        }
         match event {
             Ok(msg) => self.on_settle(msg),
             Err(now) => self.on_now(now),
@@ -725,6 +748,7 @@ impl Actor {
         if ended > self.m.login_floor {
             self.login_end_event(ended);
         }
+        self.attempt_due(ended);
         self.check_login_owner();
         self.on_timers();
         self.withdraw_orphan();
@@ -755,7 +779,7 @@ impl Actor {
         self.timers.push((deadline, timer));
     }
 
-    fn publish(&mut self) {
+    pub(super) fn publish(&mut self) {
         let displayed = |i: &machine::Instance| {
             self.births
                 .get(&i.id)
@@ -783,12 +807,16 @@ impl Actor {
             fault: self.m.fault,
             retiring: self.m.retire.is_some(),
             completed: self.m.completed.clone(),
+            facts: self.facts(),
+            login: self.attempt.as_ref().and_then(|o| o.view()),
         };
-        self.live.send_if_modified(|old| {
+        if self.live.send_if_modified(|old| {
             let changed = *old != live;
             *old = live;
             changed
-        });
+        }) {
+            self.rt.board.changed();
+        }
     }
 
     /// Nothing here: the network may change its kind.
@@ -889,6 +917,7 @@ impl Actor {
             match intent {
                 Intent::Use(op) => assert!(self.uses.contains_key(op)),
                 Intent::Login(_) => assert!(self.login.is_some()),
+                Intent::Page(attempt) => assert!(self.owns_attempt(*attempt)),
                 Intent::Background(due, _) => assert!(self.records.contains_key(due)),
                 Intent::Maintenance { .. } | Intent::Borrow(_) => {}
             }
@@ -896,7 +925,10 @@ impl Actor {
         assert!(
             self.pending
                 .values()
-                .filter(|i| !matches!(i, Intent::Background(..) | Intent::Maintenance { .. }))
+                .filter(|i| !matches!(
+                    i,
+                    Intent::Background(..) | Intent::Maintenance { .. } | Intent::Page(_)
+                ))
                 .count()
                 <= MAILBOX
         );
@@ -936,6 +968,8 @@ impl Actor {
             && self.uses.is_empty()
             && self.login.is_none()
             && self.parked.is_none()
+            && self.attempt.is_none()
+            && self.shown.idle()
             && self.reclaims.is_empty()
             && self.refreshes.is_empty()
             && self.retire.waiters.is_empty()
@@ -972,6 +1006,22 @@ impl Actor {
         self.reserve(channel, Intent::Login(op))
     }
 
+    /// A slot for the page request of `attempt`, or its place in the queue.
+    pub(super) fn page_slot(&mut self, attempt: u64) -> bool {
+        if self.pending.values().any(|i| matches!(i, Intent::Page(_))) {
+            return false;
+        }
+        self.reserve(Channel::Normal, Intent::Page(attempt))
+    }
+
+    pub(super) fn withdraw_page(&mut self) {
+        let page = |(&id, i): (&u64, &Intent)| matches!(i, Intent::Page(_)).then_some(id);
+        if let Some(id) = self.pending.iter().find_map(page) {
+            self.pending.remove(&id);
+            self.rt.table.lock().unwrap().withdraw(id);
+        }
+    }
+
     pub(super) fn recheck_pending(&mut self) {
         let reservations: Vec<_> = self
             .pending
@@ -1001,6 +1051,11 @@ impl Actor {
         match intent {
             Intent::Use(op) => self.advance_use(op),
             Intent::Login(op) => self.resume_login(op),
+            Intent::Page(attempt) => {
+                if self.owns_attempt(attempt) {
+                    self.attempt_page()
+                }
+            }
             Intent::Borrow(op) => self.on_op(*op),
             Intent::Maintenance {
                 instance,
@@ -1063,6 +1118,7 @@ impl Actor {
                 Purpose::LocalRelay { .. }
                 | Purpose::DialError { .. }
                 | Purpose::StartRelay { .. }
+                | Purpose::PageUrl { .. }
                 | Purpose::LoginUrl => false,
             });
         if needed {
@@ -1513,6 +1569,11 @@ impl Actor {
                     self.login_url(due, how, reply)
                 }
             }
+            Purpose::PageUrl { attempt } => {
+                if !discard {
+                    self.attempt_paged(attempt, how, reply)
+                }
+            }
             Purpose::MarkerRead {
                 generation,
                 control,
@@ -1528,6 +1589,7 @@ impl Actor {
                     ok.then_some(matches!(reply, Some(NetReply::Exists(true)))),
                 );
                 self.refresh_done(Claim { birth: 0, due });
+                self.marker_done(due);
             }
             Purpose::MarkerWrite { generation } => {
                 // A generation change already owns a retirement. Its drain
@@ -1804,13 +1866,20 @@ impl Actor {
     }
 
     pub(super) fn gate(&self, work: &Work, check: Check<'_>, access: Access) -> Gate {
+        self.gate_for(Some(work), check, access)
+    }
+
+    /// The one gate. Without `work` the executor acts for itself: nobody
+    /// waits who could have left.
+    pub(super) fn gate_for(&self, work: Option<&Work>, check: Check<'_>, access: Access) -> Gate {
         if !self.rt.admitting() || !check.listed {
             return Gate::Refuse(NetCode::Busy);
         }
-        if work.cancelled.load(Ordering::SeqCst)
-            || work
-                .root
-                .is_some_and(|r| self.rt.table.lock().unwrap().sealed(r))
+        if let Some(work) = work
+            && (work.cancelled.load(Ordering::SeqCst)
+                || work
+                    .root
+                    .is_some_and(|r| self.rt.table.lock().unwrap().sealed(r)))
         {
             return Gate::Refuse(NetCode::Cancelled);
         }
@@ -2400,6 +2469,7 @@ impl Actor {
             if generation == self.m.generation {
                 self.state = Some(s.state);
                 self.details = details.unwrap_or_default();
+                self.see(claim.birth, generation, *s);
             }
             if self.m.fence == 0 && self.rt.admitting() {
                 self.observe_login(ticket, s, unix);
@@ -2430,6 +2500,7 @@ impl Actor {
         {
             self.ready_eval(status.as_ref(), how);
             self.login_sampled_status(claim, status.as_ref(), how);
+            self.attempt_page();
         }
         self.reclaim_eval(instance, claim, leases);
         self.refresh_done(claim);
@@ -2738,6 +2809,7 @@ impl Actor {
                     self.end_login(attempt);
                 }
             }
+            self.attempt_expire();
             let ids: Vec<String> = self.m.instances.iter().map(|i| i.id.clone()).collect();
             for id in ids {
                 self.idle_eval(&id);
@@ -2958,6 +3030,7 @@ impl Actor {
     }
 
     fn finish(&mut self, reply: oneshot::Sender<bool>) {
+        self.attempt_step(moke_domain::network::login::Event::Cancel);
         self.login_revoked();
         self.recheck_pending();
         for op in self.waiting.clone() {
@@ -3103,6 +3176,8 @@ impl Actor {
                 }
                 let _ = ready.send(());
             }
+            Now::Attempt(msg) => self.on_attempt(msg),
+            Now::View(msg) => self.on_view(msg),
         }
     }
 
@@ -3148,6 +3223,7 @@ impl Actor {
                 }
                 Timer::Login => self.login_timer(),
                 Timer::LoginDeadline => self.login_deadline(),
+                Timer::Sampler => self.sampler(),
             }
         }
     }
@@ -3203,6 +3279,7 @@ fn take_purpose(p: &mut Purpose) -> Purpose {
         },
         Purpose::Use { op } => Purpose::Use { op: *op },
         Purpose::LoginUrl => Purpose::LoginUrl,
+        Purpose::PageUrl { attempt } => Purpose::PageUrl { attempt: *attempt },
         Purpose::MarkerRead {
             generation,
             control,

@@ -318,6 +318,10 @@ pub(super) struct TestCatalog {
     reads: AtomicUsize,
     records: Mutex<HashMap<String, Config>>,
     lineage: Arc<AtomicU64>,
+    /// The next this many reads fail.
+    unreadable: AtomicUsize,
+    /// Happens while the next list of networks is being read.
+    meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Catalog for TestCatalog {
@@ -338,10 +342,42 @@ impl Catalog for TestCatalog {
         })
     }
 
+    fn networks(&self) -> super::Boxed<'_, Result<Vec<Config>, NetCode>> {
+        let failed = self.fails();
+        let mut all: Vec<Config> = self.records.lock().unwrap().values().cloned().collect();
+        all.sort_by(|a, b| a.network.cmp(&b.network));
+        if let Some(happens) = self.meanwhile.lock().unwrap().take() {
+            happens();
+        }
+        Box::pin(async move { if failed { Err(NetCode::Busy) } else { Ok(all) } })
+    }
+
+    /// A host of the same name is reached through each network.
+    fn route(&self, host: &str) -> super::Boxed<'_, moke_domain::RouteDecision> {
+        let found = self.records.lock().unwrap().get(host).cloned();
+        let decision = login::route_through(host, found);
+        Box::pin(async move { decision })
+    }
+
     fn read(&self, network: &str) -> super::Boxed<'_, super::CatalogRead> {
+        let failed = self.fails();
         let found = self.records.lock().unwrap().get(network).cloned();
         let lineage = self.lineage.load(Ordering::SeqCst);
-        Box::pin(async move { Ok(found.map(|c| (c, lineage))) })
+        Box::pin(async move {
+            if failed {
+                return Err(NetCode::Busy);
+            }
+            Ok(found.map(|c| (c, lineage)))
+        })
+    }
+}
+
+impl TestCatalog {
+    fn fails(&self) -> bool {
+        let left = self.unreadable.load(Ordering::SeqCst);
+        self.unreadable
+            .store(left.saturating_sub(1), Ordering::SeqCst);
+        left > 0
     }
 }
 
@@ -479,6 +515,8 @@ impl Rig {
             reads: AtomicUsize::default(),
             records: Mutex::default(),
             lineage: lineage.clone(),
+            unreadable: AtomicUsize::default(),
+            meanwhile: Mutex::default(),
         });
         let clock = Arc::new(TestClock::new());
         let net = Network::with_scope(GoScope::new());
@@ -1742,6 +1780,8 @@ impl LedgerRig {
             reads: AtomicUsize::default(),
             records: Mutex::default(),
             lineage: port.lineage.clone(),
+            unreadable: AtomicUsize::default(),
+            meanwhile: Mutex::default(),
         });
         let net = Network::with_scope(GoScope::new());
         let opened = net.open_on(&port, NET_ROOT, "Phone".into(), catalog.clone());
@@ -2131,6 +2171,8 @@ mod races;
 
 mod model;
 
+mod login;
+
 #[tokio::test(start_paused = true)]
 async fn local_relay_control_stays_with_the_live_lease() {
     let rig = Rig::with(|c| match c {
@@ -2230,6 +2272,8 @@ async fn local_relay_control_stays_with_the_live_lease() {
         reads: Default::default(),
         records: Mutex::new(HashMap::from([("p".into(), proxy("p", 1))])),
         lineage: Arc::new(AtomicU64::new(1)),
+        unreadable: Default::default(),
+        meanwhile: Default::default(),
     });
     let sent = rig.count(is("RefreshLocalRelay"));
     assert_eq!(

@@ -29,6 +29,8 @@ struct Disk {
     lose_release: bool,
     busy_layout: bool,
     after_keys: Option<Box<dyn FnOnce() + Send>>,
+    /// The login shown when a flow asked the host to end its own.
+    login_when_asked: Option<Option<crate::network::LoginView>>,
 }
 #[derive(Clone)]
 struct Backend {
@@ -125,7 +127,14 @@ impl Blobs for Backend {
     }
     async fn network(&self, request: HostRequest) -> Result<HostAnswer> {
         match request {
-            HostRequest::NetworkCancelLogin { .. } => Ok(HostAnswer::Done),
+            HostRequest::NetworkCancelLogin { id, .. } => {
+                let runtime = self.disk.lock().unwrap().runtime.clone();
+                if let Some(runtime) = runtime {
+                    let live = runtime.port.network.live(vec![id], true).await;
+                    self.disk.lock().unwrap().login_when_asked = Some(live[0].login);
+                }
+                Ok(HostAnswer::Done)
+            }
             _ => panic!(),
         }
     }
@@ -1704,3 +1713,5 @@ async fn control_edits(case: ControlEdit) {
         f.finish().await;
     }
 }
+
+mod login;

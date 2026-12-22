@@ -172,6 +172,7 @@ impl Actor {
         self.m
             .revoke(local_only || self.m.retire.is_some_and(|r| r.startup));
         self.recheck_waiting();
+        self.attempt_revoked();
         self.login_revoked();
         self.recheck_pending();
         retired

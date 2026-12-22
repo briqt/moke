@@ -476,6 +476,9 @@ impl<B: Blobs> Executor<B> {
         if before.is_some() && before != after && name.route() {
             self.advance();
         }
+        if before != after && name == Block::Networks {
+            self.port.network.stored();
+        }
     }
     async fn load(&mut self, name: Block) -> Result<(), StoreStatus> {
         self.cache.reads.insert(name, self.registry.begin_read());
@@ -686,6 +689,9 @@ impl<B: Blobs> Executor<B> {
                 self.cache.set(name, version, change.bytes);
                 for (id, present) in membership {
                     self.port.network.membership(&id, present);
+                }
+                if name == Block::Networks {
+                    self.port.network.stored();
                 }
                 return change.result;
             }

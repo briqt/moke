@@ -534,6 +534,11 @@ impl<B: Blobs> Flow<B> {
             } else {
                 None
             };
+        // A login the kernel owns ends here and now, wherever it waits; one
+        // that runs on the host is asked to.
+        if !matches!(intent, Intent::Prepare) {
+            self.port.network.cancel_login(id);
+        }
         if !matches!(intent, Intent::Prepare)
             && !matches!(
                 self.ask(HostRequest::NetworkCancelLogin {

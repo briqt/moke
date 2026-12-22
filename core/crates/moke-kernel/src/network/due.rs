@@ -24,6 +24,8 @@ pub(super) struct Gates {
     pub fences: AtomicU32,
     pub removed: AtomicBool,
     pub ended: AtomicU64,
+    /// The latest login attempt the kernel began for this network.
+    pub latest: AtomicU64,
 }
 
 /// The caller, mailbox and any unsubmitted bridge call share one permit.
