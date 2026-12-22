@@ -545,6 +545,47 @@ async fn exercise(case: Scenario) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_link_that_cannot_open_reports_its_own_reason() {
+    let port = fake::port();
+    let fake = fake::Fake::new();
+    let session = fake::open(&port, fake::op(1), fake.connector()).await;
+    let platform = Arc::new(Platform {
+        port: port.clone(),
+        root: fake::op(1),
+        target: Arc::new(fake::seed().target),
+        epoch: SessionNetworkEpoch(0),
+        notices: mpsc::channel(1).0,
+        approval: DialApproval::new(&port),
+        dial: crate::platform::NetworkDial::session(&port, fake::op(1), fake::op(1)),
+    });
+    let pools = Pools::new(port.handle.clone(), 1, 1, 1);
+    // Another owner keeps the only place the driver could prepare its screen.
+    let owner = crate::executor::Owner::default();
+    let held = pools.acquire(crate::executor::Work::Cpu, &owner).await;
+    assert!(held.is_ok());
+    let launch = Launch {
+        endpoint: "127.0.0.1:1".parse().unwrap(),
+        setup: Some(Setup::new(platform, Arc::default()).await.unwrap()),
+        key: super::super::remote::parse_connect("MOSH CONNECT 1 AAAAAAAAAAAAAAAAAAAAAA")
+            .unwrap()
+            .key,
+        size: Pty { cols: 80, rows: 24, px: 640, py: 384 },
+    };
+    let cell = Arc::new(Cell {
+        guard: Default::default(),
+        work: mpsc::unbounded_channel().0,
+        local_relay: Default::default(),
+        guard_root: fake::op(2),
+        budget: Default::default(),
+        hooks: Arc::default(),
+    });
+    let launched = Native { pools }.launch(launch, Reclaim::new(cell));
+    let launched = tokio::time::timeout(Duration::from_secs(20), launched).await;
+    assert!(matches!(launched.unwrap(), Err(ClientError(reason)) if reason == "Limit"));
+    session.stop();
+}
+
+#[tokio::test(start_paused = true)]
 async fn revocation_excludes_installation_and_handoff_in_both_orders() {
     tokio::time::timeout(Duration::from_secs(4), async {
         for first in [true, false] {

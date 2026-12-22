@@ -359,7 +359,6 @@
     <string name="mosh_waiting_server">等待服务器响应 · %1$d 秒</string>
     <string name="mosh_waiting_ack">等待输入确认 · %1$d 秒</string>
     <string name="mosh_client_starting">[moke] 端口 %1$d</string>
-    <string name="mosh_connect_failed">[mosh 连接失败: %1$s]</string>
     <string name="hostkey_first_seen">首次连接 %1$s，已记录主机指纹 %2$s</string>
     <string name="hostkey_first_seen_unsaved">首次连接 %1$s，本次已信任，但主机指纹 %2$s 未能保存</string>
     <string name="hostkey_changed">主机密钥已变更，已拒绝连接。\n已保存 %1$s\n本次连接 %2$s</string>

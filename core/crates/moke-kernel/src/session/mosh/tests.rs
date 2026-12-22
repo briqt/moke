@@ -84,6 +84,12 @@ fn bootstrap_failures_tell_a_missing_server_from_its_own_errors() {
     assert_eq!(text.unparsed("detail", Some(3)), "unparsed\ndetail");
     assert_eq!(text.unparsed(" ", Some(3)), "unparsed\nstatus 3");
     assert_eq!(text.unparsed("", None), "unparsed");
+    // A client that did not start keeps its own words out of the terminal.
+    let error = super::client::ClientError("Limit".into());
+    assert_eq!(
+        super::not_started(&text, &error),
+        ("MoshConnectFailed:Limit".into(), "unparsed".into())
+    );
     assert_eq!(text.failure("x"), "failed: x");
 }
 

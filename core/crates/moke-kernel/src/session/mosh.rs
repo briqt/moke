@@ -19,7 +19,7 @@ mod tests;
 use super::*;
 use crate::executor::Pools;
 use crate::platform::{DialApproval, Progress};
-use client::{ClientEvent, Launch, Launcher, Lifecycle, Reclaim};
+use client::{ClientError, ClientEvent, Launch, Launcher, Lifecycle, Reclaim};
 use guard::{Effect, Event, Guard};
 use moke_domain::{tmux_capability, tmux_machine::TmuxReady, tmux_plan};
 use moke_ssh::{ConnectOptions, ExecOutcome, IoKind, SshConnect};
@@ -427,6 +427,12 @@ fn finished(status: Option<u32>, stdout: Option<&str>, stderr: Option<&str>) -> 
     (result, pid)
 }
 
+/// A client that did not start: the key, which carries the client's own reason
+/// for the host's records, and the line, which only says that mosh did not start.
+fn not_started(text: &MoshText, error: &ClientError) -> (String, String) {
+    (format!("MoshConnectFailed:{}", error.0), text.unparsed("", None))
+}
+
 /// Follows a committed bootstrap to its end and proves the server it
 /// detached. The attempt hears a timeout after `BOOTSTRAP` and the channel
 /// stays open up to `LATE`, so a server a slow login shell starts late is
@@ -699,8 +705,8 @@ impl Start {
         {
             Ok(client) => client,
             Err(error) => {
-                let line = text.connect_failed.replace("{reason}", &error.0);
-                return Err(failed("MoshConnectFailed", line).await);
+                let (key, line) = not_started(text, &error);
+                return Err(failed(&key, line).await);
             }
         };
         attempt.1 = true;

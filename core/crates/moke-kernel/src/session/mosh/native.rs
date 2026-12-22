@@ -440,8 +440,12 @@ impl Launcher for Native {
                 clock: setup.route.platform.port.clock.clone(),
                 budget: setup.route.platform.port.screen_budget.clone(),
             };
-            let Ok((driver, client)) = udp::Driver::open(config, &pools).await else {
-                return;
+            let (driver, client) = match udp::Driver::open(config, &pools).await {
+                Ok(opened) => opened,
+                Err(error) => {
+                    let _ = tx.send(Err(ClientError(format!("{error:?}"))));
+                    return;
+                }
             };
             let control = client.control;
             if !setup.session.install_driver(&control) {
@@ -469,7 +473,7 @@ impl Launcher for Native {
             #[cfg(not(test))]
             let fail = false;
             if !fail && !cancelled {
-                setup.session.deliver_driver(tx, link);
+                setup.session.deliver_driver(tx, Ok(link));
             } else {
                 drop(link);
                 drop(tx);
@@ -493,7 +497,8 @@ impl Launcher for Native {
             let reclaim = exit.0.take().unwrap();
             reclaim.exited(if result.is_ok() { 0 } else { 1 });
         });
-        Box::pin(async move { rx.await.map_err(|_| unavailable()) })
+        // Without an answer the session ended before it could take the link.
+        Box::pin(async move { rx.await.unwrap_or_else(|_| Err(ClientError("Stopped".into()))) })
     }
 }
 

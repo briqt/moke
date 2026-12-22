@@ -1,6 +1,7 @@
 package com.briqt.moke.terminal
 
 import android.content.Context
+import android.util.Log
 import com.briqt.moke.LocaleManager
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
@@ -62,7 +63,6 @@ internal class KernelMoshTransport(
             bootstrapTimeout = app.localized(R.string.mosh_bootstrap_timeout, BOOTSTRAP_TIMEOUT_SECONDS),
             unparsed = app.localized(R.string.mosh_bootstrap_unparsed),
             serverExitStatus = template(R.string.mosh_server_exit_status, "{code}"),
-            connectFailed = template(R.string.mosh_connect_failed, "{reason}"),
             viaNetwork = network?.takeIf { jumpHost == null }?.let { app.localized(R.string.net_via, it.name) }.orEmpty(),
             bootstrapping = app.localized(R.string.mosh_bootstrapping),
             clientStarting = template(R.string.mosh_client_starting, "{port}"),
@@ -97,6 +97,12 @@ internal class KernelMoshTransport(
     override fun recovery(snapshot: TerminalProjection, failure: Throwable?): NetworkRecovery? =
         if (snapshot.failureKey == SERVER_MISSING) NetworkRecovery(RecoveryKind.USE_SSH) else super.recovery(snapshot, failure)
 
+    override fun ended(snapshot: TerminalProjection, failure: Throwable?) {
+        // The terminal only says that mosh did not start. The key adds the kernel's own word for why.
+        if (snapshot.failureKey.startsWith(CLIENT_FAILED)) Log.w("moke", "mosh did not start: ${snapshot.failureKey}")
+        super.ended(snapshot, failure)
+    }
+
     override suspend fun forwardSession(): TerminalHandle? = awaitForwardSession()
     override val forwardScope: CoroutineScope get() = bridge.scope
     override fun overflowed(port: Int) = forwardOverflowed(port)
@@ -104,5 +110,6 @@ internal class KernelMoshTransport(
     private companion object {
         const val BOOTSTRAP_TIMEOUT_SECONDS = 10L
         const val SERVER_MISSING = "MoshServerMissing"
+        const val CLIENT_FAILED = "MoshConnectFailed"
     }
 }

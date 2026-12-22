@@ -256,11 +256,10 @@ pub struct MoshText {
     pub failed: String,
     pub server_missing: String,
     pub bootstrap_timeout: String,
+    /// mosh did not start, whichever side is to blame.
     pub unparsed: String,
     /// Holds `{code}`.
     pub server_exit_status: String,
-    /// Holds `{reason}`.
-    pub connect_failed: String,
     /// Shown before a bootstrap through a network; holds `{name}` already filled.
     pub via_network: String,
     pub bootstrapping: String,

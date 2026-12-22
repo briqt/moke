@@ -75,7 +75,6 @@ fn options() -> MoshOptions {
             bootstrap_timeout: "timeout".into(),
             unparsed: "unparsed".into(),
             server_exit_status: "status {code}".into(),
-            connect_failed: "client failed {reason}".into(),
             via_network: "via".into(),
             bootstrapping: "bootstrapping".into(),
             client_starting: "starting {port}".into(),
@@ -471,9 +470,10 @@ fn a_driver_failure_after_udp_start_cleans_up_the_server() {
             let (op, guard, hooks) = open(&kernel, 1, direct(&kernel), hooks).await;
             assert_eq!(host.ended(op).await, 1);
             let session = port.session(op).await.unwrap().unwrap();
-            let stage = session.turn(|d| d.stage).await.unwrap();
-            assert_eq!(stage, Stage::Failed);
-            assert!(text(&session).await.contains("client failed"));
+            let (stage, key) = session.turn(|d| (d.stage, d.failure_key.clone())).await.unwrap();
+            assert_eq!((stage, key.as_str()), (Stage::Failed, "MoshConnectFailed:Stopped"));
+            let shown = text(&session).await;
+            assert!(shown.contains("failed: unparsed") && !shown.contains("Stopped"), "{shown}");
             assert_eq!(host.ended(guard).await, 1);
             lifecycle(&hooks, 1, false);
             // The cleanup ran on the connection that already existed.

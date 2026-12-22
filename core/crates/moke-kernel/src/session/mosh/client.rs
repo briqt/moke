@@ -27,6 +27,7 @@ pub(crate) enum ClientEvent {
     Exited(i32),
 }
 
+/// Why a client failed, in words of its own: never remote text or key material.
 #[derive(Debug)]
 pub(crate) struct ClientError(pub(crate) String);
 
