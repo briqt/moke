@@ -475,7 +475,6 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     /** 网络的运行时快照，来自内核的投影。投影跟着应用走：页面或 ViewModel 重建后直接接上当前状态。 */
     data class NetworkLive(
         val loggedIn: Map<String, Boolean> = emptyMap(),
-        val status: Map<String, NetworkManager.NodeStatus> = emptyMap(),
         val leases: Map<String, Int> = emptyMap(),
         /** 本次运行中已得知登录失效的 tailnet（节点停了也记得）。 */
         val expired: Set<String> = emptySet(),
@@ -489,8 +488,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     val networkLive: StateFlow<NetworkLive> = networkStates.networks.map(::networkLive)
         .stateIn(viewModelScope, SharingStarted.Eagerly, networkLive(networkStates.networks.value))
 
-    data class LoginFlow(val url: String = "", val error: String? = null, val busy: Boolean = true, val attempt: Long = 0)
-    data class LoginUrlRequest(val networkId: String, val attempt: Long, val url: String)
+    data class LoginFlow(val error: String? = null, val busy: Boolean = true, val attempt: Long = 0)
 
     val loginFlows: StateFlow<Map<String, LoginFlow>> = combine(networkStates.networks, networks) { states, _ ->
         loginFlows(states, ::describeLogin)

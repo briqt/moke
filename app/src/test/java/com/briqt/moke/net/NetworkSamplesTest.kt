@@ -13,8 +13,6 @@ import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.routeSpec
 import com.briqt.moke.data.summary
 import com.briqt.moke.ui.FormValidation
-import com.briqt.moke.ui.MokeViewModel
-import com.briqt.moke.ui.tailnetPhase
 import java.net.URI
 import java.net.URISyntaxException
 import org.json.JSONArray
@@ -91,29 +89,5 @@ class NetworkSamplesTest {
         }
     }
 
-    @Test fun tailnetPhases() {
-        val network = NetworkEntry(id = "t", kind = NetworkKind.TAILSCALE).summary()
-        for (line in lines("phases.tsv")) {
-            val (status, flow, remembered, loggedIn, persisted, phase) = line.split('\t')
-            val node = if (status == "-") null else NetworkManager.NodeStatus(
-                status.substringBefore('+'), emptyList(), "", "", status.endsWith("+expired"), status.endsWith("+ever"), 0,
-            )
-            val login = when (flow) {
-                "busy" -> MokeViewModel.LoginFlow()
-                "url" -> MokeViewModel.LoginFlow(url = "https://login.example/a")
-                "idle" -> MokeViewModel.LoginFlow(busy = false, error = "failed")
-                else -> null
-            }
-            val live = MokeViewModel.NetworkLive(
-                loggedIn = if (loggedIn == "-") emptyMap() else mapOf("t" to (loggedIn == "1")),
-                status = node?.let { mapOf("t" to it) }.orEmpty(),
-                expired = if (remembered == "1") setOf("t") else emptySet(),
-            )
-            assertEquals(line, phase, tailnetPhase(network, live, login, persisted == "1").name)
-        }
-    }
-
     private fun JSONArray.strings() = (0 until length()).map { getString(it) }
-
-    private operator fun <T> List<T>.component6(): T = this[5]
 }

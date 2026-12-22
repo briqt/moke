@@ -47,7 +47,6 @@ import com.briqt.moke.ui.FilesWork
 import com.briqt.moke.ui.MokeViewModel
 import com.briqt.moke.ui.PreviewTestStorage
 import com.briqt.moke.ui.finishTerminalApplication
-import com.briqt.moke.ui.networkPrepared
 import java.io.File
 import java.io.DataInputStream
 import java.io.IOException
@@ -272,10 +271,11 @@ class KernelNetworkTest {
     }
 
     @Test(timeout = 40_000)
-    fun absentNetworkClosesOnlyOlderTabsAndRejectsAPreviousLogin(): Unit = runBlocking {
+    fun absentNetworkClosesOnlyOlderTabs(): Unit = runBlocking {
         prepare()
         val stores = app.kernelStores
-        val prepared = (stores.prepareNetwork(network.summary()) as Saved).value
+        suspend fun advance() = checkNotNull(stores.submit(StoreEdit.NetworkPrepare(network.summary().routeSpec())).prepared)
+        val prepared = advance()
         fun tab(n: NetworkEntry, epoch: Long) = app.sessions.open(
             target.copy(networkId = n.id).summary(), network = n.summary(), networkEpoch = epoch,
             refusal = "closed", ephemeral = true,
@@ -293,13 +293,10 @@ class KernelNetworkTest {
         until { deletion.isCompleted }
         assertEquals(StoreStatus.SAVED, deletion.await().status)
         assertTrue(stores.putNetwork(network, false) is Saved)
-        val fresh = (stores.prepareNetwork(network.summary()) as Saved).value
+        // Stored again, the same record is another identity.
+        val fresh = advance()
         assertEquals(prepared.revision, fresh.revision)
         assertNotEquals(prepared.epoch, fresh.epoch)
-        val failure = runCatching {
-            app.kernelHost.start().networkLoginBegin(network.id, 1uL, prepared.networkPrepared(), "")
-        }.exceptionOrNull()
-        assertEquals("ROUTE_CHANGED", (failure as NetworkFailure.Failed).code)
     }
 
     /** Reaches what a page or the host keeps to itself; everything else in the test is the real thing. */

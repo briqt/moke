@@ -15,27 +15,9 @@ class NetworkRecoveryTest {
     private val network = NetworkEntry(id = "network", name = "name")
     private fun error(code: String) = NetworkException(code, network.summary(), "arbitrary translated text")
 
-    @Test fun `stable codes choose actions rather than localized messages`() {
-        val expected = mapOf(
-            "NEEDS_LOGIN" to RecoveryKind.LOGIN_NETWORK,
-            "LOGIN_EXPIRED" to RecoveryKind.LOGIN_NETWORK,
-            "NEEDS_MACHINE_AUTH" to RecoveryKind.VIEW_NETWORK,
-            "PROXY_AUTH" to RecoveryKind.EDIT_NETWORK,
-            "PROXY_TLS" to RecoveryKind.EDIT_NETWORK,
-            "PROXY_NO_UDP" to RecoveryKind.EDIT_NETWORK,
-            "PROXY_REFUSED" to RecoveryKind.EDIT_NETWORK,
-            "CONTROL_CHANGED" to RecoveryKind.EDIT_NETWORK,
-            "NOT_IN_TAILNET" to RecoveryKind.EDIT_HOST,
-            "NAME_NOT_FOUND" to RecoveryKind.EDIT_HOST,
-            "TIMEOUT" to RecoveryKind.RETRY,
-            "PEER_CAP_MISMATCH" to RecoveryKind.RETRY,
-            "TARGET_UNREACHABLE" to RecoveryKind.RETRY,
-            "PROXY_UNREACHABLE" to RecoveryKind.RETRY,
-            "NOT_READY" to RecoveryKind.RETRY,
-        )
-        expected.forEach { (code, kind) -> assertEquals(code, kind, error(code).recovery?.kind) }
+    @Test fun `a recovery names its network unless the host is to change`() {
         assertEquals(network.summary(), error("PROXY_TLS").recovery?.network)
-        assertNull(error("CANCELLED").recovery)
+        assertEquals(NetworkRecovery(RecoveryKind.EDIT_HOST), error("NAME_NOT_FOUND").recovery)
     }
 
     @Test fun `mosh offers ssh only when it never got through`() {

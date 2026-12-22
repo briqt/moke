@@ -24,45 +24,6 @@ class NetworkException(val code: String, val network: NetworkSummary, detail: St
 
 /** Network commands and presentation for the current application binding. */
 class NetworkManager(private val app: MokeApplication) {
-    internal data class Live(
-        val running: Boolean,
-        val loggedIn: Boolean?,
-        val expired: Boolean,
-        val leases: Int,
-        val status: NodeStatus?,
-        val completed: NetworkCompletion?,
-    )
-
-    internal suspend fun live(entry: NetworkSummary, refresh: Boolean = false): Live {
-        val (kernel, root) = app.kernelHost.storeBinding()
-        val snap = kernel.networkLive(listOf(entry.id), refresh).single()
-        if (!app.kernelHost.boundTo(kernel, root)) throw kotlinx.coroutines.CancellationException("Network binding changed")
-        val tailnet = entry.kind == NetworkKind.TAILSCALE
-        val matches = !tailnet || snap.control == null || snap.control == entry.controlUrl
-        val proxyLeases = snap.proxies[entry.revision]
-        val running = matches && !snap.retiring && if (tailnet) snap.running else proxyLeases != null
-        val leases = if (tailnet) snap.leases.toInt() else proxyLeases?.toInt() ?: 0
-        val marker = when {
-            !tailnet || !matches || snap.retiring -> false
-            snap.marker == LoginMarker.UNREAD -> null
-            else -> snap.marker == LoginMarker.PRESENT
-        }
-        val state = when (snap.state) {
-            NodeStateKind.NO_STATE -> "NoState"
-            NodeStateKind.STARTING -> "Starting"
-            NodeStateKind.NEEDS_LOGIN -> "NeedsLogin"
-            NodeStateKind.NEEDS_MACHINE_AUTH -> "NeedsMachineAuth"
-            NodeStateKind.RUNNING -> "Running"
-            NodeStateKind.OTHER -> "Other"
-            null -> null
-        }
-        val status = if (tailnet && running && state != null && !(state == "Running" && marker == false)) {
-            NodeStatus(state, snap.ips, snap.tailnet, snap.loginName, snap.expired, snap.everLoggedIn, snap.leases.toInt())
-        } else null
-        return Live(running, marker, matches && snap.expired, leases, status,
-            snap.completed?.takeIf { matches && !snap.retiring })
-    }
-
     suspend fun devices(entry: NetworkSummary): List<TailnetDevice> = try {
         val (kernel, root) = app.kernelHost.networkBinding()
         val peers = kernel.networkDevices(root, entry.id)
@@ -71,16 +32,6 @@ class NetworkManager(private val app: MokeApplication) {
     } catch (e: NetworkFailure.Failed) {
         throw NetworkException.from(e, entry)
     }
-
-    data class NodeStatus(
-        val state: String,
-        val ips: List<String>,
-        val tailnet: String,
-        val loginName: String,
-        val expired: Boolean,
-        val everLoggedIn: Boolean,
-        val leases: Int,
-    )
 
     companion object {
         /** 默认本设备名：`moke-<机型>`，只留控制面接受的字符。 */

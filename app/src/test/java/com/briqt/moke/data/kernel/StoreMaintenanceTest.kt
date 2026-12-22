@@ -44,7 +44,7 @@ class StoreMaintenanceTest {
             assertEquals("", host.loginCommand)
             assertEquals("", host.privateKeyPem)
             assertEquals(deterministicKeyId("inline", " p "), host.keyId)
-            val prepared = (stores.prepareNetwork(network.summary()) as StoreResult.Saved).value
+            val prepared = checkNotNull(stores.submit(StoreEdit.NetworkPrepare(network.summary().routeSpec())).prepared)
             assertEquals(1uL, prepared.epoch)
             assertEquals(2, prepared.revision)
             assertEquals("", app.hostStore.hosts.first().single { it.id == source.id }.tmuxSessionName)

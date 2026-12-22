@@ -124,11 +124,6 @@ internal class KernelStores(
         return kernel.networkLogin(source, entry.toJson().bytes(), editing, authKey).record(NetworkEntry::fromJson)
     }
 
-    suspend fun prepareNetwork(entry: NetworkSummary): EditResult<Prepared> {
-        val result = submit(StoreEdit.NetworkPrepare(entry.routeSpec()))
-        return if (result.status.saved) EditResult.Saved(checkNotNull(result.prepared)) else result.status.failure()
-    }
-
     suspend fun retireNetwork(
         entry: NetworkSummary, delete: Boolean,
     ): EditResult<Pair<Prepared, Boolean>> {

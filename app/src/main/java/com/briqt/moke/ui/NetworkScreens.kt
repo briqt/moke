@@ -83,27 +83,6 @@ const val MAX_TAILNETS = MAX_TAILNET_ENTRIES
 
 enum class TailnetPhase { CHECKING, NOT_LOGGED_IN, CONNECTING, WAITING_BROWSER, WAITING_APPROVAL, EXPIRED, LOGGED_IN, ACTIVE }
 
-fun tailnetPhase(
-    e: NetworkSummary,
-    live: MokeViewModel.NetworkLive,
-    flow: MokeViewModel.LoginFlow?,
-    knownPersisted: Boolean = true,
-): TailnetPhase {
-    val st = live.status[e.id]
-    return when {
-        st?.state == "Running" && !st.expired -> TailnetPhase.ACTIVE
-        st?.state == "NeedsMachineAuth" -> TailnetPhase.WAITING_APPROVAL
-        flow != null && flow.url.isNotEmpty() -> TailnetPhase.WAITING_BROWSER
-        flow != null && flow.busy -> TailnetPhase.CONNECTING
-        st != null && (st.expired || (st.state == "NeedsLogin" && st.everLoggedIn)) -> TailnetPhase.EXPIRED
-        st == null && e.id in live.expired -> TailnetPhase.EXPIRED
-        live.loggedIn[e.id] == true -> TailnetPhase.LOGGED_IN
-        live.loggedIn[e.id] == false || st?.state == "NeedsLogin" -> TailnetPhase.NOT_LOGGED_IN
-        knownPersisted -> TailnetPhase.CHECKING
-        else -> TailnetPhase.NOT_LOGGED_IN
-    }
-}
-
 @Composable
 fun tailnetPhaseLabel(p: TailnetPhase, leases: Int = 0): String {
     val label = stringResource(tailnetPhaseLabelRes(p, leases))
