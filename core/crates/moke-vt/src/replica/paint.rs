@@ -14,57 +14,116 @@ pub enum Scroll {
     None,
     /// Upward movement measured while applying the exact displayed base.
     Observed(u64),
-    /// The delta used a different base. Require a unique nonblank overlap.
+    /// Line feeds seen in one region from the first row, on that same base.
+    Region { count: u64, bottom: usize },
+    /// The delta used a different base, so only the two screens can tell.
     Infer,
+}
+
+/// The first `count` of `bottom` rows leave the screen. Rows below stay.
+#[derive(Clone, Copy)]
+struct Shift {
+    count: usize,
+    bottom: usize,
 }
 
 fn has_content(row: &Row) -> bool {
     row.cells.iter().any(|c| !c.text.trim().is_empty())
 }
 
-fn movement(old: &Checkpoint, next: &Checkpoint, scroll: Scroll) -> usize {
-    let n = next.rows.len();
-    if n != old.rows.len() || old.size != next.size || old.rows == next.rows {
-        return 0;
+fn movement<T: PartialEq>(
+    old: &[T],
+    next: &[T],
+    scroll: Scroll,
+    content: impl Fn(&T) -> bool,
+) -> Option<Shift> {
+    let n = next.len();
+    if old.len() != n || matches!(scroll, Scroll::None) || old == next {
+        return None;
     }
-    let matches = |k: usize| {
-        k > 0
-            && k < n
-            && old.rows[k..] == next.rows[..n - k]
-            && next.rows[..n - k].iter().any(|r| has_content(r))
+    // Every overlap starts at the top of `next`. It has content when it
+    // reaches past this row.
+    let first = next.iter().position(&content)?;
+    let (count, bottom) = match scroll {
+        Scroll::None => return None,
+        Scroll::Observed(count) => (count, n),
+        Scroll::Region { count, bottom } => (count, bottom),
+        Scroll::Infer => return infer(old, next, first, content),
     };
-    match scroll {
-        Scroll::None => 0,
-        Scroll::Observed(count) => {
-            let k = count.min(n as u64) as usize;
-            if matches(k) { k } else { 0 }
+    let count = count.min(n as u64) as usize;
+    (count > 0
+        && count < bottom
+        && bottom <= n
+        && bottom - count > first
+        && old[count..bottom] == next[..bottom - count])
+        .then_some(Shift { count, bottom })
+}
+
+/// The stretch of rows already known to repeat the start of `next`.
+#[derive(Default)]
+struct Window {
+    from: usize,
+    to: usize,
+}
+
+impl Window {
+    /// How many rows of `text` from `at` repeat the start of `next`. Visit
+    /// the rows in order: a match only ever extends the window, so a whole
+    /// pass makes at most two comparisons for each row.
+    fn reach<T: PartialEq>(&mut self, next: &[T], text: &[T], table: &[usize], at: usize) -> usize {
+        let mut len = 0;
+        if at < self.to {
+            len = table[at - self.from].min(self.to - at);
         }
-        Scroll::Infer => {
-            // Bound comparisons even on screens with many identical rows.
-            let mut budget = n * 4;
-            let mut found = 0;
-            for k in 1..n {
-                if budget == 0 {
-                    return 0;
-                }
-                budget -= 1;
-                if old.rows[k] != next.rows[0] {
-                    continue;
-                }
-                if n - k > budget {
-                    return 0;
-                }
-                budget -= n - k;
-                if matches(k) {
-                    if found != 0 {
-                        return 0;
-                    }
-                    found = k;
-                }
-            }
-            found
+        while at + len < text.len() && next[len] == text[at + len] {
+            len += 1;
+        }
+        if at + len > self.to {
+            (self.from, self.to) = (at, at + len);
+        }
+        len
+    }
+}
+
+/// Without an instruction to go by, accept only the one movement that
+/// explains the new screen better than leaving the rows in place.
+fn infer<T: PartialEq>(
+    old: &[T],
+    next: &[T],
+    first: usize,
+    content: impl Fn(&T) -> bool,
+) -> Option<Shift> {
+    let n = next.len();
+    let mut table = vec![0; n];
+    let mut window = Window::default();
+    for i in 1..n {
+        table[i] = window.reach(next, next, &table, i);
+    }
+    let mut window = Window::default();
+    let stay = window.reach(next, old, &table, 0);
+    let (mut count, mut best, mut unique, mut candidates) = (0, 0, false, 0);
+    for k in 1..n {
+        let len = window.reach(next, old, &table, k);
+        candidates += usize::from(len > first);
+        if len > best {
+            (count, best, unique) = (k, len, true);
+        } else if len == best {
+            unique = false;
         }
     }
+    if !unique || best <= stay || best <= first {
+        return None;
+    }
+    // A short overlap is enough only when nothing else could explain it.
+    if best < count && (stay > 0 || candidates > 1) {
+        return None;
+    }
+    // Rows that did not move are evidence of an update in place.
+    let bottom = count + best;
+    let still = (0..bottom)
+        .filter(|&y| old[y] == next[y] && content(&next[y]))
+        .count();
+    (still < best).then_some(Shift { count, bottom })
 }
 
 // Count and then fill the same stream. Reserving the complete destination
@@ -219,40 +278,58 @@ impl Checkpoint {
         if cols < 2 || rows < 2 || usize::from(cols) * usize::from(rows) > 1 << 20 {
             return Err(Error::Bounds);
         }
+        let previous = previous
+            .filter(|old| (cols, rows) == (old.size.cols, old.size.rows) && old.size == self.size);
+        // Decide once, before the drawing is measured and allocated.
+        let shift =
+            previous.and_then(|old| movement(&old.rows, &self.rows, scroll, |r| has_content(r)));
         let mut measure = Output::default();
-        self.render(previous, scroll, cols, rows, &mut measure)?;
+        self.render(previous, shift, cols, rows, &mut measure)?;
         let capacity = measure.len.saturating_add(room).min(WORK_LIMIT);
         let mut out = Output {
             data: Some(Vec::with_capacity(capacity)),
             len: 0,
         };
-        self.render(previous, scroll, cols, rows, &mut out)?;
+        self.render(previous, shift, cols, rows, &mut out)?;
         Ok(out.data.unwrap())
     }
 
     fn render(
         &self,
         previous: Option<&Self>,
-        scroll: Scroll,
+        shift: Option<Shift>,
         cols: u16,
         rows: u16,
         out: &mut Output,
     ) -> Result<()> {
         let same_size = cols == self.size.cols && rows == self.size.rows;
-        let previous = previous.filter(|old| same_size && old.size == self.size);
-        let shift = previous.map_or(0, |old| movement(old, self, scroll));
         let (cols, rows) = (usize::from(cols), usize::from(rows));
         if previous.is_none() {
             out.extend_from_slice(b"\x1b[?6l\x1b[?7h\x1b[r");
         }
-        if shift > 0 {
-            out.extend_from_slice(b"\x1b[0m\x1b[r");
-            locate(out, rows - 1, 0);
-            for _ in 0..shift {
+        if let Some(Shift { count, bottom }) = shift {
+            out.extend_from_slice(b"\x1b[0m");
+            if bottom < rows {
+                write!(out, "\x1b[1;{bottom}r").unwrap();
+            } else {
+                out.extend_from_slice(b"\x1b[r");
+            }
+            locate(out, bottom - 1, 0);
+            for _ in 0..count {
                 out.push(b'\n');
             }
+            if bottom < rows {
+                out.extend_from_slice(b"\x1b[r");
+            }
         }
-        let old_row = |y: usize| previous.and_then(|old| old.rows.get(y + shift));
+        // What each row shows once the rows above have been pushed off.
+        let old_row = |y: usize| {
+            let from = match shift {
+                Some(s) if y < s.bottom => Some(y + s.count).filter(|&from| from < s.bottom),
+                _ => Some(y),
+            };
+            previous?.rows.get(from?)
+        };
         // Redraw entire logical lines on either side of changed wrap edges.
         // Clear first, so a wrap never runs into a stale wide cell.
         let mut changed = vec![false; rows];
@@ -472,6 +549,45 @@ mod tests {
         dst.feed(&data).unwrap();
         verify(&mut dst, &c);
         assert_eq!(dst.history(), Ok(1));
+    }
+
+    #[test]
+    fn matching_mostly_blank_screens_stays_linear() {
+        use std::cell::Cell as Count;
+        struct Line<'a>(u16, &'a Count<usize>);
+        impl PartialEq for Line<'_> {
+            fn eq(&self, other: &Self) -> bool {
+                self.1.update(|n| n + 1);
+                self.0 == other.0
+            }
+        }
+        const ROWS: usize = 2000;
+        // One row, or enough of them to leave only a short overlap, above
+        // blanks that also start the next screen.
+        for top in [1, ROWS * 3 / 5] {
+            let (compared, read) = (Count::new(0), Count::new(0));
+            let line = |n| Line(n, &compared);
+            let blanks = ROWS - top - 1;
+            let old: Vec<_> = (0..top)
+                .map(|_| 1)
+                .chain((0..blanks).map(|_| 0))
+                .chain([2])
+                .map(line)
+                .collect();
+            let next: Vec<_> = (0..blanks)
+                .map(|_| 0)
+                .chain([2])
+                .chain((0..top).map(|_| 3))
+                .map(line)
+                .collect();
+            let shift = movement(&old, &next, Scroll::Infer, |row| {
+                read.update(|n| n + 1);
+                row.0 != 0
+            });
+            assert_eq!(shift.map(|s| (s.count, s.bottom)), Some((top, ROWS)));
+            assert!(compared.get() <= 6 * ROWS, "{}", compared.get());
+            assert!(read.get() <= 2 * ROWS, "{}", read.get());
+        }
     }
 
     #[test]

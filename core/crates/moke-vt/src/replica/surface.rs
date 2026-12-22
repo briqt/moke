@@ -83,6 +83,8 @@ pub enum Operation<'a> {
 struct RowOrigin {
     revision: u64,
     base: u64,
+    /// The latest revision that erased the screen or changed the grid.
+    cleared: u64,
     movement: Scroll,
 }
 
@@ -94,25 +96,142 @@ struct Picture {
 
 type Pictures = BTreeMap<u64, Arc<Picture>>;
 
-// A conservative veto on inferring scroll across unrelated bases. Detection
-// spans Draw boundaries. Only the terminal interprets these commands.
+// What a drawing says about the rows it started from. Only the terminal
+// interprets these commands: an erase is a conservative veto, and a scrolled
+// region is a claim that the rows still have to confirm. The state has a
+// fixed size and spans Draw boundaries.
 #[derive(Default)]
-struct EraseHint {
-    escape: bool,
-    csi: bool,
-    found: bool,
+struct Hints {
+    sequence: Sequence,
+    region: Region,
+    erased: bool,
 }
-impl EraseHint {
+
+#[derive(Clone, Copy, Default)]
+enum Sequence {
+    #[default]
+    Text,
+    Escape,
+    Control(Parameters),
+}
+
+#[derive(Clone, Copy, Default)]
+struct Parameters {
+    values: [u16; 2],
+    index: usize,
+    /// A question mark, or anything else that is not a plain number.
+    mark: u8,
+}
+
+impl Parameters {
+    fn push(&mut self, b: u8) {
+        match (b, self.values.get_mut(self.index)) {
+            (b'0'..=b'9', Some(value)) => {
+                *value = value.saturating_mul(10).saturating_add((b - b'0').into());
+            }
+            (b';', Some(_)) => self.index += 1,
+            _ => self.mark = b,
+        }
+    }
+}
+
+/// Progress through a single scroll of a region from the first row.
+#[derive(Clone, Copy, Default)]
+enum Region {
+    #[default]
+    Unset,
+    Set(u16),
+    /// The cursor is on the last row of the region.
+    Scrolling {
+        bottom: u16,
+        count: u64,
+    },
+    Scrolled {
+        bottom: u16,
+        count: u64,
+    },
+    /// Any other use of a region. It cannot account for rows that left.
+    Unclear,
+}
+
+impl Region {
+    /// `command` is a line feed or the end of a control sequence with plain
+    /// parameters, and zero for everything else.
+    fn after(self, command: u8, values: [u16; 2]) -> Self {
+        match (self, command, values) {
+            // Drawing before and after the scroll.
+            (Self::Unset | Self::Scrolled { .. }, b'r', [0 | 1, 0]) => self,
+            (Self::Unset | Self::Scrolled { .. }, _, _) if command != b'r' => self,
+            (Self::Unset, b'r', [0 | 1, bottom]) => Self::Set(bottom),
+            (Self::Set(bottom), b'H', [row, _]) if row == bottom => {
+                Self::Scrolling { bottom, count: 0 }
+            }
+            (Self::Scrolling { bottom, count }, b'\n', _) => Self::Scrolling {
+                bottom,
+                count: count + 1,
+            },
+            (Self::Scrolling { bottom, count }, b'r', [0 | 1, 0]) => {
+                Self::Scrolled { bottom, count }
+            }
+            _ => Self::Unclear,
+        }
+    }
+}
+
+impl Hints {
     fn observe(&mut self, bytes: &[u8]) {
         for &b in bytes {
-            if self.found {
+            if self.erased {
                 return;
             }
-            if self.csi && b == b'J' || self.escape && b == b'c' {
-                self.found = true;
+            let (command, values) = match (std::mem::take(&mut self.sequence), b) {
+                (_, 0x1b) => {
+                    self.sequence = Sequence::Escape;
+                    continue;
+                }
+                (Sequence::Escape, b'[') => {
+                    self.sequence = Sequence::Control(Parameters::default());
+                    continue;
+                }
+                (Sequence::Control(mut parameters), ..0x40) => {
+                    parameters.push(b);
+                    self.sequence = Sequence::Control(parameters);
+                    continue;
+                }
+                (Sequence::Escape, b'c') | (Sequence::Control(_), b'J') => {
+                    self.erased = true;
+                    return;
+                }
+                (Sequence::Control(Parameters { values, mark, .. }), _) => {
+                    match (mark, b, values) {
+                        // The cursor is hidden before it moves to the region.
+                        (b'?', b'l', [25, 0]) => continue,
+                        (0, ..) => (b, values),
+                        _ => (0, values),
+                    }
+                }
+                (Sequence::Text, b'\n') => (b, [0; 2]),
+                _ => (0, [0; 2]),
+            };
+            self.region = self.region.after(command, values);
+        }
+    }
+
+    /// `moved` is how far the last row of the grid went up.
+    fn movement(&self, moved: u64, rows: usize) -> Scroll {
+        match self.region {
+            Region::Unset => Scroll::Observed(moved),
+            Region::Scrolled { bottom, count } => {
+                let bottom = usize::from(bottom);
+                // Nothing else may have moved the last row.
+                let expected = if bottom == rows { count } else { 0 };
+                if moved == expected {
+                    Scroll::Region { count, bottom }
+                } else {
+                    Scroll::Observed(0)
+                }
             }
-            self.csi = (self.escape && b == b'[') || (self.csi && b < 0x40 && b != 0x1b);
-            self.escape = b == 0x1b;
+            _ => Scroll::Observed(0),
         }
     }
 }
@@ -171,7 +290,7 @@ pub struct Reconstruction {
 
 struct Accepted {
     number: u64,
-    row_revision: u64,
+    rows: RowOrigin,
     grid: Arc<Checkpoint>,
     layout: Layout,
 }
@@ -286,6 +405,7 @@ impl Surface {
             rows: RowOrigin {
                 revision: 0,
                 base: 0,
+                cleared: 0,
                 movement: Scroll::None,
             },
         });
@@ -342,7 +462,7 @@ impl Surface {
         let mut echo = source.echo;
         let mut clipboard = None;
         let mut resized = false;
-        let mut erase = EraseHint::default();
+        let mut hints = Hints::default();
         let mut worker = None;
         let mut shift = 0;
         for operation in operations {
@@ -361,7 +481,7 @@ impl Surface {
             let t = worker.as_mut().unwrap();
             match operation {
                 Operation::Draw(bytes) => {
-                    erase.observe(bytes);
+                    hints.observe(bytes);
                     if let Some(value) = t.draw(bytes)? {
                         clipboard = Some(value);
                     }
@@ -379,10 +499,10 @@ impl Surface {
             let held = clipboard.as_ref().map_or(0, String::capacity);
             let limit = WORK_LIMIT.checked_sub(held).ok_or(Error::Limit)?;
             let grid = Arc::new(t.freeze_with_limit(Some(&source.grid), limit)?);
-            let movement = if resized || erase.found {
+            let movement = if resized || hints.erased {
                 Scroll::None
             } else {
-                Scroll::Observed(t.shift().saturating_sub(shift))
+                hints.movement(t.shift().saturating_sub(shift), grid.rows().len())
             };
             let changed =
                 !matches!(movement, Scroll::Observed(0)) || grid.rows() != source.grid.rows();
@@ -435,6 +555,11 @@ impl Surface {
         let rows = movement.map_or(source.rows, |movement| RowOrigin {
             revision: number,
             base: source.rows.revision,
+            cleared: if matches!(movement, Scroll::None) {
+                number
+            } else {
+                source.rows.cleared
+            },
             movement,
         });
         let mut next = self.states.clone();
@@ -568,11 +693,13 @@ impl Surface {
         let mut effects = Effects::default();
         if redraw {
             let before = self.accepted.as_ref();
-            let scroll = match before {
+            let rows = picture.rows;
+            let scroll = match before.map(|a| a.rows) {
                 None => Scroll::None,
-                Some(a) if a.row_revision == picture.rows.revision => Scroll::None,
-                Some(a) if a.row_revision == picture.rows.base => picture.rows.movement,
-                Some(_) if matches!(picture.rows.movement, Scroll::None) => Scroll::None,
+                Some(old) if old.revision == rows.revision => Scroll::None,
+                Some(old) if old.revision == rows.base => rows.movement,
+                // No overlap is evidence across an erase or a new grid.
+                Some(old) if old.cleared != rows.cleared => Scroll::None,
                 Some(_) => Scroll::Infer,
             };
             let room = usize::from(self.effects.bell.is_some())
@@ -590,7 +717,7 @@ impl Surface {
             )?;
             target = Some(Accepted {
                 number: self.latest,
-                row_revision: picture.rows.revision,
+                rows,
                 grid: grid.clone(),
                 layout,
             });
@@ -717,10 +844,13 @@ mod tests {
         epoch: 1,
     };
     fn term() -> Terminal {
+        term_with(4)
+    }
+    fn term_with(rows: u16) -> Terminal {
         let mut t = Terminal::new(
             Size {
                 cols: 8,
-                rows: 4,
+                rows,
                 cell_width: 1,
                 cell_height: 1,
             },
@@ -923,6 +1053,201 @@ mod tests {
         s.commit(5, 6, 5, None, [Draw(b"!")]).unwrap();
         drop(s);
         assert_eq!(budget.used(), 0);
+    }
+
+    fn paint(s: &mut Surface, t: &mut Terminal, rows: u16) {
+        let layout = Layout { rows, ..GRID };
+        let paint = s.prepare(layout, false).unwrap().unwrap();
+        s.deliver(paint, layout, None, |d| {
+            submit(t, d);
+            Ok(())
+        })
+        .unwrap();
+        let shown = t.read_rows(t.version(), 0, rows.into()).unwrap().rows;
+        for (y, (shown, row)) in shown
+            .iter()
+            .zip(s.states[&s.latest].grid.rows())
+            .enumerate()
+        {
+            assert_eq!(shown, row.as_ref(), "row {y}");
+        }
+    }
+
+    #[test]
+    fn rows_leaving_a_partial_region_keep_every_cell_and_wrap() {
+        let mut s = Surface::new(Budget::default(), 8, 8).unwrap();
+        let mut t = term_with(8);
+        // One wide glyph wraps out of the rows that leave, another across
+        // the end of the region.
+        let first = "\x1b[41mabcdefg界\x1b[0m\r\nthree\r\nfour\r\n1234567界\x1b[8;1Hold";
+        s.commit(0, 1, 0, None, [Draw(first.as_bytes())]).unwrap();
+        paint(&mut s, &mut t, 8);
+        let before = s.states[&1].grid.clone();
+        let next =
+            "\x1b[0m\x1b[1;5r\x1b[?25l\x1b[5;1H\n\n\x1b[r\x1b[4;1Hnew\r\nrows\x1b[8;1Hchanged";
+        s.commit(1, 2, 1, None, next.as_bytes().chunks(1).map(Draw))
+            .unwrap();
+        paint(&mut s, &mut t, 8);
+        assert_eq!(t.history(), Ok(2));
+        let past = t.read_rows(t.version(), -2, 2).unwrap().rows;
+        assert_eq!(past[0], *before.rows()[0]);
+        assert_eq!(past[1], *before.rows()[1]);
+        assert!(past[0].wrapped && !past[1].wrapped);
+    }
+
+    // Each letter is a whole row and a dot is a blank one.
+    fn letters(rows: &[crate::Row]) -> String {
+        rows.iter()
+            .map(|r| match r.cells[0].text.as_str() {
+                "" => ".",
+                text => text,
+            })
+            .collect()
+    }
+    fn place(rows: &str) -> String {
+        let row = |(y, c): (usize, char)| format!("\x1b[{};1H{}", y + 1, c).replace('.', "\x1b[K");
+        rows.chars().enumerate().map(row).collect()
+    }
+
+    fn screen(t: &mut Terminal, rows: u16) -> String {
+        let history = t.history().unwrap();
+        let rows = history + usize::from(rows);
+        letters(
+            &t.read_rows(t.version(), -(history as i32), rows)
+                .unwrap()
+                .rows,
+        )
+    }
+
+    #[test]
+    fn history_takes_only_rows_that_a_scroll_accounts_for() {
+        // What the drawing did to the displayed screen decides.
+        let own = [
+            ("full height", "ABCD", "\x1b[4;1H\nE", "BCDE", "A"),
+            (
+                "full region",
+                "ABCD",
+                "\x1b[1;4r\x1b[4;1H\n\x1b[r\x1b[4;1HE",
+                "BCDE",
+                "A",
+            ),
+            (
+                "not the longest overlap",
+                "ABUBXS",
+                "\x1b[1;2r\x1b[2;1H\n\x1b[r\x1b[2;1HX",
+                "BXUBXS",
+                "A",
+            ),
+            (
+                "never scrolled",
+                "ABCD",
+                "\x1b[1;3r\x1b[r\x1b[1;1HB\x1b[2;1HC\x1b[3;1HX",
+                "BCXD",
+                "",
+            ),
+            (
+                "two regions",
+                "ABCD",
+                "\x1b[1;3r\x1b[2;3r\x1b[3;1H\n\x1b[r\x1b[1;1HB\x1b[2;1HC\x1b[3;1HX",
+                "BCXD",
+                "",
+            ),
+            (
+                "not from the top",
+                "AABC",
+                "\x1b[2;4r\x1b[4;1H\n\x1b[r\x1b[4;1HD",
+                "ABCD",
+                "",
+            ),
+            (
+                "two scrolls",
+                "AAAS",
+                "\x1b[1;3r\x1b[3;1H\n\x1b[r\x1b[1;3r\x1b[3;1H\n\x1b[r\x1b[2;1HA\x1b[3;1HB",
+                "AABS",
+                "",
+            ),
+            (
+                "then full height",
+                "AAAAB",
+                "\x1b[1;4r\x1b[4;1H\n\x1b[r\x1b[4;1HA\x1b[5;1H\n",
+                "AAAB.",
+                "",
+            ),
+            (
+                "overwritten",
+                "ABCD",
+                "\x1b[1;3r\x1b[3;1H\n\x1b[r\x1b[1;1HX",
+                "XC.D",
+                "",
+            ),
+            (
+                "same screen",
+                "AAAB",
+                "\x1b[1;3r\x1b[3;1H\n\x1b[r\x1b[3;1HA",
+                "AAAB",
+                "",
+            ),
+            (
+                "blank rows",
+                "A..B",
+                "\x1b[1;3r\x1b[3;1H\n\x1b[r\x1b[3;1HX",
+                "..XB",
+                "",
+            ),
+        ]
+        .map(|(name, old, drawing, next, past)| (name, old, 1, drawing.into(), next, past));
+        // An older base leaves only the two screens to compare.
+        let inferred = [
+            ("most rows stay", "ABCDEF", "BCDEXY", "A"),
+            ("single short overlap", "ABCDEF", "EFXYZW", "ABCD"),
+            ("blank rows do not compete", "AB.CD.E", ".EXYZWV", "AB.CD"),
+            ("several scrolls at once", "XYZYZS", "YZYZQS", "X"),
+            ("equal overlaps", "ABCBCD", "BCXYZW", ""),
+            ("half the rows stay", "PXPQ", "PQRS", "PX"),
+            ("as long in place", "A.A.CD", "A.XYZW", ""),
+            ("short, first row stays", "AXCDABE", "ABEFGHI", ""),
+            ("short, another candidate", "PQERSTEF", "EFXYZWVU", ""),
+            ("only blank rows", "A..B", "..XY", ""),
+            ("two rows change in place", "AMNB", "BMNA", ""),
+            ("one row changes in place", "AABB", "ABBB", ""),
+        ]
+        .map(|(name, old, next, past)| (name, old, 0, place(next), next, past));
+        for (name, old, base, drawing, next, past) in own.into_iter().chain(inferred) {
+            let rows = old.len() as u16;
+            let mut s = Surface::new(Budget::default(), 8, rows).unwrap();
+            let mut t = term_with(rows);
+            s.commit(0, 1, 0, None, [Draw(place(old).as_bytes())])
+                .unwrap();
+            paint(&mut s, &mut t, rows);
+            s.commit(base, 2, 0, None, [Draw(drawing.as_bytes())])
+                .unwrap();
+            paint(&mut s, &mut t, rows);
+            assert_eq!(screen(&mut t, rows), format!("{past}{next}"), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_erase_or_new_grid_ends_inference_until_it_is_displayed() {
+        let redraw = place("CXYZ");
+        for clear in [
+            vec![Draw(b"\x1b[2J"), Draw(redraw.as_bytes())],
+            vec![Resize(8, 6), Resize(8, 4), Draw(redraw.as_bytes())],
+        ] {
+            let mut s = Surface::new(Budget::default(), 8, 4).unwrap();
+            let mut t = term();
+            s.commit(0, 1, 0, None, [Draw(place("ABCD").as_bytes())])
+                .unwrap();
+            paint(&mut s, &mut t, 4);
+            // The clearing screen is never displayed, only a later one.
+            s.commit(1, 2, 0, None, clear).unwrap();
+            s.commit(2, 3, 0, None, [Draw(b"\x1b[4;1HW")]).unwrap();
+            paint(&mut s, &mut t, 4);
+            assert_eq!(screen(&mut t, 4), "CXYW");
+            s.commit(2, 4, 0, None, [Draw(place("XYWV").as_bytes())])
+                .unwrap();
+            paint(&mut s, &mut t, 4);
+            assert_eq!(screen(&mut t, 4), "CXYWV");
+        }
     }
 
     #[test]
