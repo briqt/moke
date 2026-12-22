@@ -964,25 +964,24 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                 showHidden = showHidden,
                 listState = filesListState,
                 transferBarVisit = transferBarVisit,
-                onNavigate = { vm.filesNavigate(it) },
-                onUp = { vm.filesUp() },
+                onNavigate = vm::filesNavigate,
                 onRefresh = { vm.filesRefresh() },
-                onGoto = { vm.filesGoto(it) },
-                onCreateFile = { name ->
-                    val created = vm.filesCreateFile(name)
+                onGoto = vm::filesGoto,
+                onCreateFile = { name, origin ->
+                    val created = vm.filesCreateFile(name, origin)
                     if (created && vm.fileViewerState.value.active && screen == s) {
                         screen = Screen.FileViewer.FromFiles(s)
                     }
                     created
                 },
-                onMkdir = { vm.filesMkdir(it) },
+                onMkdir = vm::filesMkdir,
                 onRename = { entry, newName -> vm.filesRename(entry, newName) },
                 onDelete = { entry -> vm.filesDelete(entry) },
                 onOpenFile = { entry ->
                     vm.openFileViewer(entry)
                     screen = Screen.FileViewer.FromFiles(s)
                 },
-                onOpenExternal = { entry -> vm.downloadFileForExternalApp(entry.path, entry.name) },
+                onOpenExternal = { entry -> vm.downloadFileForExternalApp(entry.path, entry.name, entry.origin) },
                 onSort = { vm.setFilesSort(it) },
                 onShowHidden = { vm.setFilesShowHidden(it) },
                 onUpload = { vm.uploadHere(it) },
@@ -1104,10 +1103,11 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                         size = snap.size,
                         mtime = snap.mtime,
                         permissions = snap.permissions,
+                        origin = fileViewerState.origin,
                     )
                     vm.download(entry, saved?.toUri())
                 },
-                onDownloadExternal = { remotePath, fileName -> vm.downloadFileForExternalApp(remotePath, fileName) },
+                onDownloadExternal = { path, name -> vm.downloadFileForExternalApp(path, name, fileViewerState.origin) },
                 onRecover = recoverFromViewer,
                 onBack = {
                     if (direct == null) {

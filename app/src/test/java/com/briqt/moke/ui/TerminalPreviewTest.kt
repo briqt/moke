@@ -9,10 +9,12 @@ import com.briqt.moke.R
 import com.briqt.moke.terminal.HostTerminalSession
 import com.briqt.moke.terminal.sftp.SftpStatus
 import com.briqt.moke.terminal.sftp.SftpStatusException
+import com.briqt.moke.data.AuthType
 import com.briqt.moke.data.CredentialCrypto
 import com.briqt.moke.localized
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.HostProtocol
+import com.briqt.moke.data.KeyEntry
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.Route
 import com.briqt.moke.data.resolveRouteSummaries
@@ -26,6 +28,7 @@ import com.briqt.moke.terminal.sftp.RemoteEntry
 import com.briqt.moke.terminal.sftp.RemoteFileContent
 import com.briqt.moke.terminal.sftp.RemoteFileSnapshot
 import com.briqt.moke.terminal.sftp.KernelFiles
+import com.briqt.moke.terminal.sftp.fileRoute
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -71,6 +74,7 @@ class PreviewTestSftp {
     }
 
     @Implementation suspend fun homePath() = "/"
+    @Implementation suspend fun canonicalize(path: String) = path
     @Implementation suspend fun ensureConnected() { connect(); operations.add("directory connection") }
     @Implementation suspend fun list(path: String): List<RemoteEntry> {
         connect()
@@ -121,7 +125,7 @@ class TerminalPreviewTest {
             vm.openFiles(host.summary())
             awaitState { vm.filesState.value.path == "/" }
             ops.clear()
-            vm.openFileViewer(RemoteEntry("retry", "/retry", false, false, 1, 0, ""))
+            vm.openFileViewer(RemoteEntry("retry", "/retry", false, false, 1, 0, "", app.fileRoute(host.id).target))
             awaitState { vm.fileViewerState.value.error.isNotEmpty() }
             assertEquals(RecoveryKind.RETRY, vm.fileViewerState.value.recovery?.kind)
             vm.retryFileViewer(host.id)
@@ -270,6 +274,24 @@ class TerminalPreviewTest {
             assertTrue(vm.confirmTerminalDirectory(ts, capturedEvidence))
             report("/other", 2)
             awaitState { vm.terminalDirectory(ts)?.path == "/other" }
+
+            // The files page of the session starts in its directory.
+            vm.openFiles(host.summary(), ts)
+            awaitState { vm.filesState.value.path.isNotEmpty() }
+            assertEquals("/other", vm.filesState.value.path)
+
+            // Another login may have other files under the same path, so it is given none of the session's.
+            ops.clear()
+            val key = KeyEntry(id = "rel-key", name = "key", privateKeyPem = "sample")
+            assertTrue(app.kernelStores.putKey(key, false, null) is Saved)
+            assertTrue(app.kernelStores.putHost(host.copy(authType = AuthType.KEY, keyId = key.id), true) is Saved)
+            awaitState { (resolveRouteSummaries(host.id, vm.hostsState.value, vm.networksState.value, vm.keysState.value) as? Route.Ok)?.host?.keyId == key.id }
+            assertFalse(vm.openTerminalPreview(ts, "/work/src/main.rs") { true })
+            assertFalse(vm.canPreviewPath(ts))
+            vm.openFiles(host.summary(), ts)
+            awaitState { vm.filesState.value.path.isNotEmpty() }
+            assertEquals("/", vm.filesState.value.path)
+            assertEquals(listOf("directory connection", "list /"), ops.toList())
 
             // Once the session route changes, confirmTerminalDirectory rejects the captured evidence.
             assertTrue(app.kernelStores.putHost(host.copy(port = 2222), true) is Saved)

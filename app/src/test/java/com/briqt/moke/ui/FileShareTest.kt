@@ -79,10 +79,10 @@ class FileShareTest {
             while (!ready()) { main.idle(); yield() }
         }
         fun share() = async(start = CoroutineStart.UNDISPATCHED) {
-            controller.downloadForExternalApp("/report", "report")
+            controller.downloadForExternalApp("/report", "report", null)
         }
         try {
-            controller.openViewerPath("/report", "report")
+            controller.openViewerPath("/report", "report", null)
             until { viewer.value.content != null }
             val first = share()
             until { held.accepted.isCompleted }
@@ -100,7 +100,7 @@ class FileShareTest {
                 val next = Shadow.extract<HeldShare>(nextPage)
                 next.root = 2u
                 replacement = next
-                controller.openViewerPath("/report", "report")
+                controller.openViewerPath("/report", "report", null)
                 until { viewer.value.content != null }
                 val sharing = share()
                 until { next.accepted.isCompleted }

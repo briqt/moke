@@ -139,7 +139,7 @@ class SftpTransferIntegrationTest {
                         assertEquals(done.error, TransferState.DONE, done.state)
                         assertEquals(provider.input.length(), done.done)
                         val attrs = checkNotNull(peer.inspectUpload(path))
-                        val entry = RemoteEntry(name, path, false, false, done.done, checkNotNull(attrs.mtime), "")
+                        val entry = RemoteEntry(name, path, false, false, done.done, checkNotNull(attrs.mtime), "", null)
                         assertEquals(EnqueueResult.Added, queue.enqueueDownload(host.summary(), entry, null, target))
                         val download = settled(queue.tasks.value.last().id)
                         assertEquals(download.error, TransferState.DONE, download.state)

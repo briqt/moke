@@ -658,6 +658,7 @@
     <string name="files_folder_name_invalid">Enter a folder name without slashes or line breaks. Don\'t use . or ..</string>
     <string name="files_path_invalid">Enter a path without line breaks.</string>
     <string name="files_upload_name_invalid">The file name is invalid. The file wasn\'t uploaded.</string>
+    <string name="files_listing_elsewhere">The connection settings or the network login changed, so the file list was loaded again.</string>
     <string name="files_upload_location_changed">The upload location or connection settings changed. Select the files again.</string>
     <string name="files_upload_duplicate_name">Selected files have the same name. Upload them separately or rename them.</string>
     <string name="transfer_download_destination_changed">Connection settings changed. Start a new download.</string>
@@ -754,6 +755,7 @@
     <string name="viewer_tail_banner">Showing last 512 KB (read-only)</string>
     <string name="viewer_oversized_media_message">Files larger than %1$s cannot be previewed directly. Download the file to view it.</string>
     <string name="viewer_lossy_readonly_notice">Contains unrecognized byte sequences · Read-only</string>
+    <string name="viewer_other_target">This host\'s connection settings or network login changed. Open the file again.</string>
     <string name="viewer_conflict_title">Remote file changed</string>
     <string name="viewer_conflict_message">This file was modified on the server after you opened it. Overwrite the remote file?</string>
     <string name="viewer_image_decode_failed">Could not decode this image.</string>

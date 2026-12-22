@@ -49,7 +49,7 @@ class SftpSaveIntegrationTest {
                 withTimeout(15_000) { files.state.first { it.path.isNotEmpty() || it.error.isNotEmpty() } }
                 assertEquals("", files.state.value.error)
                 val name = "save-${UUID.randomUUID()}.txt"
-                assertTrue(files.createFile(name))
+                assertTrue(files.createFile(name, files.state.value.origin))
                 val path = files.viewerState.value.path
                 // A second writer is a page the kernel runs.
                 KernelFiles(host.summary(), null, app).use { other ->
@@ -89,7 +89,7 @@ class SftpSaveIntegrationTest {
                         }
                         assertEquals(evidence, other.inspectSnapshot(path).evidence)
                     } finally {
-                        other.deleteEntry(path, isDir = false, isLink = false)
+                        assertTrue(files.delete(files.state.value.entries.single { it.path == path }))
                     }
                 }
             }

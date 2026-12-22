@@ -2,6 +2,7 @@ package com.briqt.moke.ui
 
 import android.content.Context
 import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.EffectiveTarget
 import com.briqt.moke.core.uniffi.OperationId
 import com.briqt.moke.core.uniffi.PreviewMode
 import com.briqt.moke.core.uniffi.PreviewTextKind
@@ -10,6 +11,7 @@ import com.briqt.moke.core.uniffi.SaveResult
 import com.briqt.moke.core.uniffi.SaveStage
 import com.briqt.moke.core.uniffi.newFilePreviewFormat
 import com.briqt.moke.core.uniffi.previewMode
+import com.briqt.moke.core.uniffi.sameConnectionTarget
 import com.briqt.moke.core.uniffi.tmuxBinding
 import com.briqt.moke.core.uniffi.tmuxVerified
 import com.briqt.moke.localized
@@ -18,6 +20,7 @@ import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.Route
 import com.briqt.moke.data.TmuxTargetStamp
+import com.briqt.moke.data.routeSpec
 import com.briqt.moke.net.NetworkCuts
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
@@ -96,6 +99,8 @@ data class FilesUiState(
     val host: HostSummary? = null,
     val path: String = "",
     val entries: List<RemoteEntry> = emptyList(),
+    /** Where [path] and [entries] were read. */
+    val origin: EffectiveTarget? = null,
     val loading: Boolean = false,
     val error: String = "",
     val notice: String = "",
@@ -114,6 +119,8 @@ data class FileViewerUiState(
     val active: Boolean = false,
     val path: String = "",
     val name: String = "",
+    /** Where [path] was found. */
+    val origin: EffectiveTarget? = null,
     val loading: Boolean = false,
     val refreshing: Boolean = false,
     val error: String = "",
@@ -148,7 +155,7 @@ data class FileViewerUiState(
 }
 
 /** One independent SFTP connection per open page. Transfers own separate connections. */
-class FilesController(context: Context, private val scope: CoroutineScope) {
+class FilesController(context: Context, private val scope: CoroutineScope, private val onElsewhere: () -> Unit = {}) {
     private val appContext = context.applicationContext
     private val _state = MutableStateFlow(FilesUiState())
     val state: StateFlow<FilesUiState> = _state.asStateFlow()
@@ -170,6 +177,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         val binding: OperationId? = null,
     ) {
         val destination = UploadDestination.from(host, jump, network)
+        val target = EffectiveTarget(host.routeSpec(), jump?.routeSpec(), network?.routeSpec())
         val targetStamp: String = TmuxTargetStamp.of(host, jump, network)
     }
     private var configuration: Configuration? = null
@@ -197,8 +205,8 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?, refusal: String? = null,
         refusalRecovery: NetworkRecovery? = null, networkEpoch: Long = 0L, binding: OperationId? = null,
     ) {
-        // A directory refresh may finish after navigation to a terminal preview.
-        if (terminalPreviewSessionId != null) return
+        // A directory refresh may finish after a file was opened, whose page is then not replaced.
+        if (terminalPreviewSessionId != null || _viewerState.value.active) return
         val preserve = _state.value.host?.id == host.id
         if (!preserve) cwdSource = null
         val retryFrom = if (preserve && _state.value.path.isBlank()) cwdSource else null
@@ -206,7 +214,31 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         connect(Configuration(host, jumpHost, network, refusal, refusalRecovery, networkEpoch, binding), retryFrom, preserve)
     }
 
-    /** Reattach after returning from recovery, without replaying listing or any failed operation. */
+    private fun same(a: EffectiveTarget?, b: EffectiveTarget?) = if (a == null || b == null) a == b else sameConnectionTarget(a, b)
+
+    /** Whether a page with [config] would lead away from what is listed. */
+    private fun moves(config: Configuration) =
+        config.refusal == null && _state.value.path.isNotBlank() && !same(_state.value.origin, config.target)
+
+    /** Whether the page leads to [origin], where a path was found. Says so if not: a dialog may have held it since. */
+    private fun admits(origin: EffectiveTarget?): Boolean {
+        if (same(origin, configuration?.target)) return true
+        if (!_viewerState.value.active) onElsewhere()
+        else _viewerState.update { it.copy(loading = false, refreshing = false, error = appContext.localized(R.string.viewer_other_target), recovery = null) }
+        return false
+    }
+
+    /**
+     * The only way to use the attached page. A remote path is used where it was found, [origin], or not at all. What is
+     * under way is cancelled only after this: a use that is refused leaves it alone.
+     */
+    private fun begin(origin: EffectiveTarget?): FilesWork.Ticket<KernelFiles>? =
+        if (work.isAttached() && admits(origin)) work.begin() else null
+
+    /**
+     * Reattach after returning from recovery, without replaying listing or any failed operation. A listing of another
+     * place is not kept: it is loaded as if opened again.
+     */
     fun resume(
         host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?, refusal: String? = null,
         refusalRecovery: NetworkRecovery? = null, networkEpoch: Long = 0L, binding: OperationId? = null,
@@ -217,21 +249,23 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         val reconnect = _viewerState.value.recovery?.kind == RecoveryKind.RETRY
         if (!reconnect && configuration == config && work.isAttached()) return
         disconnect()
-        bind(config, previous, loading = false)
+        if (moves(config)) connect(config, null, preserve = true) else bind(config, previous, loading = false)
     }
 
     /** Bind the session target and let the viewer perform the first remote read. */
     fun openTerminalViewer(source: TermSession, route: Route.Ok, path: String) {
         close()
         terminalPreviewSessionId = source.id
-        bind(Configuration(route.host, route.jump, route.network, null, null, source.scopeKey.networkEpoch, source.fileBinding), FilesUiState(), loading = false)
-        openViewerPath(path, path.trimEnd('/').substringAfterLast('/'))
+        val config = Configuration(route.host, route.jump, route.network, null, null, source.scopeKey.networkEpoch, source.fileBinding)
+        bind(config, FilesUiState(), loading = false)
+        openViewerPath(path, path.trimEnd('/').substringAfterLast('/'), source.target)
     }
 
     private fun bind(config: Configuration, previous: FilesUiState, loading: Boolean): FilesWork.Ticket<KernelFiles>? {
         configuration = config
         _state.value = previous.copy(
-            host = config.host, loading = loading && config.refusal == null, error = config.refusal.orEmpty(), browsingActive = false,
+            host = config.host, origin = if (previous.path.isBlank() && config.refusal == null) config.target else previous.origin,
+            loading = loading && config.refusal == null, error = config.refusal.orEmpty(), browsingActive = false,
             recovery = if (config.refusal != null) config.recovery else null,
             loginNetwork = config.recovery?.takeIf { config.refusal != null && it.kind == RecoveryKind.LOGIN_NETWORK }?.network,
         )
@@ -245,10 +279,17 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
     }
 
     private fun connect(config: Configuration, from: TermSession?, preserve: Boolean) {
-        val previous = if (preserve) _state.value else FilesUiState()
+        val moved = preserve && moves(config)
+        if (moved) {
+            cwdSource = null
+            onElsewhere()
+        }
+        val previous = if (preserve && !moved) _state.value else FilesUiState()
         val ticket = bind(config, previous, loading = true) ?: return
+        // A session opened to another place knows nothing about directories here.
+        val hinting = from?.takeIf { same(it.target, config.target) }
         job = scope.launch {
-            val pane = from?.let { refreshTerminalPane(it, config.targetStamp, config.networkEpoch) }
+            val pane = hinting?.let { refreshTerminalPane(it, config.targetStamp, config.networkEpoch) }
             operation(ticket, { connection ->
                 val ops = object : InitialDirectoryOps<RemoteEntry> {
                     override suspend fun ensureConnected() = connection.ensureConnected()
@@ -260,7 +301,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
                     ops = ops,
                     previousPath = previous.path,
                     previousTerminalPath = previous.terminalPath,
-                    resolveHint = { from?.let { resolveSessionCwdHint(it, connection, config, pane) } },
+                    resolveHint = { hinting?.let { resolveSessionCwdHint(it, connection, config, pane) } },
                 )
             }) { state, resolved ->
                 state.copy(path = resolved.path, entries = resolved.entries, terminalPath = resolved.terminalPath)
@@ -268,8 +309,8 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         }
     }
 
-    fun navigate(path: String) {
-        val ticket = beginOperation() ?: return
+    fun navigate(path: String, origin: EffectiveTarget?) {
+        val ticket = beginOperation(origin) ?: return
         job = scope.launch {
             operation(ticket, { connection ->
                 val target = path.ifBlank { connection.homePath() }
@@ -280,22 +321,21 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
 
     /** A background refresh must never resurrect a paused connection using an old configuration. */
     fun refresh() {
-        if (canAutoRefresh) navigate(_state.value.path)
+        if (canAutoRefresh) _state.value.let { navigate(it.path, it.origin) }
     }
-    fun up() = navigate(RemotePath.parent(_state.value.path))
 
-    suspend fun mkdir(name: String): Boolean {
+    suspend fun mkdir(name: String, origin: EffectiveTarget?): Boolean {
         val cleaned = name.trim()
         if (!validDirectoryName(name)) return false
         val dir = _state.value.path.ifBlank { return false }
-        return mutateAndRefreshDir(dir) { s -> s.mkdir(RemotePath.join(dir, cleaned)) }
+        return mutateAndRefreshDir(dir, origin) { s -> s.mkdir(RemotePath.join(dir, cleaned)) }
     }
 
-    suspend fun createFile(rawName: String): Boolean {
+    suspend fun createFile(rawName: String, origin: EffectiveTarget?): Boolean {
         if (!isValidEntryName(rawName)) return false
         val cleaned = rawName.trim()
         val dir = _state.value.path.ifBlank { return false }
-        val ticket = beginOperation() ?: return false
+        val ticket = beginOperation(origin) ?: return false
         return try {
             val (snapshot, listing) = withContext(Dispatchers.IO) {
                 work.execute(ticket) { s ->
@@ -334,6 +374,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
                             active = true,
                             path = snapshot.path,
                             name = snapshot.name,
+                            origin = origin,
                             loading = false,
                             content = content,
                             docMode = DocViewMode.EDIT,
@@ -359,20 +400,20 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
             RenameValidation.NoOp -> true
             is RenameValidation.Valid -> {
                 val dir = _state.value.path.ifBlank { return false }
-                mutateAndRefreshDir(dir) { s -> s.renameEntry(dir, entry.name, v.newName) }
+                mutateAndRefreshDir(dir, entry.origin) { s -> s.renameEntry(dir, entry.name, v.newName) }
             }
         }
     }
 
     suspend fun delete(entry: RemoteEntry): Boolean {
         val dir = _state.value.path.ifBlank { return false }
-        return mutateAndRefreshDir(dir) { s ->
+        return mutateAndRefreshDir(dir, entry.origin) { s ->
             s.deleteEntry(entry.path, isDir = entry.isDir, isLink = entry.isLink)
         }
     }
 
-    private suspend fun mutateAndRefreshDir(dir: String, mutate: suspend (KernelFiles) -> Unit): Boolean {
-        val ticket = beginOperation() ?: return false
+    private suspend fun mutateAndRefreshDir(dir: String, origin: EffectiveTarget?, mutate: suspend (KernelFiles) -> Unit): Boolean {
+        val ticket = beginOperation(origin) ?: return false
         return try {
             val listing = withContext(Dispatchers.IO) {
                 work.execute(ticket) { s ->
@@ -391,15 +432,16 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         catch (t: Throwable) { fail(ticket, t); false }
     }
 
-    fun openViewer(entry: RemoteEntry) = openViewerPath(entry.path, entry.name)
+    fun openViewer(entry: RemoteEntry) = openViewerPath(entry.path, entry.name, entry.origin)
 
-    fun openViewerPath(path: String, name: String) {
+    fun openViewerPath(path: String, name: String, origin: EffectiveTarget?) {
         viewerJob?.cancel()
         cleanupViewerContent(_viewerState.value.content)
         _viewerState.value = FileViewerUiState(
             active = true,
             path = path,
             name = name,
+            origin = origin,
             loading = true,
         )
         loadViewerCurrentPath()
@@ -471,7 +513,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
     fun refreshViewer() {
         val cur = _viewerState.value
         if (!cur.active || cur.path.isBlank() || cur.loading || cur.refreshing || cur.saving) return
-        _viewerState.update { it.copy(pendingSave = null) }
+        _viewerState.update { it.copy(pendingSave = null, error = "") }
         if (cur.content is RemoteFileContent.TailText) {
             loadViewerTail()
             return
@@ -482,20 +524,20 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         }
         if (cur.docMode == DocViewMode.EDIT) return
         val targetPath = cur.path
-        viewerJob?.cancel()
-        job?.cancel()
-        job = null
-        val ticket = work.begin()
+        val ticket = begin(cur.origin)
         if (ticket == null) {
             _viewerState.update {
                 val refusal = configuration?.refusal.orEmpty()
                 it.copy(
-                    saveError = refusal.ifBlank { appContext.localized(R.string.session_connect_failed) },
+                    saveError = it.error.ifBlank { refusal.ifBlank { appContext.localized(R.string.session_connect_failed) } },
                     recovery = configuration?.recovery,
                 )
             }
             return
         }
+        viewerJob?.cancel()
+        job?.cancel()
+        job = null
         _viewerState.update { it.copy(refreshing = true, error = "", saveError = "", recovery = null, loadedBytes = -1L, totalBytes = -1L) }
         val confirmed = cur.previewConfirmed
         val progress = progressReporter()
@@ -583,20 +625,20 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
     private fun loadViewerCurrentPath() {
         val targetPath = _viewerState.value.path
         val confirmed = _viewerState.value.previewConfirmed
-        job?.cancel()
-        job = null
-        val ticket = work.begin()
+        val ticket = begin(_viewerState.value.origin)
         if (ticket == null) {
             _viewerState.update {
                 val refusal = configuration?.refusal.orEmpty()
                 it.copy(
                     loading = false,
-                    error = refusal.ifBlank { appContext.localized(R.string.session_connect_failed) },
+                    error = it.error.ifBlank { refusal.ifBlank { appContext.localized(R.string.session_connect_failed) } },
                     recovery = configuration?.recovery,
                 )
             }
             return
         }
+        job?.cancel()
+        job = null
         val progress = progressReporter()
         viewerJob = scope.launch {
             val self = kotlin.coroutines.coroutineContext[Job]
@@ -667,10 +709,10 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
     fun loadViewerTail() {
         val cur = _viewerState.value
         if (!cur.active || cur.path.isBlank() || cur.loading || cur.refreshing || cur.unsaved || cur.saving) return
+        val ticket = begin(cur.origin) ?: return
         viewerJob?.cancel()
         job?.cancel()
         job = null
-        val ticket = work.begin() ?: return
         val keepMounted = cur.content is RemoteFileContent.TailText
         _viewerState.update {
             if (keepMounted) it.copy(refreshing = true, error = "", saveError = "", recovery = null)
@@ -782,9 +824,9 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
             cur.docMode != DocViewMode.EDIT || !text.decoded.canEdit || cur.pendingSave !== confirmation
         ) return
         val evidence = confirmation?.expected ?: cur.unsettled?.expected ?: text.snapshot.evidence ?: return
-        val ticket = work.begin()
+        val ticket = begin(cur.origin)
         if (ticket == null) {
-            _viewerState.update { it.copy(pendingSave = null, saveError = appContext.localized(R.string.session_connect_failed)) }
+            _viewerState.update { it.copy(pendingSave = null, saveError = it.error.ifBlank { appContext.localized(R.string.session_connect_failed) }) }
             return
         }
         val request = EditorSave(
@@ -837,12 +879,12 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         }
     }
 
-    suspend fun downloadForExternalApp(remotePath: String, fileName: String): File? =
+    suspend fun downloadForExternalApp(remotePath: String, fileName: String, origin: EffectiveTarget?): File? =
         withContext(Dispatchers.Main.immediate) {
             if (_viewerState.value.let { it.active && (it.loading || it.refreshing || it.saving) }) return@withContext null
+            val ticket = begin(origin) ?: return@withContext null
             job?.cancel()
             job = null
-            val ticket = work.begin() ?: return@withContext null
             _viewerState.update { if (it.active) it.copy(sharingId = ticket.operation) else it }
             // Keep ownership across the return from IO. Only the current page can take the copy.
             val accepted = AtomicReference<File?>(null)
@@ -883,7 +925,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
     }
 
     private fun refreshDirectorySilently(dir: String) {
-        val ticket = work.begin() ?: return
+        val ticket = begin(_state.value.origin) ?: return
         job = scope.launch {
             try {
                 val entries = withContext(Dispatchers.IO) {
@@ -912,20 +954,20 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
     }
 
     /** Canonicalize and list in one operation; failure leaves both the directory and prompt intact. */
-    suspend fun goto(raw: String): Boolean {
+    suspend fun goto(raw: String, origin: EffectiveTarget?): Boolean {
         val cleaned = raw.trim()
         if (!validRemotePath(raw)) return false
-        val ticket = beginOperation() ?: return false
+        val ticket = beginOperation(origin) ?: return false
         return operation(ticket, { s ->
             val target = s.canonicalize(cleaned)
             target to s.list(target)
         }) { state, (target, entries) -> state.copy(path = target, entries = entries) }
     }
 
-    private fun beginOperation(): FilesWork.Ticket<KernelFiles>? {
+    private fun beginOperation(origin: EffectiveTarget?): FilesWork.Ticket<KernelFiles>? {
+        val ticket = begin(origin) ?: return null
         job?.cancel()
         job = null
-        val ticket = work.begin() ?: return null
         work.commit(ticket) { _state.update { it.copy(loading = true, error = "", notice = "", loginNetwork = null, recovery = null) } }
         return ticket
     }
@@ -958,23 +1000,21 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
 
     fun clearError() = _state.update { it.copy(error = "", loginNetwork = null, recovery = null) }
 
-    fun captureDownloadTarget(): UploadDestination? {
-        val config = configuration ?: return null
-        return config.destination.takeIf { config.refusal == null && work.isAttached() && _state.value.host?.id == config.host.id }
+    fun captureDownloadTarget(origin: EffectiveTarget?): UploadDestination? {
+        val config = configuration?.takeIf { it.refusal == null && work.isAttached() } ?: return null
+        return config.destination.takeIf { admits(origin) }
     }
 
-    /** Capture before launching the document picker; returning null grants no upload permission. */
-    fun captureUploadTarget(): UploadTarget? {
-        val ticket = work.begin() ?: return null
-        var target: UploadTarget? = null
-        work.commit(ticket) {
-            val state = _state.value
-            val config = configuration
-            if (state.canUpload && config != null && config.refusal == null && state.host?.id == config.host.id) {
-                target = UploadTarget(config.host.id, state.path, config.destination, ticket.operation)
-            }
-        }
-        return target
+    /**
+     * Capture before launching the document picker; returning null grants no upload permission. [directory] is the one
+     * shown with the button.
+     */
+    fun captureUploadTarget(directory: String, origin: EffectiveTarget?): UploadTarget? {
+        val state = _state.value
+        val config = configuration?.takeIf { it.refusal == null && it.host.id == state.host?.id } ?: return null
+        if (!admits(origin) || !state.canUpload || state.path != directory) return null
+        val ticket = begin(origin) ?: return null
+        return UploadTarget(config.host.id, directory, config.destination, ticket.operation)
     }
 
     fun isUploadTargetCurrent(target: UploadTarget): Boolean {

@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal.sftp
 
+import com.briqt.moke.core.uniffi.EffectiveTarget
 import com.briqt.moke.core.uniffi.SftpAttrs
 import com.briqt.moke.data.RouteUnavailable
 import com.briqt.moke.net.NetworkException
@@ -85,6 +86,8 @@ data class RemoteEntry(
     val mtime: Long,
     /** rwxr-xr-x 形式；解析不出时为空串。 */
     val permissions: String,
+    /** 从哪个目标列出来的；页面换了目标，就不能再对它做任何操作。 */
+    val origin: EffectiveTarget?,
 )
 
 /** 续传判定用的远端文件身份。 */

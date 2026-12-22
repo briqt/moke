@@ -148,7 +148,7 @@ internal class KernelFiles(
     suspend fun canonicalize(path: String): String = call { it.canonicalize(path) }
 
     suspend fun list(path: String): List<RemoteEntry> = call { it.list(path) }.map {
-        RemoteEntry(it.name, it.path, it.isDir, it.isLink, it.size, it.mtime, it.permissions)
+        RemoteEntry(it.name, it.path, it.isDir, it.isLink, it.size, it.mtime, it.permissions, target)
     }
 
     suspend fun stat(path: String): RemoteStat? = call { it.stat(path) }?.let { RemoteStat(it.size, it.mtime, it.isDir) }

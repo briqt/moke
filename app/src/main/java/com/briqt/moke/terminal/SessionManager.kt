@@ -10,6 +10,8 @@ import com.briqt.moke.core.uniffi.SessionTitleEntry
 import com.briqt.moke.core.uniffi.TmuxView
 import com.briqt.moke.core.uniffi.SessionTmuxPresence
 import com.briqt.moke.core.uniffi.commitListOrder
+import com.briqt.moke.core.uniffi.EffectiveTarget
+import com.briqt.moke.core.uniffi.sameConnectionTarget
 import com.briqt.moke.data.ConnectionAccess
 import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.HostStore
@@ -23,6 +25,7 @@ import com.briqt.moke.data.TelnetCharset
 import com.briqt.moke.data.TmuxTargetStamp
 import com.briqt.moke.data.kernel.StoredRoute
 import com.briqt.moke.data.kernel.routeOf
+import com.briqt.moke.data.routeSpec
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.terminal.attach.AttachmentInputTracker
@@ -91,6 +94,9 @@ class TermSession internal constructor(
     val usesMosh: Boolean get() = host.useMosh && !sshInsteadOfMosh
     /** Protocol label for this session, which may differ from the saved host after an SSH fallback. */
     val protocol: String get() = if (sshInsteadOfMosh) "SSH" else host.protocol
+
+    /** Where this session was opened to. The paths it shows belong there, whatever its host says now. */
+    internal val target = EffectiveTarget(host.routeSpec(), jumpHost?.routeSpec(), network?.routeSpec())
 
     private val metadata = SessionMetadata(scopeKey, SessionDirectoryTarget(scopeKey, host.host, host.displayName))
     val directory: StateFlow<SessionDirectory?> = metadata.directory
@@ -350,7 +356,8 @@ class SessionManager internal constructor(
         ts: TermSession, route: Route, epoch: Long = networkEpoch((route as? Route.Ok)?.network?.id),
     ): Route.Ok? = (route as? Route.Ok)?.takeIf {
         get(ts.id) === ts && !ts.host.isTelnet && ts.transport !is RefusedTransport &&
-            TmuxLaunchPolicy.matches(ts.scopeKey, it, epoch)
+            TmuxLaunchPolicy.matches(ts.scopeKey, it, epoch) &&
+            sameConnectionTarget(ts.target, EffectiveTarget(it.host.routeSpec(), it.jump?.routeSpec(), it.network?.routeSpec()))
     }
 
     internal suspend fun storedRouteOf(hostId: String, wait: Boolean = false): StoredRoute =

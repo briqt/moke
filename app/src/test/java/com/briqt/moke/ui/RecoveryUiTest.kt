@@ -5,6 +5,7 @@ package com.briqt.moke.ui
 
 import android.app.Application
 import android.os.Looper
+import android.view.inspector.WindowInspector
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
@@ -16,14 +17,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.AccessibilityAction
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.core.view.allViews
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.EffectiveTarget
 import com.briqt.moke.core.uniffi.SaveEvidence
 import com.briqt.moke.core.uniffi.SaveResult
 import com.briqt.moke.core.uniffi.SaveStage
@@ -32,6 +36,7 @@ import com.briqt.moke.data.GroupBy
 import com.briqt.moke.data.KeyboardMode
 import com.briqt.moke.data.SortBy
 import com.briqt.moke.data.AuthType
+import com.briqt.moke.data.FilesSort
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.KeyEntry
 import com.briqt.moke.data.ListState
@@ -39,6 +44,7 @@ import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.StoreFailure
 import com.briqt.moke.data.StoreResult
+import com.briqt.moke.data.routeSpec
 import com.briqt.moke.data.summary
 import com.briqt.moke.net.NetworkException
 import com.briqt.moke.net.NetworkRecovery
@@ -49,10 +55,12 @@ import com.briqt.moke.terminal.PreviewTransport
 import com.briqt.moke.terminal.sftp.DecodedText
 import com.briqt.moke.terminal.sftp.FileEvidence
 import com.briqt.moke.terminal.sftp.LineEnding
+import com.briqt.moke.terminal.sftp.RemoteEntry
 import com.briqt.moke.terminal.sftp.RemoteFileContent
 import com.briqt.moke.terminal.sftp.SaveReply
 import com.briqt.moke.terminal.sftp.SftpAttributes
 import com.briqt.moke.terminal.sftp.TextCharset
+import com.briqt.moke.terminal.sftp.TransferStorage
 import com.briqt.moke.terminal.sftp.ViewerFormat
 import com.briqt.moke.terminal.TerminalController
 import com.termux.view.TerminalView
@@ -154,6 +162,63 @@ class RecoveryUiTest {
                 assertTrue(button.config[SemanticsActions.OnClick].action!!.invoke())
             }
             assertEquals(listOf("write 7", "leave 7"), answers)
+        }
+    }
+
+    /** A dialog or menu about one place goes away when another is listed, and stays when the same is listed again. */
+    @Test fun whatIsAskedAboutAListingEndsWithIt() {
+        fun listing(address: String, size: Long = 1): FilesUiState {
+            val host = Host(id = "h", host = address).summary()
+            val origin = EffectiveTarget(host.routeSpec(), null, null)
+            return FilesUiState(host, "/a", listOf(RemoteEntry("doc", "/a/doc", false, false, size, 1, "", origin)), origin, browsingActive = true)
+        }
+        var state by mutableStateOf(listing("old"))
+        val asked = mutableListOf<Pair<String, EffectiveTarget?>>()
+        steps({
+            FilesScreen(
+                state = state, tasks = emptyList(), sort = FilesSort.NAME, showHidden = false, onNavigate = { path, from -> asked += path to from },
+                onRefresh = {}, onGoto = { _, _ -> false }, onMkdir = { _, _ -> false },
+                onSort = {}, onShowHidden = {}, onUpload = {}, overwrite = null, onOverwriteConfirm = {}, onOverwriteCancel = {},
+                onDownload = {}, onPickDownloadDir = {}, onSendToTerminal = null, onClearError = {}, onTaskResume = { _, _ -> },
+                storage = TransferStorage.Loading, onRetryStorage = {}, onTaskCancel = {}, onTaskRemove = {}, onTaskDiscard = {},
+                taskFileName = { null }, onClearFinished = {}, onBack = {},
+                onBeforePickUpload = { path, from -> asked += path to from; false },
+            )
+        }) { rendered ->
+            /** Menus are windows of their own. */
+            fun all(): List<SemanticsNode> {
+                rendered()
+                return WindowInspector.getGlobalWindowViews().flatMap { it.allViews.filterIsInstance<RootForTest>() }.flatMap {
+                    it.measureAndLayoutForTest()
+                    it.updateSemanticsForTest()
+                    nodes(it.semanticsOwner.unmergedRootSemanticsNode)
+                }
+            }
+            fun shows(label: Int) = all().any { it.text() == app.getString(label) }
+            fun SemanticsNode.labelled(label: String) =
+                nodes(this).any { it.text() == label || label in it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+            fun act(label: String, action: SemanticsPropertyKey<AccessibilityAction<() -> Boolean>>) =
+                assertTrue(all().last { action in it.config && it.labelled(label) }.config[action].action!!.invoke())
+            // The row above and the upload button go with the folder they are shown with.
+            act("..", SemanticsActions.OnClick)
+            act(app.getString(R.string.files_upload_here), SemanticsActions.OnClick)
+            assertEquals(listOf("/" to state.origin, "/a" to state.origin), asked)
+            val doc = app.getString(R.string.files_file_description, "doc")
+            for ((menu, prompt) in listOf(
+                R.string.files_new_file to R.string.files_file_name, R.string.files_new_folder to R.string.files_folder_name,
+                R.string.files_goto to R.string.files_goto_hint, null to R.string.action_rename,
+            )) {
+                state = listing("old")
+                if (menu == null) act(doc, SemanticsActions.OnLongClick) else {
+                    act(app.getString(R.string.action_more), SemanticsActions.OnClick)
+                    act(app.getString(menu), SemanticsActions.OnClick)
+                }
+                assertTrue(app.getString(prompt), shows(prompt))
+                state = listing("old", size = 2)
+                assertTrue(app.getString(prompt), shows(prompt))
+                state = listing("new")
+                assertTrue(app.getString(prompt), !shows(prompt))
+            }
         }
     }
 

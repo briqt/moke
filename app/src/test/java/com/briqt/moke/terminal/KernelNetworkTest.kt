@@ -358,7 +358,7 @@ class KernelNetworkTest {
             val transfers = app.transfers
             until { transfers.storage.value is TransferStorage.Ready }
             suspend fun download(on: Host, via: NetworkEntry) = assertEquals(EnqueueResult.Added, transfers.enqueueDownload(
-                on.summary(), RemoteEntry(on.id, "/${on.id}", false, false, 1, 1, ""), null,
+                on.summary(), RemoteEntry(on.id, "/${on.id}", false, false, 1, 1, "", null), null,
                 UploadDestination.from(on.summary(), null, via.summary())))
             fun task(on: Host) = transfers.tasks.value.single { it.hostId == on.id }
             // Admissions wait here, so the first transfer stays between its claim and its root.
@@ -433,7 +433,7 @@ class KernelNetworkTest {
         val transfers = app.transfers
         fun task(on: Host) = transfers.tasks.value.single { it.hostId == on.id }
         suspend fun download(on: Host, via: NetworkEntry?) = assertEquals(EnqueueResult.Added, transfers.enqueueDownload(
-            on.summary(), RemoteEntry("a", "/a", false, false, 1, 1, ""), null, UploadDestination.from(on.summary(), null, via?.summary())))
+            on.summary(), RemoteEntry("a", "/a", false, false, 1, 1, "", null), null, UploadDestination.from(on.summary(), null, via?.summary())))
         // Accepts a connection and never answers, so the transfer in front keeps running without any network.
         ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { silent ->
             val front = Host(host = "127.0.0.1", port = silent.localPort, username = "user")

@@ -104,6 +104,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.EffectiveTarget
 import com.briqt.moke.data.FilesSort
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
@@ -138,12 +139,12 @@ fun FilesScreen(
     tasks: List<TransferTask>,
     sort: FilesSort,
     showHidden: Boolean,
-    onNavigate: (String) -> Unit,
-    onUp: () -> Unit,
+    /** Each path and name goes with where it was shown, since another place may be listed when it arrives. */
+    onNavigate: (String, EffectiveTarget?) -> Unit,
     onRefresh: () -> Unit,
-    onGoto: suspend (String) -> Boolean,
-    onCreateFile: suspend (String) -> Boolean = { false },
-    onMkdir: suspend (String) -> Boolean,
+    onGoto: suspend (String, EffectiveTarget?) -> Boolean,
+    onCreateFile: suspend (String, EffectiveTarget?) -> Boolean = { _, _ -> false },
+    onMkdir: suspend (String, EffectiveTarget?) -> Boolean,
     onRename: suspend (RemoteEntry, String) -> Boolean = { _, _ -> false },
     onDelete: suspend (RemoteEntry) -> Boolean = { false },
     onOpenFile: (RemoteEntry) -> Unit = {},
@@ -173,7 +174,7 @@ fun FilesScreen(
     onRecover: (NetworkRecovery) -> Unit = { recovery ->
         recovery.network?.takeIf { recovery.kind == RecoveryKind.LOGIN_NETWORK }?.let(onLoginNetwork)
     },
-    onBeforePickUpload: () -> Boolean = { true },
+    onBeforePickUpload: (String, EffectiveTarget?) -> Boolean = { _, _ -> true },
     transferBarVisit: TransferBarVisitState = rememberTransferBarVisitState(state.host?.id ?: Unit, tasks),
 ) {
     val context = LocalContext.current
@@ -181,9 +182,11 @@ fun FilesScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
     var menuOpen by remember { mutableStateOf(false) }
-    var newFileOpen by remember { mutableStateOf(false) }
-    var mkdirOpen by remember { mutableStateOf(false) }
-    var gotoOpen by remember { mutableStateOf(false) }
+    // What was asked about one place ends with its listing.
+    val origin = state.origin
+    var newFileOpen by remember(origin) { mutableStateOf(false) }
+    var mkdirOpen by remember(origin) { mutableStateOf(false) }
+    var gotoOpen by remember(origin) { mutableStateOf(false) }
     val recoveryNotice = (storage as? TransferStorage.Ready)?.recovery
     var showRecovery by remember(recoveryNotice) { mutableStateOf(false) }
     LaunchedEffect(recoveryNotice) {
@@ -195,9 +198,9 @@ fun FilesScreen(
     }
     var restart by remember { mutableStateOf<TransferTask?>(null) }
     var removal by remember { mutableStateOf<TransferTask?>(null) }
-    var selected by remember { mutableStateOf<RemoteEntry?>(null) }
-    var renameTarget by remember { mutableStateOf<RemoteEntry?>(null) }
-    var deleteTarget by remember { mutableStateOf<RemoteEntry?>(null) }
+    var selected by remember(origin) { mutableStateOf<RemoteEntry?>(null) }
+    var renameTarget by remember(origin) { mutableStateOf<RemoteEntry?>(null) }
+    var deleteTarget by remember(origin) { mutableStateOf<RemoteEntry?>(null) }
     var sharingExternal by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
     var filterOpen by remember(state.path) { mutableStateOf(false) }
@@ -327,7 +330,7 @@ fun FilesScreen(
                                     text = { Text(stringResource(R.string.files_from_terminal)) },
                                     leadingIcon = { Icon(Icons.Filled.Terminal, null, Modifier.size(20.dp)) },
                                     enabled = state.browsingActive && !state.loading,
-                                    onClick = { menuOpen = false; onNavigate(state.terminalPath) },
+                                    onClick = { menuOpen = false; onNavigate(state.terminalPath, origin) },
                                 )
                             }
                             HorizontalDivider()
@@ -396,7 +399,7 @@ fun FilesScreen(
                 ExtendedFloatingActionButton(
                     text = { Text(stringResource(R.string.files_upload_here)) },
                     icon = { Icon(Icons.Filled.Upload, contentDescription = null) },
-                    onClick = { if (onBeforePickUpload()) uploadLauncher.launch(arrayOf("*/*")) },
+                    onClick = { if (onBeforePickUpload(state.path, origin)) uploadLauncher.launch(arrayOf("*/*")) },
                     modifier = Modifier.onGloballyPositioned { uploadFabTop = it.boundsInRoot().top },
                     // 与首页添加主机同款：一屏唯一的实心按钮，墨色反白，不用阴影。
                     containerColor = MaterialTheme.colorScheme.inverseSurface,
@@ -407,7 +410,7 @@ fun FilesScreen(
         },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            Crumbs(path = state.path, onNavigate = onNavigate)
+            Crumbs(path = state.path, onNavigate = { onNavigate(it, origin) })
             HorizontalDivider()
             if (filterOpen) {
                 FilesFilterBar(
@@ -473,7 +476,7 @@ fun FilesScreen(
                                         icon = Icons.Filled.ArrowUpward,
                                         title = "..",
                                         subtitle = stringResource(R.string.files_parent),
-                                        onClick = onUp,
+                                        onClick = { onNavigate(RemotePath.parent(state.path), origin) },
                                         onLongClick = null,
                                     )
                                 }
@@ -489,7 +492,7 @@ fun FilesScreen(
                                         if (e.isDir) R.string.files_folder_description else R.string.files_file_description,
                                         e.name,
                                     ),
-                                    onClick = { if (e.isDir) onNavigate(e.path) else onOpenFile(e) },
+                                    onClick = { if (e.isDir) onNavigate(e.path, e.origin) else onOpenFile(e) },
                                     onLongClick = { selected = e },
                                 )
                             }
@@ -585,7 +588,7 @@ fun FilesScreen(
             invalidMessage = stringResource(R.string.files_file_name_invalid),
             validate = ::isValidEntryName,
             remoteError = state.error,
-            onConfirm = onCreateFile,
+            onConfirm = { onCreateFile(it, origin) },
             onDismiss = { newFileOpen = false; clearPromptErrorOnDismiss() },
         )
     }
@@ -599,7 +602,7 @@ fun FilesScreen(
             invalidMessage = stringResource(R.string.files_folder_name_invalid),
             validate = ::validDirectoryName,
             remoteError = state.error,
-            onConfirm = onMkdir,
+            onConfirm = { onMkdir(it, origin) },
             onDismiss = { mkdirOpen = false; clearPromptErrorOnDismiss() },
         )
     }
@@ -614,7 +617,7 @@ fun FilesScreen(
             validate = ::validRemotePath,
             imeAction = ImeAction.Go,
             remoteError = state.error,
-            onConfirm = onGoto,
+            onConfirm = { onGoto(it, origin) },
             onDismiss = { gotoOpen = false; clearPromptErrorOnDismiss() },
         )
     }

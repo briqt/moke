@@ -275,9 +275,9 @@ class FilesCwdResolutionTest {
         assertEquals(DocViewMode.PREVIEW, resolveRefreshedDocMode(mdContent, DocViewMode.SOURCE, largeHtml))
 
         val entries = listOf(
-            RemoteEntry(".env", "/app/.env", isDir = false, isLink = false, size = 12, mtime = 2, permissions = "-rw-------"),
-            RemoteEntry("src", "/app/src", isDir = true, isLink = false, size = 0, mtime = 3, permissions = "drwxr-xr-x"),
-            RemoteEntry("Server.kt", "/app/Server.kt", isDir = false, isLink = false, size = 100, mtime = 1, permissions = "-rw-r--r--"),
+            RemoteEntry(".env", "/app/.env", isDir = false, isLink = false, size = 12, mtime = 2, permissions = "-rw-------", origin = null),
+            RemoteEntry("src", "/app/src", isDir = true, isLink = false, size = 0, mtime = 3, permissions = "drwxr-xr-x", origin = null),
+            RemoteEntry("Server.kt", "/app/Server.kt", isDir = false, isLink = false, size = 100, mtime = 1, permissions = "-rw-r--r--", origin = null),
         )
         assertEquals(listOf("src", "Server.kt"), filterAndSortEntries(entries, FilesSort.NAME, showHidden = false).map { it.name })
         assertEquals(listOf("Server.kt"), filterAndSortEntries(entries, FilesSort.NAME, showHidden = false, filterQuery = "  serv ").map { it.name })

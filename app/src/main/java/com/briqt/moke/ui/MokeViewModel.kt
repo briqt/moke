@@ -1,5 +1,6 @@
 package com.briqt.moke.ui
 
+import com.briqt.moke.core.uniffi.EffectiveTarget
 import com.briqt.moke.core.uniffi.Prepared
 import com.briqt.moke.core.uniffi.TransferDiscard
 import android.app.Application
@@ -919,7 +920,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- 文件（SFTP） ----------
 
     // A page left open when this model goes still gives its root and quota back.
-    private val filesController = FilesController(app, viewModelScope).also { files ->
+    private val filesController = FilesController(app, viewModelScope) { _networkNotice.value = str(R.string.files_listing_elsewhere) }.also { files ->
         addCloseable { files.close() }
         viewModelScope.launch { application.kernelHost.networkCuts.collect { it?.let(files::cut) } }
     }
@@ -1034,15 +1035,14 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         if (!ready) _networkNotice.value = str(R.string.files_recovery_pending)
         return ready
     }
-    fun filesNavigate(path: String) { invalidateUploadSelection(); filesController.navigate(path) }
-    fun filesUp() { invalidateUploadSelection(); filesController.up() }
+    fun filesNavigate(path: String, origin: EffectiveTarget?) { invalidateUploadSelection(); filesController.navigate(path, origin) }
     fun filesRefresh() { invalidateUploadSelection(); refreshFiles(auto = false) }
 
     private fun refreshFiles(auto: Boolean) = viewModelScope.launch {
         val before = filesState.value
         val host = before.host ?: return@launch
         if (auto && !filesController.canAutoRefresh) return@launch
-        val target = if (auto) filesController.captureUploadTarget() else null
+        val target = if (auto) filesController.captureUploadTarget(before.path, before.origin) else null
         val saved = application.fileRoute(host.id)
         val route = saved.route
         if (filesState.value !== before) return@launch
@@ -1066,11 +1066,11 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         return true
     }
 
-    suspend fun filesGoto(path: String): Boolean { invalidateUploadSelection(); return filesController.goto(path) }
-    suspend fun filesMkdir(name: String): Boolean { invalidateUploadSelection(); return filesController.mkdir(name) }
-    suspend fun filesCreateFile(name: String): Boolean {
+    suspend fun filesGoto(path: String, origin: EffectiveTarget?): Boolean { invalidateUploadSelection(); return filesController.goto(path, origin) }
+    suspend fun filesMkdir(name: String, origin: EffectiveTarget?): Boolean { invalidateUploadSelection(); return filesController.mkdir(name, origin) }
+    suspend fun filesCreateFile(name: String, origin: EffectiveTarget?): Boolean {
         invalidateUploadSelection()
-        return filesController.createFile(name)
+        return filesController.createFile(name, origin)
     }
     suspend fun filesRename(entry: com.briqt.moke.terminal.sftp.RemoteEntry, newName: String): Boolean {
         invalidateUploadSelection()
@@ -1105,8 +1105,8 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     fun confirmFileViewerConflictOverwrite(requestId: Long) = filesController.confirmViewerConflictOverwrite(requestId)
     fun dismissFileViewerConflict(requestId: Long) = filesController.dismissViewerConflict(requestId)
     fun clearFileViewerSaveError() = filesController.clearViewerSaveError()
-    suspend fun downloadFileForExternalApp(remotePath: String, fileName: String): java.io.File? =
-        filesController.downloadForExternalApp(remotePath, fileName)
+    suspend fun downloadFileForExternalApp(remotePath: String, fileName: String, origin: EffectiveTarget?): java.io.File? =
+        filesController.downloadForExternalApp(remotePath, fileName, origin)
     fun filesClearError() = filesController.clearError()
     fun setFilesSort(s: FilesSort) = viewModelScope.launch { settings.setFilesSort(s) }
     fun setFilesShowHidden(on: Boolean) = viewModelScope.launch { settings.setFilesShowHidden(on) }
@@ -1121,9 +1121,9 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     private var pendingUploadTarget: UploadTarget? = null
 
     /** Capture before the document picker: its result cannot choose a different page or directory. */
-    fun prepareUpload(): Boolean {
+    fun prepareUpload(directory: String, origin: EffectiveTarget?): Boolean {
         _uploadConflict.value = null
-        pendingUploadTarget = filesController.captureUploadTarget()
+        pendingUploadTarget = filesController.captureUploadTarget(directory, origin)
         return pendingUploadTarget != null
     }
 
@@ -1199,7 +1199,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     /** [treeUri] 为 null=用默认落点（下载/Moke）。 */
     fun download(entry: com.briqt.moke.terminal.sftp.RemoteEntry, treeUri: android.net.Uri?) {
         val host = filesState.value.host ?: return
-        val destination = filesController.captureDownloadTarget() ?: return
+        val destination = filesController.captureDownloadTarget(entry.origin) ?: return
         viewModelScope.launch {
             handleEnqueue(host.id, transfers.enqueueDownload(host, entry, treeUri, destination))
         }

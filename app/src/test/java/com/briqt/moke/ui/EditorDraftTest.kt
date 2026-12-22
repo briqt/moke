@@ -89,7 +89,7 @@ class EditorDraftTest {
         controller = FilesController(app, this)
         try {
             attach()
-            controller.openViewerPath("/doc", "doc")
+            controller.openViewerPath("/doc", "doc", controller.state.value.origin)
             until { state.content != null }
             controller.setViewerDocMode(DocViewMode.EDIT)
             test()
@@ -218,7 +218,7 @@ class EditorDraftTest {
     fun theSamePathOpenedAgainTakesNothingFromTheOldSave() = document {
         controller.updateViewerEditorState(state.savedCount, true, true, false)
         val old = save("B\n")
-        controller.openViewerPath("/doc", "doc")
+        controller.openViewerPath("/doc", "doc", controller.state.value.origin)
         until { state.content != null }
         assertTrue("nobody waits for the old save any more", withTimeout(10_000) { old.left.await() } is CancellationException)
         assertEquals(0, state.savedCount)
