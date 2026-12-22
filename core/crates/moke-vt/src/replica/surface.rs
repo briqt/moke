@@ -113,6 +113,10 @@ enum Sequence {
     Text,
     Escape,
     Control(Parameters),
+    /// Skipped to its own end, however malformed, as the terminal does.
+    Title {
+        escaped: bool,
+    },
 }
 
 #[derive(Clone, Copy, Default)]
@@ -170,7 +174,7 @@ impl Region {
                 bottom,
                 count: count + 1,
             },
-            (Self::Scrolling { bottom, count }, b'r', [0 | 1, 0]) => {
+            (Self::Scrolling { bottom, count }, b'r', [0 | 1, 0]) if count > 0 => {
                 Self::Scrolled { bottom, count }
             }
             _ => Self::Unclear,
@@ -184,7 +188,14 @@ impl Hints {
             if self.erased {
                 return;
             }
-            let (command, values) = match (std::mem::take(&mut self.sequence), b) {
+            let sequence = std::mem::take(&mut self.sequence);
+            let (command, values) = match (sequence, b) {
+                (Sequence::Title { .. }, 0x07 | 0x18 | 0x1a)
+                | (Sequence::Title { escaped: true }, b'\\') => continue,
+                (Sequence::Title { .. }, _) => {
+                    self.sequence = Sequence::Title { escaped: b == 0x1b };
+                    continue;
+                }
                 (_, 0x1b) => {
                     self.sequence = Sequence::Escape;
                     continue;
@@ -193,16 +204,20 @@ impl Hints {
                     self.sequence = Sequence::Control(Parameters::default());
                     continue;
                 }
-                (Sequence::Control(mut parameters), ..0x40) => {
-                    parameters.push(b);
-                    self.sequence = Sequence::Control(parameters);
-                    continue;
+                (Sequence::Escape, b']') => {
+                    self.sequence = Sequence::Title { escaped: false };
+                    (0, [0; 2])
                 }
                 (Sequence::Escape, b'c') | (Sequence::Control(_), b'J') => {
                     self.erased = true;
                     return;
                 }
-                (Sequence::Control(Parameters { values, mark, .. }), _) => {
+                (Sequence::Control(mut parameters), b' '..=b'?') => {
+                    parameters.push(b);
+                    self.sequence = Sequence::Control(parameters);
+                    continue;
+                }
+                (Sequence::Control(Parameters { values, mark, .. }), b'@'..=b'~') => {
                     match (mark, b, values) {
                         // The cursor is hidden before it moves to the region.
                         (b'?', b'l', [25, 0]) => continue,
@@ -210,8 +225,18 @@ impl Hints {
                         _ => (0, values),
                     }
                 }
+                (Sequence::Escape | Sequence::Control(_), _) => {
+                    // The peer draws without other escapes or controls inside
+                    // a sequence. They can hide a region, so stop trusting
+                    // this drawing, but keep looking for an erase.
+                    self.region = Region::Unclear;
+                    if !matches!(b, b' '..=b'~') {
+                        self.sequence = sequence;
+                    }
+                    continue;
+                }
                 (Sequence::Text, b'\n') => (b, [0; 2]),
-                _ => (0, [0; 2]),
+                (Sequence::Text, _) => (0, [0; 2]),
             };
             self.region = self.region.after(command, values);
         }
@@ -1194,6 +1219,35 @@ mod tests {
                 "..XB",
                 "",
             ),
+            ("equal rows", "AAAA", "\x1b[4;1H\nB", "AAAB", "A"),
+            (
+                "after a title",
+                "ABCD",
+                "\x1b]2;title\x07\x1b[1;3r\x1b[3;1H\n\x1b[r\x1b[3;1HX",
+                "BCXD",
+                "A",
+            ),
+            (
+                "only in a broken title",
+                "ABCD",
+                "\x1b]2;\x1b[1;3r\x1b[3;1H\n\x1b[r\x07\x1b[1;1HB\x1b[2;1HC\x1b[3;1HX",
+                "BCXD",
+                "",
+            ),
+            (
+                "control in a sequence",
+                "AABC",
+                "\x1b[2;4\x7fr\x1b[4;1H\n\x1b[r\x1b[4;1HD",
+                "ABCD",
+                "",
+            ),
+            (
+                "sequence from another string",
+                "AABC",
+                "\x1b_\u{9b}2;4r\x1b[4;1H\n\x1b[r\x1b[4;1HD",
+                "ABCD",
+                "",
+            ),
         ]
         .map(|(name, old, drawing, next, past)| (name, old, 1, drawing.into(), next, past));
         // An older base leaves only the two screens to compare.
@@ -1224,6 +1278,22 @@ mod tests {
             paint(&mut s, &mut t, rows);
             assert_eq!(screen(&mut t, rows), format!("{past}{next}"), "{name}");
         }
+    }
+
+    #[test]
+    fn a_region_that_never_scrolled_leaves_later_updates_on_the_same_base() {
+        let mut s = Surface::new(Budget::default(), 8, 4).unwrap();
+        let mut t = term();
+        s.commit(0, 1, 0, None, [Draw(place("ABCD").as_bytes())])
+            .unwrap();
+        paint(&mut s, &mut t, 4);
+        // Neither update scrolls, and the first is never displayed.
+        s.commit(1, 2, 0, None, [Draw(b"\x1b[1;3r\x1b[3;1H\x1b[r")])
+            .unwrap();
+        s.commit(2, 3, 0, None, [Draw(place("BCX").as_bytes())])
+            .unwrap();
+        paint(&mut s, &mut t, 4);
+        assert_eq!(screen(&mut t, 4), "BCXD");
     }
 
     #[test]
