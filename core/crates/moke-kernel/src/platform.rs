@@ -384,6 +384,26 @@ pub enum Progress {
     Notice(String),
     Failure(String),
 }
+
+/// A request without a usable answer.
+struct Refusal {
+    error: SshError,
+    /// The host refused it with a line of its own, which was passed on.
+    explained: bool,
+}
+impl From<SshError> for Refusal {
+    fn from(error: SshError) -> Self {
+        Self {
+            error,
+            explained: false,
+        }
+    }
+}
+impl From<Refusal> for SshError {
+    fn from(refusal: Refusal) -> Self {
+        refusal.error
+    }
+}
 #[derive(Clone)]
 pub struct Platform {
     pub port: Port,
@@ -438,9 +458,9 @@ impl Platform {
     }
 
     pub async fn ask(&self, request: HostRequest) -> Result<HostAnswer, SshError> {
-        self.ask_owned(request).await.map(|(answer, _)| answer)
+        Ok(self.ask_owned(request).await?.0)
     }
-    async fn ask_owned(&self, request: HostRequest) -> Result<(HostAnswer, Child), SshError> {
+    async fn ask_owned(&self, request: HostRequest) -> Result<(HostAnswer, Child), Refusal> {
         use crate::rules::Stage;
         let stage = match &request {
             HostRequest::Route { .. } => Some(Stage::Connecting),
@@ -455,24 +475,25 @@ impl Platform {
                 .await
                 .map_err(|_| SshError::Cancelled)?;
         }
-        self.exchange(request).await
+        self.answered(request, |_| {}).await
     }
 
-    /// The answer and the request that owns any resource it handed over.
-    pub(crate) async fn exchange(
-        &self,
-        request: HostRequest,
-    ) -> Result<(HostAnswer, Child), SshError> {
-        self.exchange_noting(request, |_| {}).await
-    }
-
-    /// As [Self::exchange]; `admitted` learns the request's operation once
-    /// the ledger admitted it.
+    /// Asks without reporting a stage; `admitted` learns the request's
+    /// operation once the ledger admitted it.
     pub(crate) async fn exchange_noting(
         &self,
         request: HostRequest,
         admitted: impl FnOnce(OperationId),
     ) -> Result<(HostAnswer, Child), SshError> {
+        Ok(self.answered(request, admitted).await?)
+    }
+
+    /// The answer and the request that owns any resource it handed over.
+    async fn answered(
+        &self,
+        request: HostRequest,
+        admitted: impl FnOnce(OperationId),
+    ) -> Result<(HostAnswer, Child), Refusal> {
         let (answer, child) = if matches!(request, HostRequest::Verify { .. }) {
             self.port
                 .ask_with_proof(
@@ -494,7 +515,10 @@ impl Platform {
                 .send(Progress::Failure(message))
                 .await
                 .map_err(|_| SshError::Cancelled)?;
-            return Err(code.map_or(SshError::Callback, |code| SshError::Dial { code }));
+            return Err(Refusal {
+                error: code.map_or(SshError::Callback, |code| SshError::Dial { code }),
+                explained: true,
+            });
         }
         Ok((answer, child))
     }
@@ -547,33 +571,39 @@ pub(crate) fn review_error(error: SshError) -> NetCode {
     }
 }
 
-struct RouteReview<'a>(&'a Platform, Hop);
+struct RouteReview<'a> {
+    platform: &'a Platform,
+    hop: Hop,
+    /// The host refused the latest read and already said why.
+    explained: bool,
+}
 impl Review for RouteReview<'_> {
     fn review(&mut self) -> crate::network::Boxed<'_, Result<Grant, NetCode>> {
         Box::pin(async move {
-            self.0
-                .checked(self.1)
-                .await
-                .map_err(review_error)?
-                .ok_or(NetCode::RouteChanged)
+            self.explained = false;
+            let read = self.platform.checked(self.hop).await;
+            let grant = read.map_err(|refusal| {
+                self.explained = refusal.explained;
+                review_error(refusal.error)
+            })?;
+            grant.ok_or(NetCode::RouteChanged)
         })
     }
 }
 
 impl Platform {
-    async fn checked(&self, hop: Hop) -> Result<Option<Grant>, SshError> {
+    async fn checked(&self, hop: Hop) -> Result<Option<Grant>, Refusal> {
+        let request = HostRequest::Route {
+            jump: hop == Hop::Jump,
+            approval: self.shown(),
+        };
         let HostAnswer::Route {
             target,
             epoch,
             lineage,
-        } = self
-            .ask(HostRequest::Route {
-                jump: hop == Hop::Jump,
-                approval: self.shown(),
-            })
-            .await?
+        } = self.ask_owned(request).await?.0
         else {
-            return Err(SshError::Callback);
+            return Err(SshError::Callback.into());
         };
         if !current_route(
             &self.target,
@@ -581,7 +611,8 @@ impl Platform {
             &target,
             SessionNetworkEpoch(epoch),
         ) {
-            return Err(SshError::Dial { code: NetCode::RouteChanged.as_str().into() });
+            let code = NetCode::RouteChanged.as_str().into();
+            return Err(SshError::Dial { code }.into());
         }
         let Some(n) = &self.target.network else {
             return Ok(None);
@@ -600,13 +631,13 @@ impl Platform {
                     "SOCKS4" => "socks4a",
                     "HTTP" => "http",
                     "HTTPS" => "https",
-                    _ => return Err(SshError::Callback),
+                    _ => return Err(SshError::Callback.into()),
                 }
                 .into(),
                 host: host.clone(),
                 port: u16::try_from(*port).map_err(|_| SshError::Callback)?,
             },
-            RouteNetworkConfig::InvalidControl => return Err(SshError::Callback),
+            RouteNetworkConfig::InvalidControl => return Err(SshError::Callback.into()),
         };
         Ok(Some(Grant {
             network: n.id.clone(),
@@ -617,10 +648,19 @@ impl Platform {
         }))
     }
 
-    /// Lets the host word a network failure and note its way out.
-    pub(crate) async fn diagnosed<T>(&self, result: Result<T, NetCode>) -> Result<T, SshError> {
+    /// The outcome of one network step of a dial. A refusal the host already
+    /// `explained` keeps its line; any other failure goes to the host for its
+    /// wording and the way out.
+    pub(crate) async fn explain<T>(
+        &self,
+        result: Result<T, NetCode>,
+        explained: bool,
+    ) -> Result<T, SshError> {
         match result {
             Ok(v) => Ok(v),
+            Err(code) if explained => Err(SshError::Dial {
+                code: code.as_str().into(),
+            }),
             Err(NetCode::Cancelled) => Err(SshError::Cancelled),
             Err(code) => {
                 let code = code.as_str().to_owned();
@@ -659,15 +699,14 @@ impl AsyncHooks for Platform {
                 .ok_or(SshError::Callback)?;
             let holder = this.dial.holder.clone();
             let files = (holder.kind == HolderKind::Files).then_some(holder.root.serial);
-            let lease = Arc::new(
-                this.diagnosed(
-                    this.port
-                        .network
-                        .open_dial(holder, grant, files, &mut RouteReview(&this, hop))
-                        .await,
-                )
-                .await?,
-            );
+            let mut review = RouteReview {
+                platform: &this,
+                hop,
+                explained: false,
+            };
+            let net = &this.port.network;
+            let opened = net.open_dial(holder, grant, files, &mut review).await;
+            let lease = Arc::new(this.explain(opened, review.explained).await?);
             *this.dial.ticket.lock().unwrap() = Arc::downgrade(&lease);
             Ok(Some(GatewayLease::new(
                 DialTicket {

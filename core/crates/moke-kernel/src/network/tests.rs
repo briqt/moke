@@ -2820,14 +2820,15 @@ async fn the_next_tick_can_verify_an_incomplete_resume() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn failed_route_review_returns_the_ticket_and_keeps_the_read_error() {
-    use crate::platform::{DialApproval, NetworkDial, Platform};
+async fn a_failed_route_review_returns_the_ticket_and_is_explained_once() {
+    use crate::platform::{DialApproval, NetworkDial, Platform, Progress};
     use moke_domain::{
         EffectiveTarget, RouteAuth, RouteEndpoint, RouteHost, RouteNetwork, RouteNetworkConfig,
     };
     use moke_ssh::{Hop, SshError, hooks::AsyncHooks};
     within(async {
-        for code in ["BUSY", "INTERNAL"] {
+        // The host refuses the read in its own words, or the route it reads is another one.
+        for (code, refused) in [("BUSY", true), ("INTERNAL", true), ("ROUTE_CHANGED", false)] {
             let rig = Rig::with(manual_open).await;
             rig.put(proxy("p", 1));
             let mut port = Port::start(
@@ -2864,7 +2865,7 @@ async fn failed_route_review_returns_the_ticket_and_keeps_the_read_error() {
                     },
                 }),
             };
-            let (notices, _rx) = mpsc::channel(6);
+            let (notices, mut progress) = mpsc::channel(6);
             let platform = Platform {
                 port: port.clone(),
                 root: ROOT,
@@ -2883,7 +2884,6 @@ async fn failed_route_review_returns_the_ticket_and_keeps_the_read_error() {
                 loop {
                     for id in pull(&port).await {
                         let req = port.host_request(id).await.unwrap().unwrap().0;
-                        let done = matches!(req, HostRequest::Diagnostic { .. });
                         let answer = match req {
                             HostRequest::Route { .. } if reads == 0 => {
                                 reads += 1;
@@ -2893,23 +2893,22 @@ async fn failed_route_review_returns_the_ticket_and_keeps_the_read_error() {
                                     lineage: 1,
                                 }
                             }
-                            HostRequest::Route { .. } => HostAnswer::Failure {
-                                message: "unavailable".into(),
+                            HostRequest::Route { .. } if refused => HostAnswer::Failure {
+                                message: "refused".into(),
                                 code: Some(code.into()),
                             },
-                            HostRequest::Diagnostic { code: actual, .. } => {
-                                assert_eq!(actual, code);
-                                HostAnswer::Failure {
-                                    message: "diagnosed".into(),
-                                    code: Some(actual),
-                                }
-                            }
+                            HostRequest::Route { .. } => HostAnswer::Route {
+                                target: target.clone(),
+                                epoch: 2,
+                                lineage: 2,
+                            },
+                            HostRequest::Diagnostic { code, .. } => HostAnswer::Failure {
+                                message: format!("because {code}"),
+                                code: Some(code),
+                            },
                             _ => panic!("unexpected request"),
                         };
                         port.host_answer(id, answer).await.unwrap();
-                        if done {
-                            return;
-                        }
                     }
                 }
             };
@@ -2918,8 +2917,19 @@ async fn failed_route_review_returns_the_ticket_and_keeps_the_read_error() {
                 rig.bump_lineage();
                 rig.bridge.reply(id, dial("review"));
             };
-            let (result, (), ()) = tokio::join!(access, host, open);
+            let result = tokio::select! {
+                (result, ()) = async { tokio::join!(access, open) } => result,
+                () = host => unreachable!(),
+            };
             assert!(matches!(result,Err(SshError::Dial{code:actual}) if actual==code));
+            let mut lines = Vec::new();
+            while let Ok(step) = progress.try_recv() {
+                if let Progress::Failure(line) = step {
+                    lines.push(line);
+                }
+            }
+            let because = format!("because {code}");
+            assert_eq!(lines, [if refused { "refused" } else { &because }]);
             rig.seen(1, is("CancelDial")).await;
             assert_eq!(rig.count(is("CancelDial")), 1);
             assert_eq!(rig.count(is("OpenDial")), 1);

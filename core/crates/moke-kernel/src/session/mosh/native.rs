@@ -144,16 +144,8 @@ impl Review for Route {
 }
 
 impl Route {
-    /// The outcome of one step of opening the link. A refusal the host gave
-    /// with a line of its own keeps that line; any other failure goes to the
-    /// host for its wording and the way out.
     async fn explain<T>(&self, result: Result<T, NetCode>) -> Result<T, SshError> {
-        match result {
-            Err(code) if self.explained => Err(SshError::Dial {
-                code: code.as_str().into(),
-            }),
-            result => self.platform.diagnosed(result).await,
-        }
+        self.platform.explain(result, self.explained).await
     }
 }
 
