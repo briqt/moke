@@ -21,7 +21,21 @@ pub struct MoshHealth {
     pub age_seconds: u64,
     pub path: u64,
     pub resumes: u64,
+    /// Why datagrams have not been leaving this device for a while.
+    pub send_failure: Option<MoshSendFailure>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoshSendFailure {
+    /// This device has no network to send over.
+    NoNetwork,
+    /// The network is there, but does not reach the server.
+    HostUnreachable,
+}
+
+/// Moving between networks fails for a moment. Only a failure that lasts
+/// longer, in milliseconds, is worth telling.
+const TELL_FAILURE: u64 = 1000;
 
 use crate::{
     clock::Clock,
@@ -98,6 +112,18 @@ pub(crate) struct Trace {
     pub sent: std::sync::atomic::AtomicUsize,
     pub received: std::sync::atomic::AtomicUsize,
     pub group: std::sync::Mutex<Option<(u64, Vec<u64>)>>,
+    /// Every send fails like this instead of leaving, and is counted.
+    pub refuse: std::sync::Mutex<Option<io::ErrorKind>>,
+    pub refused: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(test)]
+impl Trace {
+    fn refusal(&self) -> Option<io::Error> {
+        let kind = (*self.refuse.lock().unwrap())?;
+        self.refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(kind.into())
+    }
 }
 
 pub struct Driver {
@@ -113,6 +139,8 @@ pub struct Driver {
     view: Display,
     write: Option<Entry>,
     batch: Option<Batch>,
+    /// Why the latest send failed, and since when sends have.
+    failing: Option<(MoshSendFailure, u64)>,
     assembly: Option<(Assembly, u64)>,
     path: u64,
     resume: u64,
@@ -182,6 +210,7 @@ impl Driver {
                     retry: None,
                 },
                 batch: None,
+                failing: None,
                 write: None,
                 assembly: None,
                 path: 0,
@@ -371,7 +400,16 @@ impl Driver {
                 }
                 None => bytes,
             };
-            let result = match sockets.current.try_send_to(wire, sockets.target) {
+            #[cfg(test)]
+            let refused = self.trace.as_ref().and_then(|t| t.refusal());
+            #[cfg(not(test))]
+            let refused = None;
+            let sent = match refused {
+                Some(error) => Err(error),
+                None => sockets.current.try_send_to(wire, sockets.target),
+            };
+            let failure = sent.as_ref().err().and_then(unreachable);
+            let result = match sent {
                 Ok(n) if n == wire.len() => {
                     #[cfg(test)]
                     if let Some(trace) = &self.trace {
@@ -380,6 +418,8 @@ impl Driver {
                             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
                     batch.packets.pop_front();
+                    // One datagram is enough to know that sending works.
+                    self.failing = None;
                     if !batch.packets.is_empty() {
                         continue;
                     }
@@ -392,6 +432,8 @@ impl Driver {
             };
             self.peer.sent(now, result);
             self.batch = None;
+            let since = self.failing.map_or(now.runnable, |(_, since)| since);
+            self.failing = failure.map(|reason| (reason, since));
             break;
         }
         Ok(())
@@ -706,6 +748,11 @@ impl Driver {
                 age_seconds: age / 1000,
                 path: self.path,
                 resumes: self.resume,
+                // Needs no timer: every retry and waited second comes by here.
+                send_failure: self
+                    .failing
+                    .filter(|(_, since)| now.runnable.saturating_sub(*since) >= TELL_FAILURE)
+                    .map(|(reason, _)| reason),
             };
             self.ports.status.send_if_modified(|value| {
                 let changed = *value != health;
@@ -811,6 +858,24 @@ fn permanent(error: &io::Error) -> bool {
         error.kind(),
         io::ErrorKind::InvalidInput | io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
     )
+}
+
+/// What a failed send says about the way to the server, if anything.
+fn unreachable(error: &io::Error) -> Option<MoshSendFailure> {
+    use io::ErrorKind::*;
+    // EHOSTDOWN for the supported socket ABIs. It has no kind of its own.
+    let down = if cfg!(target_vendor = "apple") {
+        64
+    } else if cfg!(windows) {
+        10064
+    } else {
+        112
+    };
+    match error.kind() {
+        NetworkUnreachable | NetworkDown | AddrNotAvailable => Some(MoshSendFailure::NoNetwork),
+        HostUnreachable => Some(MoshSendFailure::HostUnreachable),
+        _ => (error.raw_os_error() == Some(down)).then_some(MoshSendFailure::HostUnreachable),
+    }
 }
 
 fn too_large(error: &io::Error) -> bool {

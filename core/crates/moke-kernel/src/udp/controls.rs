@@ -259,6 +259,7 @@ impl Ports {
             age_seconds: 0,
             path: 0,
             resumes: 0,
+            send_failure: None,
         });
         let taken = Arc::new(AtomicU64::new(0));
         (

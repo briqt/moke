@@ -51,7 +51,7 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [36], application = Application::class, qualifiers = "en-w320dp-h640dp-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class TerminalHintsTest {
-    private val waiting = MoshHealth(MoshStatus.NO_CONTACT, 12u, 0u, 0u)
+    private val waiting = MoshHealth(MoshStatus.NO_CONTACT, 12u, 0u, 0u, null)
     private val handle = object : TerminalHandle(NoHandle) {
         override suspend fun framePart(q: VtFrameRequest): ByteArray = throw VtException.Closed()
     }

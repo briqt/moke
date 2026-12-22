@@ -1025,6 +1025,124 @@ async fn a_screen_brings_the_key_bytes_it_shows_and_the_control_those_taken() {
     .await;
 }
 
+#[test]
+fn only_a_missing_way_to_the_server_names_a_send_failure() {
+    use io::ErrorKind::*;
+    let network = Some(MoshSendFailure::NoNetwork);
+    let host = Some(MoshSendFailure::HostUnreachable);
+    let down = if cfg!(target_vendor = "apple") { 64 } else if cfg!(windows) { 10064 } else { 112 };
+    for (error, reason) in [
+        (NetworkUnreachable.into(), network),
+        (NetworkDown.into(), network),
+        (AddrNotAvailable.into(), network),
+        (HostUnreachable.into(), host),
+        (io::Error::from_raw_os_error(down), host),
+        (ConnectionRefused.into(), None),
+        (PermissionDenied.into(), None),
+        (Other.into(), None),
+    ] {
+        assert_eq!(unreachable(&error), reason, "{error}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lasting_send_failure_is_told_once_and_ends_with_the_first_send() {
+    use MoshSendFailure::{HostUnreachable, NoNetwork};
+    use MoshStatus::{NoContact, Online};
+    use std::sync::atomic::Ordering::Relaxed;
+    bounded(async {
+        let trace = Arc::new(Trace::default());
+        let (pools, socket, driver, mut client, _) = setup(None).await;
+        let driver = driver.observed(trace.clone());
+        let mut health = client.control.health();
+        let refuse = |kind| *trace.refuse.lock().unwrap() = kind;
+        // Lets the driver work through `ms` in steps shorter than any retry.
+        // Returns how many sends failed meanwhile.
+        let pass = async |ms: u64| {
+            let before = trace.refused.load(Relaxed);
+            for _ in 0..ms / 10 {
+                advance(Duration::from_millis(10)).await;
+                for _ in 0..4 {
+                    tokio::task::yield_now().await;
+                }
+            }
+            trace.refused.load(Relaxed) - before
+        };
+        let scenario = async {
+            let first = packet(&socket, 0).await;
+            for bytes in [P1_0, P1_1] {
+                socket.send_to(bytes, first).await.unwrap();
+            }
+            let Event::Paint(_held) = client.reader.next().await else {
+                panic!("missing screen")
+            };
+            assert_eq!(health.borrow_and_update().status, Online);
+            let key = || Write::Keys(Zeroizing::new(vec![b'a']));
+
+            // Between two networks: over before it is worth telling.
+            refuse(Some(io::ErrorKind::NetworkUnreachable));
+            client.writer.send(key()).await.unwrap();
+            assert!(pass(900).await > 1);
+            refuse(None);
+            pass(300).await;
+            // A loss without a known reason has none to tell.
+            refuse(Some(io::ErrorKind::Other));
+            client.writer.send(key()).await.unwrap();
+            assert!(pass(1500).await > 1);
+            assert!(!health.has_changed().unwrap());
+
+            refuse(Some(io::ErrorKind::NetworkUnreachable));
+            pass(1500).await;
+            let told = *health.borrow_and_update();
+            assert_eq!((told.status, told.send_failure), (Online, Some(NoNetwork)));
+            assert!(pass(1000).await > 1, "no retry to stay silent about");
+            assert!(!health.has_changed().unwrap());
+
+            // By now an idle session only sends every three seconds. The
+            // new network is tried, and the reason gone, without that wait.
+            refuse(Some(io::ErrorKind::HostUnreachable));
+            pass(12_000).await;
+            let told = *health.borrow();
+            assert_eq!((told.status, told.send_failure), (NoContact, Some(HostUnreachable)));
+            let restored = Instant::now();
+            refuse(None);
+            client.control.path_changed();
+            health.wait_for(|s| s.send_failure.is_none()).await.unwrap();
+            assert_eq!(restored.elapsed(), Duration::ZERO);
+
+            client.control.revoke();
+            assert!(matches!(client.reader.next().await, Event::Draining));
+            client.control.close();
+        };
+        let (_, result) = tokio::join!(scenario, driver.run(&pools));
+        assert!(result.is_err());
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_datagram_of_a_larger_batch_already_ends_a_send_failure() {
+    bounded(async {
+        let (_pools, _socket, mut driver, _client, _) = setup(None).await;
+        driver.sockets.as_ref().unwrap().current.writable().await.unwrap();
+        let facts = *driver.ports.facts.borrow_and_update();
+        // One more than a turn sends, after a failure long enough to be told.
+        driver.failing = Some((MoshSendFailure::NoNetwork, 0));
+        driver.batch = Some(Batch {
+            packets: vec![vec![0; 39]; 9].into(),
+            until: 2 * TELL_FAILURE,
+        });
+        let now = Time {
+            elapsed: TELL_FAILURE,
+            runnable: TELL_FAILURE,
+        };
+        driver.transmit(now, facts).unwrap();
+        assert_eq!(driver.batch.as_ref().unwrap().packets.len(), 1);
+        assert_eq!(driver.failing, None);
+    })
+    .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn health_tracks_elapsed_progress_and_resume_even_without_a_paint_receipt() {
     use MoshStatus::*;

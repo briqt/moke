@@ -1558,7 +1558,7 @@ async fn an_unanswered_link_ends_as_a_failed_connection_with_a_line_of_its_own()
 
 #[tokio::test(start_paused = true)]
 async fn contact_is_replayable_without_text_and_clears_at_drain() {
-    use crate::udp::{MoshHealth, MoshStatus::*};
+    use crate::udp::{MoshHealth, MoshSendFailure::NoNetwork, MoshStatus::*};
     bounded(async {
         let port = port();
         let fake = Fake::new();
@@ -1576,6 +1576,7 @@ async fn contact_is_replayable_without_text_and_clears_at_drain() {
                 age_seconds,
                 path: 2,
                 resumes: 1,
+                send_failure: (status == NoContact).then_some(NoNetwork),
             };
             health.send_replace(sample);
             let snap = session.next(after).await.unwrap();

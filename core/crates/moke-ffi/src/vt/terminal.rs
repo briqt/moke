@@ -6,7 +6,7 @@ use crate::{Kernel, KernelError, SshError};
 use moke_domain::{EffectiveTarget, TmuxCapability};
 use moke_kernel::{
     control::{Admission, OperationId},
-    udp::{MoshHealth, MoshStatus},
+    udp::{MoshHealth, MoshSendFailure, MoshStatus},
     rules::{Context as TerminalContext, InputResult, Source, Stage},
     session::{Connector, Input, Membership, Seed, Session, SshOptions, Text as TerminalText},
 };
@@ -92,6 +92,13 @@ pub struct MoshHealth {
     pub age_seconds: u64,
     pub path: u64,
     pub resumes: u64,
+    pub send_failure: Option<MoshSendFailure>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum MoshSendFailure {
+    NoNetwork,
+    HostUnreachable,
 }
 
 #[derive(uniffi::Record)]
