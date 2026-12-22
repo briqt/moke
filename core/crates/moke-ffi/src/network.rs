@@ -155,10 +155,15 @@ pub enum NetReply {
 }
 
 use crate::Kernel;
+use moke_domain::RouteDecision;
+use moke_domain::network::codes::Recovery;
 use moke_domain::network::devices::Device;
+use moke_domain::network::login::Flow;
 use moke_domain::network::machine::{Completion, Marker, NodeState, Prepared};
+use moke_domain::network::view::{Preflight, TailnetPhase};
 use moke_kernel::control::{Admission, OperationId};
-use moke_kernel::network::Live;
+use moke_kernel::network::{Live, LoginDraft, LoginError, LoginView, NetworkView};
+use moke_kernel::store::{StoreBytes, StoreResult, StoreStatus};
 
 /// Facts about this device that network identities use.
 #[derive(uniffi::Record)]
@@ -221,6 +226,19 @@ pub enum NodeStateKind {
     Other,
 }
 
+impl From<NodeState> for NodeStateKind {
+    fn from(s: NodeState) -> Self {
+        match s {
+            NodeState::NoState => Self::NoState,
+            NodeState::Starting => Self::Starting,
+            NodeState::NeedsLogin => Self::NeedsLogin,
+            NodeState::NeedsMachineAuth => Self::NeedsMachineAuth,
+            NodeState::Running => Self::Running,
+            NodeState::Other => Self::Other,
+        }
+    }
+}
+
 /// A login attempt that a sample of its own node completed.
 #[derive(uniffi::Record)]
 pub struct NetworkCompletion {
@@ -266,14 +284,7 @@ impl From<Live> for NetworkSnapshot {
             login_name: l.details.login_name,
             tailnet: l.details.tailnet,
             ever_logged_in: l.details.ever_logged_in,
-            state: l.state.map(|s| match s {
-                NodeState::NoState => NodeStateKind::NoState,
-                NodeState::Starting => NodeStateKind::Starting,
-                NodeState::NeedsLogin => NodeStateKind::NeedsLogin,
-                NodeState::NeedsMachineAuth => NodeStateKind::NeedsMachineAuth,
-                NodeState::Running => NodeStateKind::Running,
-                NodeState::Other => NodeStateKind::Other,
-            }),
+            state: l.state.map(Into::into),
             fault: l.fault,
             retiring: l.retiring,
             completed: l
@@ -284,6 +295,144 @@ impl From<Live> for NetworkSnapshot {
                 }),
         }
     }
+}
+
+#[uniffi::remote(Enum)]
+pub enum TailnetPhase {
+    Checking,
+    NotLoggedIn,
+    Connecting,
+    WaitingBrowser,
+    WaitingApproval,
+    Expired,
+    LoggedIn,
+    Active,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Recovery {
+    LoginNetwork,
+    ViewNetwork,
+    EditNetwork,
+    EditHost,
+    Retry,
+}
+
+/// Why a login failed after its network was saved.
+#[derive(uniffi::Enum)]
+pub enum NetworkLoginReason {
+    Store { status: StoreStatus },
+    Network { code: String },
+}
+
+/// What a network's page shows of its latest login.
+#[derive(uniffi::Enum)]
+pub enum NetworkLoginState {
+    /// Under way, with no page to open.
+    Busy,
+    /// Waiting for the browser. The page of a new `auto_open` may be opened
+    /// without being asked, once.
+    Browser { auto_open: u64 },
+    /// Shown until it is cancelled or another login begins.
+    Failed { reason: NetworkLoginReason },
+}
+
+/// The latest login of a network while there is something to show.
+#[derive(uniffi::Record)]
+pub struct NetworkLogin {
+    pub attempt: u64,
+    pub state: NetworkLoginState,
+}
+
+impl From<LoginView> for NetworkLogin {
+    fn from(l: LoginView) -> Self {
+        Self {
+            attempt: l.attempt,
+            state: match (l.flow, l.failure) {
+                (Flow::Browser { auto_open }, _) => NetworkLoginState::Browser { auto_open },
+                (Flow::Failed, Some(LoginError::Store(status))) => NetworkLoginState::Failed {
+                    reason: NetworkLoginReason::Store { status },
+                },
+                (Flow::Failed, Some(LoginError::Net(code))) => NetworkLoginState::Failed {
+                    reason: NetworkLoginReason::Network {
+                        code: code.as_str().to_owned(),
+                    },
+                },
+                (Flow::Busy, _) | (Flow::Failed, None) => NetworkLoginState::Busy,
+            },
+        }
+    }
+}
+
+/// The running tailnet node as its latest sample found it.
+#[derive(uniffi::Record)]
+pub struct NetworkNode {
+    pub state: NodeStateKind,
+    pub ips: Vec<String>,
+    pub login_name: String,
+    pub tailnet: String,
+}
+
+/// One stored network as its page shows it.
+#[derive(uniffi::Record)]
+pub struct NetworkStatus {
+    pub network: String,
+    pub running: bool,
+    pub leases: u32,
+    /// `None` for a proxy.
+    pub phase: Option<TailnetPhase>,
+    /// `None` while unknown, and for a proxy.
+    pub logged_in: Option<bool>,
+    pub expired: bool,
+    pub node: Option<NetworkNode>,
+    pub login: Option<NetworkLogin>,
+}
+
+impl From<NetworkView> for NetworkStatus {
+    fn from(v: NetworkView) -> Self {
+        Self {
+            network: v.network,
+            running: v.running,
+            leases: v.leases,
+            phase: v.phase,
+            logged_in: v.logged_in,
+            expired: v.expired,
+            node: v.node.map(|(state, details)| NetworkNode {
+                state: state.into(),
+                ips: details.ips,
+                login_name: details.login_name,
+                tailnet: details.tailnet,
+            }),
+            login: v.login.map(Into::into),
+        }
+    }
+}
+
+/// Every stored network as of `version`.
+#[derive(uniffi::Record)]
+pub struct NetworkChanges {
+    pub version: u64,
+    pub networks: Vec<NetworkStatus>,
+}
+
+#[derive(uniffi::Enum)]
+pub enum PreflightAnswer {
+    Ok,
+    /// The route cannot be used; the decision says why.
+    Refused,
+    NeedsLogin {
+        expired: bool,
+    },
+    /// Whether the network is logged in could not be read; check again.
+    Checking,
+}
+
+/// The answer to connecting to a host, before any connection is opened.
+#[derive(uniffi::Record)]
+pub struct NetworkPreflight {
+    pub answer: PreflightAnswer,
+    pub recovery: Option<Recovery>,
+    pub decision: RouteDecision,
 }
 
 /// A device a tailnet node sees.
@@ -411,5 +560,62 @@ impl Kernel {
     /// Ends login attempt `attempt` and every earlier one.
     pub async fn network_login_end(&self, id: String, attempt: u64) {
         network().login_end(&id, attempt)
+    }
+    /// Saves the tailnet `entry` and logs in to it. Returns the result of
+    /// the save; the login goes on by itself and shows in `network_changes`.
+    pub async fn network_login(
+        &self,
+        root: OperationId,
+        entry: StoreBytes,
+        editing: bool,
+        auth_key: Secret,
+    ) -> StoreResult {
+        let steps = crate::runtime::kernel().store.login_steps();
+        let Some(steps) = steps.filter(|_| network().bound_to(root)) else {
+            return StoreStatus::Cancelled.into();
+        };
+        let draft = LoginDraft {
+            entry,
+            editing,
+            auth_key,
+        };
+        network().login(steps, draft).await
+    }
+    /// Ends login `attempt` of `id` and every earlier one at once, or
+    /// dismisses its failure. A later login is not affected.
+    pub fn network_login_cancel(&self, id: String, attempt: u64) {
+        network().login_end(&id, attempt)
+    }
+    /// The page of login `attempt` while it waits for the browser. With
+    /// `auto` each page is given once, to whoever asks first.
+    pub async fn network_login_url(&self, id: String, attempt: u64, auto: bool) -> Option<String> {
+        network().login_url(&id, attempt, auto).await
+    }
+    /// Whether any network page is visible.
+    pub async fn network_watch(&self, on: bool) {
+        network().watch(on).await
+    }
+    /// The networks once their version is not `after`; 0 for right now.
+    pub async fn network_changes(&self, after: u64) -> NetworkChanges {
+        let changes = network().changes(after).await;
+        NetworkChanges {
+            version: changes.version,
+            networks: changes.networks.into_iter().map(Into::into).collect(),
+        }
+    }
+    /// The check before connecting to `host`. Reads an unread login marker
+    /// first; opens and starts nothing.
+    pub async fn network_preflight(&self, host: String) -> NetworkPreflight {
+        let (answer, decision) = network().preflight(&host).await;
+        NetworkPreflight {
+            recovery: answer.recovery(),
+            answer: match answer {
+                Preflight::Ok => PreflightAnswer::Ok,
+                Preflight::Refused(_) => PreflightAnswer::Refused,
+                Preflight::NeedsLogin { expired } => PreflightAnswer::NeedsLogin { expired },
+                Preflight::ReadMarker | Preflight::Checking => PreflightAnswer::Checking,
+            },
+            decision,
+        }
     }
 }
