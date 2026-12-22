@@ -1336,11 +1336,11 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     // 放在类末尾：init 里要用到上面声明的 settings / appVersion / filesController，Kotlin 按声明顺序初始化，提前放会 NPE。
     init {
-        application.kernelHost.networkActions.register(viewModelScope, offline = { id ->
+        application.kernelHost.networkActions.register(viewModelScope) { id ->
             networks.value.firstOrNull { it.id == id }?.let {
                 _networkNotice.value = str(R.string.network_logout_offline, it.name)
             }
-        }) {}
+        }
         transfers.uploadCompletions.onEach { (hostId, dir) ->
             val state = filesState.value
             if ((hostId.isEmpty() || state.host?.id == hostId && state.path == dir) && filesController.canAutoRefresh &&

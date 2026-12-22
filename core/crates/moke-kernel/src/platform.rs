@@ -35,7 +35,6 @@ use tokio::sync::{oneshot, watch};
 #[derive(Clone)]
 pub enum HostRequest {
     Sync { call: SyncCall },
-    NetworkCancelLogin { id: String, operation: u64 },
     NetworkRevoked {
         network: String,
         epoch: u64,
@@ -189,7 +188,7 @@ impl HostRequest {
         matches!(
             (self, answer),
             (_, A::Failed | A::Failure { .. })
-                | (Self::NetworkRevoked { .. } | Self::NetworkCancelLogin { .. }, A::Done)
+                | (Self::NetworkRevoked { .. }, A::Done)
                 | (Self::Prepare, A::Commands { .. })
                 | (Self::Route { .. }, A::Route { .. })
                 | (Self::Verify { .. }, A::Verified { .. })

@@ -81,11 +81,8 @@ class StoreMaintenanceTest {
                 }
                 withTimeout(3_000) {
                     assertEquals(StoreResult.Failed(StoreFailure.IO), deletion.await())
-                    val cancelled = CompletableDeferred<String>()
-                    app.kernelHost.networkActions.register(this) { cancelled.complete(it) }
                     val retry = stores.retireNetwork(network.summary(), delete = true)
                     assertEquals(StoreResult.Failed(StoreFailure.BUSY), retry)
-                    assertFalse(cancelled.isCompleted)
                     val key = KeyEntry(id = "other", name = "other", privateKeyPem = "sample")
                     assertTrue(stores.putKey(key, false, null) is StoreResult.Saved)
                 }

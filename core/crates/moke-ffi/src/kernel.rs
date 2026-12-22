@@ -22,7 +22,6 @@ use std::sync::Arc;
 #[uniffi::remote(Enum)]
 pub enum HostRequest {
     Sync { call: SyncCall },
-    NetworkCancelLogin { id: String, operation: u64 },
     NetworkRevoked {
         network: String,
         epoch: u64,

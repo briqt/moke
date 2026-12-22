@@ -513,8 +513,6 @@ internal class KernelHost(
                         val adapter = checkNotNull(syncRequests)
                         HostAnswer.Sync(adapter.answer((job.request as HostRequest.Sync).call, task.waiter))
                     }
-                } else if (job.request is HostRequest.NetworkCancelLogin) {
-                    networkActions.cancel(job.request as HostRequest.NetworkCancelLogin)
                 } else if (revoked != null) {
                     app.sessions.applyNetworkEpoch(OperationId(op.instance, item.source), revoked.network, revoked.epoch.toLong())
                     HostAnswer.Done
@@ -954,7 +952,6 @@ internal class HostAttempt(
             })
             return when (request) {
                 is HostRequest.Sync -> HostAnswer.Failed
-                is HostRequest.NetworkCancelLogin,
                 is HostRequest.NetworkRevoked, is HostRequest.Storage, is HostRequest.Net -> HostAnswer.Failed
                 HostRequest.Prepare -> if (route.host.isTelnet) {
                     val jump = route.jump
