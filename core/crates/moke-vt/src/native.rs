@@ -60,6 +60,7 @@ unsafe extern "C" {
     fn vt_screen(v: Handle, history: *mut usize, alternate: *mut bool) -> bool;
     fn vt_view(v: Handle, out: *mut View) -> bool;
     fn vt_palette(v: Handle, colors: *const [u8; 3]) -> bool;
+    fn vt_pull_history(v: Handle, enabled: bool) -> bool;
     fn vt_primary_only(v: Handle, enabled: bool);
     fn vt_directory_mark(v: Handle) -> Handle;
     fn vt_mark_row(v: Handle, row: u16) -> bool;
@@ -140,6 +141,12 @@ fn collect(effects: &mut Vec<Signal>, kind: u32, bytes: &[u8]) {
         }
     };
     effects.push(Signal::Host(effect));
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The next resize on this thread fails, as if memory had run out.
+    pub static FAIL_RESIZE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn check(ok: bool) -> Result<()> {
@@ -264,6 +271,8 @@ impl Native {
         Ok(engine)
     }
     pub fn resize(&mut self, size: Size, events: &mut Vec<Signal>) -> Result<()> {
+        #[cfg(test)]
+        check(!FAIL_RESIZE.take())?;
         check(unsafe {
             vt_resize(
                 self.handle.as_ptr(),
@@ -291,6 +300,9 @@ impl Native {
     }
     pub fn primary_only(&mut self, enabled: bool) {
         unsafe { vt_primary_only(self.handle.as_ptr(), enabled) }
+    }
+    pub fn pull_history(&mut self, enabled: bool) -> Result<()> {
+        check(unsafe { vt_pull_history(self.handle.as_ptr(), enabled) })
     }
     pub fn directory_mark(&self) -> Option<Mark> {
         NonNull::new(unsafe { vt_directory_mark(self.handle.as_ptr()) }).map(Mark)
@@ -380,6 +392,18 @@ impl Native {
             vt_complete(
                 self.handle.as_ptr(),
                 std::ptr::from_mut(events).cast(),
+                bytes.as_ptr(),
+                bytes.len(),
+            )
+        }
+    }
+    /// Apply complete commands that the caller made up itself. The owner
+    /// settles the result as part of a larger change, so nothing is reported.
+    pub fn local(&mut self, bytes: &[u8]) {
+        unsafe {
+            vt_complete(
+                self.handle.as_ptr(),
+                std::ptr::null_mut(),
                 bytes.as_ptr(),
                 bytes.len(),
             )

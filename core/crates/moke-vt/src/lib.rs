@@ -168,6 +168,7 @@ pub struct Terminal {
     hidden_escape: bool,
     exported: Option<packed::Baseline>,
     frames: engine::Frames,
+    drawn: Option<replica::Drawn>,
 }
 
 // A line limit is enforced by removing a whole page. Bound the number
@@ -213,6 +214,7 @@ impl Terminal {
             hidden_escape: false,
             exported: None,
             frames: engine::Frames::default(),
+            drawn: None,
         })
     }
 
@@ -225,6 +227,7 @@ impl Terminal {
     pub fn close(&mut self) -> Result<()> {
         self.native.take();
         self.osc = None;
+        self.drawn = None;
         self.frames = engine::Frames::default();
         self.exported = None;
         Ok(())
@@ -260,6 +263,9 @@ impl Terminal {
         self.screen = native.screen()?;
         self.life.generation[self.screen.1 as usize] += 1;
         self.native = Some(native);
+        if let Some(drawn) = &mut self.drawn {
+            drawn.reset();
+        }
         self.osc = None;
         self.hidden_escape = false;
         self.epoch += 1;
@@ -276,6 +282,13 @@ impl Terminal {
             .as_mut()
             .ok_or(Error::Closed)?
             .primary_only(enabled);
+        Ok(())
+    }
+    /// While a budget is given, a peer without history draws the screen, and
+    /// draws it again after every change of size.
+    fn set_drawn(&mut self, budget: Option<replica::Budget>) -> Result<()> {
+        self.check_writer()?;
+        self.drawn = budget.map(replica::Drawn::new);
         Ok(())
     }
     pub fn feed(&mut self, bytes: &[u8]) -> Result<Change> {
@@ -296,6 +309,11 @@ impl Terminal {
     ) -> Result<Change> {
         self.check_writer()?;
         let mut native = self.native.take().ok_or(Error::Closed)?;
+        if !bytes.is_empty()
+            && let Some(drawn) = &mut self.drawn
+        {
+            drawn.replaced();
+        }
         let layout = native.frame_revisions()[2];
         let mut effects = Vec::new();
         let mut reports = Vec::new();
@@ -464,10 +482,21 @@ impl Terminal {
             return Err(Error::Bounds);
         }
         let point = anchor.filter(|p| self.valid_anchor(*p));
+        // Prepare everything that can fail while the screen is intact.
+        let redraw = if (size.cols, size.rows) != (self.size.cols, self.size.rows) {
+            self.plan_redraw(size)?
+        } else {
+            None
+        };
+        // A row that is about to be cleared must not be held in place.
         let mark = point
+            .filter(|p| redraw.is_none() || p.row < 0)
             .map(|p| self.engine()?.track(p.col, (history as i32 + p.row) as u32))
             .transpose()?;
         let mut native = self.native.take().ok_or(Error::Closed)?;
+        if let Some(redraw) = &redraw {
+            redraw.clear(&mut native)?;
+        }
         let mut effects = Vec::new();
         // Increase before reflow and decrease after it, so neither grid
         // prunes using the other grid's smaller reserve.
@@ -479,6 +508,9 @@ impl Terminal {
         native.resize(size, &mut effects)?;
         if new < old {
             native.limit(new)?;
+        }
+        if let Some(redraw) = &redraw {
+            redraw.draw(&mut native)?;
         }
         self.screen = native.screen()?;
         let (after, alt) = self.screen;
@@ -492,6 +524,7 @@ impl Terminal {
                 && p.row < size.rows as i32
                 && p.col < size.cols
         });
+        let mapped = mapped.or_else(|| redraw.as_ref()?.locate(point?));
         self.native = Some(native);
         self.frames
             .changed(self.epoch, self.shift, self.depth(after, alt));

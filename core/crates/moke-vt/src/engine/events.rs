@@ -20,6 +20,8 @@ pub enum Mutation {
     Palette(Box<Palette>),
     CursorStyle(u8),
     PrimaryOnly(bool),
+    /// A peer draws the screen while this holds the account its copies use.
+    Drawn(Option<crate::replica::Budget>),
     Reset,
     Eof,
 }
@@ -197,6 +199,10 @@ impl Terminal {
         self.life.formal = true;
         let result = self.mutate(mutation);
         self.life.formal = false;
+        if self.native.is_none() {
+            // Nothing is left that could show the copies again.
+            self.drawn = None;
+        }
         if result.is_err() && unbound {
             self.frames.session = None
         }
@@ -276,6 +282,7 @@ impl Terminal {
             }
             Mutation::Palette(colors) => return self.set_palette(*colors),
             Mutation::PrimaryOnly(enabled) => self.primary_only(enabled)?,
+            Mutation::Drawn(budget) => self.set_drawn(budget)?,
             Mutation::Reset => return self.reset(),
             Mutation::Eof => {
                 // Mutations are synchronous. All complete effects have already

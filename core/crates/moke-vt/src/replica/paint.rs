@@ -6,7 +6,7 @@
 
 use super::{Checkpoint, Controls, WORK_LIMIT, write_pen};
 use crate::{Cell, Error, Result, Row, Width};
-use std::io::Write;
+use std::{io::Write, sync::Arc};
 
 #[derive(Clone, Copy)]
 pub enum Scroll {
@@ -129,11 +129,24 @@ fn infer<T: PartialEq>(
 // Count and then fill the same stream. Reserving the complete destination
 // up front prevents a second live drawing allocation when adding effects.
 #[derive(Default)]
-struct Output {
+pub(super) struct Output {
     data: Option<Vec<u8>>,
     len: usize,
 }
 impl Output {
+    pub fn len(&self) -> usize {
+        self.len
+    }
+    /// The same drawing again, this time into memory of exactly that size.
+    pub fn fill(&self) -> Self {
+        Self {
+            data: Some(Vec::with_capacity(self.len)),
+            len: 0,
+        }
+    }
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.data.unwrap_or_default()
+    }
     fn extend_from_slice(&mut self, bytes: &[u8]) {
         self.len += bytes.len();
         if let Some(out) = &mut self.data {
@@ -154,7 +167,7 @@ impl Write for Output {
     }
 }
 
-fn locate(out: &mut Output, y: usize, x: usize) {
+pub(super) fn locate(out: &mut Output, y: usize, x: usize) {
     write!(out, "\x1b[{};{}H", y + 1, x + 1).unwrap();
 }
 
@@ -224,6 +237,46 @@ fn line(out: &mut Output, row: &Row, width: usize, continued: bool, wrap: bool) 
         }
         glyph(out, cell)?;
         x += if cell.width == Width::Double { 2 } else { 1 };
+    }
+    Ok(())
+}
+
+/// Draw rows onto cleared ones. `joined` also restores the wraps between
+/// neighbours, which only exist at the width they were made for.
+pub(super) fn redraw(
+    out: &mut Output,
+    rows: &[Arc<Row>],
+    cols: usize,
+    joined: bool,
+    changed: impl Fn(usize) -> bool,
+) -> Result<()> {
+    for (y, row) in rows.iter().enumerate() {
+        if !changed(y) {
+            continue;
+        }
+        let mut continued = joined && y > 0 && rows[y - 1].wrapped;
+        if continued {
+            let last = &rows[y - 1].cells[cols - 1];
+            let first = &row.cells[0];
+            if last.width == Width::Padding
+                && (first.width != Width::Double || first.style != last.style)
+            {
+                // The wide glyph that created the spacer was erased or drawn
+                // over in another style. Recreate the wrap first, then clear
+                // its temporary glyph on the continuation, never on the
+                // source row.
+                write_pen(out, last.style);
+                out.extend_from_slice("\u{3000}\x1b[0m".as_bytes());
+                locate(out, y, 0);
+                out.extend_from_slice(b"\x1b[2K");
+                continued = false;
+            }
+        }
+        if !continued {
+            locate(out, y, 0);
+        }
+        let wrap = joined && row.wrapped && y + 1 < rows.len();
+        line(out, row, cols, continued, wrap)?;
     }
     Ok(())
 }
@@ -354,39 +407,8 @@ impl Checkpoint {
                     out.extend_from_slice(b"\x1b[2K");
                 }
             }
-            for (y, row) in self.rows.iter().take(rows).enumerate() {
-                if !changed[y] {
-                    continue;
-                }
-                let mut continued = same_size && y > 0 && self.rows[y - 1].wrapped;
-                if continued {
-                    let last = &self.rows[y - 1].cells[cols - 1];
-                    let first = &row.cells[0];
-                    if last.width == Width::Padding
-                        && (first.width != Width::Double || first.style != last.style)
-                    {
-                        // The wide glyph that created the spacer was erased
-                        // or drawn over in another style. Recreate the wrap
-                        // first, then clear its temporary glyph on the
-                        // continuation, never on the source row.
-                        write_pen(out, last.style);
-                        out.extend_from_slice("\u{3000}\x1b[0m".as_bytes());
-                        locate(out, y, 0);
-                        out.extend_from_slice(b"\x1b[2K");
-                        continued = false;
-                    }
-                }
-                if !continued {
-                    locate(out, y, 0);
-                }
-                line(
-                    out,
-                    row,
-                    cols,
-                    continued,
-                    same_size && row.wrapped && y + 1 < rows,
-                )?;
-            }
+            let shown = &self.rows[..rows.min(self.rows.len())];
+            redraw(out, shown, cols, same_size, |y| changed[y])?;
         }
         let modes = |mut c: Controls| {
             // The remote input interpreter expects application cursor keys.

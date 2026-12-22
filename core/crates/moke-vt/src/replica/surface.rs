@@ -27,7 +27,7 @@ impl Budget {
     pub fn used(&self) -> usize {
         self.0.load(Ordering::Relaxed)
     }
-    fn reserve(&self, amount: usize) -> Result<Charge> {
+    pub(super) fn reserve(&self, amount: usize) -> Result<Charge> {
         let mut charge = Charge {
             budget: self.clone(),
             amount: 0,
@@ -35,9 +35,16 @@ impl Budget {
         charge.adjust(amount)?;
         Ok(charge)
     }
+    /// Room for something that can be done without. Half of it all is left to
+    /// whatever cannot.
+    pub(super) fn spare(&self, amount: usize) -> Option<Charge> {
+        (self.used() + amount <= GLOBAL_LIMIT / 2)
+            .then(|| self.reserve(amount).ok())
+            .flatten()
+    }
 }
 
-struct Charge {
+pub(super) struct Charge {
     budget: Budget,
     amount: usize,
 }

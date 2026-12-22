@@ -242,6 +242,11 @@ void vt_local_reset(Vt *v, void *sink, const uint8_t *p, size_t n) {
     v->sink = NULL;
 }
 
+// Whether a taller or reflowed grid may take rows back out of history.
+bool vt_pull_history(Vt *v, bool enabled) {
+    return !SET(RESIZE_PULL_SCROLLBACK, &enabled);
+}
+
 void vt_primary_only(Vt *v, bool enabled) {
     v->primary_only = enabled;
 }

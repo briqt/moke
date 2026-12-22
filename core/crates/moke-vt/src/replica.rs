@@ -14,6 +14,8 @@ use std::{
     sync::Arc,
 };
 
+mod drawn;
+pub(crate) use drawn::Drawn;
 mod paint;
 pub use paint::Scroll;
 
