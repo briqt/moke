@@ -132,6 +132,7 @@ pub struct TransferUpdate {
     pub reset: bool,
     pub completed: u64,
     pub events: Vec<TransferCompletion>,
+    pub networks: Vec<String>,
 }
 
 #[derive(uniffi::Record)]

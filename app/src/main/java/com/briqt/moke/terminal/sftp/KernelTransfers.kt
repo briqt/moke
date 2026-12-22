@@ -30,6 +30,8 @@ internal class TransferCommands(
     private var recovery: TransferRecovery? = null
     private val rows = MutableStateFlow<List<TransferTask>>(emptyList())
     val tasks = rows.asStateFlow()
+    private val routes = MutableStateFlow<Set<String>>(emptySet())
+    val networks = routes.asStateFlow()
     private val store = MutableStateFlow<TransferStorage>(TransferStorage.Loading)
     val storage = store.asStateFlow()
     // One replay slot bridges the interval between sampling the sequence
@@ -61,6 +63,8 @@ internal class TransferCommands(
 
     internal suspend fun publish(next: TransferUpdate) = projection.withLock {
         if (revision?.let { it >= next.revision } == true) return@withLock
+        // First, so that whoever sees a row change also sees which networks are in use since.
+        routes.value = next.networks.toSet()
         rows.value = next.rows.map { it.task(strings, next.leftovers[it.id]) }
         if (recovery == null && (next.reset || next.discarded != null)) recovery = TransferRecovery(next.discarded?.toInt())
         store.value = when (val state = next.storage) {
@@ -127,6 +131,7 @@ internal class KernelTransfers(
     private val documents = TransferDocuments(app.contentResolver, strings, onTreeUnusable)
     private val commands = TransferCommands(strings)
     override val tasks = commands.tasks
+    override val networks = commands.networks
     override val storage = commands.storage
     override val uploadCompletions = commands.completions
     private val host = app.kernelHost

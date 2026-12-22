@@ -19,6 +19,8 @@ data class UploadCompletion(val hostId: String, val remoteDir: String)
 internal interface Transfers {
     val onTreeUnusable: () -> Unit
     val tasks: StateFlow<List<TransferTask>>
+    /** Networks that file work in the kernel uses now, attachments included. A task's own destination may be out of date. */
+    val networks: StateFlow<Set<String>>
     val storage: StateFlow<TransferStorage>
     val uploadCompletions: Flow<UploadCompletion>
     suspend fun enqueueUpload(

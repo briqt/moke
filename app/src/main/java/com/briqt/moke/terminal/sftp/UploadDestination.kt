@@ -23,7 +23,7 @@ data class UploadDestination private constructor(
     private val jumpHost: String?,
     private val jumpPort: Int?,
     private val jumpUsername: String?,
-    internal val networkId: String?,
+    private val networkId: String?,
     private val networkKind: NetworkKind?,
     private val networkRevision: Int?,
     private val proxyHost: String?,

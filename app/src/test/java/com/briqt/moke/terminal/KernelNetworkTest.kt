@@ -1,5 +1,7 @@
 package com.briqt.moke.terminal
 
+import android.content.pm.ProviderInfo
+import android.net.Uri
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
@@ -42,7 +44,12 @@ import com.briqt.moke.ui.MokeViewModel
 import com.briqt.moke.ui.PreviewTestStorage
 import com.briqt.moke.ui.finishTerminalApplication
 import com.briqt.moke.ui.networkPrepared
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
@@ -59,6 +66,8 @@ class KernelNetworkTest {
     private val app get() = ApplicationProvider.getApplicationContext<MokeApplication>()
     private val network = NetworkEntry(name = "Private-" + java.util.UUID.randomUUID().toString().take(8), kind = NetworkKind.TAILSCALE)
     private val target = Host(host = "target", username = "user", networkId = network.id)
+    // Stored records outlive a test, so every one needs names of its own.
+    private val sibling = NetworkEntry(name = "Sibling-" + java.util.UUID.randomUUID().toString().take(8), kind = NetworkKind.TAILSCALE)
 
     @After fun finish() = finishTerminalApplication(timeoutMs = 20_000L)
 
@@ -154,8 +163,7 @@ class KernelNetworkTest {
             override fun stop(instance: String) {}
         }, snapshot = { "{}" }, observe = {}, evicted = host::evicted)
         prepare()
-        val sibling = network.copy(id = "sibling", name = "Sibling")
-        val neighbor = target.copy(id = "neighbor", networkId = sibling.id)
+        val neighbor = Host(host = target.host, username = target.username, networkId = sibling.id)
         assertTrue(app.kernelStores.putNetwork(sibling, false) is Saved)
         assertTrue(app.kernelStores.putHost(neighbor, false) is Saved)
 
@@ -175,7 +183,8 @@ class KernelNetworkTest {
             until { listOf(old, other, newer).all { it.state.value.error.isNotEmpty() } }
             for (page in listOf(old, other, newer)) assertEquals(Phase.OPEN, page.phase())
             val opened = checkNotNull(old.page()?.authentication?.fileRoot)
-            assertEquals(setOf(network.id), vm.fileNetworks())
+            // The kernel names the networks of all three pages.
+            until { vm.fileNetworks() == setOf(network.id, sibling.id) }
             // An edit whose last save was never confirmed.
             val draft = FileViewerUiState(
                 active = true, path = "/a", name = "a", docMode = DocViewMode.EDIT, dirty = true, canUndo = true,
@@ -235,6 +244,77 @@ class KernelNetworkTest {
             vm.closeFiles()
             listOf(other, newer, late).forEach { it.close() }
             scope.cancel()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun confirmationsNameTheNetworksTransfersAreOnNow(): Unit = runBlocking {
+        val host = app.kernelHost
+        val hold = AtomicBoolean()
+        val release = CountDownLatch(1)
+        host.netRequests = NetHost(app, host.scope, host::networkPathChanged, bridge = object : NetHostTest.Bridge() {
+            override fun openDial(instance: String, fileRoot: String?): String {
+                if (hold.get()) check(release.await(20, TimeUnit.SECONDS))
+                throw Exception("""{"code":"NAME_NOT_FOUND","detail":"unavailable"}""")
+            }
+            override fun leases(instance: String) = 0L
+            override fun stop(instance: String) {}
+        }, snapshot = { "{}" }, observe = {}, evicted = host::evicted)
+        prepare()
+        shadowOf(app.packageManager).addOrUpdateProvider(ProviderInfo().apply {
+            authority = "documents"
+            packageName = "documents"
+            name = "documents.Provider"
+        })
+        assertTrue(app.kernelStores.putNetwork(sibling, false) is Saved)
+        val vm = MokeViewModel(app)
+        val transfers = app.transfers
+        fun task(on: Host) = transfers.tasks.value.single { it.hostId == on.id }
+        suspend fun download(on: Host, via: NetworkEntry?) = assertEquals(EnqueueResult.Added, transfers.enqueueDownload(
+            on.summary(), RemoteEntry("a", "/a", false, false, 1, 1, ""), null, UploadDestination.from(on.summary(), null, via?.summary())))
+        // Accepts a connection and never answers, so the transfer in front keeps running without any network.
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { silent ->
+            val front = Host(host = "127.0.0.1", port = silent.localPort, username = "user")
+            val uploader = Host(host = target.host, username = target.username, networkId = network.id)
+            for (each in listOf(front, uploader)) assertTrue(app.kernelStores.putHost(each, false) is Saved)
+            try {
+                until { transfers.storage.value is TransferStorage.Ready }
+                vm.openFiles(target.summary())
+                until { vm.filesState.value.error.isNotEmpty() }
+                assertEquals(setOf(network.id), vm.fileNetworks())
+                download(target, network)
+                until { !task(target).active }
+                vm.closeFiles()
+                until { vm.fileNetworks().isEmpty() }
+
+                // The failed download goes on after its host moved to the other network. It still names the
+                // old one as its destination, but only waits on the new one.
+                assertTrue(app.kernelStores.putHost(target.copy(networkId = sibling.id), true, target) is Saved)
+                download(front, null)
+                until { task(front).state == TransferState.RUNNING }
+                assertEquals(emptySet<String>(), vm.fileNetworks())
+                transfers.retry(task(target).id)
+                assertEquals(TransferState.QUEUED, task(target).state)
+                assertEquals(setOf(sibling.id), vm.fileNetworks())
+
+                // An upload counts without a file page, waiting as well as running, and no longer than that.
+                assertEquals(EnqueueResult.Added, transfers.enqueueUpload(uploader.summary(), listOf(Uri.parse("content://documents/a")), "/",
+                    destination = UploadDestination.from(uploader.summary(), null, network.summary())))
+                assertEquals(TransferState.QUEUED, task(uploader).state)
+                assertEquals(setOf(sibling.id, network.id), vm.fileNetworks())
+                hold.set(true)
+                transfers.cancel(task(front).id)
+                until { task(uploader).state == TransferState.RUNNING }
+                assertEquals(app.localized(R.string.transfer_download_destination_changed), task(target).error)
+                assertEquals(setOf(network.id), vm.fileNetworks())
+                release.countDown()
+                until { !task(uploader).active }
+                assertEquals(emptySet<String>(), vm.fileNetworks())
+            } finally {
+                release.countDown()
+                transfers.interruptActive()
+                vm.closeFiles()
+            }
         }
     }
 }

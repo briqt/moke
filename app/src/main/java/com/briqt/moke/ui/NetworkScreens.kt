@@ -67,7 +67,6 @@ import com.briqt.moke.data.ProxyType
 import com.briqt.moke.data.StoreFailure
 import com.briqt.moke.data.StoreResult
 import com.briqt.moke.net.NetworkManager
-import com.briqt.moke.terminal.sftp.TransferTask
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
@@ -102,10 +101,6 @@ fun tailnetPhase(
         else -> TailnetPhase.NOT_LOGGED_IN
     }
 }
-
-/** Networks in use by the open file page and by transfers that have not ended. */
-internal fun fileNetworks(page: String?, tasks: List<TransferTask>): Set<String> =
-    setOfNotNull(page) + tasks.filter { it.active }.mapNotNull { it.destination?.networkId }
 
 @Composable
 fun tailnetPhaseLabel(p: TailnetPhase, leases: Int = 0): String {

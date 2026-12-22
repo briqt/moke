@@ -27,7 +27,7 @@ class TransferFacadeTest {
             }
             suspend fun publish(sequence: ULong, directory: String) {
                 commands.publish(TransferUpdate(sequence, CheckpointStorage.Loading, emptyList(), emptyMap(), null, false,
-                    sequence, listOf(TransferCompletion(sequence, "peer", directory))))
+                    sequence, listOf(TransferCompletion(sequence, "peer", directory)), emptyList()))
             }
             try {
                 publish(1u, "/pause")
@@ -58,7 +58,7 @@ class TransferFacadeTest {
                 override suspend fun after(revision: ULong): TransferUpdate? = awaitCancellation()
                 override suspend fun snapshot(): TransferUpdate {
                     if (rows.isNotEmpty()) { entered.complete(Unit); release.await() }
-                    return TransferUpdate(revision, CheckpointStorage.Loading, rows, emptyMap(), null, false, 0u, emptyList())
+                    return TransferUpdate(revision, CheckpointStorage.Loading, rows, emptyMap(), null, false, 0u, emptyList(), emptyList())
                 }
                 override suspend fun enqueue(items: List<TransferItem>, stamp: TransferStamp?) {
                     rows = items.map { it.row }
@@ -107,7 +107,7 @@ class TransferFacadeTest {
                 var revision = 1uL
                 override suspend fun after(revision: ULong): TransferUpdate? = awaitCancellation()
                 override suspend fun snapshot() =
-                    TransferUpdate(revision, CheckpointStorage.Loading, emptyList(), emptyMap(), null, false, 0u, emptyList())
+                    TransferUpdate(revision, CheckpointStorage.Loading, emptyList(), emptyMap(), null, false, 0u, emptyList(), emptyList())
                 override suspend fun enqueue(items: List<TransferItem>, stamp: TransferStamp?) { seen += "enqueue"; revision++ }
                 override suspend fun command(command: TransferCommand) { seen += "remove"; revision++ }
                 override suspend fun retry(id: String, restart: ULong?, stamp: TransferStamp?) { seen += "retry"; revision++ }

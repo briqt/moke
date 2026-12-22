@@ -1,17 +1,11 @@
 package com.briqt.moke.ui
 
 import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.OperationId
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.NetworkKind
-import com.briqt.moke.core.uniffi.OperationId
-import com.briqt.moke.data.Host
-import com.briqt.moke.data.summary
 import com.briqt.moke.sync.BackupFile
 import com.briqt.moke.sync.BackupPreview
-import com.briqt.moke.terminal.sftp.TransferDirection
-import com.briqt.moke.terminal.sftp.TransferState
-import com.briqt.moke.terminal.sftp.TransferTask
-import com.briqt.moke.terminal.sftp.UploadDestination
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -58,19 +52,7 @@ class NetworkPresentationTest {
         // Auth keys and login-method choices are deliberately absent from NetworkEntry and this comparison.
     }
 
-    @Test fun `ending a network warns only about file work that goes through it`() {
-        fun transfer(network: String?, state: TransferState) = TransferTask(
-            hostId = "host", hostLabel = "", direction = TransferDirection.DOWNLOAD, remotePath = "/a", name = "a", state = state,
-            destination = UploadDestination.from(Host(host = "target").summary(), null, network?.let { saved.copy(id = it).summary() }),
-        )
-        val used = fileNetworks("page", listOf(
-            transfer("queued", TransferState.QUEUED), transfer("running", TransferState.RUNNING),
-            transfer("done", TransferState.DONE), transfer("failed", TransferState.FAILED), transfer(null, TransferState.RUNNING),
-        ))
-        // Logging out and deleting name the network, so only its own file work counts.
-        assertEquals(setOf("page", "queued", "running"), used)
-        assertEquals(emptySet<String>(), fileNetworks(null, listOf(transfer("done", TransferState.CANCELLED))))
-
+    @Test fun `a restore warns about file work only when it removes or resets a network`() {
         fun restore(networks: String?) = BackupPreview(BackupFile(OperationId(1uL, 1uL), 1uL, 0, 0, 0, 0, 0), emptySet(), JSONObject(
             """{"preview":1,"settings":true,"keysRequired":false,"networksRequired":false,"danglingKeys":0,"danglingNetworks":0}""",
         ).also { if (networks != null) it.put("networks", JSONObject(networks)) })
@@ -78,10 +60,10 @@ class NetworkPresentationTest {
         val resets = restore("""{"added":[],"updated":1,"removed":[],"reset":["Home"]}""")
         val keeps = listOf(restore(null), restore("""{"added":["New"],"updated":1,"removed":[],"reset":[]}"""))
         for (plan in listOf(removes, resets)) {
-            assertTrue(stopsFiles(plan, used))
+            assertTrue(stopsFiles(plan, setOf("tailnet")))
             assertFalse(stopsFiles(plan, emptySet()))
         }
-        for (plan in keeps) assertFalse(stopsFiles(plan, used))
+        for (plan in keeps) assertFalse(stopsFiles(plan, setOf("tailnet")))
     }
 
     @Test fun `running without business leases means connected not in use`() {

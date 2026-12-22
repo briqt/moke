@@ -9,7 +9,7 @@ use crate::{
     executor::{Owner, Phase},
 };
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -141,6 +141,26 @@ impl Book {
         Ok(owner)
     }
 
+    /// Networks a cut would end something on. Reads the stamps that
+    /// [Registry::interrupt_network] compares, of the same owners: where a
+    /// row was first meant to go says nothing about a later retry. An
+    /// attempt counts through its row, which ends before its root does.
+    pub fn networks(&self) -> Vec<String> {
+        let queued = self.queue.entries.iter().filter(|e| e.row.active());
+        let open = self
+            .roots
+            .values()
+            .filter(|r| r.kind != Kind::Attempt && r.owner.phase() == Phase::Open);
+        let used: BTreeSet<_> = queued
+            .map(|e| &e.stamp)
+            .chain(open.map(|r| &r.stamp))
+            .flatten()
+            .filter(|s| Some(s.binding) == self.binding)
+            .map(|s| s.network.clone())
+            .collect();
+        used.into_iter().collect()
+    }
+
     // Queue cancellation and dial registration must agree before workers
     // observe revocation, even if their cancellation futures have not run.
     fn revoke(&self, id: OperationId, root: &Root) {
@@ -198,7 +218,11 @@ impl Registry {
         kind: Kind,
         stamp: Option<Stamp>,
     ) -> Result<Owner, Refusal> {
-        self.book.lock().unwrap().admit(root, kind, stamp)
+        let mut b = self.book.lock().unwrap();
+        let owner = b.admit(root, kind, stamp)?;
+        // The queue's observers also see which networks have file work.
+        self.notify();
+        Ok(owner)
     }
     pub fn interrupt_network(&self, cut: &NetworkCut) -> usize {
         let mut b = self.book.lock().unwrap();
@@ -358,6 +382,7 @@ impl Registry {
             seal();
         }
         book.revoke(root, entry);
+        self.notify();
         Some(entry.owner.phase())
     }
     /// Waits until `root` is reclaimed, then forgets it and returns its

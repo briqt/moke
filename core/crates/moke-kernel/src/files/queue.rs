@@ -590,6 +590,8 @@ pub struct Snapshot {
     pub reset: bool,
     pub completed: u64,
     pub events: Vec<Completion>,
+    /// Networks on which a retirement would end file work now.
+    pub networks: Vec<String>,
 }
 impl super::Registry {
     pub fn snapshot(&self, run: u64) -> Option<Snapshot> {
@@ -607,6 +609,7 @@ impl super::Registry {
             events: q.completions.iter().cloned().collect(),
             discarded: q.discarded,
             reset: q.reset,
+            networks: b.networks(),
         })
     }
     pub fn command(&self, run: u64, command: Command) {
@@ -943,6 +946,81 @@ mod tests {
     }
 
     #[test]
+    fn a_snapshot_names_exactly_the_networks_a_cut_would_hit() {
+        let r = Registry::default();
+        r.rebind(op(1));
+        let run = r.start_queue("").unwrap();
+        let used = || r.snapshot(run).unwrap().networks;
+        let queue = |id: &str, upload, stamp| {
+            let row = Row { upload, ..row(id) };
+            r.enqueue(run, vec![(row, None)], stamp).unwrap()
+        };
+        // Running, waiting for its root behind it, and without a network.
+        queue("running", true, stamp("running"));
+        let first = r.claim_task(run).unwrap().ticket;
+        r.accept_attempt(&first, op(2), stamp("running")).unwrap();
+        queue("waiting", true, stamp("waiting"));
+        queue("direct", false, None);
+        assert_eq!(used(), ["running", "waiting"]);
+        // Attachments and pages are not rows, so each has to announce itself.
+        for (serial, kind) in [
+            (3, Kind::Attachment { session: None }),
+            (4, Kind::Page),
+        ] {
+            let before = r.snapshot(run).unwrap().revision;
+            r.admit(op(serial), kind, stamp("root")).unwrap();
+            assert_eq!(used(), ["root", "running", "waiting"], "{kind:?}");
+            let admitted = r.snapshot(run).unwrap().revision;
+            assert!(admitted > before, "{kind:?}");
+            r.cancel(op(serial));
+            assert_eq!(used(), ["running", "waiting"], "{kind:?}");
+            assert!(r.snapshot(run).unwrap().revision > admitted, "{kind:?}");
+        }
+        r.admit(op(5), Kind::Attachment { session: None }, stamp("root"))
+            .unwrap();
+
+        // A retry takes the route of that moment, whatever the row was for.
+        let mut moved = row("moved");
+        moved.destination = Some(moke_domain::transfer_destination(
+            moke_domain::RouteEndpoint {
+                address: "peer".into(),
+                port: 22,
+                username: "u".into(),
+            },
+            None,
+            None,
+        ));
+        moved.destination.as_mut().unwrap().network_id = Some("before".into());
+        r.enqueue(run, vec![(moved, None)], stamp("before")).unwrap();
+        r.command(run, Command::Cancel { id: "moved".into() });
+        assert!(!used().contains(&"before".into()));
+        r.retry(run, "moved", None, stamp("after"));
+        assert_eq!(used(), ["after", "root", "running", "waiting"]);
+        // A finished transfer is over although its root is still closing.
+        r.book.lock().unwrap().queue.settle(&first, Ok(1), None);
+        assert!(r.live(op(2)));
+        assert_eq!(used(), ["after", "root", "waiting"]);
+
+        for (left, network) in used().into_iter().rev().enumerate() {
+            let cut = NetworkCut {
+                binding: op(1),
+                network: network.clone(),
+                below: Epoch(1),
+            };
+            assert!(r.interrupt_network(&cut) > 0, "{network}");
+            assert_eq!(used().len(), 2 - left, "{network}");
+        }
+        for unused in ["before", "root", "elsewhere"] {
+            let cut = NetworkCut {
+                binding: op(1),
+                network: unused.into(),
+                below: Epoch(2),
+            };
+            assert_eq!(r.interrupt_network(&cut), 0, "{unused}");
+        }
+    }
+
+    #[test]
     fn network_cuts_are_fenced_at_admission_and_rebinding() {
         let cut = NetworkCut {
             binding: op(1),
@@ -1161,6 +1239,62 @@ mod tests {
             r.begin_discard(run, "missing").unwrap_err(),
             Discarded::Unchanged
         );
+    }
+
+    #[test]
+    fn a_network_cut_does_not_end_or_name_a_deletion() {
+        let r = Registry::default();
+        r.rebind(op(1));
+        let run = r.start_queue(DOWNLOADS).unwrap();
+        let used = || r.snapshot(run).unwrap().networks;
+        // It ran on the network and failed there, then its file is deleted.
+        let mut row = failed("a", &format!("{DOWNLOADS}1"));
+        row.destination = Some(TransferDestination {
+            network_id: Some("a".into()),
+            ..moke_domain::transfer_destination(
+                moke_domain::RouteEndpoint {
+                    address: "peer".into(),
+                    port: 22,
+                    username: "u".into(),
+                },
+                None,
+                None,
+            )
+        });
+        r.enqueue(run, vec![(row, None)], stamp("a")).unwrap();
+        let ticket = r.claim_task(run).unwrap().ticket;
+        assert_eq!(used(), ["a"]);
+        let failure = Err(Failure::Text("lost".into()));
+        r.book.lock().unwrap().queue.settle(&ticket, failure, None);
+        assert_eq!(used(), Vec::<String>::new());
+        let discard = r.begin_discard(run, "a").unwrap();
+        assert_eq!(used(), Vec::<String>::new());
+
+        let cut = NetworkCut {
+            binding: op(1),
+            network: "a".into(),
+            below: Epoch(9),
+        };
+        assert_eq!(r.interrupt_network(&cut), 0);
+        // Neither the row nor the hold on its file was let go.
+        r.retry(run, "a", None, stamp("b"));
+        r.command(run, Command::Remove { id: "a".into() });
+        let kept = r.snapshot(run).unwrap();
+        assert_eq!(kept.leftovers.get("a"), Some(&Leftover::Deleting));
+        assert_eq!(kept.rows[0].error, Some(Failure::Text("lost".into())));
+        let next = Ticket {
+            attempt: 99,
+            ..ticket
+        };
+        let file = Key::Local(discard.uri.clone());
+        let claim = || r.book.lock().unwrap().targets.claim(&file, &next);
+        assert!(claim().is_err());
+        assert_eq!(
+            r.settle_discard(discard, Removal::Gone),
+            Discarded::Deleted
+        );
+        assert!(claim().is_ok());
+        assert!(r.snapshot(run).unwrap().rows.is_empty());
     }
 
     #[test]
