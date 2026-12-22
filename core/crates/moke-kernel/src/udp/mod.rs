@@ -563,6 +563,11 @@ impl Driver {
             let ended = self.ports.end.is_none();
             let abandoned =
                 !ended && (facts.closed || !controls_open || self.ports.paint.is_closed());
+            // Once the end is out, only answers to a repeated shutdown remain.
+            // Losing leave to send them stops the driver but not that outcome.
+            if ended && (facts.revoked || facts.paused) {
+                self.peer.settle();
+            }
             // A withdrawn link ends for that reason, not for a deadline that
             // passed before this turn. An end already reached stays as it is.
             if facts.revoked {

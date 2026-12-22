@@ -529,6 +529,58 @@ async fn a_packet_is_judged_at_the_time_it_was_read() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn losing_leave_after_a_delivered_end_only_stops_the_answers() {
+    for (act, delivered, late) in [
+        (Control::revoke as fn(&Control), true, false),
+        (Control::revoke, true, true),
+        (Control::suspend, true, false),
+        (Control::suspend, true, true),
+        (Control::revoke, false, false),
+    ] {
+        bounded(async {
+            let (pools, socket, driver, mut client, budget) = setup(None).await;
+            let expected = if delivered { Ok(()) } else { Err(Error::Closed) };
+            let scenario = async {
+                let from = packet(&socket, 0).await;
+                for bytes in [P1_0, P1_1] {
+                    socket.send_to(bytes, from).await.unwrap();
+                }
+                let Event::Paint(first) = client.reader.next().await else {
+                    panic!("missing screen")
+                };
+                assert!(first.present(GRID, None, |_| Ok(())).unwrap());
+                socket.send_to(P2_0, from).await.unwrap();
+                assert!(matches!(client.reader.next().await, Event::Draining));
+                let Event::Paint(tail) = client.reader.next().await else {
+                    panic!("missing tail")
+                };
+                // The answer to the shutdown is out; only repeats could follow.
+                socket.recv_from(&mut [0; 2049]).await.unwrap();
+                if !delivered {
+                    act(&client.control);
+                }
+                assert!(tail.present(GRID, None, |_| Ok(())).unwrap());
+                let Event::Ended(result) = client.reader.next().await else {
+                    panic!("no end")
+                };
+                assert_eq!(result, expected);
+                // The driver has not run since it delivered the end.
+                if delivered {
+                    act(&client.control);
+                }
+                if late {
+                    advance(Duration::from_millis(1001)).await;
+                }
+            };
+            let (result, ()) = tokio::join!(driver.run(&pools), scenario);
+            assert_eq!(result, expected, "late {late}");
+            assert_eq!(budget.used(), 0);
+        })
+        .await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_failed_silent_refresh_blocks_resume_until_the_next_success() {
     bounded(async {
         let (tx, mut rx) = mpsc::channel(1);

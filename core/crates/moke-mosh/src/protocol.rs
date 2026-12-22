@@ -352,6 +352,18 @@ impl Peer {
         }
     }
 
+    /// Stops waiting for a repeated shutdown to answer. The outcome is the one
+    /// the wait would have ended with.
+    pub fn settle(&mut self) {
+        if self.phase == Phase::Linger {
+            self.phase = if self.local_close && !self.local_confirmed {
+                Phase::Interrupted
+            } else {
+                Phase::Finished
+            };
+        }
+    }
+
     fn retention_deadline(&self) -> u64 {
         if self.latest() == 0 {
             self.start.saturating_add(15000)
@@ -368,11 +380,7 @@ impl Peer {
             Phase::Finished | Phase::Interrupted => return,
             Phase::Linger => {
                 if now.elapsed >= self.linger_until {
-                    self.phase = if self.local_close && !self.local_confirmed {
-                        Phase::Interrupted
-                    } else {
-                        Phase::Finished
-                    };
+                    self.settle();
                 }
                 return;
             }
@@ -1233,7 +1241,7 @@ mod tests {
 
     #[test]
     fn simultaneous_shutdown_keeps_local_and_remote_budgets_separate() {
-        for confirmed in [false, true] {
+        for (confirmed, early) in [(false, false), (true, false), (false, true), (true, true)] {
             let mut p = exhausted_close();
             p.accept(at(3800), packet(0, FIN, 0), &mut |_| Receipt::Stored)
                 .unwrap();
@@ -1258,7 +1266,11 @@ mod tests {
             )
             .unwrap();
             assert_ne!(emit(&mut p, 3900, SendResult::Sent).new, FIN);
-            p.tick(at(4800));
+            if early {
+                p.settle();
+            } else {
+                p.tick(at(4800));
+            }
             assert_eq!(
                 p.phase(),
                 if confirmed {
