@@ -73,6 +73,7 @@ pub enum TransferCall {
     },
     Discard {
         uri: String,
+        length: u64,
     },
 }
 

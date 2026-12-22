@@ -18,15 +18,11 @@ internal class TransferHost(
     private val strings: TransferStrings,
     private val adapter: FileRequests?,
 ) {
-    /** [live] tells whether the kernel still wants the request done. It waits for the answer either way. */
+    /** [live] tells whether the kernel still wants the request done. It waits for a deletion's answer either way. */
     suspend fun answer(call: TransferCall, live: () -> Boolean, hand: (AutoCloseable) -> Unit): HostAnswer = when (call) {
         is TransferCall.Localize -> HostAnswer.Localized(call.problems.map { it.message(strings) })
         is TransferCall.Measure -> documents.measure(call.uri)
-        is TransferCall.Discard -> when {
-            !live() -> HostAnswer.Failed
-            documents.discard(call.uri) -> HostAnswer.Done
-            else -> HostAnswer.Refused(LocalRefusal.DENIED)
-        }
+        is TransferCall.Discard -> documents.discard(call.uri, call.length, live)
         is TransferCall.Attempt -> offer(call, hand)
         else -> HostAnswer.Failed
     }

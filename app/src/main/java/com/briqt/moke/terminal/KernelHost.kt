@@ -396,7 +396,7 @@ internal class KernelHost(
             return decision
         }
     }
-    internal class WorkTable(clock: () -> ULong = { SystemClock.elapsedRealtime().toULong() }) {
+    internal class WorkTable(private val clock: () -> ULong = { SystemClock.elapsedRealtime().toULong() }) {
         private val trust = com.briqt.moke.data.kernel.TrustGate(clock)
         private val items = ConcurrentHashMap<OperationId, Work>()
         val values get() = items.values
@@ -413,6 +413,8 @@ internal class KernelHost(
             }
         }
 
+        /** The interrupt of an expired request may arrive later than its deadline. */
+        fun live(task: Work, job: HostWork) = !task.waiter.isCancelled && clock() < job.deadlineMs
         fun claim(id: OperationId, waiter: ULong) = trust.claim(id, waiter)
         fun close(id: OperationId) = trust.close(id)
         fun interrupt(id: OperationId) {
@@ -514,7 +516,7 @@ internal class KernelHost(
                 } else if (job.request is HostRequest.Transfer) withContext(storage) {
                     val call = (job.request as HostRequest.Transfer).call
                     when (val source = task.owner) {
-                        is TransferOwner -> source.host.answer(call, { !task.waiter.isCancelled }) { task.handed = it }
+                        is TransferOwner -> source.host.answer(call, { work.live(task, job) }) { task.handed = it }
                         is HostAttempt -> source.transferHost?.answer(call, source) ?: HostAnswer.Failed
                         else -> HostAnswer.Failed
                     }

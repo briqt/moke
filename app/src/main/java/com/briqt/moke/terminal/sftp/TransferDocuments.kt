@@ -85,15 +85,19 @@ internal class TransferDocuments(
     }
 
     /**
-     * Deletes an entry this app inserted into system downloads. Without storage permissions the
-     * collection shows and deletes only the app's own entries. Deleting an absent entry may throw,
-     * so success means the entry is no longer there afterwards.
+     * Deletes an entry this app inserted into system downloads if its file still has [length] and the
+     * request is still [live]; otherwise answers what it found. The provider cannot delete on a condition,
+     * so a program writing between this check and the deletion still loses its bytes. Without storage
+     * permissions the collection shows and deletes only the app's own entries. Deleting an absent entry
+     * may throw, so success means the entry is no longer there afterwards.
      */
-    fun discard(uri: String): Boolean {
+    fun discard(uri: String, length: ULong, live: () -> Boolean): HostAnswer {
+        val now = measure(uri)
+        if (now != HostAnswer.Stat(null, null, length)) return now
+        if (!live()) return HostAnswer.Failed
         val target = Uri.parse(uri)
-        if (target.authority != MediaStore.AUTHORITY) return false
         runCatching { resolver.delete(target, null, null) }
-        return exists(target) == false
+        return if (exists(target) == false) HostAnswer.Done else HostAnswer.Refused(LocalRefusal.DENIED)
     }
 
     /** Null when the provider gives no answer. */

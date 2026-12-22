@@ -1138,6 +1138,31 @@ async fn only_a_file_measured_as_incomplete_is_deleted() {
                 Discarded::Failed,
                 Some(Leftover::Owned),
             ),
+            // The file changed between the two requests and was not deleted.
+            (
+                measured(Some(2)),
+                Some(measured(Some(4))),
+                Discarded::Kept,
+                None,
+            ),
+            (
+                measured(Some(2)),
+                Some(measured(Some(3))),
+                Discarded::Failed,
+                Some(Leftover::Owned),
+            ),
+            (
+                measured(Some(2)),
+                Some(measured(None)),
+                Discarded::Failed,
+                Some(Leftover::Kept),
+            ),
+            (
+                measured(Some(2)),
+                Some(refused(LocalRefusal::Missing)),
+                Discarded::Deleted,
+                None,
+            ),
         ] {
             let (files, port, run) = failures();
             let mut work = discarding(&files, &port, run);
@@ -1146,7 +1171,7 @@ async fn only_a_file_measured_as_incomplete_is_deleted() {
             port.host_answer(id, length).await.unwrap();
             if let Some(answer) = deletion {
                 let (id, call) = taken(&port).await;
-                assert!(matches!(call, TransferCall::Discard { uri } if uri == OWNED));
+                assert!(matches!(call, TransferCall::Discard { uri, length: 2 } if uri == OWNED));
                 port.host_answer(id, answer).await.unwrap();
             }
             let result = tokio::select! {

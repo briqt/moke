@@ -64,11 +64,15 @@ pub enum TransferCall {
     Measure {
         uri: String,
     },
-    /// Delete that entry unless the request was interrupted. Done once the
-    /// entry is gone, refused while it is still there after trying. A plain
-    /// failure means that nothing was tried.
+    /// Delete that entry if its file still has `length`. The host measures it
+    /// again right before deleting, which catches a change since the last
+    /// measurement but not a program writing at that very moment. Done once
+    /// the entry is gone, answered with the new measurement when it differs,
+    /// refused while the entry is still there after trying. A plain failure
+    /// means that the request ended before anything was tried.
     Discard {
         uri: String,
+        length: u64,
     },
 }
 impl TransferCall {
@@ -80,14 +84,13 @@ impl TransferCall {
                 | (Self::Destination { .. }, Answer::Destination { .. })
                 | (Self::Localize { .. }, Answer::Localized { .. })
                 | (Self::Explain { .. }, Answer::Explained { .. })
-                | (Self::Measure { .. }, Answer::Stat { .. })
+                | (
+                    Self::Measure { .. } | Self::Discard { .. },
+                    Answer::Stat { .. } | Answer::Refused { .. }
+                )
                 | (
                     Self::DrainPipes | Self::Drain | Self::Discard { .. },
                     Answer::Done
-                )
-                | (
-                    Self::Measure { .. } | Self::Discard { .. },
-                    Answer::Refused { .. }
                 )
         )
     }
@@ -434,16 +437,26 @@ async fn remove_partial(port: &crate::port::Port, root: OperationId, discard: &D
         Ok((Answer::Refused { .. }, _)) => None,
         Ok(_) | Err(_) => return Removal::NotRun,
     };
-    match extent(length, discard.total) {
-        Extent::Partial => (),
-        Extent::Complete => return Removal::Complete,
-        Extent::Unknown => return Removal::Stuck,
-    }
-    let deleted = port
-        .try_ask(root, TransferCall::Discard { uri: uri() }.request())
-        .await;
-    match deleted {
-        Ok((Answer::Done, _)) => Removal::Gone,
+    let length = match (extent(length, discard.total), length) {
+        (Extent::Partial, Some(length)) => length,
+        (Extent::Complete, _) => return Removal::Complete,
+        (Extent::Partial | Extent::Unknown, _) => return Removal::Stuck,
+    };
+    let call = TransferCall::Discard { uri: uri(), length };
+    match port.try_ask(root, call.request()).await {
+        Ok((
+            Answer::Done
+            | Answer::Refused {
+                reason: LocalRefusal::Missing,
+            },
+            _,
+        )) => Removal::Gone,
+        // Not deleted, since the file changed after it was measured.
+        Ok((Answer::Stat { length, .. }, _)) => match extent(length, discard.total) {
+            Extent::Partial => Removal::NotRun,
+            Extent::Complete => Removal::Complete,
+            Extent::Unknown => Removal::Stuck,
+        },
         Ok((Answer::Refused { .. }, _)) => Removal::Stuck,
         Ok(_) | Err(_) => Removal::NotRun,
     }

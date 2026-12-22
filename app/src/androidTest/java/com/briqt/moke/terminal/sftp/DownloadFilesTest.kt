@@ -55,13 +55,17 @@ class DownloadFilesTest {
                 checkNotNull(resolver.openOutputStream(second)).use { it.write(ByteArray(3)) }
                 assertEquals(HostAnswer.Stat(null, null, 3uL), documents.measure(second.toString()))
             }
-            assertTrue(documents.discard(uri.toString()))
+            // A file that is not as long as expected stays.
+            assertEquals(HostAnswer.Stat(null, null, 0uL), documents.discard(uri.toString(), 1u) { true })
+            assertEquals(HostAnswer.Failed, documents.discard(uri.toString(), 0u) { false })
+            assertEquals(HostAnswer.Done, documents.discard(uri.toString(), 0u) { true })
             assertEquals(HostAnswer.Refused(LocalRefusal.MISSING), documents.measure(uri.toString()))
             assertNull(documents.displayName(uri))
             assertEquals(0, resolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.count } ?: 0)
-            assertTrue(documents.discard(uri.toString()))
+            assertEquals(HostAnswer.Refused(LocalRefusal.MISSING), documents.discard(uri.toString(), 0u) { true })
         }
-        assertFalse(documents.discard("content://com.android.externalstorage.documents/document/primary%3ADownload%2Fitem"))
+        val other = "content://com.android.externalstorage.documents/document/primary%3ADownload%2Fitem"
+        assertEquals(HostAnswer.Refused(LocalRefusal.DENIED), documents.discard(other, 0u) { true })
     }
 
     @Test(timeout = 30_000)
