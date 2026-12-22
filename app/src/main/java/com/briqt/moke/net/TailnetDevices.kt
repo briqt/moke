@@ -2,8 +2,6 @@ package com.briqt.moke.net
 
 import com.briqt.moke.data.AuthType
 import com.briqt.moke.data.Host
-import java.util.Locale
-import org.json.JSONObject
 
 /** A visible peer, not a promise that its SSH service or a particular account is accessible. */
 data class TailnetDevice(
@@ -17,20 +15,6 @@ data class TailnetDevice(
 ) {
     val address: String get() = dnsName.trimEnd('.').ifBlank { ips.firstOrNull().orEmpty() }
     val name: String get() = hostname.ifBlank { dnsName.trimEnd('.').substringBefore('.') }.ifBlank { address }
-}
-
-internal fun parseTailnetDevices(json: String): List<TailnetDevice> {
-    val peers = JSONObject(json).getJSONArray("peers")
-    return (0 until peers.length()).map { index ->
-        val peer = peers.getJSONObject(index)
-        val ips = peer.getJSONArray("ips")
-        TailnetDevice(
-            id = peer.getString("id"), hostname = peer.optString("hostname"), dnsName = peer.optString("dnsName").trimEnd('.'),
-            ips = (0 until ips.length()).map { ips.getString(it) }, os = peer.optString("os"),
-            online = peer.optBoolean("online"), tailscaleSsh = peer.optBoolean("tailscaleSsh"),
-        )
-    }.filter { it.id.isNotEmpty() && it.address.isNotBlank() }.distinctBy { it.id }
-        .sortedWith(compareBy<TailnetDevice>({ !it.online }, { it.name.lowercase(Locale.ROOT) }, { it.address }, { it.id }))
 }
 
 internal fun filterTailnetDevices(devices: List<TailnetDevice>, query: String): List<TailnetDevice> {

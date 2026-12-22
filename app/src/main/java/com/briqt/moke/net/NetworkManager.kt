@@ -18,13 +18,7 @@ import org.json.JSONObject
 /** 经网络建连失败的稳定错误码；[detail] 只供诊断，已去掉密钥。 */
 class NetworkException(val code: String, val network: NetworkSummary, detail: String) : IOException("$code: $detail") {
     companion object {
-        /** netbridge 的错误一律是 JSON `{code, detail}`；解析不了的归为 INTERNAL。 */
-        fun from(t: Throwable, network: NetworkSummary): NetworkException {
-            if (t is NetworkException) return t
-            if (t is NetworkFailure.Failed) return NetworkException(t.code, network, "")
-            val o = runCatching { JSONObject(t.message.orEmpty()) }.getOrNull()
-            return NetworkException(o?.optString("code")?.ifBlank { null } ?: "INTERNAL", network, o?.optString("detail") ?: t.message.orEmpty())
-        }
+        fun from(failure: NetworkFailure.Failed, network: NetworkSummary) = NetworkException(failure.code, network, "")
     }
 }
 

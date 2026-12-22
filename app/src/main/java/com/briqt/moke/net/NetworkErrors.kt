@@ -34,9 +34,6 @@ fun NetworkException.describe(context: Context): String {
     return context.localized(id, name)
 }
 
-/** Waiting for approval is a view action, not another login attempt. */
-val NetworkException.needsLogin: Boolean get() = recovery?.kind == RecoveryKind.LOGIN_NETWORK
-
 /** 连接失败的统一说法：网络错误说人话，其余沿用原消息。 */
 fun Throwable.connectFailureText(context: Context): String =
     routeUnavailable()?.let { it.refusal?.refusalText(context) ?: context.localized(R.string.route_changed) } ?: networkException()?.describe(context) ?: message ?: javaClass.simpleName

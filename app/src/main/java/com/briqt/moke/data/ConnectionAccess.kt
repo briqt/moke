@@ -21,8 +21,6 @@ internal class RouteUnavailable(val hostId: String, val refusal: Route? = null) 
 
 internal class ConnectionBinding(val route: Route.Ok, val networkEpoch: Long)
 
-internal class ProxyMaterial(val username: String, val password: String, val extraCaPem: String)
-
 internal class SessionCommands(val startup: String?, val login: String)
 
 /** All checks and material for a single use come from the same short-lived view. */
@@ -82,15 +80,5 @@ internal class ConnectionAccess(
             }
         }
         return perform(material)
-    }
-
-    /** Resolve proxy material in the same view that revalidates the complete binding. */
-    suspend fun network(binding: ConnectionBinding): ProxyMaterial? = authorized(binding) { view, route ->
-        val expected = checkNotNull(route.network)
-        if (expected.kind != NetworkKind.PROXY) return@authorized null
-        val record = view.catalog(Block.NETWORKS, NetworkEntry::fromJson).readyItems()
-            .singleOrNull { it.id == expected.id && it.summary().routeSpec() == expected.routeSpec() }
-            ?: throw RouteUnavailable(route.host.id)
-        ProxyMaterial(record.username, record.password, record.extraCaPem)
     }
 }
