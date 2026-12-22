@@ -286,7 +286,7 @@ internal class KernelScreen(
     }
     override fun visibleText(firstRow: Int): String {
         val image = shown?.takeIf { it.firstRow() == firstRow } ?: return ""
-        return image.lines.joinToString("\n") { String(it.bytes, ROW_HEADER, it.units * 2, Charsets.UTF_16LE).trimEnd() }
+        return image.lines.joinToString("\n") { it.text() }
     }
     fun cursor() = controller.cursorStyle.coerceIn(0,2).toUByte()
     private fun change(kind: ScreenCommand, mutation: VtMutation) {

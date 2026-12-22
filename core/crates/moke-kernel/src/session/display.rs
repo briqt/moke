@@ -710,9 +710,23 @@ impl Display {
             .as_ref()
             .map_or(0, OwnedSemaphorePermit::num_permits);
         let limit = (FRAME_BUDGET - base) / FRAME_COPIES;
-        let frame = self.terminal.freeze_charged(q, limit, |bytes| {
+        let again = self.terminal.shadowed().then(|| q.clone());
+        let mut frame = self.terminal.freeze_charged(q, limit, |bytes| {
             charge_frame(budget, &mut permit, base, bytes)
-        })?;
+        });
+        if let Some(q) = again
+            && matches!(frame, Err(Error::Native | Error::Limit))
+        {
+            // What is only expected must never keep the screen from being
+            // shown. Start again without it and without its reservation.
+            drop(permit.split(permit.num_permits()));
+            self.apply(Mutation::Shadow(None))?;
+            let budget = &self.port.frame_budget;
+            frame = self.terminal.freeze_charged(q, limit, |bytes| {
+                charge_frame(budget, &mut permit, base, bytes)
+            });
+        }
+        let frame = frame?;
         debug_assert_eq!(permit.num_permits(), frame.retained_bytes() * FRAME_COPIES);
         self.binding = frame.stamp().binding;
         self.pending = Some((frame.clone(), permit, self.now() + Duration::from_secs(5)));
@@ -762,6 +776,7 @@ pub enum Input {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use moke_vt::engine::{Shadow, ShadowCell};
     #[test]
     fn frame_pressure_is_temporary_only_when_other_owners_can_release_enough() {
         use moke_vt::Error;
@@ -783,6 +798,51 @@ mod tests {
         drop(permit);
         let mut next = budget.clone().try_acquire_many_owned(0).unwrap();
         assert_eq!(charge_frame(&budget, &mut next, 3, max), Err(Error::Limit));
+    }
+
+    #[tokio::test]
+    async fn a_frame_that_cannot_show_what_is_expected_shows_the_screen() {
+        let mut d = Display::new(
+            &super::fake::seed(),
+            super::fake::port(),
+            watch::channel(0).0,
+        )
+        .unwrap();
+        let cell = ShadowCell {
+            row: 0,
+            col: 0,
+            text: Some('\u{7}'),
+            style: moke_vt::Style {
+                fg: -1,
+                bg: -1,
+                underline: -1,
+                flags: 0,
+                protected: false,
+            },
+        };
+        let shadow = Shadow {
+            cursor: Some(moke_vt::Point { row: 0, col: 5 }),
+            cells: vec![cell],
+        };
+        d.apply(Mutation::Shadow(Some(shadow))).unwrap();
+        let expected = d.snapshot(0).update.view_revision;
+        let request = VtFrameRequest {
+            session_id: d.root.clone(),
+            binding: 1,
+            window_id: 1,
+            first_row: 0,
+            fraction_q16: 0,
+            base_id: 0,
+            pending_id: 0,
+            part: 0,
+        };
+        let frame = d.frame(request).unwrap();
+        assert!(!d.terminal.shadowed());
+        // The host hears of a view it has not asked for yet, and the failed
+        // attempt keeps no part of the budget.
+        assert!(d.snapshot(0).update.view_revision > expected);
+        let held = FRAME_BUDGET - d.port.frame_budget.available_permits();
+        assert_eq!(held, frame.retained_bytes() * FRAME_COPIES);
     }
 
     #[test]
