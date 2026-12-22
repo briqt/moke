@@ -348,6 +348,7 @@ pub struct Paint {
     layout: Option<Layout>,
     title: Option<Title>,
     missed: Option<Gap>,
+    echo: Option<u64>,
     effects: Effects,
     _charge: Charge,
 }
@@ -368,6 +369,12 @@ pub struct Confirmation {
 }
 
 impl Paint {
+    /// The peer's echo report on the screen this reaches, even when nothing
+    /// has to be drawn for it. None for a title or a gap alone.
+    pub fn echo(&self) -> Option<u64> {
+        self.echo
+    }
+
     /// Consume in the terminal owner's turn, using its current visibility.
     /// A layout rejection or failed callback leaves no live confirmation.
     pub fn present(
@@ -769,6 +776,7 @@ impl Surface {
         }
         let token = Arc::new(());
         let layout = target.as_ref().map(|target| target.layout);
+        let echo = target.as_ref().map(|_| picture.echo);
         let missed = self.gap.take();
         self.flight = Some(Flight {
             gap: missed,
@@ -779,6 +787,7 @@ impl Surface {
         Ok(Some(Paint {
             layout,
             missed,
+            echo,
             title: self.title.clone(),
             token,
             bytes,
@@ -958,6 +967,25 @@ mod tests {
             &before.rows()[0],
             &s.states[&10].grid.rows()[0]
         ));
+    }
+
+    #[test]
+    fn a_paint_names_the_echo_report_of_the_screen_it_reaches() {
+        let mut s = Surface::new(Budget::default(), 8, 4).unwrap();
+        let wide = Layout { cols: 9, ..GRID };
+        for (number, layout, operations, expected) in [
+            (1, GRID, vec![Draw(b"a"), Echo(4)], (Some(4), false)),
+            // Nothing to draw, yet another screen.
+            (2, GRID, vec![Echo(7)], (Some(7), true)),
+            // Only a title until the screen has the grid that is asked for.
+            (3, wide, vec![Draw(b"\x1b]2;A\x07"), Echo(9)], (None, true)),
+            (4, wide, vec![Resize(9, 4)], (Some(9), false)),
+        ] {
+            s.commit(number - 1, number, 0, None, operations).unwrap();
+            let paint = s.prepare(layout, false).unwrap().unwrap();
+            assert_eq!((paint.echo(), paint.bytes.is_empty()), expected);
+            assert!(s.deliver(paint, layout, None, |_| Ok(())).unwrap());
+        }
     }
 
     #[test]
