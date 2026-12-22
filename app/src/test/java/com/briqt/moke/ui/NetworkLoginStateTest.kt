@@ -150,6 +150,14 @@ class NetworkLoginStateTest {
 
     @Test(timeout = 40_000)
     fun everyConnectionAsksBeforeItDials(): Unit = runBlocking {
+        // Stored first: the kernel clears the marker of a network it does not know.
+        assertTrue(app.kernelStores.putNetwork(known, false) is Saved)
+        assertTrue(app.kernelStores.putHost(target.copy(id = target.id + "-2", networkId = known.id), false) is Saved)
+        assertTrue(markers.mkdirs())
+        File(markers, known.id).writeText("1")
+        assertEquals(ConnectCheck.Ok, app.connectCheck(target.id + "-2"))
+        assertTrue(markers.deleteRecursively())
+
         assertTrue(app.kernelStores.putNetwork(network, false) is Saved)
         assertTrue(app.kernelStores.putHost(target, false) is Saved)
         // Something else in place of the directory: whether a login marker is there cannot be told.
@@ -185,12 +193,6 @@ class NetworkLoginStateTest {
         val answer = TransferHost(app, TransferDocuments(app.contentResolver, strings) {}, strings, null).answer(attempt, { true }) {}
         assertTrue(answer.toString(), answer is HostAnswer.Failure)
         assertEquals(0, node.started.get())
-
-        assertTrue(markers.mkdirs())
-        File(markers, known.id).writeText("1")
-        assertTrue(app.kernelStores.putNetwork(known, false) is Saved)
-        assertTrue(app.kernelStores.putHost(target.copy(id = target.id + "-2", networkId = known.id), false) is Saved)
-        assertEquals(ConnectCheck.Ok, app.connectCheck(target.id + "-2"))
     }
 
     @Test(timeout = 40_000)

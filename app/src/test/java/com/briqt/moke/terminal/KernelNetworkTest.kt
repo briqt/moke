@@ -96,7 +96,10 @@ class KernelNetworkTest {
         assertTrue(app.kernelStores.putHost(target, false) is Saved)
     }
 
-    /** Both networks were logged in to before: file pages and transfers dial only then. */
+    /**
+     * Both networks were logged in to before: file pages and transfers dial only then. They are stored by now, as the
+     * kernel clears what belongs to no stored network, and no page has asked about them yet.
+     */
     private fun loggedIn() {
         val markers = File(app.noBackupFilesDir, "tailnet-login").apply { mkdirs() }
         for (each in listOf(network, sibling)) File(markers, each.id).writeText("1")
@@ -315,10 +318,10 @@ class KernelNetworkTest {
             override fun leases(instance: String) = 0L
             override fun stop(instance: String) {}
         }, snapshot = { "{}" }, observe = {}, evicted = host::evicted)
-        loggedIn()
         prepare()
         val neighbor = Host(host = target.host, username = target.username, networkId = sibling.id)
         assertTrue(app.kernelStores.putNetwork(sibling, false) is Saved)
+        loggedIn()
         assertTrue(app.kernelStores.putHost(neighbor, false) is Saved)
 
         val (kernel, binding) = host.storeBinding()
@@ -417,7 +420,6 @@ class KernelNetworkTest {
             override fun leases(instance: String) = 0L
             override fun stop(instance: String) {}
         }, snapshot = { "{}" }, observe = {}, evicted = host::evicted)
-        loggedIn()
         prepare()
         shadowOf(app.packageManager).addOrUpdateProvider(ProviderInfo().apply {
             authority = "documents"
@@ -425,6 +427,7 @@ class KernelNetworkTest {
             name = "documents.Provider"
         })
         assertTrue(app.kernelStores.putNetwork(sibling, false) is Saved)
+        loggedIn()
         val vm = MokeViewModel(app)
         val transfers = app.transfers
         fun task(on: Host) = transfers.tasks.value.single { it.hostId == on.id }
