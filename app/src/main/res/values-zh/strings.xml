@@ -609,6 +609,7 @@
     <plurals name="network_close_sessions">
         <item quantity="other">经它连接的 %1$d 个会话会被关闭。</item>
     </plurals>
+    <string name="network_stops_files">使用相关网络的文件页和传输会中止。</string>
     <string name="network_delete_tailnet">这台手机也会离开该 tailnet。</string>
     <string name="network_delete_plain">此操作无法撤销。</string>
     <string name="network_logout_offline">已清除本机在「%1$s」的登录，但没能通知控制服务器。请在它的管理控制台移除这台设备。</string>

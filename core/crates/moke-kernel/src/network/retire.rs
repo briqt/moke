@@ -7,9 +7,11 @@
 //! carry it on.
 
 use super::Retired;
-use super::actor::{Actor, Purpose, Timer};
+use super::actor::{Actor, Purpose, Revocation, Timer};
 use super::bridge::{NetCall, NetReply, Secret};
 use super::{Config, Setup};
+use crate::files::registry::NetworkCut;
+use crate::identity::SessionNetworkEpoch;
 use moke_domain::network::due::{Event, Settlement};
 use moke_domain::network::machine::{Marker, NetKind, Phase};
 use moke_domain::network::retire::{DRAIN_BUDGET, LOGOUT_SETTLE, Outcome, Stage as RStage, Step};
@@ -82,11 +84,15 @@ impl Actor {
 
     pub(super) fn begin_retire(
         &mut self,
-        config: Option<Config>,
-        epoch: u64,
-        local_only: bool,
+        request: Revocation,
         reply: Option<oneshot::Sender<Retired>>,
     ) {
+        let Revocation {
+            binding,
+            config,
+            epoch,
+            local_only,
+        } = request;
         if !self.rt.listed()
             || self.rt.closing()
             || config.as_ref().is_some_and(|c| !self.select_kind(c.kind()))
@@ -96,6 +102,15 @@ impl Actor {
             }
             return;
         }
+        // File owners go first, whatever is running: queued transfers,
+        // claimed attempts and pages that never dialed hold nothing here.
+        // The revocation below also fails their dials, and an attempt must
+        // then find its task interrupted instead of reporting the dial.
+        self.rt.cut_files(&NetworkCut {
+            binding,
+            network: self.id.clone(),
+            below: SessionNetworkEpoch(epoch),
+        });
         if let Some(reply) = reply.filter(|tx| !tx.is_closed()) {
             if self.retire.waiters.len() >= super::actor::MAILBOX {
                 let _ = reply.send(Retired::Unfinished);

@@ -63,7 +63,7 @@ impl Blobs for Host {
         match self
             .port
             .network
-            .retire(&id, Some(config), epoch, local_only)
+            .retire(self.root, &id, Some(config), epoch, local_only)
             .await
         {
             Retired::Cleared { logged_out } => NetworkCleanupResult::Cleared { logged_out },

@@ -26,7 +26,16 @@ async fn closed_binding_cannot_create_an_executor() {
     assert!(within(r.net.finish(NET_ROOT)).await);
     assert!(rt.actor("late").is_err());
     assert_eq!(
-        within(rt.retire("late", None, 1, true)).await,
+        within(rt.retire(
+            "late",
+            crate::network::Revocation {
+                binding: STORE,
+                config: None,
+                epoch: 1,
+                local_only: true,
+            },
+        ))
+        .await,
         Retired::Unfinished
     );
 }

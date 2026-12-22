@@ -83,6 +83,7 @@ impl Lab {
                 instance: 1,
             },
             net.hub.scope.take().unwrap(),
+            net.hub.files.clone(),
         );
         rt.listed.send_replace(crate::network::Listing::Ready);
         *net.hub.bound.lock().unwrap() = Some(rt.clone());
@@ -268,7 +269,7 @@ impl Lab {
     }
     fn retire(&self, local: bool) -> Job<Retired> {
         let net = self.net.clone();
-        begin(async move { net.retire("t", Some(tailnet("t")), 2, local).await })
+        begin(async move { net.retire(STORE, "t", Some(tailnet("t")), 2, local).await })
     }
     fn running(&mut self) {
         let mut d = self.dial("t");
@@ -572,7 +573,7 @@ impl Walk {
             28 if self.jobs.len() < 12 => {
                 let c = self.lab.catalog.records.lock().unwrap()[id].clone();
                 self.add(async move {
-                    let _ = net.retire(id, Some(c), i, i.is_multiple_of(2)).await;
+                    let _ = net.retire(STORE, id, Some(c), i, i.is_multiple_of(2)).await;
                 });
             }
             29 => {
@@ -1077,7 +1078,23 @@ async fn recovery_transfers_or_ends_sample_claims() {
 
 #[tokio::test(start_paused = true)]
 async fn admission_failure_and_overflow_do_not_lose_revocation() {
+    use crate::files::registry::{Kind, Registry, Stamp};
     let mut l = Lab::new();
+    let files = Registry::with_network(l.net.clone());
+    files.rebind(STORE);
+    let pages = [98, 99].map(|epoch| {
+        let stamp = Stamp {
+            binding: STORE,
+            network: "t".into(),
+            epoch: crate::identity::SessionNetworkEpoch(epoch),
+        };
+        let root = OperationId {
+            instance: 9,
+            serial: epoch,
+        };
+        files.admit(root, Kind::Page, Some(stamp)).unwrap();
+        root
+    });
     let mut a = l.login(1, "");
     l.pump();
     for _ in 0..2 {
@@ -1101,11 +1118,12 @@ async fn admission_failure_and_overflow_do_not_lose_revocation() {
     }
     for epoch in 3..100 {
         let net = l.net.clone();
-        let mut r: Job<_> = Box::pin(async move { net.retire("t", None, epoch, epoch != 5).await });
+        let mut r: Job<_> = Box::pin(async move { net.retire(STORE, "t", None, epoch, epoch != 5).await });
         assert_eq!(poll(&mut r), Poll::Ready(Retired::Unfinished));
     }
     assert_eq!(l.lanes[0].1.now.len(), actor::MAILBOX + 1);
     l.pump();
+    assert_eq!(pages.map(|root| files.live(root)), [false, true]);
     l.reply("StateExists", NetReply::Exists(true));
     l.reply("MarkerRead", NetReply::Exists(false));
     assert!(matches!(
@@ -1136,7 +1154,7 @@ async fn startup_fault_and_closing_are_barriers() {
 impl Lab {
     fn retire_now(&self) -> Poll<Retired> {
         let net = self.net.clone();
-        let mut r: Job<_> = Box::pin(async move { net.retire("t", None, 2, true).await });
+        let mut r: Job<_> = Box::pin(async move { net.retire(STORE, "t", None, 2, true).await });
         poll(&mut r)
     }
 }
@@ -1182,7 +1200,7 @@ async fn a_stale_eviction_does_not_consume_a_retry() {
     l.running();
     let _a = l.retire(true);
     let net = l.net.clone();
-    let _b = begin(async move { net.retire("t", None, 3, true).await });
+    let _b = begin(async move { net.retire(STORE, "t", None, 3, true).await });
     l.pump();
     l.ok("Evicted");
     l.bridge.error(l.next("Evicted"), "INTERNAL");
@@ -1854,6 +1872,90 @@ async fn cancelling_reclaim_preserves_only_independent_reasons_to_stop() {
             assert!(poll(job).is_ready());
         }
         assert!(l.lanes[0].0.drained());
+    }
+}
+
+/// Every way a retirement can begin, against owners of two networks: a
+/// waiting transfer, an attempt whose root the host still prepares, and a
+/// page that never dialed. The executor holds no record of any of them.
+#[tokio::test(start_paused = true)]
+async fn a_retirement_cuts_the_file_owners_of_its_network_in_the_same_turn() {
+    use crate::files::{
+        Registry,
+        queue::{Failure, row},
+        registry::{Kind, Refusal, Stamp},
+    };
+    let op = |serial| OperationId {
+        instance: 9,
+        serial,
+    };
+    let stamp = |network: &str, epoch| {
+        Some(Stamp {
+            binding: STORE,
+            network: network.into(),
+            epoch: crate::identity::SessionNetworkEpoch(epoch),
+        })
+    };
+    // A running node; none, so files are looked up; another retirement
+    // joining that lookup; and a proxy with no instance at all.
+    for (id, running, joining, asked, evicted) in [
+        ("t", true, false, 0, 1),
+        ("t", false, false, 1, 0),
+        ("t", false, true, 1, 0),
+        ("q", false, false, 0, 1),
+    ] {
+        let case = (id, running, joining);
+        let mut l = Lab::new();
+        let files = Registry::with_network(l.net.clone());
+        files.rebind(STORE);
+        let (lane, other) = if id == "t" { (0, "q") } else { (1, "t") };
+        if running {
+            l.running();
+        }
+        let config = l.catalog.records.lock().unwrap()[id].clone();
+        let net = l.net.clone();
+        let retire = |binding, epoch| {
+            let (net, config) = (net.clone(), Some(config.clone()));
+            begin(async move { net.retire(binding, id, config, epoch, true).await })
+        };
+        let run = files.start_queue("").unwrap();
+        let queue = |task, network| {
+            let stamp = stamp(network, 1);
+            files.enqueue(run, vec![(row(task), None)], stamp).unwrap()
+        };
+        queue("claimed", id);
+        let ticket = files.claim_task(run).unwrap().ticket;
+        queue("waiting", id);
+        queue("other", other);
+        for (serial, network, epoch) in [(1, id, 1), (2, other, 1), (3, id, 2)] {
+            let stamp = stamp(network, epoch);
+            files.admit(op(serial), Kind::Page, stamp).unwrap();
+        }
+        let _joined = joining.then(|| {
+            // Epochs count within one storage binding: this one cuts nothing.
+            let earlier = retire(op(4), 9);
+            assert!(l.step(lane, false));
+            assert_eq!(l.count("StateExists"), 1);
+            assert!(files.live(op(1)));
+            earlier
+        });
+
+        let _retired = retire(STORE, 2);
+        assert!(l.step(lane, false), "{case:?}");
+
+        assert!(!files.live(op(1)), "{case:?}");
+        assert!(files.live(op(2)) && files.live(op(3)), "{case:?}");
+        let rows = files.snapshot(run).unwrap().rows;
+        let errors: Vec<_> = rows.into_iter().map(|r| r.error).collect();
+        let cut = Some(Failure::Interrupted);
+        assert_eq!(errors, [cut.clone(), cut, None], "{case:?}");
+        let late = files.accept_attempt(&ticket, op(5), stamp(id, 1));
+        assert_eq!(late.err(), Some(Refusal::Revoked), "{case:?}");
+        let late = files.admit(op(6), Kind::Page, stamp(id, 1));
+        assert_eq!(late.err(), Some(Refusal::Revoked), "{case:?}");
+        // The turn went the intended way, and no call was answered yet.
+        assert_eq!(l.count("StateExists"), asked, "{case:?}");
+        assert_eq!(l.count("Evicted"), evicted, "{case:?}");
     }
 }
 

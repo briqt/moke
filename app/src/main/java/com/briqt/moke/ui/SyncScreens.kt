@@ -428,6 +428,7 @@ fun BackupScreen(
     onDecrypt: suspend (ByteArray, String?) -> OpenOutcome,
     onRelease: (BackupFile) -> Unit,
     onPlan: suspend (BackupFile, Set<RestoreCategory>, RestoreMode) -> SyncOutcome<BackupPreview>,
+    fileNetworks: () -> Set<String>,
     run: MokeViewModel.RestoreRun?,
     busy: MokeViewModel.BackupOp?,
     onStartRestore: (BackupPreview) -> Boolean,
@@ -501,7 +502,7 @@ fun BackupScreen(
                     detail = Detail.Loading
                     scope.launch { detail = decryptToDetail(d.blob, entered, onDecrypt) }
                 }
-                is Detail.Ready -> RestoreForm(d.bundle, onPlan, busy = busy != null || deleting,
+                is Detail.Ready -> RestoreForm(d.bundle, onPlan, fileNetworks, busy = busy != null || deleting,
                     onApply = { plan ->
                         // The surviving restore job now owns the open file.
                         if (onStartRestore(plan)) detail = Detail.Loading
@@ -563,10 +564,14 @@ private fun PasswordPrompt(wrong: Boolean, onUnlock: (String) -> Unit) {
     }
 }
 
+/** The preview names the affected networks but has no IDs, so any network in use counts. */
+internal fun stopsFiles(plan: BackupPreview, used: Set<String>): Boolean = plan.endsNetworks && used.isNotEmpty()
+
 @Composable
 private fun RestoreForm(
     bundle: BackupFile,
     onPlan: suspend (BackupFile, Set<RestoreCategory>, RestoreMode) -> SyncOutcome<BackupPreview>,
+    fileNetworks: () -> Set<String>,
     busy: Boolean,
     onApply: (BackupPreview) -> Unit,
 ) {
@@ -659,6 +664,7 @@ private fun RestoreForm(
             if (plan.hasRemovals && plan.danglingKeyRefs > 0) {
                 add(pluralStringResource(R.plurals.sync_preview_dangling_keys, plan.danglingKeyRefs, plan.danglingKeyRefs))
             }
+            if (stopsFiles(plan, fileNetworks())) add(stringResource(R.string.network_stops_files))
         }
         ConfirmDialog(
             title = stringResource(R.string.sync_restore_confirm_title),

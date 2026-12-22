@@ -18,6 +18,7 @@ import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.Route
 import com.briqt.moke.data.TmuxTargetStamp
+import com.briqt.moke.net.NetworkCuts
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.net.connectFailureText
@@ -171,6 +172,8 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
     private var cwdSource: TermSession? = null
     val isPaused: Boolean get() = _state.value.host != null && !work.isAttached()
     val canAutoRefresh: Boolean get() = work.isAttached() && _state.value.canUpload && !_viewerState.value.active
+    /** The network the attached page goes through, connected or not. */
+    internal val activeNetwork: String? get() = work.snapshot()?.page?.connection?.networkId
 
     fun open(
         host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?, from: TermSession?,
@@ -228,7 +231,9 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         if (config.refusal != null) return null
         val ticket = work.attach(KernelFiles(config.host, config.jump, appContext, config.network, config.networkEpoch, config.binding))
         work.commit(ticket) { _state.update { it.copy(browsingActive = true) } }
-        return ticket
+        // The caller read the route before; its network may have been revoked since.
+        (appContext as MokeApplication).kernelHost.networkCuts.value?.let(::cut)
+        return ticket.takeIf(work::current)
     }
 
     private fun connect(config: Configuration, from: TermSession?, preserve: Boolean) {
@@ -1004,6 +1009,25 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         pendingRecovery.add(old)
         observeRetirement(old, old.connection.retired)
         return old
+    }
+
+    /**
+     * Lets go of the page if its network was revoked under it. Everything shown stays, unsaved edits included,
+     * and nothing reconnects by itself. A page on another network or of a later epoch is not touched.
+     */
+    internal fun cut(cuts: NetworkCuts) {
+        if (work.snapshot()?.page?.connection?.endedBy(cuts) != true) return
+        val saving = _viewerState.value.saving
+        disconnect()
+        val ended = appContext.localized(R.string.session_connect_failed)
+        _state.update { it.copy(loading = false, browsingActive = false, error = it.error.ifBlank { ended }) }
+        _viewerState.update {
+            if (!it.active) it else it.copy(
+                loading = false, refreshing = false,
+                error = if (it.content == null) it.error.ifBlank { ended } else it.error,
+                saveError = if (saving) appContext.localized(R.string.sftp_save_expired) else it.saveError,
+            )
+        }
     }
 
     private fun observeRetirement(old: FilesWork.Page<KernelFiles>, result: Deferred<Boolean>) {

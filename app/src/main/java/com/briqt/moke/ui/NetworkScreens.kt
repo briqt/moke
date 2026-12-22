@@ -67,6 +67,7 @@ import com.briqt.moke.data.ProxyType
 import com.briqt.moke.data.StoreFailure
 import com.briqt.moke.data.StoreResult
 import com.briqt.moke.net.NetworkManager
+import com.briqt.moke.terminal.sftp.TransferTask
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
@@ -101,6 +102,10 @@ fun tailnetPhase(
         else -> TailnetPhase.NOT_LOGGED_IN
     }
 }
+
+/** Networks in use by the open file page and by transfers that have not ended. */
+internal fun fileNetworks(page: String?, tasks: List<TransferTask>): Set<String> =
+    setOfNotNull(page) + tasks.filter { it.active }.mapNotNull { it.destination?.networkId }
 
 @Composable
 fun tailnetPhaseLabel(p: TailnetPhase, leases: Int = 0): String {
@@ -258,6 +263,7 @@ fun NetworkEditScreen(
     hostsUsing: (String) -> Int,
     moshHostsUsing: (String) -> Int,
     liveSessionsUsing: (String) -> Int,
+    fileNetworks: () -> Set<String>,
     onWatch: (Boolean) -> Unit,
     onSave: suspend (NetworkEntry, Boolean) -> StoreResult<NetworkEntry>,
     onLogin: suspend (NetworkEntry, String, Boolean) -> StoreResult<NetworkEntry>,
@@ -462,6 +468,7 @@ fun NetworkEditScreen(
             val parts = buildList {
                 if (hosts > 0) add(pluralStringResource(R.plurals.network_delete_hosts, hosts, hosts))
                 if (sessions > 0) add(pluralStringResource(R.plurals.network_close_sessions, sessions, sessions))
+                if (id in fileNetworks()) add(stringResource(R.string.network_stops_files))
                 if (kind == NetworkKind.TAILSCALE && phase != TailnetPhase.NOT_LOGGED_IN) add(stringResource(R.string.network_delete_tailnet))
                 add(stringResource(R.string.network_delete_plain))
             }
@@ -471,7 +478,8 @@ fun NetworkEditScreen(
         if (confirmLogout) {
             val sessions = liveSessionsUsing(id)
             ConfirmDialog(stringResource(R.string.logout_title, stored.name), listOfNotNull(stringResource(R.string.logout_message),
-                if (sessions > 0) pluralStringResource(R.plurals.network_close_sessions, sessions, sessions) else null).joinToString("\n"), stringResource(R.string.action_logout),
+                if (sessions > 0) pluralStringResource(R.plurals.network_close_sessions, sessions, sessions) else null,
+                if (id in fileNetworks()) stringResource(R.string.network_stops_files) else null).joinToString("\n"), stringResource(R.string.action_logout),
                 destructive = true, onConfirm = { confirmLogout = false; storedAction(false) }, onDismiss = { confirmLogout = false })
         }
     }

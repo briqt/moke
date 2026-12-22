@@ -35,7 +35,7 @@ pub struct Kernel {
     pub port: port::Port,
     pub pools: executor::Pools,
     pub ssh: moke_ssh::runtime::SshExecutor,
-    pub files: files::Registry,
+    pub files: std::sync::Arc<files::Registry>,
     /// Closes and counts the local descriptors of every file owner.
     pub lane: files::local::Lane,
     /// The network runtime; unbound until the host opens a network root.

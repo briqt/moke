@@ -22,7 +22,8 @@ pub use due::{Connection, Holder, HolderKind, Lease, RelayLease};
 
 use crate::clock::Clock;
 use crate::control::{Admission, OperationId};
-use actor::{ActorRef, Now, Op, Use, UseOp, UseReply};
+use crate::files::registry::{NetworkCut, StoreBinding};
+use actor::{ActorRef, Now, Op, Revocation, Use, UseOp, UseReply};
 use bridge::{NetBridge, Secret};
 use moke_domain::network::codes::{NetCode, NetError};
 use moke_domain::network::devices::{Device, parse_devices};
@@ -32,7 +33,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -367,7 +368,12 @@ struct Hub {
     scope: GoScope,
     bound: Mutex<Option<Arc<Runtime>>>,
     last: Mutex<Option<OperationId>>,
+    files: FileOwners,
 }
+
+/// The file owners of the same kernel, set once when they are created.
+/// Weak, because the registry holds the network.
+type FileOwners = Arc<OnceLock<Weak<crate::files::Registry>>>;
 
 impl Default for Network {
     fn default() -> Self {
@@ -391,8 +397,15 @@ impl Network {
                 scope,
                 bound: Mutex::new(None),
                 last: Mutex::new(None),
+                files: FileOwners::default(),
             }),
         }
+    }
+
+    /// Lets retirements interrupt the owners `files` admits.
+    pub(crate) fn attach_files(&self, files: &Arc<crate::files::Registry>) {
+        let first = self.hub.files.set(Arc::downgrade(files)).is_ok();
+        debug_assert!(first, "a network serves the file owners of one kernel");
     }
 
     /// Binds the runtime to a network root. Returns at once; cleaning up
@@ -414,7 +427,7 @@ impl Network {
             return Admission::Busy;
         };
         *last = Some(bind.root);
-        *bound = Some(Runtime::start(bind, hold));
+        *bound = Some(Runtime::start(bind, hold, self.hub.files.clone()));
         Admission::Accepted
     }
 
@@ -541,8 +554,10 @@ impl Network {
     /// Revokes the network and retires its identity: `local_only` skips the
     /// logout. Resumes a retirement already under way. `config` is the
     /// stored record, if any, which a temporary start for the logout needs.
+    /// File owners admitted below `epoch` of the store `binding` are cut.
     pub async fn retire(
         &self,
+        binding: StoreBinding,
         id: &str,
         config: Option<Config>,
         epoch: u64,
@@ -551,7 +566,13 @@ impl Network {
         let Some(rt) = self.runtime() else {
             return Retired::Unfinished;
         };
-        rt.retire(id, config, epoch, local_only).await
+        let revocation = Revocation {
+            binding,
+            config,
+            epoch,
+            local_only,
+        };
+        rt.retire(id, revocation).await
     }
 
     /// A committed membership change. The executor keeps outstanding
@@ -846,19 +867,24 @@ pub(crate) struct Runtime {
     pub(crate) hub: mpsc::UnboundedSender<reap::HubMsg>,
     scope: Mutex<Option<ScopeHold>>,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    files: FileOwners,
 }
 
 use due::{Gates, Table, Work};
 
 impl Runtime {
-    fn start(bind: Bind, hold: ScopeHold) -> Arc<Self> {
-        let (rt, hub_rx) = Self::build(bind, hold);
+    fn start(bind: Bind, hold: ScopeHold, files: FileOwners) -> Arc<Self> {
+        let (rt, hub_rx) = Self::build(bind, hold, files);
         let task = rt.handle.spawn(reap::hub(rt.clone(), hub_rx));
         rt.tasks.lock().unwrap().push(task);
         rt
     }
 
-    fn build(bind: Bind, hold: ScopeHold) -> (Arc<Self>, mpsc::UnboundedReceiver<reap::HubMsg>) {
+    fn build(
+        bind: Bind,
+        hold: ScopeHold,
+        files: FileOwners,
+    ) -> (Arc<Self>, mpsc::UnboundedReceiver<reap::HubMsg>) {
         let (hub, hub_rx) = mpsc::unbounded_channel();
         let rt = Arc::new(Self {
             root: bind.root,
@@ -882,8 +908,18 @@ impl Runtime {
             hub,
             scope: Mutex::new(Some(hold)),
             tasks: Mutex::new(Vec::new()),
+            files,
         });
         (rt, hub_rx)
+    }
+
+    /// Interrupts the file owners of `cut`. The registry seals each root it
+    /// revokes while it holds its own lock, and sealing takes [Hub::bound],
+    /// the table and the executor list in turn: hold none of the four here.
+    fn cut_files(&self, cut: &NetworkCut) {
+        if let Some(files) = self.files.get().and_then(Weak::upgrade) {
+            files.interrupt_network(cut);
+        }
     }
 
     pub(crate) fn next_due(&self) -> u64 {
@@ -1144,26 +1180,18 @@ impl Runtime {
         }
     }
 
-    async fn retire(
-        self: &Arc<Self>,
-        id: &str,
-        config: Option<Config>,
-        epoch: u64,
-        local_only: bool,
-    ) -> Retired {
+    async fn retire(self: &Arc<Self>, id: &str, revocation: Revocation) -> Retired {
         let Ok(actor) = self.actor(id) else {
             return Retired::Unfinished;
         };
         let Ok(slot) = actor.control_slots.clone().try_acquire_owned() else {
-            actor.overflow(config, epoch, local_only);
+            actor.overflow(revocation);
             return Retired::Unfinished;
         };
         let (tx, rx) = oneshot::channel();
         let _ = actor.now.send(Now::Retire {
             _slot: slot,
-            config,
-            epoch,
-            local_only,
+            revocation,
             reply: tx,
         });
         rx.await.unwrap_or(Retired::Unfinished)

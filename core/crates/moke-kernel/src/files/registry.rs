@@ -10,7 +10,7 @@ use crate::{
 };
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{sync::oneshot, time::Instant};
@@ -172,14 +172,18 @@ pub struct Registry {
     signal: watch::Sender<u64>,
 }
 impl Registry {
-    pub(crate) fn with_network(network: crate::network::Network) -> Self {
-        Self {
+    /// The registry seals its roots in `network`, whose retirements in turn
+    /// interrupt what this registry admitted.
+    pub(crate) fn with_network(network: crate::network::Network) -> Arc<Self> {
+        let files = Arc::new(Self {
             book: Mutex::new(Book {
-                network: Some(network),
+                network: Some(network.clone()),
                 ..Default::default()
             }),
             ..Default::default()
-        }
+        });
+        network.attach_files(&files);
+        files
     }
     pub fn rebind(&self, binding: StoreBinding) {
         let mut b = self.book.lock().unwrap();

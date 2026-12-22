@@ -708,6 +708,9 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     fun liveSessionsUsing(networkId: String): Int =
         sessions.sessions.value.count { it.network?.id == networkId && it.alive.value }
 
+    /** 文件页和未结束的传输正在使用的网络（退出、删除或重置这些网络时会中止）。 */
+    fun fileNetworks(): Set<String> = fileNetworks(filesController.activeNetwork, transfers.tasks.value)
+
     /** 点主机连接之前、本地就能知道的问题（不必开一个注定失败的会话）。 */
     sealed interface Preflight {
         data object Ok : Preflight
@@ -955,7 +958,10 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- 文件（SFTP） ----------
 
     // A page left open when this model goes still gives its root and quota back.
-    private val filesController = FilesController(app, viewModelScope).also { files -> addCloseable { files.close() } }
+    private val filesController = FilesController(app, viewModelScope).also { files ->
+        addCloseable { files.close() }
+        viewModelScope.launch { application.kernelHost.networkCuts.collect { it?.let(files::cut) } }
+    }
     val filesState: StateFlow<FilesUiState> = filesController.state
     val fileViewerState: StateFlow<FileViewerUiState> = filesController.viewerState
 

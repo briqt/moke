@@ -58,6 +58,8 @@ class BackupPreview internal constructor(
     val danglingNetworkRefs = obj.getInt("danglingNetworks")
     val removedNames = listOfNotNull(hosts, keys, networks).flatMap { it.removed }
     val hasRemovals = removedNames.isNotEmpty() || (fingerprints?.removed ?: 0) > 0
+    /** The restore removes a network on this device or resets its identity. */
+    val endsNetworks = networks?.let { it.removed.isNotEmpty() || it.identityReset.isNotEmpty() } == true
     val hasChanges = settings || listOfNotNull(hosts, keys, networks).any { !it.isEmpty || it.layoutChanged } ||
         fingerprints?.let { it.added > 0 || it.updated > 0 || it.removed > 0 } == true
 }

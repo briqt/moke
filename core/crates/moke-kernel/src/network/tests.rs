@@ -392,6 +392,11 @@ const NET_ROOT: OperationId = OperationId {
     instance: 30,
     serial: 5,
 };
+/// The storage binding whose epochs the retirements count in.
+const STORE: OperationId = OperationId {
+    instance: 30,
+    serial: 4,
+};
 const LIMIT: Duration = Duration::from_secs(600);
 
 fn running(leases: u32) -> NetReply {
@@ -655,7 +660,7 @@ impl Rig {
         let net = self.net.clone();
         let config = self.catalog.records.lock().unwrap().get(id).cloned();
         let id = id.to_owned();
-        tokio::spawn(async move { net.retire(&id, config, 2, local_only).await })
+        tokio::spawn(async move { net.retire(STORE, &id, config, 2, local_only).await })
     }
 }
 
@@ -2059,7 +2064,7 @@ async fn e6_returns_are_sent_again_until_one_succeeds_steps() {
     // Delivered and overdue: sent again while the old one is still open.
     let (fourth, _) = rig.expect(cancel).await;
     let net = rig.net.clone();
-    let retiring = tokio::spawn(async move { net.retire("p", None, 2, true).await });
+    let retiring = tokio::spawn(async move { net.retire(STORE, "p", None, 2, true).await });
     rig.expire(Duration::from_secs(31)).await;
     let (fifth, _) = rig.expect(cancel).await;
     assert_eq!(within(retiring).await.unwrap(), Retired::Unfinished);
@@ -2072,7 +2077,7 @@ async fn e6_returns_are_sent_again_until_one_succeeds_steps() {
     // The superseded request answers late: nothing more happens.
     rig.answer(fourth, NetReply::Done).await;
     let net = rig.net.clone();
-    let retiring = tokio::spawn(async move { net.retire("p", None, 2, true).await });
+    let retiring = tokio::spawn(async move { net.retire(STORE, "p", None, 2, true).await });
     let (stop, _) = rig.expect(|c| matches!(c, NetCall::Stop { .. })).await;
     rig.answer(stop, NetReply::Done).await;
     assert_eq!(

@@ -6,6 +6,7 @@ import android.os.SystemClock
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.*
 import com.briqt.moke.data.*
+import com.briqt.moke.net.NetworkCuts
 import com.briqt.moke.net.NetworkException
 import com.briqt.moke.net.NetHost
 import com.briqt.moke.net.connectFailureText
@@ -19,6 +20,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
@@ -143,7 +146,12 @@ internal class KernelHost(
         }
     }
 
+    private val cuts = MutableStateFlow<NetworkCuts?>(null)
+    /** For file pages, which belong to an activity. The kernel has already ended their work. */
+    internal val networkCuts: StateFlow<NetworkCuts?> = cuts.asStateFlow()
+
     internal suspend fun evicted(id: String, epoch: ULong): Boolean = withContext(Dispatchers.Main.immediate) {
+        cuts.update { last -> (last?.takeIf { it.binding == storeRoot } ?: NetworkCuts(storeRoot)).with(id, epoch) }
         app.sessions.sessions.value.filter {
             it.network?.id == id && it.scopeKey.networkEpoch.toULong() < epoch
         }.forEach { app.sessions.close(it.id) }

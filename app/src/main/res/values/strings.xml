@@ -619,6 +619,7 @@
         <item quantity="one">%1$d session connected through it will be closed.</item>
         <item quantity="other">%1$d sessions connected through it will be closed.</item>
     </plurals>
+    <string name="network_stops_files">File pages and transfers using the affected network will stop.</string>
     <string name="network_delete_tailnet">This phone also leaves the tailnet.</string>
     <string name="network_delete_plain">This can\'t be undone.</string>
     <string name="network_logout_offline">This phone\'s login to “%1$s” was removed, but the control server could not be told. Remove this device in its admin console.</string>

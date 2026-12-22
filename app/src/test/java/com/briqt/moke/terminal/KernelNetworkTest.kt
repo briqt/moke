@@ -4,8 +4,12 @@ import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.Admission
 import com.briqt.moke.core.uniffi.NetworkCleanupResult
 import com.briqt.moke.core.uniffi.NetworkFailure
+import com.briqt.moke.core.uniffi.OperationId
+import com.briqt.moke.core.uniffi.Phase
+import com.briqt.moke.core.uniffi.PreviewFormat
 import com.briqt.moke.core.uniffi.StoreEdit
 import com.briqt.moke.core.uniffi.StoreStatus
 import com.briqt.moke.data.Host
@@ -18,10 +22,29 @@ import com.briqt.moke.localized
 import com.briqt.moke.net.NetHost
 import com.briqt.moke.net.NetHostTest
 import com.briqt.moke.net.RecoveryKind
+import com.briqt.moke.terminal.sftp.DecodedText
+import com.briqt.moke.terminal.sftp.EnqueueResult
+import com.briqt.moke.terminal.sftp.KernelFiles
+import com.briqt.moke.terminal.sftp.LineEnding
+import com.briqt.moke.terminal.sftp.RemoteEntry
+import com.briqt.moke.terminal.sftp.RemoteFileContent
+import com.briqt.moke.terminal.sftp.RemoteFileSnapshot
+import com.briqt.moke.terminal.sftp.TextCharset
+import com.briqt.moke.terminal.sftp.TransferOwner
+import com.briqt.moke.terminal.sftp.TransferState
+import com.briqt.moke.terminal.sftp.TransferStorage
+import com.briqt.moke.terminal.sftp.UploadDestination
+import com.briqt.moke.ui.DocViewMode
+import com.briqt.moke.ui.FileViewerUiState
+import com.briqt.moke.ui.FilesController
+import com.briqt.moke.ui.FilesWork
+import com.briqt.moke.ui.MokeViewModel
 import com.briqt.moke.ui.PreviewTestStorage
 import com.briqt.moke.ui.finishTerminalApplication
 import com.briqt.moke.ui.networkPrepared
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
@@ -112,5 +135,106 @@ class KernelNetworkTest {
             app.kernelHost.start().networkLoginBegin(network.id, 1uL, prepared.networkPrepared(), "")
         }.exceptionOrNull()
         assertEquals("ROUTE_CHANGED", (failure as NetworkFailure.Failed).code)
+    }
+
+    /** Reaches what a page or the host keeps to itself; everything else in the test is the real thing. */
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> Any.hidden(name: String): T = javaClass.getDeclaredField(name).apply { isAccessible = true }.get(this) as T
+
+    @Test(timeout = 60_000)
+    fun logoutEndsFileWorkOnItsNetworkAndLeavesTheRest(): Unit = runBlocking {
+        val host = app.kernelHost
+        val dials = CopyOnWriteArrayList<Pair<String, String?>>()
+        host.netRequests = NetHost(app, host.scope, host::networkPathChanged, bridge = object : NetHostTest.Bridge() {
+            override fun openDial(instance: String, fileRoot: String?): String {
+                dials.add(instance to fileRoot)
+                throw Exception("""{"code":"NAME_NOT_FOUND","detail":"unavailable"}""")
+            }
+            override fun leases(instance: String) = 0L
+            override fun stop(instance: String) {}
+        }, snapshot = { "{}" }, observe = {}, evicted = host::evicted)
+        prepare()
+        val sibling = network.copy(id = "sibling", name = "Sibling")
+        val neighbor = target.copy(id = "neighbor", networkId = sibling.id)
+        assertTrue(app.kernelStores.putNetwork(sibling, false) is Saved)
+        assertTrue(app.kernelStores.putHost(neighbor, false) is Saved)
+
+        val (kernel, binding) = host.storeBinding()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        val vm = MokeViewModel(app)
+        val old: FilesController = vm.hidden("filesController")
+        val (other, newer, late) = List(3) { FilesController(app, scope) }
+        fun FilesController.page(): KernelFiles? = hidden<FilesWork<KernelFiles>>("work").snapshot()?.page?.connection
+        suspend fun FilesController.phase(): Phase? = checkNotNull(page()?.authentication?.fileRoot).split(':')
+            .let { (instance, serial) -> kernel.filesLookup(OperationId(instance.toULong(), serial.toULong())) }
+        val releases = CompletableDeferred<Unit>()
+        try {
+            vm.openFiles(target.summary())
+            other.open(neighbor.summary(), null, sibling.summary(), null, binding = binding)
+            newer.open(target.summary(), null, network.summary(), null, networkEpoch = 1, binding = binding)
+            until { listOf(old, other, newer).all { it.state.value.error.isNotEmpty() } }
+            for (page in listOf(old, other, newer)) assertEquals(Phase.OPEN, page.phase())
+            val opened = checkNotNull(old.page()?.authentication?.fileRoot)
+            assertEquals(setOf(network.id), vm.fileNetworks())
+            // An edit whose last save was never confirmed.
+            val draft = FileViewerUiState(
+                active = true, path = "/a", name = "a", docMode = DocViewMode.EDIT, dirty = true, canUndo = true,
+                content = RemoteFileContent.Text(RemoteFileSnapshot("/a", "a", 1, 1, false, false, null, ""), PreviewFormat.CODE_OR_TEXT,
+                    DecodedText("a", TextCharset.UTF_8, false, LineEnding.LF)),
+                editRevision = 4, documentRevision = 2, reviewRequired = true,
+            )
+            old.hidden<MutableStateFlow<FileViewerUiState>>("_viewerState").value = draft
+            val untouched = listOf(other, newer).map { it.state.value }
+
+            val transfers = app.transfers
+            until { transfers.storage.value is TransferStorage.Ready }
+            suspend fun download(on: Host, via: NetworkEntry) = assertEquals(EnqueueResult.Added, transfers.enqueueDownload(
+                on.summary(), RemoteEntry(on.id, "/${on.id}", false, false, 1, 1, ""), null,
+                UploadDestination.from(on.summary(), null, via.summary())))
+            fun task(on: Host) = transfers.tasks.value.single { it.hostId == on.id }
+            // Admissions wait here, so the first transfer stays between its claim and its root.
+            val edit = StoreEdit.NetworkLogout(network.summary().routeSpec(), null)
+            val logout = async {
+                checkNotNull(host.storeAdmission(binding) { _, id ->
+                    download(target, network)
+                    val work: KernelHost.WorkTable = host.hidden("work")
+                    until { work.values.any { it.owner is TransferOwner } }
+                    download(neighbor, sibling)
+                    host.networkActions.begin(id.serial, edit)
+                    assertEquals(Admission.ACCEPTED, kernel.storeSubmit(binding, id, edit))
+                    releases.await()
+                    id
+                })
+            }
+            until { old.page() == null || logout.isCompleted }
+            until { !task(target).active }
+            assertEquals(TransferState.FAILED to app.localized(R.string.transfer_interrupted), task(target).run { state to error })
+            assertFalse(old.state.value.browsingActive)
+            assertEquals(draft, vm.fileViewerState.value)
+            // Every page may hear the same cut again. Only one that is older ends.
+            val cuts = checkNotNull(host.networkCuts.value)
+            for (page in listOf(other, newer)) {
+                page.cut(cuts)
+                assertEquals(Phase.OPEN, page.phase())
+            }
+            assertEquals(untouched, listOf(other, newer).map { it.state.value })
+            late.open(target.summary(), null, network.summary(), null, binding = binding)
+            assertNull(late.page())
+            assertEquals(app.localized(R.string.session_connect_failed), late.state.value.error)
+            assertFalse(late.state.value.loading)
+
+            releases.complete(Unit)
+            val result = async { kernel.storeResult(binding, logout.await()) }
+            until { result.isCompleted && !task(neighbor).active }
+            assertEquals(NetworkCleanupResult.Cleared(true), result.await()?.cleanup)
+            // The other network's transfer got its turn and failed for its own reason.
+            assertEquals(app.localized(R.string.net_err_name_not_found, sibling.name), task(neighbor).error)
+            assertEquals(setOf(opened), dials.filter { it.first == network.id }.mapNotNull { it.second }.toSet() - newer.page()?.authentication?.fileRoot)
+        } finally {
+            releases.complete(Unit)
+            vm.closeFiles()
+            listOf(other, newer, late).forEach { it.close() }
+            scope.cancel()
+        }
     }
 }

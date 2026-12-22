@@ -14,6 +14,7 @@ use super::retire::RetireRun;
 use super::{Config, Grant, Live, Retired, Runtime, Setup};
 use crate::clock::{Deadline, ResumeFacts, Wake};
 use crate::control::OperationId;
+use crate::files::registry::StoreBinding;
 use moke_domain::network::codes::{NetCode, NetError};
 use moke_domain::network::due::{self, Channel, Event, Kind, Record, Settlement, Stage, Verdict};
 use moke_domain::network::machine::{
@@ -259,9 +260,7 @@ pub(crate) enum Now {
     Overflow,
     Retire {
         _slot: tokio::sync::OwnedSemaphorePermit,
-        config: Option<Config>,
-        epoch: u64,
-        local_only: bool,
+        revocation: Revocation,
         reply: oneshot::Sender<Retired>,
     },
     PrepareControl {
@@ -353,31 +352,31 @@ pub(super) enum Access {
     Login,
 }
 
-struct Revocation {
-    config: Option<Config>,
-    epoch: u64,
-    local_only: bool,
+/// What one retirement asks for. `epoch` counts within `binding` only.
+pub(crate) struct Revocation {
+    pub binding: StoreBinding,
+    pub config: Option<Config>,
+    pub epoch: u64,
+    pub local_only: bool,
 }
 type Overflow = Arc<std::sync::Mutex<Option<Revocation>>>;
 
 impl ActorRef {
     // Admission of another waiter can fail, but a revocation must stick.
-    pub(super) fn overflow(&self, config: Option<Config>, epoch: u64, local_only: bool) {
+    pub(super) fn overflow(&self, next: Revocation) {
         let mut pending = self.overflow.lock().unwrap();
         if let Some(r) = pending.as_mut() {
-            r.local_only &= local_only;
-            if epoch >= r.epoch {
-                r.epoch = epoch;
-                if config.is_some() {
-                    r.config = config;
+            r.local_only &= next.local_only;
+            // A later binding starts its epochs again.
+            if (next.binding.serial, next.epoch) >= (r.binding.serial, r.epoch) {
+                r.binding = next.binding;
+                r.epoch = next.epoch;
+                if next.config.is_some() {
+                    r.config = next.config;
                 }
             }
         } else {
-            *pending = Some(Revocation {
-                config,
-                epoch,
-                local_only,
-            });
+            *pending = Some(next);
             let _ = self.now.send(Now::Overflow);
         }
     }
@@ -3000,16 +2999,14 @@ impl Actor {
             Now::Overflow => {
                 let r = self.overflow.lock().unwrap().take();
                 if let Some(r) = r {
-                    self.begin_retire(r.config, r.epoch, r.local_only, None);
+                    self.begin_retire(r, None);
                 }
             }
             Now::Retire {
                 _slot,
-                config,
-                epoch,
-                local_only,
+                revocation,
                 reply,
-            } => self.begin_retire(config, epoch, local_only, Some(reply)),
+            } => self.begin_retire(revocation, Some(reply)),
             Now::PrepareControl { lineage, reply, .. } => self.prepare_control(lineage, reply),
             Now::LoginEnd => {}
             Now::LoginReviewed { attempt, fresh } => self.login_reviewed(attempt, fresh),

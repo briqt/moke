@@ -29,6 +29,10 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 
 const LIMIT: Duration = Duration::from_secs(60);
+const STORE: OperationId = OperationId {
+    instance: 77,
+    serial: 2,
+};
 const ROOT: OperationId = OperationId {
     instance: 77,
     serial: 1,
@@ -340,7 +344,7 @@ async fn dial(net: &Network, config: &Config, holder: Holder) -> moke_kernel::ne
 async fn retire_until_cleared(net: &Network) -> Retired {
     let deadline = Instant::now() + LIMIT;
     loop {
-        let result = tokio::time::timeout(LIMIT, net.retire("p", None, 2, true))
+        let result = tokio::time::timeout(LIMIT, net.retire(STORE, "p", None, 2, true))
             .await
             .unwrap();
         if result != Retired::Unfinished || Instant::now() > deadline {
@@ -385,7 +389,7 @@ async fn a_lease_taken_after_sampling_turns_the_stop_busy() {
     dial(&net, &config, holder(10, || {})).await.complete(false);
     let instance = bridge.started.lock().unwrap().clone().unwrap();
     *bridge.sneak.lock().unwrap() = Some(instance.clone());
-    let first = tokio::time::timeout(LIMIT, net.retire("p", None, 2, true))
+    let first = tokio::time::timeout(LIMIT, net.retire(STORE, "p", None, 2, true))
         .await
         .unwrap();
     assert_eq!(first, Retired::Unfinished);

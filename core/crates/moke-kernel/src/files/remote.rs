@@ -260,6 +260,8 @@ impl<H: Handshake> Dialer<H> {
             dial: crate::platform::NetworkDial::new(crate::network::Holder {
                 root: self.root,
                 kind: crate::network::HolderKind::Files,
+                // A retirement cuts file roots through their registry, which
+                // also knows the ones that hold no ticket.
                 revoke: Arc::new(|| {}),
             }),
         });

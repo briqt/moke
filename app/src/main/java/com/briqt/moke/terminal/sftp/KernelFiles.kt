@@ -20,6 +20,7 @@ import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.Route
 import com.briqt.moke.data.routeSpec
 import com.briqt.moke.localized
+import com.briqt.moke.net.NetworkCuts
 import com.briqt.moke.net.fileDialsDrained
 import com.briqt.moke.terminal.FILE_RETIREMENT_MILLIS
 import com.briqt.moke.terminal.HostAttempt
@@ -67,6 +68,7 @@ internal class KernelFiles(
     private val resolveBeforeAdmission = expectedEpoch != null && storageRoot == null
     private val binding = access.bind(Route.Ok(host, jumpHost, network), expectedEpoch)
     internal val networkId = network?.id
+    internal fun endedBy(cuts: NetworkCuts) = cuts.cover(expectedBinding, networkId, binding.networkEpoch)
     /** The attempt of the admitted root, or the one the next admission uses. */
     @Volatile private var attempt = HostAttempt(app, access, binding) {}
     internal val authentication: HostAttempt get() = attempt
