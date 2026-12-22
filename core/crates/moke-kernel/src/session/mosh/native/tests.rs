@@ -11,7 +11,9 @@ use crate::{
         fake::FakeBridge,
     },
     platform::DialApproval,
+    port::Port,
     session::fake,
+    store::{Block, ReadState, Storage, StoreCall, StoreReply},
 };
 
 struct Proxy;
@@ -65,6 +67,11 @@ async fn refresh_retries_route_reads_after_progress_has_ended() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn refresh_resumes_once_the_stored_route_can_be_read_again() {
+    exercise(Scenario::Unreadable).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_changed_route_still_revokes_after_progress_has_ended() {
     exercise(Scenario::ReadFailure("ROUTE_CHANGED")).await;
 }
@@ -89,6 +96,7 @@ enum Scenario {
     Pending,
     Failure(&'static str),
     ReadFailure(&'static str),
+    Unreadable,
     Fence,
     Invalid,
     Abandon,
@@ -97,6 +105,33 @@ enum Scenario {
 
 fn refreshes(bridge: &FakeBridge) -> Vec<u64> {
     bridge.find(|c| matches!(c, NetCall::RefreshLocalRelay { .. }))
+}
+
+/// Answers a route request from the real store, as the host does.
+async fn answer_from_store(
+    port: Port,
+    store: Storage,
+    id: crate::control::RequestId,
+    target: moke_domain::EffectiveTarget,
+) {
+    let names = vec![Block::Hosts, Block::Networks, Block::Keys];
+    let view = store.view(fake::op(4), names, true, false).await.unwrap();
+    assert_eq!(view.blocks[0].name, Block::Hosts);
+    let answer = match view.blocks[0].state {
+        ReadState::Unreadable => HostAnswer::Failure {
+            code: Some("INTERNAL".into()),
+            message: "unavailable".into(),
+        },
+        state => {
+            assert_eq!(state, ReadState::Values);
+            HostAnswer::Route {
+                target,
+                epoch: 1,
+                lineage: view.lineage,
+            }
+        }
+    };
+    port.host_answer(id, answer).await.unwrap();
 }
 
 async fn exercise(case: Scenario) {
@@ -123,6 +158,9 @@ async fn exercise(case: Scenario) {
         let mut updates = bridge.subscribe();
         let (terminal, mut ended) = mpsc::unbounded_channel();
         let checks = std::cell::Cell::new(0);
+        let store = Storage::default();
+        assert_eq!(store.open(&port, fake::op(4)), Admission::Accepted);
+        let physical = std::cell::RefCell::new(Vec::new());
         let serving = async {
             let mut count = 0;
             let mut fence = None;
@@ -159,7 +197,24 @@ async fn exercise(case: Scenario) {
                                 terminal.send(outcome).unwrap();
                             }
                             if let Notice::Request{id,..}=item {
-                                assert!(matches!(port.host_request(id).await.unwrap(),Some((HostRequest::Route{jump:false,..},_))));
+                                let (request, _) = port.host_request(id).await.unwrap().unwrap();
+                                if let HostRequest::Storage { call: StoreCall::Read { name, .. } } = request {
+                                    // The first read of the hosts cannot be decrypted.
+                                    let reply = match name {
+                                        Block::Hosts if !physical.borrow().contains(&name) => StoreReply::Unreadable,
+                                        Block::Hosts => StoreReply::Present { version: 1, bytes: br#"[{"id":"h"}]"#.to_vec().into() },
+                                        _ => StoreReply::Missing { version: 1 },
+                                    };
+                                    physical.borrow_mut().push(name);
+                                    port.host_answer(id, HostAnswer::Storage { reply }).await.unwrap();
+                                    continue;
+                                }
+                                assert!(matches!(request, HostRequest::Route { jump: false, .. }));
+                                if case == Scenario::Unreadable && refreshes(&bridge).len() == 1 {
+                                    checks.set(checks.get() + 1);
+                                    tokio::spawn(answer_from_store(port.clone(), store.clone(), id, target.clone()));
+                                    continue;
+                                }
                                 if let Scenario::ReadFailure(code) = case
                                     && refreshes(&bridge).len() == 1
                                 {
@@ -341,7 +396,14 @@ async fn exercise(case: Scenario) {
                     result = &mut reply => panic!("unresolved request finished: {result:?}"),
                     second = call(2) => second,
                 };
-                if matches!(case, Scenario::Fence | Scenario::ReadFailure(_)) {
+                if case == Scenario::Unreadable {
+                    use Block::*;
+                    assert_eq!(*physical.borrow(), [Hosts, Networks, Keys, Hosts]);
+                }
+                if matches!(
+                    case,
+                    Scenario::Fence | Scenario::ReadFailure(_) | Scenario::Unreadable
+                ) {
                     assert_eq!(checks.get(), 2);
                     assert!(before.elapsed() >= Duration::from_millis(1000));
                 }

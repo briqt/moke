@@ -961,6 +961,55 @@ async fn checkpoint_receipt_loss_fences_only_that_block_and_stop_waits_for_seal(
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_waiting_view_reads_again_only_what_was_unreadable_before_it() {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let (store, port, root) = (Storage::default(), port(), id(1));
+        let mut host = start(&store, &port, root);
+        let names = [Block::Hosts, Block::Networks, Block::Keys];
+        // Each call must read exactly these blocks from the host, in order.
+        let mut view = async |wait: bool, reads: Vec<(Block, StoreReply)>| {
+            let (view, ()) = tokio::join!(store.view(root, names.to_vec(), wait, false), async {
+                for (expected, reply) in reads {
+                    let (call, tx) = next(&mut host).await;
+                    assert!(matches!(call, StoreCall::Read { name, .. } if name == expected));
+                    answer(tx, reply);
+                }
+            });
+            assert!(host.try_recv().is_err());
+            let view = view.unwrap();
+            (names.map(|name| view.block(name).state), view.lineage)
+        };
+        let hosts = || StoreReply::Present {
+            version: 4,
+            bytes: br#"[{"id":"h"}]"#.to_vec().into(),
+        };
+        let missing = || StoreReply::Missing { version: 1 };
+        use ReadState::*;
+        let first = vec![
+            (Block::Hosts, StoreReply::Unreadable),
+            (Block::Networks, missing()),
+            (Block::Keys, missing()),
+        ];
+        let (states, lineage) = view(true, first).await;
+        assert_eq!(states, [Unreadable, Missing, Missing]);
+        // An immediate view keeps the cached answer. A waiting one asks again,
+        // which by itself does not move the route.
+        assert_eq!(view(false, vec![]).await, (states, lineage));
+        let again = vec![(Block::Hosts, StoreReply::Unreadable)];
+        assert_eq!(view(true, again).await, (states, lineage));
+        let (states, recovered) = view(true, vec![(Block::Hosts, hosts())]).await;
+        assert_eq!(states, [Values, Missing, Missing]);
+        assert!(recovered > lineage);
+        for wait in [true, false] {
+            assert_eq!(view(wait, vec![]).await, (states, recovered));
+        }
+        finish(&store, root, &mut host).await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_full_store_cannot_prove_that_a_network_disappeared() {
     use crate::network::{Bind, fake::FakeBridge};
     use moke_domain::network::codes::NetCode;
@@ -995,10 +1044,16 @@ async fn a_full_store_cannot_prove_that_a_network_disappeared() {
         assert_eq!(net.devices("n").await.unwrap_err(), NetCode::Busy);
         answer(reply, StoreReply::Unreadable);
         first.await.unwrap();
+        // The views that queued behind the failed read share a single new one.
+        answer(next(&mut host).await.1, StoreReply::Unreadable);
         for view in waiting {
             view.await.unwrap();
         }
-        assert_eq!(net.devices("n").await.unwrap_err(), NetCode::Internal);
+        assert!(host.try_recv().is_err());
+        let (devices, ()) = tokio::join!(net.devices("n"), async {
+            answer(next(&mut host).await.1, StoreReply::Unreadable);
+        });
+        assert_eq!(devices.unwrap_err(), NetCode::Internal);
         finish(&store, root, &mut host).await;
     })
     .await

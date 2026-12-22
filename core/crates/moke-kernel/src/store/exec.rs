@@ -34,6 +34,8 @@ pub(super) enum Message {
         names: Vec<Block>,
         policy: ReadPolicy,
         refresh: bool,
+        // Physical reads already started when the caller asked.
+        since: u64,
         tx: oneshot::Sender<StoreView>,
     },
 }
@@ -46,6 +48,8 @@ pub(super) struct Cache {
     pub pending: HashSet<Block>,
     pub trust_reserved: bool,
     revision: u64,
+    // The number of the latest physical read of each block.
+    reads: HashMap<Block, u64>,
 }
 
 impl Block {
@@ -83,6 +87,15 @@ impl Cache {
                 bytes,
             },
         );
+    }
+    /// Whether the block's latest read started before a view that knew of
+    /// `since` reads was requested, and could not open it. Views queued
+    /// behind a failing read share the next one instead of each repeating it.
+    fn unreadable_before(&self, name: Block, since: u64) -> bool {
+        self.blocks
+            .get(&name)
+            .is_some_and(|block| block.state == ReadState::Unreadable)
+            && self.reads.get(&name).is_none_or(|read| *read <= since)
     }
     fn forget(&mut self, name: Block) {
         self.blocks.remove(&name);
@@ -343,6 +356,7 @@ impl<B: Blobs> Executor<B> {
                 names,
                 policy,
                 refresh,
+                since,
                 tx,
             } => {
                 if tx.is_closed() {
@@ -365,14 +379,19 @@ impl<B: Blobs> Executor<B> {
                             names,
                             policy,
                             refresh,
+                            since,
                             tx,
                         });
                     }
                     return;
                 }
                 for name in &names {
+                    // A waiting caller asks again until its route is readable,
+                    // so an earlier failure to open a block cannot answer it.
+                    let retry =
+                        policy == ReadPolicy::Wait && self.cache.unreadable_before(*name, since);
                     if !self.cache.pending.contains(name)
-                        && (refresh || !self.cache.blocks.contains_key(name))
+                        && (refresh || retry || !self.cache.blocks.contains_key(name))
                     {
                         // A transport refusal or missing answer leaves the whole
                         // read indeterminate. A definite I/O failure is per catalog.
@@ -459,6 +478,7 @@ impl<B: Blobs> Executor<B> {
         }
     }
     async fn load(&mut self, name: Block) -> Result<(), StoreStatus> {
+        self.cache.reads.insert(name, self.registry.begin_read());
         let result = self
             .backend
             .request(StoreCall::Read {

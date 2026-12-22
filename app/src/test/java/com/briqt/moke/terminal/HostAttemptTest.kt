@@ -6,6 +6,9 @@ import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.HostAnswer
 import com.briqt.moke.core.uniffi.HostRequest
 import com.briqt.moke.core.uniffi.HostWork
+import com.briqt.moke.core.uniffi.Block
+import com.briqt.moke.core.uniffi.StoreCall
+import com.briqt.moke.core.uniffi.StoreReply
 import com.briqt.moke.data.AuthType
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.NetworkEntry
@@ -93,6 +96,36 @@ class HostAttemptTest {
         resume(1, false)
         settled.clear()
         resume(round.incrementAndGet(), true)
+    }
+
+    @Test(timeout = 20_000)
+    fun resumeRecoversOnceTheStoredRouteCanBeReadAgain(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        app.maintenance?.join()
+        val host = Host(host = "recovering.example")
+        assertTrue(app.kernelStores.putHost(host, false) is Saved)
+        val writes = AtomicInteger()
+        val reads = AtomicInteger()
+        app.kernelHost.storeRequests = object : KernelHost.StoreRequests {
+            override suspend fun answer(request: StoreCall, authorize: () -> Boolean): StoreReply = when {
+                request is StoreCall.Write && request.name == Block.HOSTS && writes.getAndIncrement() == 0 -> StoreReply.Unreadable
+                request is StoreCall.Read && request.name == Block.HOSTS && reads.getAndIncrement() == 0 -> StoreReply.Unreadable
+                else -> app.legacyBlobs.answer(request, authorize)
+            }
+        }
+        // The refused write drops the cached hosts, and the first read after it fails as well.
+        assertFalse(app.kernelStores.putHost(Host(host = "other.example"), false) is Saved)
+        assertEquals(0, reads.get())
+        val access = app.connectionAccess
+        val attempt = HostAttempt(app, access, access.bind(Route.Ok(host.summary(), null, null))) {}
+        val settled = mutableListOf<Boolean>()
+        try {
+            withTimeout(5_000) { attempt.reconcileResume({ true }, { true }) { settled.add(it) } }
+            assertEquals(listOf(true), settled)
+            assertEquals(2, reads.get())
+        } finally {
+            attempt.cancel()
+        }
     }
 
     @Test(timeout = 20_000)

@@ -31,6 +31,7 @@ struct Binding {
     done: watch::Receiver<bool>,
     slots: HashMap<u64, Slot>,
     flows: HashMap<u64, watch::Sender<bool>>,
+    reads: u64,
 }
 #[derive(Default)]
 struct State {
@@ -89,6 +90,7 @@ impl Storage {
             done,
             slots: HashMap::new(),
             flows: HashMap::new(),
+            reads: 0,
         });
         let worker = Executor::new(port.clone(), self.clone(), root, backend);
         port.handle.spawn(async move {
@@ -229,6 +231,14 @@ impl Storage {
         };
         tx.send_replace(Some(value));
     }
+    /// Numbers a physical read before it starts, in one order with admission.
+    pub(super) fn begin_read(&self) -> u64 {
+        let mut state = self.0.lock().unwrap();
+        state.binding.as_mut().map_or(0, |b| {
+            b.reads += 1;
+            b.reads
+        })
+    }
     pub(super) fn expire(&self, now: Duration) -> Option<Duration> {
         let mut state = self.0.lock().unwrap();
         let b = state.binding.as_mut()?;
@@ -300,6 +310,7 @@ impl Storage {
                 names,
                 policy,
                 refresh,
+                since: b.reads,
                 tx,
             })
             .ok()?;
