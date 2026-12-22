@@ -64,6 +64,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -132,6 +133,28 @@ class RecoveryUiTest {
         fun text(code: String) = NetworkException(code, NetworkEntry(id = "n", name = "Home").summary(), "").describe(app)
         assertEquals("“Home” is temporarily unavailable. Try again shortly.", text("BUSY"))
         assertEquals("Too many networks are in use at once. Try again shortly or close some sessions.", text("LIMIT"))
+    }
+
+    /** The longest question there is, on a small screen with large text. */
+    @Test @Config(qualifiers = "w320dp-h480dp") fun aLongSaveQuestionScrollsAndKeepsItsButtons() {
+        RuntimeEnvironment.setFontScale(2f)
+        val evidence = FileEvidence("/a", SftpAttributes(1, 1, null, 0x8180u, null), null, null, null)
+        val pending = EditorSave(7, "/a", 1, 1, "a", evidence, true, CheckedSave(written = false, CheckedFile.OTHER))
+        val answers = mutableListOf<String>()
+        screen({
+            SaveQuestion(pending, app.getString(R.string.sftp_save_residue), { answers += "write $it" }, { answers += "leave $it" })
+        }) { all ->
+            val text = all.single { it.text()?.contains(app.getString(R.string.sftp_save_late)) == true }
+            assertTrue(app.getString(R.string.sftp_save_matches_neither) in text.text()!!)
+            val scroll = generateSequence(text) { it.parent }.mapNotNull { it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) }
+            assertTrue("the rest can be scrolled to", scroll.first().maxValue() > 0f)
+            for (label in listOf(R.string.files_overwrite_confirm, R.string.action_cancel)) {
+                val button = all.single { SemanticsActions.OnClick in it.config && nodes(it).any { n -> n.text() == app.getString(label) } }
+                assertEquals("fully visible", button.size.height.toFloat(), button.boundsInRoot.height)
+                assertTrue(button.config[SemanticsActions.OnClick].action!!.invoke())
+            }
+            assertEquals(listOf("write 7", "leave 7"), answers)
+        }
     }
 
     /** The renderer dies under a save. What the save came to stays until the user reads the file again or leaves. */
