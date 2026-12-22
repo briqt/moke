@@ -427,6 +427,20 @@ impl Peer {
         Ok(())
     }
 
+    /// The key bytes the peer had passed on for some time when it made the
+    /// echo report `number`: their effect should show on the screen that
+    /// carries it. Never too many, and never fewer than before. Ask once a
+    /// screen is about to be shown, in the order of the screens. None is a
+    /// report no correct peer makes. It changes nothing here.
+    pub fn echoed(&mut self, number: u64) -> Option<u64> {
+        self.input.echoed(number, self.phase == Phase::Active)
+    }
+
+    /// Pause between sends: half the smoothed round trip, within limits.
+    pub fn interval_ms(&self) -> u64 {
+        self.transport.interval_ms()
+    }
+
     pub fn last_reply(&self) -> u64 {
         self.replied
     }

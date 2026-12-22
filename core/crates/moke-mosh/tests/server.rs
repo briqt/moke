@@ -51,6 +51,7 @@ fn server_vectors() {
     let mut marker = false;
     let mut sized = false;
     let mut received = 0;
+    let mut covered = 0;
     let mut packet = [0u8; 2049];
     loop {
         let time = now();
@@ -92,6 +93,7 @@ fn server_vectors() {
             r => r.unwrap(),
         };
         received += 1;
+        let mut report = None;
         peer.receive(now(), true, Visibility(None), &packet[..n], |u| {
             for change in u.changes {
                 match change {
@@ -100,6 +102,7 @@ fn server_vectors() {
                         ordered |= data.windows(7).any(|s| s == b"inputOK");
                     }
                     Change::Resize(size) => sized |= *size == grid,
+                    Change::Echo(number) if u.publish => report = Some(*number),
                     Change::Echo(_) => {}
                 }
             }
@@ -110,11 +113,18 @@ fn server_vectors() {
             panic!("duplicate delivery")
         })
         .unwrap();
+        // Whole lines only, although the first one went out twice and a
+        // probe with a number of its own came in between.
+        if let Some(number) = report {
+            let keys = peer.echoed(number).expect("an impossible echo report");
+            assert!(covered <= keys && [0, 6, 13].contains(&keys));
+            covered = keys;
+        }
         if marker && sized && !second {
             peer.input(now(), Input::Keys(b"second\r")).unwrap();
             second = true;
         }
-        if ordered {
+        if ordered && covered == 13 {
             peer.close(now());
         }
     }

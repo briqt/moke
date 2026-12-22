@@ -11,6 +11,7 @@ use zeroize::Zeroizing;
 
 const BATCH: usize = 16 * 1024;
 const WINDOW: usize = 64;
+const MARKS: usize = 256;
 
 enum Segment {
     Data(Zeroizing<Vec<u8>>, usize),
@@ -21,6 +22,8 @@ enum Segment {
 struct Prefix {
     number: u64,
     end: u64,
+    /// Key bytes among its units.
+    keys: u64,
 }
 
 /// Prepared state is not an acknowledgment target until all packets have
@@ -56,6 +59,11 @@ pub(super) struct Journal {
     probe: Option<Prefix>,
     // Newer input cannot fit until the anchor advances.
     constrained: bool,
+    /// The sent prefixes that brought new key bytes, as number and count.
+    /// Input is acknowledged long before the peer reports on its echo.
+    marks: VecDeque<(u64, u64)>,
+    /// The last echo report and the key bytes it covers.
+    echoed: (u64, u64),
 }
 
 impl Journal {
@@ -147,11 +155,30 @@ impl Journal {
         true
     }
 
+    /// The key bytes covered by the peer's echo report `number`. None when no
+    /// correct peer sends it: it goes back behind the report before, or
+    /// names a state that was never sent. `open` until the session closes;
+    /// the frames that end it are numbered above every input.
+    ///
+    /// The peer reports the state that brought it input, or a later one that
+    /// brought none. A mark that is gone only makes the answer smaller.
+    pub fn echoed(&mut self, number: u64, open: bool) -> Option<u64> {
+        if number < self.echoed.0 || open && number > self.tip.number {
+            return None;
+        }
+        self.echoed.0 = number;
+        while let Some((_, keys)) = self.marks.pop_front_if(|mark| mark.0 <= number) {
+            self.echoed.1 = keys;
+        }
+        Some(self.echoed.1)
+    }
+
     // Reserve the worst-case wire overhead per segment. Re-encoding after
     // releasing a prefix can only increase the remaining usable space.
-    fn suffix(&self, limit: u64) -> (Vec<u8>, u64) {
+    fn suffix(&self, limit: u64) -> (Vec<u8>, u64, u64) {
         let mut diff = Vec::new();
         let mut end = self.head.end;
+        let mut keys = self.head.keys;
         for item in &self.events {
             if end == limit || diff.len() + 16 >= BATCH {
                 break;
@@ -167,13 +194,14 @@ impl Journal {
                         .min((limit - end) as usize);
                     payload::keys(&mut diff, &data[*off..*off + size]);
                     end += size as u64;
+                    keys += size as u64;
                     if *off + size < data.len() {
                         break;
                     }
                 }
             }
         }
-        (diff, end)
+        (diff, end, keys)
     }
 
     pub fn has_sent(&self) -> bool {
@@ -199,7 +227,7 @@ impl Journal {
         let limit = retry.map_or(if extend { self.end } else { self.tip.end }, |r| {
             r.prefix.end
         });
-        let (diff, end) = self.suffix(limit);
+        let (diff, end, keys) = self.suffix(limit);
         if end < self.tip.end || retry.is_some() && end != limit {
             return Err(Error::Malformed);
         }
@@ -219,7 +247,7 @@ impl Journal {
         };
         self.frozen = self.frozen.max(end);
         let reservation = Reservation {
-            prefix: Prefix { number, end },
+            prefix: Prefix { number, end, keys },
             probe: probe || retry.is_some_and(|r| r.probe),
             blocked_at: if extend {
                 (end < self.end).then_some(self.head.number)
@@ -245,6 +273,12 @@ impl Journal {
             return false;
         }
         let advanced = r.prefix.end > self.tip.end;
+        if r.prefix.keys > self.tip.keys {
+            if self.marks.len() == MARKS {
+                self.marks.pop_front();
+            }
+            self.marks.push_back((r.prefix.number, r.prefix.keys));
+        }
         self.tip = r.prefix;
         if r.probe {
             self.probe = Some(self.tip);
@@ -354,5 +388,92 @@ mod tests {
         assert!(j.acknowledge(first.new));
         j.append(Input::Resize(Grid { cols: 80, rows: 40 }))
             .unwrap();
+    }
+
+    /// Hands `n` key bytes to the peer in one new state and returns its number.
+    fn key(j: &mut Journal, n: usize) -> u64 {
+        j.append(Input::Keys(&vec![b'k'; n])).unwrap();
+        j.frame(0, true, false).unwrap().new
+    }
+
+    #[test]
+    fn echo_reports_convert_to_the_key_bytes_they_cover() {
+        let mut j = Journal::default();
+        j.append(Input::Resize(Grid::INITIAL)).unwrap();
+        assert_eq!(j.echoed(0, true), Some(0));
+        let size = j.frame(0, true, false).unwrap().new;
+        assert_eq!(j.echoed(size, true), Some(0));
+        let first = key(&mut j, 3);
+        // Sent again as it is, by a probe and with a size: nothing typed.
+        assert_eq!(j.frame(0, false, false).unwrap().new, first);
+        let probe = j.frame(0, true, true).unwrap().new;
+        j.append(Input::Resize(Grid { cols: 99, rows: 40 }))
+            .unwrap();
+        let resized = j.frame(0, true, false).unwrap().new;
+        // Never sent: a failed batch gives its number to nobody.
+        j.append(Input::Keys(b"de")).unwrap();
+        let (_, failed) = j.prepare(0, true, false, None).unwrap();
+        let passed = j.frame(0, true, true).unwrap().new;
+        let (retry, batch) = j.prepare(0, true, false, Some(failed)).unwrap();
+        assert!(first < probe && probe < resized && failed.number() < passed && passed < retry.new);
+        j.sent(batch);
+        // Acknowledged input leaves the journal, not the count.
+        assert!(j.acknowledge(resized));
+        // The number the failed batch would have had says less, never more.
+        for (number, keys) in [
+            (first, 3),
+            (probe, 3),
+            (resized, 3),
+            (failed.number(), 3),
+            (passed, 3),
+            (retry.new, 5),
+        ] {
+            assert_eq!(j.echoed(number, true), Some(keys), "{number}");
+            assert_eq!(j.echoed(number, true), Some(keys), "{number} again");
+        }
+        // One write can take several states.
+        j.append(Input::Keys(&vec![b'x'; BATCH])).unwrap();
+        let part = j.frame(0, true, false).unwrap();
+        assert!(j.acknowledge(part.new));
+        let rest = j.frame(0, true, false).unwrap().new;
+        let covered = j.echoed(part.new, true).unwrap();
+        assert!(5 < covered && covered < 5 + BATCH as u64);
+        assert_eq!(j.echoed(rest, true), Some(5 + BATCH as u64));
+    }
+
+    #[test]
+    fn an_impossible_echo_report_is_refused_and_forgotten() {
+        let mut j = Journal::default();
+        let numbers: Vec<_> = (0..3).map(|_| key(&mut j, 1)).collect();
+        assert_eq!(j.echoed(numbers[1], true), Some(2));
+        for number in [0, numbers[0], numbers[2] + 1, u64::MAX] {
+            assert_eq!(j.echoed(number, true), None, "{number}");
+        }
+        assert_eq!(j.echoed(numbers[2], true), Some(3));
+        // The frames that end a session have numbers above every input.
+        assert_eq!(j.echoed(u64::MAX, false), Some(3));
+        assert_eq!(j.echoed(numbers[2], false), None);
+    }
+
+    #[test]
+    fn forgotten_states_only_make_an_echo_report_smaller() {
+        let mut j = Journal::default();
+        let numbers: Vec<_> = (0..MARKS + 40)
+            .map(|_| {
+                let number = key(&mut j, 1);
+                assert!(j.acknowledge(number));
+                // What brings no key takes no room.
+                j.frame(0, true, true).unwrap();
+                number
+            })
+            .collect();
+        assert_eq!(j.marks.len(), MARKS);
+        let mut last = 0;
+        for (typed, number) in (1..).zip(numbers) {
+            let covered = j.echoed(number, true).unwrap();
+            assert!(last <= covered && covered <= typed);
+            assert_eq!(covered == typed, typed > 40);
+            last = covered;
+        }
     }
 }
