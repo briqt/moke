@@ -482,24 +482,27 @@ impl Driver {
     // into the new visibility epoch.
     fn read(&mut self, current: bool) {
         let mut buf = [0; 2049];
-        let (data, facts) = {
+        let (data, now, facts) = {
             let facts = self.ports.facts.borrow();
             if facts.paused || facts.revoked {
                 return;
             }
+            // Read in the same observation: nothing can be withdrawn between
+            // this time and the packet, which is then judged by both.
+            let now = sample(&*self.clock);
             let sockets = self.sockets.as_ref().unwrap();
             let socket = if current {
                 &sockets.current
             } else {
                 let (old, until) = sockets.old.as_ref().unwrap();
-                if sample(&*self.clock).elapsed >= *until {
+                if now.elapsed >= *until {
                     return;
                 }
                 old
             };
-            (socket.try_recv_from(&mut buf), *facts)
+            (socket.try_recv_from(&mut buf), now, *facts)
         };
-        self.receive(data, &buf, current, facts);
+        self.receive(data, &buf, current, now, facts);
     }
 
     fn receive(
@@ -507,6 +510,7 @@ impl Driver {
         data: io::Result<(usize, SocketAddr)>,
         buf: &[u8],
         current: bool,
+        now: Time,
         facts: Facts,
     ) {
         let Ok((len, source)) = data else {
@@ -519,7 +523,6 @@ impl Driver {
         if source != sockets.target || len > 2048 {
             return;
         }
-        let now = sample(&*self.clock);
         let visibility = Visibility(facts.visible);
         let current = current && facts.path == self.path && facts.resume == self.resume;
         if let Ok(Some(group)) =

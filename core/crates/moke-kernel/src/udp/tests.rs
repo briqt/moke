@@ -233,7 +233,7 @@ async fn loss_rebind_and_reordered_screen_keep_one_owner_through_shutdown() {
         client.control.view(GRID, Some(1));
         // Observe the last fragment first. Lose visibility before fragment zero.
         let facts = *driver.ports.facts.borrow();
-        driver.receive(Ok((P1_1.len(), remote)), P1_1, true, facts);
+        driver.receive(Ok((P1_1.len(), remote)), P1_1, true, sample(&*driver.clock), facts);
         client.control.view(GRID, None);
         client.control.view(GRID, Some(3));
         let scenario = async {
@@ -310,7 +310,7 @@ async fn revocation_releases_a_waiting_screen_without_a_cpu_slot() {
         let remote = socket.local_addr().unwrap();
         for bytes in [P1_0, P1_1] {
             let facts = *driver.ports.facts.borrow();
-            driver.receive(Ok((bytes.len(), remote)), bytes, true, facts);
+            driver.receive(Ok((bytes.len(), remote)), bytes, true, sample(&*driver.clock), facts);
         }
         assert!(driver.assembly.is_some());
         let scenario = async {
@@ -505,6 +505,30 @@ async fn a_withdrawn_link_never_blames_the_first_screen_deadline_unless_it_came_
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_packet_is_judged_at_the_time_it_was_read() {
+    bounded(async {
+        let (pools, socket, mut driver, mut client, _) = setup(None).await;
+        let remote = socket.local_addr().unwrap();
+        advance(Duration::from_millis(14_999)).await;
+        let (now, facts) = (sample(&*driver.clock), *driver.ports.facts.borrow());
+        // Withdrawn before the deadline, but handled only after it.
+        client.control.revoke();
+        advance(Duration::from_millis(2)).await;
+        driver.receive(Ok((P1_1.len(), remote)), P1_1, true, now, facts);
+        let scenario = async {
+            assert!(matches!(client.reader.next().await, Event::Draining));
+            let Event::Ended(result) = client.reader.next().await else {
+                panic!("no end")
+            };
+            assert_eq!(result, Err(Error::Closed));
+        };
+        let (result, ()) = tokio::join!(driver.run(&pools), scenario);
+        assert_eq!(result, Err(Error::Closed));
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_failed_silent_refresh_blocks_resume_until_the_next_success() {
     bounded(async {
         let (tx, mut rx) = mpsc::channel(1);
@@ -564,7 +588,7 @@ async fn stopping_releases_the_lease_key_while_a_final_receipt_is_held() {
         let remote = socket.local_addr().unwrap();
         let facts = *driver.ports.facts.borrow();
         for bytes in [P1_0, P1_1] {
-            driver.receive(Ok((bytes.len(), remote)), bytes, true, facts);
+            driver.receive(Ok((bytes.len(), remote)), bytes, true, sample(&*driver.clock), facts);
         }
         let first = tokio::select! {
             event = client.reader.next() => event,
@@ -669,7 +693,7 @@ async fn cpu_timeout_preserves_the_offer_and_requires_a_final_receipt() {
             let remote = socket.local_addr().unwrap();
             let facts = *driver.ports.facts.borrow();
             for bytes in [P1_0, P1_1] {
-                driver.receive(Ok((bytes.len(), remote)), bytes, true, facts);
+                driver.receive(Ok((bytes.len(), remote)), bytes, true, sample(&*driver.clock), facts);
             }
             let first = tokio::select! {
                 event = client.reader.next() => event,
@@ -684,7 +708,7 @@ async fn cpu_timeout_preserves_the_offer_and_requires_a_final_receipt() {
                 // A stranded slot refuses immediately instead of queuing.
                 holder.revoke();
             }
-            driver.receive(Ok((P2_0.len(), remote)), P2_0, true, facts);
+            driver.receive(Ok((P2_0.len(), remote)), P2_0, true, sample(&*driver.clock), facts);
             assert!(driver.assembly.is_some());
             let scenario = async {
                 advance(Duration::from_millis(9999)).await;
