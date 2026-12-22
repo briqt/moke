@@ -1,0 +1,1173 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! What shows before the peer answers: each rule on a small screen, then a
+//! line editor behind a slow and lossy connection, looked at frame by frame.
+
+use moke_mosh::{Glyph, Grid, Position, Predictor, Screen, Shadow, ShadowCell};
+use std::collections::VecDeque;
+use std::time::Duration;
+
+/// Stands for half of a wide glyph.
+const WIDE: char = '\u{fffd}';
+const LEFT: &str = "\x1b[D";
+const RIGHT: &str = "\x1b[C";
+
+#[derive(Clone)]
+struct Page {
+    grid: Grid,
+    text: Vec<char>,
+    style: Vec<u8>,
+    cursor: Position,
+    pen: u8,
+}
+
+fn ms(count: u64) -> Duration {
+    Duration::from_millis(count)
+}
+
+fn at(row: u16, col: u16) -> Position {
+    Position { row, col }
+}
+
+impl Page {
+    fn new(cols: u16, rows: u16) -> Self {
+        let size = usize::from(cols) * usize::from(rows);
+        Self {
+            grid: Grid { cols, rows },
+            text: vec![' '; size],
+            style: vec![0; size],
+            cursor: at(0, 0),
+            pen: 0,
+        }
+    }
+
+    fn index(&self, at: Position) -> usize {
+        usize::from(at.row) * usize::from(self.grid.cols) + usize::from(at.col)
+    }
+
+    fn set(&mut self, at: Position, text: char, style: u8) {
+        let index = self.index(at);
+        self.text[index] = text;
+        self.style[index] = style;
+    }
+
+    /// Prints on the row of the cursor, in the style of the pen.
+    fn print(&mut self, text: &str) {
+        for char in text.chars() {
+            self.set(self.cursor, char, self.pen);
+            self.cursor.col += 1;
+            if self.cursor.col == self.grid.cols {
+                self.cursor = at(self.cursor.row + 1, 0);
+            }
+        }
+    }
+
+    fn with(&self, shadow: &Shadow<u8>) -> Self {
+        let mut page = self.clone();
+        for cell in &shadow.cells {
+            page.set(cell.at, cell.text.unwrap_or(' '), cell.style);
+        }
+        page.cursor = shadow.cursor.unwrap_or(page.cursor);
+        page
+    }
+
+    fn line(&self, row: u16) -> String {
+        let start = self.index(at(row, 0));
+        let mut line = self.text[start..start + usize::from(self.grid.cols)].to_vec();
+        if self.cursor.row == row {
+            line.insert(usize::from(self.cursor.col), '|');
+        }
+        line.iter().collect::<String>().trim_end().to_owned()
+    }
+}
+
+impl Screen for Page {
+    type Style = u8;
+    fn grid(&self) -> Grid {
+        self.grid
+    }
+    fn cursor(&self) -> Position {
+        self.cursor
+    }
+    fn pen(&self) -> u8 {
+        self.pen
+    }
+    fn cell(&self, at: Position) -> (Glyph, u8) {
+        let index = self.index(at);
+        let glyph = match self.text[index] {
+            ' ' => Glyph::Blank,
+            WIDE => Glyph::Other,
+            char => Glyph::Char(char),
+        };
+        (glyph, self.style[index])
+    }
+}
+
+/// A user in front of a screen that changes only when the test says so.
+struct Desk {
+    predictor: Predictor<u8>,
+    page: Page,
+    typed: u64,
+    now: u64,
+    interval: u64,
+}
+
+impl Desk {
+    /// At a prompt, over a slow connection, with nothing typed yet.
+    fn new(cols: u16, rows: u16) -> Self {
+        let mut page = Page::new(cols, rows);
+        page.print("$ ");
+        let mut desk = Self {
+            predictor: Predictor::default(),
+            page,
+            typed: 0,
+            now: 1_000,
+            interval: 60,
+        };
+        desk.shown(0);
+        desk
+    }
+
+    /// The same after one letter came true, so that the next ones show.
+    fn trusted(cols: u16, rows: u16) -> Self {
+        let mut desk = Self::new(cols, rows);
+        desk.echo("a");
+        desk
+    }
+
+    fn keys(&mut self, bytes: impl AsRef<[u8]>) {
+        self.typed += bytes.as_ref().len() as u64;
+        self.predictor
+            .typed(bytes.as_ref(), self.typed, ms(self.now), &self.page);
+    }
+
+    /// One write for each character.
+    fn each(&mut self, text: &str) {
+        for char in text.chars() {
+            self.keys(char.to_string());
+        }
+    }
+
+    fn shown(&mut self, echoed: u64) {
+        self.predictor
+            .shown(echoed, self.interval, ms(self.now), &self.page);
+    }
+
+    /// Types what the program then prints at the cursor.
+    fn echo(&mut self, text: &str) {
+        self.keys(text);
+        self.page.print(text);
+        self.shown(self.typed);
+    }
+
+    fn shadow(&self) -> Shadow<u8> {
+        self.predictor.shadow(&self.page)
+    }
+
+    /// The row as the user sees it, with a bar before the cursor.
+    fn line(&self, row: u16) -> String {
+        self.page.with(&self.shadow()).line(row)
+    }
+
+    /// Whether a letter typed now shows at once.
+    fn trusts(&mut self) -> bool {
+        let before = self.shadow().cells.len();
+        self.keys("z");
+        self.shadow().cells.len() > before
+    }
+}
+
+#[test]
+fn a_letter_shows_at_the_cursor_and_moves_nothing_else() {
+    let mut d = Desk::trusted(20, 3);
+    for (col, char) in (12..).zip("| old".chars()) {
+        d.page.set(at(0, col), char, 0);
+    }
+    d.page.set(at(0, 2), 'a', 7);
+    d.keys("ü");
+    d.keys("ĩ é");
+    assert_eq!(d.line(0), "$ aüĩ é|     | old");
+    assert!(d.shadow().cells.iter().all(|cell| cell.style == 7));
+    // The first column has nothing to its left.
+    let mut d = Desk::trusted(20, 3);
+    d.page.cursor = at(1, 0);
+    d.page.pen = 5;
+    d.shown(d.typed);
+    d.keys("x");
+    assert_eq!(
+        (d.shadow().cells[0].at, d.shadow().cells[0].style),
+        (at(1, 0), 5)
+    );
+}
+
+#[test]
+fn a_letter_in_the_last_column_and_those_after_it_prove_themselves() {
+    let mut d = Desk::trusted(5, 3);
+    d.each("bcd");
+    assert_eq!(d.line(0), "$ ab|", "neither c nor d is of the proven run");
+    d.page.set(at(0, 3), 'b', 0);
+    d.page.set(at(0, 4), 'c', 0);
+    d.page.cursor = at(0, 4);
+    d.shown(3);
+    assert_eq!(d.line(0), "$ ab|c", "c came true, d is of another run");
+    d.page.cursor = at(1, 0);
+    d.page.print("d");
+    d.shown(4);
+    d.keys("e");
+    assert_eq!(d.line(1), "de|");
+}
+
+#[test]
+fn an_erased_letter_leaves_a_blank_up_to_the_first_column() {
+    let mut d = Desk::trusted(20, 3);
+    d.keys("bc\x7f\x7f\x7f");
+    assert_eq!(d.line(0), "$ |");
+    d.keys("\x7f\x7f\x7f\x7fx");
+    assert_eq!(d.line(0), "x|");
+    // The peer closes the gap within a line. The blank was not wrong.
+    let mut d = Desk::trusted(20, 3);
+    d.echo("bc");
+    d.keys(LEFT);
+    d.keys("\x7f");
+    assert_eq!(d.line(0), "$ a| c");
+    d.page.set(at(0, 3), 'c', 0);
+    d.page.set(at(0, 4), ' ', 0);
+    d.page.cursor = at(0, 3);
+    d.shown(d.typed);
+    assert_eq!(d.line(0), "$ a|c");
+    assert!(d.trusts());
+}
+
+#[test]
+fn plain_arrows_move_the_cursor_within_the_row() {
+    let mut d = Desk::trusted(8, 3);
+    d.keys("bc");
+    d.keys("\x1b[D\x1bOD");
+    assert_eq!(d.line(0), "$ a|bc");
+    d.keys("\x1bOCx");
+    assert_eq!(d.line(0), "$ abx|", "still the same run");
+    d.keys(LEFT.repeat(9));
+    assert_eq!(d.line(0), "|$ abx");
+    d.keys(RIGHT.repeat(30));
+    assert_eq!(d.line(0), "$ abx  |");
+}
+
+#[test]
+fn a_new_line_starts_below_and_proves_itself() {
+    let mut d = Desk::trusted(20, 3);
+    d.each("b\rxy");
+    assert_eq!((d.line(0), d.line(1)), ("$ ab|".into(), String::new()));
+    d.page.print("b");
+    d.page.cursor = at(1, 0);
+    d.page.print("x");
+    d.shown(4);
+    assert_eq!(d.line(1), "xy|");
+    // On the last row it starts there, and nothing scrolls.
+    let mut d = Desk::trusted(20, 1);
+    d.each("\rxy");
+    assert_eq!(d.line(0), "$ a|");
+    d.page = Page::new(20, 1);
+    d.page.print("x");
+    d.shown(3);
+    assert_eq!(d.line(0), "xy|");
+}
+
+#[test]
+fn any_other_key_starts_a_new_run() {
+    let others: [&[u8]; 14] = [
+        b"\t",
+        b"\x01",
+        b"\n",
+        b"\x08",
+        b"\x1b",
+        b"\x1b[A",
+        b"\x1bOB",
+        b"\x1b[1;5C",
+        b"\x1bb",
+        "中".as_bytes(),
+        "\u{301}".as_bytes(),
+        "\u{ad}".as_bytes(),
+        "\u{1f600}".as_bytes(),
+        b"\xff",
+    ];
+    for key in others {
+        let mut d = Desk::trusted(20, 3);
+        d.keys("b");
+        d.keys(key);
+        assert_eq!(d.line(0), "$ ab|", "{key:?}");
+        assert!(!d.trusts(), "{key:?}");
+    }
+    // One key over a glyph of two columns.
+    for key in ["\x7f", LEFT, RIGHT] {
+        let mut d = Desk::trusted(20, 3);
+        d.page.set(at(0, 2), WIDE, 0);
+        d.page.set(at(0, 3), WIDE, 0);
+        d.shown(1);
+        d.keys(key);
+        assert_eq!(d.shadow().cursor, None, "{key:?}");
+        assert!(!d.trusts(), "{key:?}");
+    }
+}
+
+#[test]
+fn a_part_hides_the_next_keys_and_a_clear_all() {
+    let mut d = Desk::trusted(20, 3);
+    d.keys("b");
+    d.predictor.part();
+    d.keys("c");
+    assert_eq!(d.line(0), "$ ab|");
+    d.predictor.clear();
+    assert_eq!(d.line(0), "$ a|");
+    // It starts from the cursor of the peer again.
+    d.keys("d");
+    d.page.print("d");
+    d.shown(d.typed);
+    d.keys("e");
+    assert_eq!(d.line(0), "$ ade|");
+}
+
+#[test]
+fn a_guess_waits_for_the_report_whatever_the_screen_shows() {
+    let mut d = Desk::trusted(20, 3);
+    d.each("bc");
+    // Far ahead of the report, or far behind it.
+    d.page.print("bcdefgh");
+    d.shown(1);
+    assert_eq!(d.line(0), "$ abc|defgh");
+    for col in 3..10 {
+        d.page.set(at(0, col), ' ', 0);
+    }
+    d.page.cursor = at(0, 3);
+    d.now += 3_600_000;
+    d.predictor.expire(ms(d.now));
+    d.shown(1);
+    assert_eq!(d.line(0), "$ abc|");
+    d.page.print("b");
+    d.shown(2);
+    assert_eq!(d.line(0), "$ abc|");
+    d.page.print("c");
+    d.shown(3);
+    assert_eq!((d.line(0), d.shadow().cells.len()), ("$ abc|".into(), 0));
+    assert!(d.trusts());
+}
+
+#[test]
+fn only_a_letter_that_was_not_there_is_evidence() {
+    // Shown in full: the text before, the keys, the text after, the trust.
+    for (before, keys, after, trust) in [
+        ("$ |", "x", "$ x|", true),
+        ("$ |", " ", "$  |", false),
+        ("$ x|", "\x7f", "$ |", false),
+        ("$ |x", "x", "$ x|", false),
+        ("$ |", "x\x7fx", "$ x|", false),
+        ("$ |", "xy", "$ xq|", false),
+        ("$ |", "x", "$ *|", false),
+        ("$ |", "x", "$ |", false),
+        // The letter came true by chance, the cursor tells.
+        ("$ |", "x", "$ xyz: |", false),
+    ] {
+        let mut d = Desk::new(20, 3);
+        let page = |line: &str| {
+            let mut page = Page::new(20, 3);
+            page.print(&line.replace('|', ""));
+            page.cursor = at(0, line.find('|').unwrap() as u16);
+            page
+        };
+        d.page = page(before);
+        d.keys(keys);
+        assert_eq!(d.line(0), before, "nothing is proven");
+        d.page = page(after);
+        d.shown(d.typed);
+        assert_eq!(d.line(0), after, "{keys:?}");
+        assert_eq!(d.trusts(), trust, "{before:?} {keys:?} {after:?}");
+    }
+}
+
+#[test]
+fn many_letters_in_one_cell_are_no_evidence() {
+    let mut d = Desk::new(20, 3);
+    d.keys("a\x7fb\x7fc\x7fd\x7fe");
+    d.page.print("e");
+    d.shown(d.typed);
+    assert!(d.trusts(), "four are remembered");
+    let mut d = Desk::new(20, 3);
+    d.keys("a\x7fb\x7fc\x7fd\x7fe\x7ff");
+    d.page.print("f");
+    d.shown(d.typed);
+    assert!(!d.trusts(), "f may have been among those forgotten");
+}
+
+#[test]
+fn a_wrong_guess_of_a_proven_run_takes_back_all_and_the_trust() {
+    let mut d = Desk::trusted(20, 3);
+    d.each("bc");
+    assert_eq!(d.line(0), "$ abc|");
+    d.shown(2);
+    assert_eq!((d.line(0), d.shadow().cursor), ("$ a|".into(), None));
+    assert!(!d.trusts());
+    // The cursor alone went elsewhere.
+    let mut d = Desk::trusted(20, 3);
+    d.keys("b");
+    d.page.print("b");
+    d.page.cursor = at(2, 0);
+    d.shown(2);
+    assert!(!d.trusts());
+}
+
+#[test]
+fn the_rest_of_the_row_takes_the_style_of_a_letter_that_came_true() {
+    let styles = |d: &Desk| {
+        let cells = d.shadow().cells.into_iter();
+        cells
+            .map(|cell| (cell.text, cell.style))
+            .collect::<Vec<_>>()
+    };
+    let mut d = Desk::new(20, 3);
+    d.each("xy");
+    d.keys(LEFT.repeat(3));
+    d.keys("z");
+    d.page.pen = 9;
+    d.page.print("x");
+    d.shown(1);
+    // To its left, and on another row, nothing changes.
+    assert_eq!(styles(&d), [(Some('z'), 0), (Some('y'), 9)]);
+    let mut d = Desk::new(20, 3);
+    d.each("x\r");
+    d.keys(RIGHT.repeat(3));
+    d.each("pq");
+    let below = d.typed;
+    d.keys(LEFT.repeat(2));
+    d.keys("r");
+    d.page.pen = 9;
+    d.page.print("x");
+    d.shown(1);
+    d.page.set(at(1, 3), 'p', 0);
+    d.page.set(at(1, 4), 'q', 0);
+    d.shown(below);
+    assert_eq!(styles(&d), [(Some('r'), 0)]);
+}
+
+#[test]
+fn a_fast_connection_shows_nothing_and_a_switch_waits_for_the_last_answer() {
+    let mut d = Desk::new(20, 3);
+    let shows = |d: &mut Desk, interval: u64| {
+        d.interval = interval;
+        // Answer what is pending, so that only the connection decides.
+        d.shown(d.typed);
+        d.keys("b");
+        let shows = !d.shadow().cells.is_empty();
+        d.page.print("b");
+        shows
+    };
+    d.interval = 20;
+    d.echo("a");
+    for (interval, expected) in [
+        (20, false),
+        (30, false),
+        (31, true),
+        (21, true),
+        (20, false),
+    ] {
+        assert_eq!(shows(&mut d, interval), expected, "{interval}");
+    }
+    // With a guess on display it stays.
+    let mut d = Desk::trusted(20, 3);
+    d.keys("b");
+    d.interval = 20;
+    d.shown(1);
+    assert_eq!(d.line(0), "$ ab|");
+}
+
+#[test]
+fn a_late_answer_shows_guesses_until_ten_prompt_ones() {
+    let mut d = Desk::new(80, 3);
+    d.interval = 20;
+    d.echo("a");
+    assert_eq!(d.predictor.due(), None);
+    d.keys("b");
+    let wake = d.now + 250;
+    assert_eq!(d.predictor.due(), Some(ms(wake)));
+    d.predictor.expire(ms(wake - 1));
+    assert_eq!(d.line(0), "$ a|");
+    d.predictor.expire(ms(wake));
+    assert_eq!(d.line(0), "$ ab|");
+    assert_eq!(d.predictor.due(), Some(ms(d.now + 5_000)));
+    // A late answer does not count.
+    d.now = wake;
+    d.page.print("b");
+    d.shown(2);
+    d.now += 1_000;
+    let mut prompt = 0;
+    while d.trusts() {
+        d.page.print("z");
+        d.now += 1;
+        d.shown(d.typed);
+        // This one comes too soon after the other.
+        d.echo("y");
+        d.now += 149;
+        prompt += 1;
+    }
+    assert_eq!(prompt, 10);
+}
+
+#[test]
+fn what_is_due_after_an_expiry_is_later() {
+    // The session sleeps until then. With a time that has passed it would spin.
+    let mut d = Desk::new(20, 3);
+    d.keys("b");
+    d.now += 100;
+    d.keys("c");
+    let start = d.now;
+    let mut waits = Vec::new();
+    while let Some(due) = d.predictor.due() {
+        assert!(due > ms(d.now), "{due:?} at {}", d.now);
+        d.now = due.as_millis() as u64;
+        d.predictor.expire(due);
+        waits.push(d.now - start);
+    }
+    assert_eq!(waits, [150, 4_900]);
+    // No time is left for one more.
+    let mut d = Desk::new(20, 3);
+    let last = Duration::MAX - ms(1);
+    d.predictor.typed(b"b", 1, last, &d.page);
+    assert_eq!(d.predictor.due(), None);
+    // The time may also come late.
+    for late in [0, 1, 4_750, 100_000] {
+        let mut d = Desk::new(20, 3);
+        d.keys("b");
+        let now = d.predictor.due().unwrap() + ms(late);
+        d.predictor.expire(now);
+        assert!(d.predictor.due().is_none_or(|due| due > now), "{late}");
+    }
+}
+
+#[test]
+fn guesses_are_underlined_on_a_very_slow_or_stalled_connection() {
+    let underlined = |d: &Desk| {
+        let cells = d.shadow().cells;
+        assert!(!cells.is_empty());
+        cells.iter().all(|cell| cell.underline)
+    };
+    let mut d = Desk::trusted(20, 3);
+    d.keys("b");
+    for (interval, expected) in [
+        (80, false),
+        (81, true),
+        (51, true),
+        (50, false),
+        (80, false),
+    ] {
+        d.interval = interval;
+        d.shown(1);
+        assert_eq!(underlined(&d), expected, "{interval}");
+    }
+    d.predictor.expire(ms(d.now + 4_999));
+    assert!(!underlined(&d), "late is not stalled");
+    d.predictor.expire(ms(d.now + 5_000));
+    assert!(underlined(&d));
+    assert_eq!(d.predictor.due(), None);
+    // A blank where the peer has one needs no line.
+    d.keys(" ");
+    assert!(d.shadow().cells.iter().all(|cell| cell.text == Some('b')));
+}
+
+#[test]
+fn another_size_or_too_many_guesses_drop_all() {
+    let mut d = Desk::trusted(80, 3);
+    d.keys("bcdefgh");
+    let small = Page::new(4, 1);
+    assert_eq!(d.predictor.shadow(&small).cells, []);
+    // The cursor may still be where the larger screen had it.
+    d.page = small;
+    d.page.cursor = at(2, 9);
+    d.shown(1);
+    assert_eq!(d.predictor.due(), None);
+    d.keys("x\x7f\r");
+    d.page.cursor = at(0, 0);
+    d.shown(d.typed);
+    d.keys("x");
+    assert_eq!(d.shadow().cells, []);
+
+    for (count, shown) in [(256, 256), (257, 0)] {
+        let mut d = Desk::trusted(1_000, 1);
+        d.keys("b".repeat(count));
+        assert_eq!(d.shadow().cells.len(), shown);
+    }
+}
+
+#[test]
+fn a_new_line_on_the_last_row_takes_back_what_was_typed_there() {
+    let mut d = Desk::trusted(20, 1);
+    d.each("b\r");
+    // It scrolled, and the report has yet to reach the letter.
+    d.page = Page::new(20, 1);
+    d.page.print("$ ");
+    d.shown(1);
+    assert_eq!(d.shadow().cells, []);
+    // The same where a letter wraps in the last corner.
+    let mut d = Desk::trusted(5, 1);
+    d.each("bcd");
+    assert_eq!(d.shadow().cells, []);
+    d.page = Page::new(5, 1);
+    d.page.print("d");
+    d.shown(1);
+    assert_eq!(d.shadow().cells, []);
+    d.shown(4);
+    d.keys("e");
+    assert_eq!(d.line(0), "de|", "the new row goes on");
+
+    // A silent program prints the first key as its answer to the return.
+    let mut d = Desk::new(20, 1);
+    d.page = Page::new(20, 1);
+    d.shown(0);
+    d.each("ox\r");
+    d.page.print("ok");
+    for echoed in 1..=3 {
+        d.shown(echoed);
+        assert_eq!(d.shadow().cells, [], "{echoed}");
+    }
+    assert!(!d.trusts());
+
+    // Old text is no evidence for the same letter in the new line.
+    let mut d = Desk::new(20, 1);
+    d.each("b\r");
+    d.keys(RIGHT.repeat(2));
+    d.keys("b");
+    d.page.print("b");
+    d.shown(d.typed);
+    assert!(!d.trusts());
+}
+
+#[test]
+fn a_sequence_in_several_writes_is_one_key() {
+    // Its letters come true by chance in a prompt that is on its way.
+    let mut d = Desk::new(20, 3);
+    d.each("\r\x1b[x");
+    d.page.cursor = at(1, 0);
+    d.page.print("[sudo] name: ");
+    d.shown(3);
+    assert_eq!(d.shadow().cells, []);
+    // A return within one does not end it.
+    let mut d = Desk::new(20, 3);
+    d.each("\x1b[\rCx");
+    d.page.cursor = at(1, 0);
+    d.page.print("C: ");
+    d.shown(4);
+    assert_eq!(d.shadow().cells, []);
+
+    // The same with a parameter after another introducer.
+    let mut d = Desk::new(20, 3);
+    d.each("\r\x1bO1Py");
+    d.page.cursor = at(1, 0);
+    d.page.print("Password: ");
+    d.shown(5);
+    assert_eq!(d.shadow().cells, []);
+    // Here the bracket ends it, and what follows is no arrow.
+    let mut d = Desk::trusted(20, 3);
+    d.each("\x1b([Cx");
+    assert_eq!(d.shadow().cells, []);
+    // The bell ends a text, so the return after it is one.
+    let mut d = Desk::trusted(20, 1);
+    d.each("b\x1b]\x07\r");
+    d.page = Page::new(20, 1);
+    d.page.print("$ ");
+    d.shown(1);
+    assert_eq!(d.shadow().cells, []);
+
+    // What ends it, and what does not. The letter after it is typed text.
+    for (parts, same) in [
+        (&["\x1b", "[", "C"][..], true),
+        (&["\x1b[", "D"], true),
+        (&["\x1bO", "C"], true),
+        (&["\x1b[1;", "5C"], false),
+        (&["\x1b", "[", "\r", "C"], false),
+        (&["\x1b", "b"], false),
+        (&["\x1b[", "\x1b[C"], false),
+        (&["\x1b[3", "\x18"], false),
+        (&["\x1bO1;", "5C"], false),
+        (&["\x1b(", "B"], false),
+        (&["\x1b]", "0;abc", "\x07"], false),
+        (&["\x1b]", "0;abc", "\x1b", "\\"], false),
+    ] {
+        let mut whole = Desk::trusted(20, 3);
+        whole.keys(parts.concat());
+        let mut split = Desk::trusted(20, 3);
+        for part in parts {
+            split.keys(part);
+            assert_eq!(split.shadow().cells, [], "{parts:?}");
+        }
+        assert_eq!(split.shadow(), whole.shadow(), "{parts:?}");
+        assert_eq!(split.trusts(), same, "{parts:?}");
+        // The letter after it proves itself as any other.
+        whole.page.cursor = at(2, 0);
+        whole.shown(whole.typed);
+        whole.echo("q");
+        assert!(whole.trusts(), "{parts:?}");
+    }
+}
+
+#[test]
+fn a_cursor_at_the_edge_is_a_guess_too() {
+    for (key, edge, goes) in [
+        ("\x7f", at(1, 0), at(0, 19)),
+        (LEFT, at(1, 0), at(0, 19)),
+        (RIGHT, at(0, 19), at(1, 0)),
+    ] {
+        for (cursor, trust) in [(edge, true), (goes, false)] {
+            let mut d = Desk::trusted(20, 3);
+            d.page.cursor = edge;
+            d.shown(1);
+            d.keys(key);
+            d.page.cursor = cursor;
+            d.shown(d.typed);
+            d.page.cursor = at(2, 5);
+            assert_eq!(d.trusts(), trust, "{key:?} {cursor:?}");
+        }
+    }
+}
+
+#[test]
+fn an_unproven_failure_keeps_its_cursor_until_the_keys_under_way_are_covered() {
+    // Whether the run was proven, whether a key follows the wrong one, whether
+    // it is covered before the next, and whether that starts at the peer's.
+    for (proven, follows, covered, fresh) in [
+        (false, false, false, true),
+        (false, true, false, false),
+        (false, true, true, true),
+        (true, true, false, true),
+    ] {
+        let mut d = Desk::new(20, 3);
+        d.page.cursor = at(1, 0);
+        if proven {
+            d.echo("a");
+            d.page.cursor = at(1, 0);
+            d.shown(d.typed);
+        }
+        // The letter in between that comes true does not save the run.
+        d.keys("xyz");
+        let wrong = d.typed;
+        if follows {
+            d.keys("\t");
+        }
+        d.page.set(at(1, 0), ' ', 0);
+        d.page.set(at(1, 1), 'y', 0);
+        d.shown(wrong);
+        // The program moves the cursor before the next key.
+        d.page.cursor = at(1, 5);
+        d.shown(if covered { d.typed } else { wrong });
+        d.echo("b");
+        assert_eq!(d.trusts(), fresh, "{proven} {follows} {covered}");
+    }
+    // A silent program, then a prompt that begins with the next key.
+    let mut d = Desk::new(20, 3);
+    d.page.cursor = at(1, 0);
+    d.keys("x");
+    d.shown(1);
+    d.page.cursor = at(1, 2);
+    d.shown(1);
+    d.each("Py");
+    d.page.cursor = at(1, 0);
+    d.page.print("Password: ");
+    d.shown(2);
+    assert_eq!(d.shadow().cells, []);
+}
+
+#[test]
+fn an_erased_cell_may_take_the_letter_under_the_cursor() {
+    let mut d = Desk::new(20, 3);
+    d.page.set(at(0, 2), 'a', 1);
+    d.page.set(at(0, 3), 'x', 5);
+    d.page.cursor = at(0, 3);
+    d.shown(0);
+    d.each("\x7fx");
+    d.page.set(at(0, 2), 'x', 5);
+    d.shown(d.typed);
+    assert!(!d.trusts(), "the peer only moved the letter");
+    // An arrow is under way: neither the letter it goes to nor the one at the
+    // cursor on display is new.
+    for letter in ["b", "x"] {
+        let mut d = Desk::new(20, 3);
+        d.page = Page::new(20, 3);
+        d.page.print("abx");
+        d.page.cursor = at(0, 2);
+        d.shown(0);
+        d.keys(LEFT);
+        d.keys("\x7f");
+        d.keys(letter);
+        d.page.cursor = at(0, 0);
+        d.page.print(letter);
+        d.shown(d.typed);
+        assert!(!d.trusts(), "{letter}");
+    }
+    // The letter that was there counts, although a screen without it came by.
+    let mut d = Desk::new(20, 3);
+    d.page.print("x");
+    d.keys("\x7f");
+    d.page.set(at(0, 2), ' ', 0);
+    d.page.cursor = at(0, 2);
+    d.shown(0);
+    d.echo("x");
+    assert!(!d.trusts());
+    // It has the style of the cell under the cursor.
+    let mut d = Desk::trusted(20, 3);
+    d.page.set(at(0, 3), 'x', 5);
+    d.keys("\x7f");
+    let cells = d.shadow().cells;
+    assert_eq!(
+        (cells[0].at, cells[0].text, cells[0].style),
+        (at(0, 2), None, 5)
+    );
+}
+
+#[test]
+fn a_prompt_answer_with_nothing_late_does_not_delay_the_count() {
+    let mut d = Desk::new(80, 3);
+    d.interval = 20;
+    let start = d.now;
+    for (after, key) in [(0, "a"), (40, "b")] {
+        d.now = start + after;
+        d.keys(key);
+    }
+    d.now = start + 240;
+    d.page.print("a");
+    d.shown(1);
+    d.now = start + 270;
+    d.keys("c");
+    d.now = start + 290;
+    d.predictor.expire(ms(d.now));
+    d.now = start + 380;
+    d.page.print("bc");
+    d.shown(3);
+    let mut prompt = 1;
+    while d.trusts() {
+        d.page.print("z");
+        d.now += 200;
+        d.shown(d.typed);
+        prompt += 1;
+    }
+    assert_eq!(prompt, 10);
+}
+
+#[test]
+fn the_nearest_letter_to_the_left_gives_the_style() {
+    let mut d = Desk::new(20, 3);
+    d.keys("ab");
+    d.keys(LEFT.repeat(2));
+    d.keys("c");
+    let known = d.typed;
+    d.keys(RIGHT);
+    d.keys("d");
+    d.page.set(at(0, 2), 'c', 4);
+    d.page.set(at(0, 3), 'b', 6);
+    d.shown(known);
+    let cells = d.shadow().cells;
+    assert_eq!((cells[0].text, cells[0].style), (Some('d'), 6));
+}
+
+/// Reproducible choices.
+struct Chance(u64);
+
+impl Chance {
+    fn below(&mut self, limit: u64) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut mixed = self.0;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        (mixed ^ (mixed >> 31)) % limit
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Program {
+    Echo,
+    /// Never shows a key.
+    Silent,
+    /// Asks for a password after each command.
+    Password,
+    /// Works on each key for a while.
+    Slow,
+}
+
+/// A line editor that types over what is there.
+struct Editor {
+    page: Page,
+    program: Program,
+    /// Where the line begins.
+    start: Position,
+    end: Position,
+    secret: bool,
+}
+
+impl Editor {
+    const HOME: &str = "\x01";
+
+    fn new(program: Program) -> Self {
+        let mut page = Page::new(24, 16);
+        page.print("$ ");
+        Self {
+            start: page.cursor,
+            end: page.cursor,
+            page,
+            program,
+            secret: false,
+        }
+    }
+
+    fn press(&mut self, key: &str) {
+        if key == "\r" {
+            let row = self.page.cursor.row.max(self.end.row) + 1;
+            self.page.cursor = at(row, 0);
+            self.secret = self.program == Program::Password && !self.secret;
+            // No key is in the prompt. A letter pressed before a prompt that
+            // begins with it may show: that is known.
+            self.page.print(if self.secret { "?: " } else { "$ " });
+            self.start = self.page.cursor;
+            self.end = self.start;
+            return;
+        }
+        if self.secret || self.program == Program::Silent {
+            return;
+        }
+        match key {
+            Self::HOME => self.page.cursor = self.start,
+            LEFT => self.page.cursor.col -= 1,
+            RIGHT => self.page.cursor.col += 1,
+            "\x7f" => {
+                self.page.cursor.col -= 1;
+                self.page.set(self.page.cursor, ' ', 0);
+            }
+            text => {
+                self.page.print(text);
+                self.end = self.end.max(self.page.cursor);
+            }
+        }
+    }
+
+    /// The next key: one whose effect the rules can know, or one that they
+    /// treat as unknown.
+    fn choose(&self, chance: &mut Chance, letter: &mut u8) -> String {
+        let hidden = self.secret || self.program == Program::Silent;
+        let cursor = self.page.cursor;
+        let full = self.end.row > self.start.row + 1;
+        let last = self.page.grid.rows - 4;
+        match chance.below(100) {
+            0..10 if !hidden && cursor > self.start && cursor.col > 0 => "\x7f".into(),
+            10..16 if !hidden && cursor > self.start && cursor.col > 0 => LEFT.into(),
+            16..22 if !hidden && cursor < self.end && cursor.col < 23 => RIGHT.into(),
+            22..24 if !hidden => Self::HOME.into(),
+            24..32 if cursor.row < last => "\r".into(),
+            _ if full && !hidden => Self::HOME.into(),
+            _ => {
+                // No letter comes back soon, so none matches by chance.
+                *letter = (*letter + 1) % 26;
+                let first = if hidden { b'A' } else { b'a' };
+                char::from(first + *letter).into()
+            }
+        }
+    }
+}
+
+/// Shown when a run fails.
+struct Trace(String, Vec<String>);
+
+impl Drop for Trace {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("{}\n{}", self.0, self.1.join("\n"));
+        }
+    }
+}
+
+struct Press {
+    at: u64,
+    key: String,
+    /// Its run, and whether the rules start a new one on its account.
+    run: u64,
+    ends: bool,
+    /// Its position in the input.
+    end: u64,
+    /// When the peer has it, and when the program has dealt with it.
+    taken: u64,
+    done: u64,
+}
+
+impl Press {
+    fn letter(&self) -> bool {
+        self.key.as_bytes()[0].is_ascii_lowercase()
+    }
+}
+
+/// Runs one session. Returns how many keys had to show at once, since one of
+/// their run did, and how many of them did.
+fn session(program: Program, seed: u64) -> (usize, usize) {
+    const KEYS: usize = 120;
+    let mut chance = Chance(seed);
+    let delay = [5, 25, 60, 150, 400][chance.below(5) as usize];
+    let loss = [0, 5, 25][chance.below(3) as usize];
+    let interval = delay.clamp(20, 250);
+    let mut trace = Trace(
+        format!("{program:?} seed {seed}: {delay} ms each way, {loss}% lost"),
+        Vec::new(),
+    );
+
+    // What the user presses, and the screen after each key.
+    let mut editor = Editor::new(program);
+    let mut ideal = vec![editor.page.clone()];
+    let mut keys = Vec::new();
+    let (mut now, mut letter, mut run, mut end) = (0, 0, 0, 0);
+    let (mut taken, mut done) = (0, 0);
+    for _ in 0..KEYS {
+        now += match chance.below(20) {
+            0 => 1_500,
+            1..6 => chance.below(10),
+            _ => 40 + chance.below(200),
+        };
+        let key = editor.choose(&mut chance, &mut letter);
+        let wraps = editor.page.cursor.col == 23 && key.as_bytes()[0].is_ascii_alphabetic();
+        let ends = wraps || key == "\r" || key == Editor::HOME;
+        run += u64::from(ends);
+        let mut arrival = now + delay;
+        while chance.below(100) < loss {
+            arrival += interval + delay;
+        }
+        taken = arrival.max(taken);
+        let work = if program == Program::Slow {
+            chance.below(200)
+        } else {
+            0
+        };
+        done = (taken + work).max(done);
+        end += key.len() as u64;
+        editor.press(&key);
+        keys.push(Press {
+            at: now,
+            key,
+            run,
+            ends,
+            end,
+            taken,
+            done,
+        });
+        run += u64::from(wraps);
+        ideal.push(editor.page.clone());
+    }
+
+    let mut predictor = Predictor::<u8>::default();
+    let mut flight = VecDeque::new();
+    let (mut typed, mut sent) = (0, None);
+    // How many keys the peer's screen on display shows, and reports.
+    let (mut seen, mut told) = (0, 0);
+    // The last run with a letter that came true, and what the counts are.
+    let mut proven = None;
+    // Whether a key of the present run has shown before its answer.
+    let mut trusted = false;
+    let (mut expected, mut prompt) = (0, 0);
+    predictor.shown(0, interval, ms(0), &ideal[0]);
+    for now in 0..done + 5_000 {
+        let mut frame = false;
+        let mut pressed = false;
+        if now % interval == 0 {
+            let shows = keys.partition_point(|key| key.done <= now);
+            let report = keys.partition_point(|key| key.taken + 50 <= now);
+            if sent != Some((shows, report)) && chance.below(100) >= loss {
+                sent = Some((shows, report));
+                flight.push_back((now + delay, shows, report));
+            }
+        }
+        while let Some((_, shows, report)) = flight.pop_front_if(|screen| screen.0 <= now) {
+            (seen, told) = (shows, report);
+            let covered = told.checked_sub(1).map_or(0, |last: usize| keys[last].end);
+            predictor.shown(covered, interval, ms(now), &ideal[seen]);
+            proven = keys[..told]
+                .iter()
+                .rfind(|key| key.letter())
+                .map(|key| key.run)
+                .max(proven);
+            trace.1.push(format!("{now}: shows {seen}, reports {told}"));
+            frame = true;
+        }
+        while let Some(press) = keys.get(typed).filter(|press| press.at == now) {
+            predictor.typed(press.key.as_bytes(), press.end, ms(now), &ideal[seen]);
+            typed += 1;
+            trusted &= !press.ends;
+            trace.1.push(format!("{now}: key {typed} {:?}", press.key));
+            (frame, pressed) = (true, true);
+        }
+        if predictor.due().is_some_and(|due| due <= ms(now)) {
+            predictor.expire(ms(now));
+            frame = true;
+        }
+        if !frame {
+            continue;
+        }
+
+        let shadow = predictor.shadow(&ideal[seen]);
+        let display = ideal[seen].with(&shadow);
+        let known =
+            |count: usize| count > 0 && proven.is_some_and(|run| keys[count - 1].run <= run);
+        if program == Program::Slow || keys[told..typed].iter().any(|key| key.ends) {
+            // A key of another run, or one the program has yet to deal with,
+            // may change what the others do. Still, all that shows is a key
+            // under way, of a run that has come true.
+            let pending = |cell: &ShadowCell<u8>| {
+                (told..typed).any(|index| {
+                    let key = &keys[index].key;
+                    known(index + 1)
+                        && (key == "\x7f" && cell.text.is_none()
+                            || cell.text.is_some_and(|char| *key == char.to_string()))
+                })
+            };
+            assert!(shadow.cells.iter().all(pending), "{now}: {shadow:?}");
+        } else {
+            // The peer's screen, or what it will be after a later key.
+            let matches =
+                |count: usize| ideal[count].text == display.text && (count == seen || known(count));
+            assert!((seen..=typed).any(matches), "{now}: {shadow:?}");
+            let leads = |count: usize| known(count) && Some(ideal[count].cursor) == shadow.cursor;
+            assert!(
+                shadow.cursor.is_none() || (told..=typed).any(leads),
+                "{now}: {shadow:?}"
+            );
+        }
+        let secret =
+            |cell: &ShadowCell<u8>| cell.text.is_some_and(|char| char.is_ascii_uppercase());
+        assert!(!shadow.cells.iter().any(secret), "{now}: {shadow:?}");
+        if program == Program::Silent {
+            assert_eq!((shadow.cursor, shadow.cells.len()), (None, 0), "{now}");
+        }
+        if pressed && trusted && interval > 30 {
+            expected += 1;
+            prompt += usize::from(display.text == ideal[typed].text);
+        }
+        trusted |= !shadow.cells.is_empty() && !keys[told..typed].iter().any(|key| key.ends);
+    }
+    let shadow = predictor.shadow(&ideal[seen]);
+    assert_eq!((seen, told), (KEYS, KEYS));
+    assert_eq!((shadow.cursor, shadow.cells.len()), (None, 0));
+    (expected, prompt)
+}
+
+#[test]
+fn a_session_shows_the_screen_or_what_a_proven_run_makes_of_it() {
+    for program in [
+        Program::Echo,
+        Program::Silent,
+        Program::Password,
+        Program::Slow,
+    ] {
+        let (mut expected, mut prompt) = (0, 0);
+        for seed in 0..64 {
+            let counts = session(program, seed);
+            expected += counts.0;
+            prompt += counts.1;
+        }
+        println!("{program:?}: {prompt} of {expected}");
+        assert_eq!(expected == 0, program == Program::Silent);
+        match program {
+            Program::Echo | Program::Password => assert_eq!(prompt, expected),
+            Program::Silent => {}
+            Program::Slow => assert!(prompt > 0),
+        }
+    }
+}

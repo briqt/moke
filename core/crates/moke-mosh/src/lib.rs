@@ -67,9 +67,11 @@ pub enum Receipt {
 mod codec;
 mod input;
 mod payload;
+mod predict;
 mod protocol;
 mod transport;
 
+pub use predict::{Glyph, Position, Predictor, Screen, Shadow, ShadowCell};
 pub use protocol::{Decoded, Peer, Pending, Phase, SendResult, Status};
 
 pub use codec::Instruction;
