@@ -40,6 +40,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -316,7 +317,8 @@ fun NetworkEditScreen(
     val caError = if (!caValid) stringResource(R.string.extra_ca_invalid) else null
     val authError = if (authKey.isBlank() || !FormValidation.authKey(authKey)) stringResource(R.string.auth_key_invalid) else null
     val errors = listOf(nameError, urlError, deviceError, hostError, portError, userError, passwordError, caError)
-    fun rawDraft() = listOf(name, official, controlUrl, deviceName, proxyType, proxyHost, proxyPort, username, password, extraCa, authKey)
+    // The key comes last.
+    fun rawDraft() = listOf<Any>(name, official, controlUrl, deviceName, proxyType, proxyHost, proxyPort, username, password, extraCa, authKey)
     var baseline by remember(id) { mutableStateOf(rawDraft()) }
     fun current(): NetworkEntry = when (kind) {
         NetworkKind.TAILSCALE -> (savedEntry ?: base).copy(name = name.trim(), kind = kind,
@@ -349,7 +351,8 @@ fun NetworkEditScreen(
                 when (result) {
                     is StoreResult.Saved -> {
                         savedEntry = result.value
-                        if (login) { authKey = ""; authSubmitted = false; baseline = rawDraft() }
+                        // The key stays until it logged in: a login that failed is tried again with it.
+                        if (login) { authSubmitted = false; baseline = rawDraft() }
                         else onClose(result.value.id)
                     }
                     is StoreResult.Failed -> { failure = result.reason; targets[9].reveal(false) }
@@ -380,6 +383,10 @@ fun NetworkEditScreen(
     }
     val flow = loginFlows[id]
     val phase = if (kind == NetworkKind.TAILSCALE) live.phase(id, saved = savedEntry != null) else null
+    LaunchedEffect(phase) {
+        // The key did its work. Nothing else in the draft changes with it.
+        if (phase == TailnetPhase.ACTIVE) { baseline = baseline.dropLast(1) + ""; authKey = "" }
+    }
     val controlLocked = !base.summary().invalidControl && phase != null && phase != TailnetPhase.NOT_LOGGED_IN
     val title = stringResource(when {
         savedEntry != null && kind == NetworkKind.TAILSCALE -> R.string.network_edit_tailnet

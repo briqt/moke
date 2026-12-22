@@ -8,6 +8,9 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.node.RootForTest
@@ -15,6 +18,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
 import androidx.core.view.allViews
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.R
@@ -22,6 +26,8 @@ import com.briqt.moke.data.AuthType
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.KeyEntry
 import com.briqt.moke.data.ListState
+import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.StoreFailure
 import com.briqt.moke.data.StoreResult
 import com.briqt.moke.data.summary
@@ -56,7 +62,20 @@ class RecoveryUiTest {
         content: @Composable () -> Unit,
         submit: Boolean = false,
         check: (List<SemanticsNode>) -> Unit,
-    ) {
+    ) = steps(content) { rendered ->
+        if (submit) rendered().tap(R.string.action_save)
+        check(rendered())
+    }
+
+    private fun List<SemanticsNode>.tap(label: Int) {
+        val target = single { node ->
+            SemanticsActions.OnClick in node.config && nodes(node).any { it.text() == app.getString(label) }
+        }
+        assertTrue(target.config[SemanticsActions.OnClick].action!!.invoke())
+    }
+
+    /** [script] renders again after each step it takes. */
+    private fun steps(content: @Composable () -> Unit, script: (rendered: () -> List<SemanticsNode>) -> Unit) {
         ShadowChoreographer.setPaused(true)
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
@@ -74,13 +93,7 @@ class RecoveryUiTest {
                 root.updateSemanticsForTest()
                 return nodes(root.semanticsOwner.unmergedRootSemanticsNode)
             }
-            if (submit) {
-                val save = rendered().single { node ->
-                    SemanticsActions.OnClick in node.config && nodes(node).any { it.text() == app.getString(R.string.action_save) }
-                }
-                assertTrue(save.config[SemanticsActions.OnClick].action!!.invoke())
-            }
-            check(rendered())
+            script(::rendered)
         } finally {
             activity.pause().stop().destroy()
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
@@ -156,6 +169,37 @@ class RecoveryUiTest {
                 assertEquals(1, labels.count { it == app.getString(R.string.keys_unreadable) })
                 assertEquals(1, labels.count { it == app.getString(R.string.networks_unreadable) })
             }
+        }
+    }
+
+    @Test fun aKeyThatDidNotLogInYetIsKeptForTheNextTry() {
+        val entry = NetworkEntry(name = "net", kind = NetworkKind.TAILSCALE, controlUrl = "https://control.example")
+        fun live(phase: TailnetPhase) = MokeViewModel.NetworkLive(phases = mapOf(entry.id to phase))
+        var shown by mutableStateOf(live(TailnetPhase.EXPIRED))
+        val keys = mutableListOf<String>()
+        steps({
+            NetworkEditScreen(
+                kind = entry.kind, initial = entry, networks = listOf(entry.summary()), live = shown, loginFlows = emptyMap(),
+                hostsUsing = { 0 }, moshHostsUsing = { 0 }, liveSessionsUsing = { 1 }, fileNetworks = emptySet(), onWatch = {},
+                onSave = { _, _ -> error("Unexpected save") },
+                onLogin = { saved, key, _ -> keys += key; StoreResult.Saved(saved) },
+                onReopenLogin = {}, onCancelLogin = {}, onLogout = { error("Unexpected logout") },
+                onDelete = { error("Unexpected delete") }, onClose = { error("Unexpected close") },
+            )
+        }) { rendered ->
+            rendered().tap(R.string.field_auth_key)
+            val field = rendered().last { SemanticsActions.SetText in it.config }
+            assertTrue(field.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("key-1")))
+            repeat(2) { rendered().tap(R.string.action_login) }
+            rendered()
+            assertEquals(listOf("key-1", "key-1"), keys)
+            // It logged in: there is no key left to use for another login.
+            shown = live(TailnetPhase.ACTIVE)
+            rendered()
+            shown = live(TailnetPhase.EXPIRED)
+            rendered().tap(R.string.action_login)
+            rendered()
+            assertEquals(2, keys.size)
         }
     }
 
