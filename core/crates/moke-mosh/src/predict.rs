@@ -10,14 +10,15 @@
 //! may treat input in another way, so the first keys of a line, or of a
 //! password, are never taken for granted.
 //!
-//! A guess covers one cell. What is to the right of the cursor stays where it
-//! is until the peer moves it. This is a heuristic: the protocol does not say
-//! whether a program echoes.
+//! A guess covers one cell, and the peer's screen decides on that cell alone.
+//! Text after the cursor moves along on display only, and only while the peer's
+//! row is what that makes of it. This is a heuristic: the protocol does not say
+//! whether a program echoes, or makes room for what is typed.
 
 use crate::Grid;
 use std::collections::VecDeque;
 use std::time::Duration;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Guesses waiting for an answer. More of them drop all.
 const LIMIT: usize = 256;
@@ -52,7 +53,7 @@ pub enum Glyph {
 
 /// The screen as the peer sent it, without any guess.
 pub trait Screen {
-    type Style: Copy;
+    type Style: Copy + PartialEq;
     fn grid(&self) -> Grid;
     fn cursor(&self) -> Position;
     /// The style of what the program prints next.
@@ -99,6 +100,24 @@ struct Cursor {
     end: u64,
 }
 
+/// What a key makes of its whole row, for display.
+struct Draft<S> {
+    cells: Vec<(Glyph, S)>,
+    end: u64,
+}
+
+impl<S> Drop for Draft<S> {
+    fn drop(&mut self) {
+        #[cfg(test)]
+        tests::WIPED.with(|count| count.set(count.get() + 1));
+        for (glyph, _) in &mut self.cells {
+            if let Glyph::Char(char) = glyph {
+                char.zeroize();
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Key {
     Char(char),
@@ -128,8 +147,24 @@ pub struct Predictor<S> {
     cells: VecDeque<Guess<S>>,
     /// The last position of each run, in the same order.
     cursors: Vec<Cursor>,
+    /// The row before the keys under way, then one for each of them. Empty if
+    /// that is not known.
+    drafts: Vec<Draft<S>>,
+    /// The row and the run of them all.
+    drafted: (u16, u64),
+    /// Where the text begins that a key left in place. The peer may have moved
+    /// it all the same, so a key that gets there ends the drafts.
+    kept: usize,
+    /// How many characters before the cursor are the same for the peer. None
+    /// after an arrow, which may have gone nowhere.
+    known: usize,
     /// The position of the last typed byte.
     last: u64,
+    /// The last typed byte that no guess stands for, though it may change a
+    /// row: before this run, or at the edge of the screen.
+    unseen: u64,
+    /// What the peer covers.
+    echoed: u64,
     sequence: Sequence,
     run: u64,
     /// Guesses up to this run show.
@@ -148,7 +183,13 @@ impl<S> Default for Predictor<S> {
             grid: Grid { cols: 0, rows: 0 },
             cells: VecDeque::new(),
             cursors: Vec::new(),
+            drafts: Vec::new(),
+            drafted: (0, 0),
+            kept: 0,
+            known: 0,
             last: 0,
+            unseen: 0,
+            echoed: 0,
             sequence: Sequence::Outside,
             run: 1,
             proven: 0,
@@ -160,7 +201,7 @@ impl<S> Default for Predictor<S> {
     }
 }
 
-impl<S: Copy> Predictor<S> {
+impl<S: Copy + PartialEq> Predictor<S> {
     /// Typed bytes are leaving. The last of them has the position `end`.
     pub fn typed(
         &mut self,
@@ -192,6 +233,9 @@ impl<S: Copy> Predictor<S> {
                     self.descend(from, end, now, screen);
                 }
                 Key::Char('\x7f') | Key::Left | Key::Right => {
+                    if key != Key::Char('\x7f') {
+                        self.known = 0;
+                    }
                     let to = if key == Key::Right { right } else { left };
                     if let Some(to) = to {
                         let over = from.min(to);
@@ -200,16 +244,21 @@ impl<S: Copy> Predictor<S> {
                             continue;
                         }
                         if key == Key::Char('\x7f') {
+                            self.draft(from, None, end, screen);
                             self.put(to, ' ', from, end, now, screen);
                         }
                         self.go(to, end);
-                    } else if self.cursors.last().is_none_or(|c| c.run != self.run) {
-                        // To stay is a guess as well.
-                        self.go(from, end);
+                    } else {
+                        self.unseen = end;
+                        if self.cursors.last().is_none_or(|c| c.run != self.run) {
+                            // To stay is a guess as well.
+                            self.go(from, end);
+                        }
                     }
                 }
                 Key::Char(char) if narrow(char) => {
                     if let Some(right) = right {
+                        self.draft(from, Some(char), end, screen);
                         self.put(from, char, from, end, now, screen);
                         self.go(right, end);
                     } else {
@@ -230,6 +279,7 @@ impl<S: Copy> Predictor<S> {
     /// have to prove themselves again.
     pub fn part(&mut self) {
         self.run += 1;
+        self.unseen = self.last;
     }
 
     /// Drop every guess: input that is not from keys, a new size, a reset or
@@ -237,6 +287,7 @@ impl<S: Copy> Predictor<S> {
     pub fn clear(&mut self) {
         self.cells.clear();
         self.cursors.clear();
+        self.drafts.clear();
         self.part();
     }
 
@@ -293,6 +344,12 @@ impl<S: Copy> Predictor<S> {
             self.clear();
         }
         self.cursors.retain(|cursor| cursor.end > echoed);
+        self.echoed = echoed;
+        let covered = self.drafts.partition_point(|draft| draft.end <= echoed);
+        self.drafts.drain(..covered.saturating_sub(1));
+        if self.cells.is_empty() {
+            self.drafts.clear();
+        }
 
         // A guess on display does not go away because the connection got fast.
         self.slow = interval_ms > 30 || self.slow && (interval_ms > 20 || self.waits());
@@ -338,16 +395,40 @@ impl<S: Copy> Predictor<S> {
         if !(self.slow || self.late > 0) || self.grid != screen.grid() {
             return shadow;
         }
-        for guess in self.cells.iter().filter(|g| g.run <= self.proven) {
-            let text = Some(guess.chars[0]).filter(|char| *char != ' ');
-            if screen.cell(guess.at).0 != text.map_or(Glyph::Blank, Glyph::Char) {
+        let mut show = |at, glyph, style, underline| {
+            let text = match glyph {
+                Glyph::Char(char) => Some(char),
+                Glyph::Blank | Glyph::Other => None,
+            };
+            if screen.cell(at).0 != glyph && !shadow.cells.iter().any(|cell| cell.at == at) {
                 shadow.cells.push(ShadowCell {
-                    at: guess.at,
+                    at,
                     text,
-                    style: guess.style,
-                    underline: self.underline || self.late > LATE,
+                    style,
+                    underline,
                 });
             }
+        };
+        let draft = self.current(screen);
+        for guess in self.cells.iter().filter(|g| g.run <= self.proven) {
+            let (at, glyph) = (guess.at, glyph(guess.chars[0]));
+            // Where text has moved to, the guess is out of date.
+            if at.row != self.drafted.0
+                || draft.is_none_or(|row| row[usize::from(at.col)].0 == glyph)
+            {
+                show(at, glyph, guess.style, self.underline || self.late > LATE);
+            }
+        }
+        for (col, (glyph, style)) in (0..).zip(draft.into_iter().flatten()) {
+            show(
+                Position {
+                    row: self.drafted.0,
+                    col,
+                },
+                *glyph,
+                *style,
+                false,
+            );
         }
         shadow.cells.sort_unstable_by_key(|cell| cell.at);
         shadow.cursor = self
@@ -357,6 +438,104 @@ impl<S: Copy> Predictor<S> {
             .map(|cursor| cursor.at)
             .filter(|at| *at != screen.cursor());
         shadow
+    }
+
+    /// The row as the last key leaves it. None unless the peer's is as one of
+    /// the keys leaves it: the program may do something else with it. Once the
+    /// peer's cursor is on another row, this one has all its keys.
+    fn current(&self, screen: &impl Screen<Style = S>) -> Option<&Vec<(Glyph, S)>> {
+        let here = screen.cursor().row == self.drafted.0 && self.drafted.1 <= self.proven;
+        let last = self.drafts.last().filter(|_| here)?;
+        let row = self.row(self.drafted.0, screen);
+        let same = |draft: &Draft<S>| draft.cells.iter().zip(&row).all(|(a, b)| a.0 == b.0);
+        let few = self.cells.len() + row.len() <= LIMIT;
+        (few && self.drafts.iter().any(same)).then_some(&last.cells)
+    }
+
+    fn row(&self, row: u16, screen: &impl Screen<Style = S>) -> Vec<(Glyph, S)> {
+        (0..self.grid.cols)
+            .map(|col| screen.cell(Position { row, col }))
+            .collect()
+    }
+
+    /// Text under the cursor moves along with a letter, or closes up where one
+    /// is erased, if it looks like what is before it. A suggestion does not.
+    fn draft(
+        &mut self,
+        from: Position,
+        char: Option<char>,
+        end: u64,
+        screen: &impl Screen<Style = S>,
+    ) {
+        // The row is at rest, but for arrows. One this wide never shows.
+        let still = self.cells.is_empty() && self.unseen <= self.echoed;
+        if still && usize::from(self.grid.cols) < LIMIT {
+            self.drafted = (from.row, self.run);
+            self.kept = usize::MAX;
+            self.known = if self.cursors.is_empty() {
+                usize::MAX
+            } else {
+                0
+            };
+            self.drafts = vec![Draft {
+                cells: self.row(from.row, screen),
+                end: 0,
+            }];
+        }
+        let Some(last) = self
+            .drafts
+            .last()
+            .filter(|_| self.drafted == (from.row, self.run))
+        else {
+            return;
+        };
+        let cells = last.cells.clone();
+        let mut draft = Draft { cells, end };
+        let cells = &mut draft.cells;
+        let under = usize::from(from.col);
+        let at = under - usize::from(char.is_none());
+        let style = under
+            .checked_sub(1)
+            .map_or(screen.pen(), |left| cells[left].1);
+        let blank = |col: usize| cells.get(col).is_none_or(|cell| cell.0 == Glyph::Blank);
+        let border = |col: usize| match cells[col].0 {
+            // Any but the last in the row may be a pipe.
+            Glyph::Char('|') => (col + 1..cells.len()).all(blank),
+            glyph => matches!(glyph, Glyph::Char('│' | '┃' | '║')),
+        };
+        let text = under + usize::from(blank(under));
+        let mut edge = at + 1;
+        // An editor that closes brackets and quotes goes over them.
+        let over = matches!(cells[under].0, Glyph::Char(closing)
+            if char == Some(closing) && ")]}>\"'`".contains(closing));
+        if !over && !blank(text) && !border(text) && cells[text].1 == style {
+            // Up to a gap, which gives the room, or to a border.
+            edge = (text + 1..cells.len())
+                .find(|&col| border(col) || blank(col - 1) && blank(col))
+                .unwrap_or(cells.len());
+        }
+        // Where a blank goes here, the peer may erase a letter. Then there would
+        // be one too many.
+        if self.drafts.len() > LIMIT
+            || edge > self.kept
+            || char.is_none() && self.known == 0 && blank(at)
+            || cells[at..edge].iter().any(|cell| cell.0 == Glyph::Other)
+        {
+            return self.drafts.clear();
+        }
+        self.kept = (edge..cells.len())
+            .find(|&col| !blank(col))
+            .unwrap_or(cells.len());
+        if let Some(char) = char {
+            cells[at..edge].rotate_right(1);
+            cells[at] = (glyph(char), style);
+            self.known = self.known.saturating_add(1);
+        } else {
+            cells[at..edge].rotate_left(1);
+            cells[edge - 1] = (Glyph::Blank, style);
+            self.known = self.known.saturating_sub(1);
+        }
+        self.drafts.push(draft);
     }
 
     fn fit(&mut self, grid: Grid) {
@@ -459,6 +638,7 @@ impl<S: Copy> Predictor<S> {
     ) {
         let row = (from.row + 1).min(self.grid.rows - 1);
         if row == from.row {
+            self.drafts.clear();
             let cells = self.cells.iter().map(|guess| guess.at);
             for at in cells.filter(|at| at.row == row).collect::<Vec<_>>() {
                 self.put(at, ' ', at, end, now, screen);
@@ -474,6 +654,14 @@ impl<S: Copy> Predictor<S> {
         if self.cells.len().max(self.cursors.len()) > LIMIT {
             self.clear();
         }
+    }
+}
+
+fn glyph(char: char) -> Glyph {
+    if char == ' ' {
+        Glyph::Blank
+    } else {
+        Glyph::Char(char)
     }
 }
 
@@ -493,6 +681,11 @@ fn narrow(char: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        pub static WIPED: Cell<usize> = const { Cell::new(0) };
+    }
 
     /// Any answer that a caller could give, true or not.
     struct Noise {
@@ -598,6 +791,44 @@ mod tests {
             drawn += cells.len();
         }
         assert!(most == LIMIT && drawn > 1_000, "{most} {drawn}");
+        // One cell can take any number of keys.
+        p.clear();
+        screen.grid = Grid::INITIAL;
+        screen.cursor = Position { row: 0, col: 0 };
+        screen.seed = 0;
+        p.typed(&b"a\x7f".repeat(LIMIT), typed, now, &screen);
+        assert!(p.cells.len() == 1 && p.drafts.len() <= LIMIT + 1);
         assert!(p.cells.capacity() <= 4 * LIMIT && p.cursors.capacity() <= 4 * LIMIT);
+    }
+
+    /// A blank screen with the cursor in its corner.
+    fn blank(cols: u16) -> Noise {
+        Noise {
+            grid: Grid { cols, rows: 2 },
+            cursor: Position { row: 0, col: 0 },
+            seed: 0,
+        }
+    }
+
+    #[test]
+    fn a_draft_that_is_given_up_is_wiped_with_the_others() {
+        let mut p = Predictor::default();
+        p.typed(b"s", 1, Duration::ZERO, &blank(80));
+        p.typed(&b"a\x7f".repeat(127), 2, Duration::ZERO, &blank(80));
+        p.typed(b"a", 3, Duration::ZERO, &blank(80));
+        assert_eq!(p.drafts.len(), LIMIT + 1);
+        WIPED.set(0);
+        p.typed(b"\x7f", 4, Duration::ZERO, &blank(80));
+        // The one that found no place held the keys as well.
+        assert_eq!((p.drafts.len(), WIPED.get()), (0, LIMIT + 2));
+    }
+
+    #[test]
+    fn a_row_too_wide_to_show_is_not_kept() {
+        for (cols, kept) in [(255, 2), (256, 0), (u16::MAX, 0)] {
+            let mut p = Predictor::default();
+            p.typed(b"a", 1, Duration::ZERO, &blank(cols));
+            assert_eq!(p.drafts.len(), kept, "{cols}");
+        }
     }
 }
