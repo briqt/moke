@@ -316,6 +316,26 @@ impl HostAnswer {
     }
 }
 
+#[cfg(test)]
+impl HostAnswer {
+    /// A file answer offering `resource`, with a descriptor of its own.
+    pub(crate) fn file(resource: u64, token: u64) -> Self {
+        let file = std::fs::File::open("/dev/null").unwrap();
+        Self::File {
+            resource,
+            fd: HostFd::from(std::os::fd::OwnedFd::from(file)),
+            uri: String::new(),
+            token,
+            seekable: false,
+            syncable: false,
+            adapted: false,
+            actual_tree: None,
+            size: None,
+            modified: None,
+        }
+    }
+}
+
 pub(crate) struct Pending {
     pub request: HostRequest,
     pub sink: Option<oneshot::Sender<HostAnswer>>,

@@ -9,22 +9,10 @@ class TailnetDevicesTest {
     private fun device(id: String = "peer-1", name: String = "builder", ssh: Boolean = true, online: Boolean = true) =
         TailnetDevice(id, name, "$name.example.ts.net.", listOf("100.64.0.2"), "linux", online, ssh)
 
-    @Test fun `decode exposes only peer metadata and keeps offline devices`() {
-        val result = parseTailnetDevices("""{"peers":[
-            {"id":"b","hostname":"Offline","dnsName":"off.example.ts.net.","ips":["100.64.0.3"],"os":"linux","online":false,"tailscaleSsh":true},
-            {"id":"a","hostname":"Online","dnsName":"on.example.ts.net.","ips":["100.64.0.2"],"os":"linux","online":true,"tailscaleSsh":false}
-        ]}""")
-        assertEquals(listOf("a", "b"), result.map { it.id })
-        assertEquals("on.example.ts.net", result.first().address)
-        assertTrue(result.last().tailscaleSsh)
-        assertFalse(result.last().online)
-    }
-
     @Test fun `unnamed IPv6-only peers still have a usable address`() {
         val peer = TailnetDevice("v6", "", "", listOf("fd7a:115c:a1e0::2"), "", false, false)
         assertEquals("fd7a:115c:a1e0::2", peer.address)
         assertEquals(peer.address, peer.name)
-        assertTrue(parseTailnetDevices("""{"peers":[]}""").isEmpty())
     }
 
     @Test fun `search matches names full DNS addresses and OS without case sensitivity`() {

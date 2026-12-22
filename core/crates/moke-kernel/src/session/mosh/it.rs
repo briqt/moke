@@ -158,8 +158,11 @@ impl Host {
                                     }
                                     HostRequest::Banner { .. }
                                     | HostRequest::Authenticated { .. } => HostAnswer::Done,
-                                    HostRequest::Diagnostic { .. } => {
-                                        HostAnswer::Diagnostic { code: None }
+                                    HostRequest::Diagnostic { code, .. } => {
+                                        HostAnswer::Failure {
+                                            message: String::new(),
+                                            code: Some(code),
+                                        }
                                     }
                                     _ => HostAnswer::Failed,
                                 };

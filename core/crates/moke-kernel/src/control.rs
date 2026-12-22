@@ -921,7 +921,10 @@ mod tests {
         };
         let mut ask = |l: &mut Ledger| {
             let call = Pending {
-                request: HostRequest::RelayOpen { target: "t".into() },
+                request: HostRequest::FileOpen {
+                    uri: "t".into(),
+                    mode: crate::files::local::OpenMode::Read,
+                },
                 sink: None,
                 settle: None,
             };

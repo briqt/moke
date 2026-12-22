@@ -630,7 +630,7 @@ mod bridge_tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_relay_is_a_resource_held_until_its_release_is_confirmed() {
+    async fn a_file_is_a_resource_held_until_its_release_is_confirmed() {
         let port = Port::start(
             &Handle::current(),
             9,
@@ -645,8 +645,9 @@ mod bridge_tests {
             caller
                 .ask(
                     root,
-                    HostRequest::RelayOpen {
-                        target: "100.64.0.1".into(),
+                    HostRequest::FileOpen {
+                        uri: "content://a".into(),
+                        mode: crate::files::local::OpenMode::Read,
                     },
                 )
                 .await
@@ -658,25 +659,19 @@ mod bridge_tests {
         assert_eq!(id.expected, ReplyKind::Handle);
         assert!(port.ack(9, batch.sequence).await.unwrap());
         assert_eq!(
-            port.host_answer(id, HostAnswer::Relay { resource: 0, port: 1 })
+            port.host_answer(id, HostAnswer::file(0, 1))
                 .await
                 .unwrap(),
             Decision::Invalid
         );
         assert_eq!(
-            port.host_answer(
-                id,
-                HostAnswer::Relay {
-                    resource: 5,
-                    port: 40000
-                }
-            )
-            .await
-            .unwrap(),
+            port.host_answer(id, HostAnswer::file(5, 40000))
+                .await
+                .unwrap(),
             Decision::Accepted
         );
         let (answer, child) = task.await.unwrap().unwrap();
-        assert!(matches!(answer, HostAnswer::Relay { port: 40000, .. }));
+        assert!(matches!(answer, HostAnswer::File { token: 40000, .. }));
         let handoff = port.next_control().await.unwrap();
         assert!(handoff.items.iter().any(|n| matches!(
             n,
@@ -690,7 +685,7 @@ mod bridge_tests {
         drop(child);
         let release = port.next_control().await.unwrap();
         assert!(release.items.contains(&Notice::Release { id, resource: 5 }));
-        // Until the host confirms closing it, the relay keeps its slot.
+        // Until the host confirms closing it, the file keeps its slot.
         assert_eq!(
             port.operation(id.owner).await.unwrap().unwrap().phase,
             crate::executor::Phase::WorkersExited

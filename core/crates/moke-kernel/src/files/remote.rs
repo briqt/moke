@@ -953,7 +953,7 @@ mod tests {
             let mut asking = tokio::spawn({
                 let port = port.clone();
                 async move {
-                    port.ask_noting(root, HostRequest::Resolve, |_| {
+                    port.ask_noting(root, HostRequest::Prepare, |_| {
                         let _ = admitted.send(());
                     })
                     .await

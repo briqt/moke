@@ -60,30 +60,23 @@ class NetworkSamplesTest {
         val network = NetworkEntry(id = "n").summary()
         for (line in lines("codes.tsv")) {
             val (code, recovery) = line.split('\t')
-            assertEquals(code, recovery, NetworkException(code, network, "detail").recovery?.kind?.name ?: "-")
-        }
-        for (line in lines("errors.jsonl")) {
-            val row = JSONObject(line)
-            val error = NetworkException.from(Exception(row.getString("message")), network)
-            assertEquals(line, row.getString("code"), error.code)
-            assertEquals(line, "${error.code}: ${row.getString("detail")}", error.message)
+            val error = NetworkException(code, network, "detail")
+            assertEquals(code, recovery, error.recovery?.kind?.name ?: "-")
+            assertEquals("$code: detail", error.message)
         }
     }
 
+    /** The shared core parses and orders the listing; what is derived from a listed device stays here. */
     @Test fun deviceListings() {
         for (line in lines("devices.jsonl")) {
             val row = JSONObject(line)
-            val devices = runCatching { parseTailnetDevices(row.getString("input")) }.getOrNull()
-            val expected = row.optJSONArray("devices")
-            if (expected == null) {
-                assertEquals(line, null, devices)
-                continue
-            }
-            checkNotNull(devices) { line }
-            assertEquals(line, (0 until expected.length()).map { expected.getJSONObject(it).let { d ->
+            val listed = row.optJSONArray("devices") ?: continue
+            val devices = (0 until listed.length()).map { listed.getJSONObject(it).let { d ->
                 TailnetDevice(d.getString("id"), d.getString("hostname"), d.getString("dnsName"), d.getJSONArray("ips").strings(),
-                    d.getString("os"), d.getBoolean("online"), d.getBoolean("tailscaleSsh")) to (d.getString("address") to d.getString("name"))
-            } }, devices.map { it to (it.address to it.name) })
+                    d.getString("os"), d.getBoolean("online"), d.getBoolean("tailscaleSsh")).also { device ->
+                    assertEquals(line, d.getString("address") to d.getString("name"), device.address to device.name)
+                }
+            } }
             val filters = row.getJSONObject("filters")
             for (query in filters.keys()) {
                 assertEquals("$line / $query", filters.getJSONArray(query).strings(), filterTailnetDevices(devices, query).map { it.id })

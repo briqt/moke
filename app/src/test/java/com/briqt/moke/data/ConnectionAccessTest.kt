@@ -82,10 +82,7 @@ class ConnectionAccessTest {
         key = key.copy(privateKeyPem = "replacement", passphrase = "replacement-pass")
         jump = jump.copy(password = "new-password")
         authenticate()
-        repeat(2) {
-            assertEquals(network.password, access.network(binding)?.password)
-        }
-        assertEquals(List(7) { routeBlocks }, reads)
+        assertEquals(List(5) { routeBlocks }, reads)
     }
 
     @Test fun failedRechecksNeverDeliverCredentialsToChangedEndpoints(): Unit = runBlocking {
@@ -106,7 +103,7 @@ class ConnectionAccessTest {
         epoch--
         val original = network
         network = network.copy(proxyHost = "replacement.example")
-        refused { access.network(binding) }
+        denied()
         network = original.copy(revision = original.revision + 1)
         denied()
         assertTrue(reads.all { it == routeBlocks })

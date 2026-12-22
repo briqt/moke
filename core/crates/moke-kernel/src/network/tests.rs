@@ -2883,6 +2883,7 @@ async fn failed_route_review_returns_the_ticket_and_keeps_the_read_error() {
                 loop {
                     for id in pull(&port).await {
                         let req = port.host_request(id).await.unwrap().unwrap().0;
+                        let done = matches!(req, HostRequest::Diagnostic { .. });
                         let answer = match req {
                             HostRequest::Route { .. } if reads == 0 => {
                                 reads += 1;
@@ -2898,11 +2899,13 @@ async fn failed_route_review_returns_the_ticket_and_keeps_the_read_error() {
                             },
                             HostRequest::Diagnostic { code: actual, .. } => {
                                 assert_eq!(actual, code);
-                                HostAnswer::Diagnostic { code: Some(actual) }
+                                HostAnswer::Failure {
+                                    message: "diagnosed".into(),
+                                    code: Some(actual),
+                                }
                             }
                             _ => panic!("unexpected request"),
                         };
-                        let done = matches!(answer, HostAnswer::Diagnostic { .. });
                         port.host_answer(id, answer).await.unwrap();
                         if done {
                             return;

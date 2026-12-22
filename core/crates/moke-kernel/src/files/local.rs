@@ -395,12 +395,19 @@ mod tests {
         serial: 1,
     };
 
+    fn open() -> HostRequest {
+        HostRequest::FileOpen {
+            uri: "t".into(),
+            mode: OpenMode::Read,
+        }
+    }
+
     /// Offers `resource` through a real request and returns its owner.
     async fn offer(port: &Port, resource: u64, seen: &mut Vec<Notice>) -> (Child, RequestId) {
         let caller = port.clone();
         let task = tokio::spawn(async move {
             caller
-                .ask(ROOT, HostRequest::RelayOpen { target: "t".into() })
+                .ask(ROOT, open())
                 .await
         });
         let id = loop {
@@ -416,7 +423,7 @@ mod tests {
             }
         };
         assert_eq!(
-            port.host_answer(id, HostAnswer::Relay { resource, port: 1 })
+            port.host_answer(id, HostAnswer::file(resource, 1))
                 .await
                 .unwrap(),
             Decision::Accepted
@@ -628,7 +635,7 @@ mod tests {
         let caller = port.clone();
         let asking = tokio::spawn(async move {
             caller
-                .ask(ROOT, HostRequest::RelayOpen { target: "t".into() })
+                .ask(ROOT, open())
                 .await
         });
         let batch = port.next_control().await.unwrap();
@@ -640,15 +647,9 @@ mod tests {
         let _ = asking.await;
         port.cancel(id.owner).await.unwrap();
         assert_eq!(
-            port.host_answer(
-                id,
-                HostAnswer::Relay {
-                    resource: 11,
-                    port: 1
-                }
-            )
-            .await
-            .unwrap(),
+            port.host_answer(id, HostAnswer::file(11, 1))
+                .await
+                .unwrap(),
             Decision::Rejected
         );
         drain(&port, &mut seen).await;

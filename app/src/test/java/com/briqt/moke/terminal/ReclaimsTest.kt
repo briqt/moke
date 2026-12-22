@@ -232,7 +232,7 @@ class ReclaimsTest {
         assertNotNull(kernel.cancel(late))
         serve()
         // The late resource is refused; the reader has not seen that batch yet.
-        val answer = HostAnswer.Relay(43uL, 60001u)
+        val answer = HostAnswer.File(43uL, -1, "", 1uL, false, false, false, null, null, null)
         assertEquals(Decision.REJECTED, kernel.reply(id, PlatformReply.Offer(43uL)))
         // The answering side runs first. Were it to try a disposal, its call
         // would stop at the barrier after passing every check.
