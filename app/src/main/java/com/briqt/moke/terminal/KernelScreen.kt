@@ -3,7 +3,7 @@ package com.briqt.moke.terminal
 import android.view.Choreographer
 import android.view.KeyEvent
 import com.briqt.moke.core.uniffi.*
-import com.termux.terminal.DrawSource
+import com.termux.view.DrawSource
 import com.termux.view.MokeScroll
 import com.termux.view.TerminalEngine
 import com.termux.view.TerminalEngine.Control

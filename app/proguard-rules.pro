@@ -9,7 +9,6 @@
 }
 
 # 终端渲染内核（vendored, Apache-2.0）
--keep class com.termux.terminal.** { *; }
 -keep class com.termux.view.** { *; }
 
 # JNA / UniFFI（Rust core 强类型桥接）

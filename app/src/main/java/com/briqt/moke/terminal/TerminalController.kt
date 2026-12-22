@@ -21,10 +21,10 @@ import com.briqt.moke.core.uniffi.VtCopy
 import com.briqt.moke.core.uniffi.VtPress
 import com.briqt.moke.core.uniffi.VtReject
 import com.briqt.moke.core.uniffi.freeSelectionActions
-import com.termux.terminal.DrawSource
 import com.briqt.moke.data.KeyboardMode
 import com.briqt.moke.terminal.attach.Attachments
 import com.briqt.moke.terminal.attach.ClipPaste
+import com.termux.view.DrawSource
 import com.termux.view.TerminalEngine
 import com.termux.view.TerminalSession
 import com.termux.view.TerminalView

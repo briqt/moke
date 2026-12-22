@@ -5,7 +5,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.VtFind
 import com.briqt.moke.ui.finishTerminalApplication
-import com.termux.terminal.DrawSource
+import com.termux.view.DrawSource
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import org.junit.After

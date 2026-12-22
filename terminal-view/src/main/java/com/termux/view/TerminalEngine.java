@@ -1,7 +1,5 @@
 package com.termux.view;
 
-import com.termux.terminal.DrawSource;
-
 /** What a {@link TerminalView} draws and sends input to: one screen, its history and its input modes, on the main thread. */
 public interface TerminalEngine {
     /** Stable identity for one screen, including while the other screen is active. */

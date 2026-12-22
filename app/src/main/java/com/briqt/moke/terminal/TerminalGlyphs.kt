@@ -7,7 +7,7 @@ import android.graphics.Path
 import android.util.LongSparseArray
 import com.briqt.moke.core.uniffi.GlyphRequest
 import com.briqt.moke.core.uniffi.glyphBatch
-import com.termux.terminal.DrawSource
+import com.termux.view.DrawSource
 import com.termux.view.TerminalRenderer
 import java.nio.ByteBuffer
 import java.nio.ByteOrder

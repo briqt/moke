@@ -18,7 +18,6 @@ class LocalizationGuardTest {
     /** 被扫描的产品源码目录（不含测试）。 */
     private val sourceRoots = listOf(
         "app/src/main/java",
-        "terminal-emulator/src/main/java",
         "terminal-view/src/main/java",
     )
 

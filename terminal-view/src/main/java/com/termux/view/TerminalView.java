@@ -28,12 +28,10 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import java.util.IdentityHashMap;
 
-import com.termux.terminal.DrawSource;
-import com.termux.view.TerminalEngine.Screen;
-
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 
+import com.termux.view.TerminalEngine.Screen;
 import com.termux.view.textselection.SelectionContent;
 import com.termux.view.textselection.TextSelectionCursorController;
 
@@ -1638,10 +1636,8 @@ public final class TerminalView extends View {
                     mInstalledFrame = frame;
                     updateSearchOverlayTranslation();
                 }
-                boolean discarded = frame.overlayDiscarded();
                 mRenderer.render(frame, canvas, glyphPainter);
                 mEmulator.displayed(frame);
-                if (discarded) forceStopTextSelection();
             } finally {
                 if (trace) android.os.Trace.endSection();
             }

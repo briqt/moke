@@ -1,6 +1,6 @@
 package com.briqt.moke.terminal
 
-import com.termux.terminal.DrawSource
+import com.termux.view.DrawSource
 
 /** One scratch line and one run cursor per reader. No native calls or cell objects during draw. */
 internal class VtRowCursor : DrawSource.Row, DrawSource.Run {
@@ -32,8 +32,6 @@ internal class VtRowCursor : DrawSource.Row, DrawSource.Run {
     fun release() { current = null }
 
     override fun text() = buffer
-    override fun wraps() = line.bytes.u8(0) and 1 != 0
-    override fun finalPad() = line.padded
     override fun column() = left
     override fun columns() = span
     override fun start() = from
@@ -42,9 +40,7 @@ internal class VtRowCursor : DrawSource.Row, DrawSource.Run {
     override fun foreground(showCursor: Boolean) = line.bytes.i32(style + if (showCursor && block) 16 else 8)
     override fun background(showCursor: Boolean) = line.bytes.i32(style + if (showCursor && block) 20 else 12)
     override fun underline() = line.bytes.u8(style + 25)
-    override fun underlineColor(showCursor: Boolean) = line.bytes.i32(style + if (showCursor && block) 30 else 26)
     override fun cursor() = atCursor
-    override fun overlays() = mark
     override fun searchColor() = when {
         mark and DrawSource.FOCUS != 0 -> 0xffe8a92b.toInt()
         mark and DrawSource.MATCH != 0 -> 0x5ce8a92b

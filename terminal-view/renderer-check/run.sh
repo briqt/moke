@@ -32,12 +32,11 @@ esac
 (cd "$root/core/crates/moke-vt" && CARGO_NET_OFFLINE=true CARGO_TARGET_DIR="$out/target" \
     cargo build --release --example frames --locked)
 jvm+=("-Dframes=$out/target/release/examples/frames")
-e="$root/terminal-emulator/src/main/java/com/termux/terminal"
 v="$root/terminal-view/src/main/java/com/termux/view"
 dest="$(mktemp -d "$out/classes.XXXXXXXX")"
 trap 'rm -rf "$dest"' EXIT
 javac -encoding UTF-8 -cp "$sdk$extra" -d "$dest" "$out"/{NonNull,Nullable}.java \
-    "$e"/*.java "$v"/{TerminalRenderer,GlyphLayout}.java \
+    "$v"/{DrawSource,TerminalRenderer,GlyphLayout}.java \
     android/{graphics,util}/*.java vt/Adapter.java Frames.java
 java "${jvm[@]}" -cp "$dest$extra" Frames "$TRACES" "$file"
 sha256sum "$file"

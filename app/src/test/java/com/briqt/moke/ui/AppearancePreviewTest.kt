@@ -11,7 +11,7 @@ import com.briqt.moke.terminal.PreviewTransport
 import com.briqt.moke.terminal.TerminalController
 import com.briqt.moke.terminal.TerminalPalette
 import com.briqt.moke.terminal.VtFrame
-import com.termux.terminal.DrawSource
+import com.termux.view.DrawSource
 import com.termux.view.TerminalView
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield

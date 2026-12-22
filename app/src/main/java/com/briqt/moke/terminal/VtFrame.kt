@@ -3,7 +3,7 @@ package com.briqt.moke.terminal
 import com.briqt.moke.core.uniffi.VtFrameRequest
 import com.briqt.moke.core.uniffi.VtFrameStamp
 import com.briqt.moke.core.uniffi.glyphRanges
-import com.termux.terminal.DrawSource
+import com.termux.view.DrawSource
 
 private const val MAX_PART = 8 shl 20
 private const val MAX_WINDOW = 64 shl 20
@@ -59,8 +59,6 @@ internal class VtFrame(
         lines.add(line)
     }
     var phase = true
-    var discarded = false
-    override fun overlayDiscarded() = discarded
     override fun binding() = stamp.binding
     override fun textVersion() = stamp.textVersion
     override fun screenEpoch() = stamp.screenEpoch

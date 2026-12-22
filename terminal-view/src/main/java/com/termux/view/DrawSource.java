@@ -1,4 +1,4 @@
-package com.termux.terminal;
+package com.termux.view;
 
 /**
  * Published, read-only window, borrowed on the owner thread for one draw. Rows and runs
@@ -10,9 +10,6 @@ public interface DrawSource extends AutoCloseable {
     int BOLD = 1, ITALIC = 2, STRIKE = 4, INVISIBLE = 8, BLINK = 16;
     int SELECTED = 1, MATCH = 2, FOCUS = 4, TAP = 8;
     int TEXT = 0, GLYPH = 8;
-
-    /** A stale selection or tap was discarded while preparing this draw. */
-    default boolean overlayDiscarded() { return false; }
 
     /** The engine-held selection this window shows, zero when none. */
     default long selectionId() { return 0; }
@@ -53,8 +50,6 @@ public interface DrawSource extends AutoCloseable {
 
     interface Row {
         char[] text();
-        boolean wraps();
-        boolean finalPad();
         int clusterEnd(int start);
         int clusterWidth(int start);
 
@@ -79,8 +74,6 @@ public interface DrawSource extends AutoCloseable {
         int foreground(boolean showCursor);
         int background(boolean showCursor);
         int underline();
-        int underlineColor(boolean showCursor);
-        int overlays();
         int searchColor();
         boolean cursor();
         int primitive();

@@ -18,7 +18,7 @@ import com.briqt.moke.terminal.LocalFrames
 import com.briqt.moke.terminal.TerminalGlyphs
 import com.briqt.moke.terminal.TerminalPalette
 import com.briqt.moke.terminal.VtFrame
-import com.termux.terminal.DrawSource
+import com.termux.view.DrawSource
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.coroutines.resume

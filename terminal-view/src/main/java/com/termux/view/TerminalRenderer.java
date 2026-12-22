@@ -7,8 +7,6 @@ import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.util.SparseArray;
 
-import com.termux.terminal.DrawSource;
-
 /** Renders a terminal using one grid for backgrounds, graphics, text and interaction. */
 public final class TerminalRenderer implements DrawSource.Sink {
     final int mTextSize;
