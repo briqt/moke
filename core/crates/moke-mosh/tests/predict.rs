@@ -1117,6 +1117,95 @@ fn a_row_moves_only_if_it_was_at_rest() {
 }
 
 #[test]
+fn a_row_that_a_return_made_is_known_once_it_follows_a_letter() {
+    // Typed on before the return shows. The screens have it with so many of
+    // the letters, and report so many. One program makes room for them, one
+    // types over.
+    for (screens, over, lines) in [
+        ([(0, 0), (1, 1)], false, ["|bar baz", "xy|bar baz"]),
+        ([(0, 0), (1, 1)], true, ["|bar baz", "xy|r baz"]),
+        ([(1, 0), (2, 1)], false, ["x|bar baz", "xy|bar baz"]),
+        ([(1, 0), (2, 1)], true, ["x|ar baz", "xy|r baz"]),
+        // With the first letter there and reported, only the next one tells.
+        ([(1, 1), (2, 1)], false, ["xy|ar baz", "xy|bar baz"]),
+        ([(1, 1), (2, 1)], true, ["xy|r baz", "xy|r baz"]),
+        // The same row again tells nothing.
+        ([(1, 1), (1, 1)], true, ["xy|r baz", "xy|r baz"]),
+    ] {
+        let mut d = editing("$ foo| bar baz", 20);
+        for (col, char) in (0..).zip("other text".chars()) {
+            d.page.set(at(1, col), char, 0);
+        }
+        d.each("\rxy");
+        for ((shown, told), line) in screens.into_iter().zip(lines) {
+            d.page = Page::new(20, 3);
+            d.page.print("$ foo");
+            d.page.cursor = at(1, 0);
+            d.page.print(&"xy"[..shown]);
+            d.page.print(&"bar baz"[if over { shown } else { 0 }..]);
+            d.page.cursor = at(1, shown as u16);
+            d.shown(d.typed - 2 + told);
+            assert_eq!(d.line(1), line, "{screens:?} {over}");
+        }
+        d.keys("z");
+        let line = if over { "xyz| baz" } else { "xyz|bar baz" };
+        assert_eq!(d.line(1), line, "{screens:?} {over}");
+    }
+    // An arrow or an erased letter under way: which letters the peer's row has
+    // is not known, and none shows twice.
+    let after = |key: &str, screens: [&str; 3]| {
+        let mut d = editing("|foo", 20);
+        d.keys("\r");
+        let end = 4 + key.len() as u64;
+        let steps = [
+            ("x", "", 0),
+            ("y", "", 0),
+            (key, screens[0], 3),
+            ("y", screens[1], end),
+            ("y", screens[2], end + 1),
+        ];
+        play(&mut d, 1, &steps)
+    };
+    let screens = ["x|yfoo", "xy|yfoo", "xyy|yfoo"];
+    assert_eq!(after(LEFT, screens), "xyy|yfoo");
+    let screens = ["x|foo", "xy|foo", "xyy|foo"];
+    assert_eq!(after("\x7f", screens), "xyy|foo");
+    // Nor is it once they are covered: the first one went nowhere.
+    let steps = [
+        ("\r", "", 0),
+        ("x", "", 0),
+        (RIGHT, "", 0),
+        (LEFT, "", 0),
+        ("x", "x|x", 8),
+        ("x", "xx|x", 9),
+    ];
+    assert_eq!(play(&mut Desk::new(20, 3), 1, &steps), "xxx|");
+    // On the last row, the one before the return is not taken for the new one.
+    let steps = [
+        ("", "x|xx", 0),
+        ("\rx", "", 0),
+        ("x", "", 0),
+        ("x", "", 0),
+        ("x", "", 0),
+        ("x", "", 0),
+        ("x", "x|xx", 0),
+        ("", "xxxxxx|", 5),
+    ];
+    assert_eq!(play(&mut Desk::new(20, 3), 2, &steps), "xxxxxx|");
+    // Only after a return is it known where the letters start. After this key
+    // they do so one column before the guesses.
+    let steps = [
+        ("b", "", 0),
+        ("\x01", "", 0),
+        ("b", "", 0),
+        ("b", "", 0),
+        ("a", "$ b|b", 2),
+        ("", "$ bb|b", 3),
+    ];
+    assert_eq!(play(&mut Desk::new(20, 3), 0, &steps), "$ bbba|");
+}
+
+#[test]
 fn no_cell_is_asked_for_when_nothing_is_under_way() {
     let mut d = editing("$ fo|o bar", 20);
     d.keys("x");
@@ -1175,6 +1264,8 @@ enum Program {
     /// Closes a bracket or a quote that is opened, and goes over it when it is
     /// typed.
     Pair,
+    /// Has lines of text, and splits one at a return.
+    Split,
 }
 
 /// A line editor that makes room for what is typed.
@@ -1194,10 +1285,22 @@ impl Editor {
 
     fn new(program: Program, letters: u8) -> Self {
         let mut page = Page::new(24, 16);
-        page.print("$ ");
+        if program == Program::Split {
+            for row in 0..16 {
+                page.cursor = at(row, 0);
+                page.print(&format!("{row} 0123 4567"));
+                page.cursor = at(row, 0);
+            }
+            page.cursor = at(0, 0);
+        } else {
+            page.print("$ ");
+        }
         Self {
             start: page.cursor,
-            end: page.cursor,
+            end: match program {
+                Program::Split => at(0, 11),
+                _ => page.cursor,
+            },
             page,
             program,
             secret: false,
@@ -1206,6 +1309,20 @@ impl Editor {
     }
 
     fn press(&mut self, key: &str) {
+        if key == "\r" && self.program == Program::Split {
+            let (row, col) = (self.page.cursor.row, self.page.cursor.col);
+            let next = self.page.index(at(row + 1, 0));
+            // The rows below move down, and the rest of this one after it.
+            let text = &mut self.page.text;
+            text[next..].rotate_right(24);
+            text[next..next + 24].fill(' ');
+            let split = usize::from(24 - col);
+            text[next - split..next + 24].rotate_right(split);
+            self.start = at(row + 1, 0);
+            self.end = at(row + 1, self.end.col - col);
+            self.page.cursor = self.start;
+            return;
+        }
         if key == "\r" {
             let row = self.page.cursor.row.max(self.end.row) + 1;
             self.page.cursor = at(row, 0);
@@ -1268,7 +1385,8 @@ impl Editor {
         let single = self.end.row == self.start.row;
         let few = self.letters < 26;
         let pairs = self.program == Program::Pair && self.end.col < 20;
-        let full = self.end.row > self.start.row + 1 || cursor < self.end && self.end.col > 21;
+        let inside = cursor < self.end || self.program == Program::Split;
+        let full = self.end.row > self.start.row + 1 || inside && self.end.col > 21;
         match chance.below(100) {
             0..10 if !hidden && (few || cursor > self.start) && cursor.col > 0 => "\x7f".into(),
             10..18 if !hidden && single && (few || cursor > self.start) => LEFT.into(),
@@ -1512,6 +1630,7 @@ fn a_session_shows_the_screen_or_what_a_proven_run_makes_of_it() {
         Program::Password,
         Program::Slow,
         Program::Pair,
+        Program::Split,
     ] {
         let mut counts = [0; 4];
         for seed in 0..64 {
@@ -1523,8 +1642,12 @@ fn a_session_shows_the_screen_or_what_a_proven_run_makes_of_it() {
         println!("{program:?}: {counts:?}");
         let [expected, late, frames, over] = counts;
         assert_eq!(expected == 0, program == Program::Silent);
-        if !matches!(program, Program::Slow | Program::Pair) {
-            assert!(late * 25 <= expected && over * 50 <= frames);
-        }
+        // Arrows and erased letters soon after a return leave a row unknown.
+        let (late, over) = match program {
+            Program::Slow | Program::Pair => continue,
+            Program::Split => (late * 7, over * 25),
+            _ => (late * 25, over * 50),
+        };
+        assert!(late <= expected && over <= frames);
     }
 }

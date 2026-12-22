@@ -158,6 +158,8 @@ pub struct Predictor<S> {
     /// How many characters before the cursor are the same for the peer. None
     /// after an arrow, which may have gone nowhere.
     known: usize,
+    /// Whether they show: the row was at rest, or has followed a letter since.
+    sure: bool,
     /// The position of the last typed byte.
     last: u64,
     /// The last typed byte that no guess stands for, though it may change a
@@ -165,6 +167,8 @@ pub struct Predictor<S> {
     unseen: u64,
     /// What the peer covers.
     echoed: u64,
+    /// The return that began this run, if only letters came after it.
+    onward: u64,
     sequence: Sequence,
     run: u64,
     /// Guesses up to this run show.
@@ -187,9 +191,11 @@ impl<S> Default for Predictor<S> {
             drafted: (0, 0),
             kept: 0,
             known: 0,
+            sure: false,
             last: 0,
             unseen: 0,
             echoed: 0,
+            onward: u64::MAX,
             sequence: Sequence::Outside,
             run: 1,
             proven: 0,
@@ -230,9 +236,11 @@ impl<S: Copy + PartialEq> Predictor<S> {
             match key {
                 Key::Char('\r') => {
                     self.part();
+                    self.onward = end;
                     self.descend(from, end, now, screen);
                 }
                 Key::Char('\x7f') | Key::Left | Key::Right => {
+                    self.onward = u64::MAX;
                     if key != Key::Char('\x7f') {
                         self.known = 0;
                     }
@@ -280,6 +288,7 @@ impl<S: Copy + PartialEq> Predictor<S> {
     pub fn part(&mut self) {
         self.run += 1;
         self.unseen = self.last;
+        self.onward = u64::MAX;
     }
 
     /// Drop every guess: input that is not from keys, a new size, a reset or
@@ -345,10 +354,13 @@ impl<S: Copy + PartialEq> Predictor<S> {
         }
         self.cursors.retain(|cursor| cursor.end > echoed);
         self.echoed = echoed;
+        self.sure = self.sure || self.follows(1, screen);
         let covered = self.drafts.partition_point(|draft| draft.end <= echoed);
         self.drafts.drain(..covered.saturating_sub(1));
         if self.cells.is_empty() {
             self.drafts.clear();
+        } else if self.onward <= echoed && (!self.sure || self.drafted.1 != self.run) {
+            self.take_up(screen);
         }
 
         // A guess on display does not go away because the connection got fast.
@@ -445,17 +457,50 @@ impl<S: Copy + PartialEq> Predictor<S> {
     /// peer's cursor is on another row, this one has all its keys.
     fn current(&self, screen: &impl Screen<Style = S>) -> Option<&Vec<(Glyph, S)>> {
         let here = screen.cursor().row == self.drafted.0 && self.drafted.1 <= self.proven;
-        let last = self.drafts.last().filter(|_| here)?;
-        let row = self.row(self.drafted.0, screen);
-        let same = |draft: &Draft<S>| draft.cells.iter().zip(&row).all(|(a, b)| a.0 == b.0);
-        let few = self.cells.len() + row.len() <= LIMIT;
-        (few && self.drafts.iter().any(same)).then_some(&last.cells)
+        let few = self.cells.len() + usize::from(self.grid.cols) <= LIMIT;
+        let shows = here && few && self.sure && self.follows(0, screen);
+        self.drafts.last().filter(|_| shows).map(|last| &last.cells)
     }
 
-    fn row(&self, row: u16, screen: &impl Screen<Style = S>) -> Vec<(Glyph, S)> {
-        (0..self.grid.cols)
-            .map(|col| screen.cell(Position { row, col }))
-            .collect()
+    /// Whether the peer's row is as one of the drafts, but for the first `skip`.
+    fn follows(&self, skip: usize, screen: &impl Screen<Style = S>) -> bool {
+        let row = self.drafted.0;
+        let same = |(cell, col): (&(Glyph, S), u16)| cell.0 == screen.cell(Position { row, col }).0;
+        let mut drafts = self.drafts.iter().skip(skip);
+        drafts.any(|draft| draft.cells.iter().zip(0..).all(same))
+    }
+
+    /// Start from the row of the peer's cursor. One this wide never shows.
+    fn read(&mut self, sure: bool, screen: &impl Screen<Style = S>) {
+        let row = screen.cursor().row;
+        self.drafts.clear();
+        self.kept = usize::MAX;
+        self.known = if self.cursors.is_empty() {
+            usize::MAX
+        } else {
+            0
+        };
+        (self.drafted, self.sure) = ((row, self.run), sure);
+        if usize::from(self.grid.cols) < LIMIT && row < self.grid.rows {
+            let cells = (0..self.grid.cols)
+                .map(|col| screen.cell(Position { row, col }))
+                .collect();
+            self.drafts.push(Draft { cells, end: 0 });
+        }
+    }
+
+    /// The row that a return made was not at rest when the first letter came.
+    /// Take it as the peer has it now, with the letters from its cursor on:
+    /// nothing else is under way, so the cursor tells which it has.
+    fn take_up(&mut self, screen: &impl Screen<Style = S>) {
+        self.read(false, screen);
+        for index in 0..self.cells.len() {
+            let guess = &self.cells[index];
+            let (at, char, end) = (guess.at, guess.chars[0], guess.end);
+            if at >= screen.cursor() {
+                self.draft(at, Some(char), end, screen);
+            }
+        }
     }
 
     /// Text under the cursor moves along with a letter, or closes up where one
@@ -467,20 +512,9 @@ impl<S: Copy + PartialEq> Predictor<S> {
         end: u64,
         screen: &impl Screen<Style = S>,
     ) {
-        // The row is at rest, but for arrows. One this wide never shows.
-        let still = self.cells.is_empty() && self.unseen <= self.echoed;
-        if still && usize::from(self.grid.cols) < LIMIT {
-            self.drafted = (from.row, self.run);
-            self.kept = usize::MAX;
-            self.known = if self.cursors.is_empty() {
-                usize::MAX
-            } else {
-                0
-            };
-            self.drafts = vec![Draft {
-                cells: self.row(from.row, screen),
-                end: 0,
-            }];
+        // The row is at rest, but for arrows.
+        if self.cells.is_empty() && self.unseen <= self.echoed {
+            self.read(true, screen);
         }
         let Some(last) = self
             .drafts
@@ -830,5 +864,16 @@ mod tests {
             p.typed(b"a", 1, Duration::ZERO, &blank(cols));
             assert_eq!(p.drafts.len(), kept, "{cols}");
         }
+    }
+
+    #[test]
+    fn a_row_outside_the_grid_is_not_read() {
+        let mut p = Predictor::default();
+        let mut screen = blank(80);
+        p.typed(b"\r", 1, Duration::ZERO, &screen);
+        p.typed(b"a", 2, Duration::ZERO, &screen);
+        screen.cursor.row = screen.grid.rows;
+        p.shown(1, 60, Duration::ZERO, &screen);
+        assert_eq!((p.cells.len(), p.drafts.len()), (1, 0));
     }
 }
