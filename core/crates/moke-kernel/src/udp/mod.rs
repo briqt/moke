@@ -33,9 +33,9 @@ pub enum MoshSendFailure {
     HostUnreachable,
 }
 
-/// Moving between networks fails for a moment. Only a failure that lasts
-/// longer, in milliseconds, is worth telling.
-const TELL_FAILURE: u64 = 1000;
+/// Moving between networks, or turning one off and on again, fails for a
+/// moment. Only a failure that lasts longer, in milliseconds, is worth telling.
+const TELL_FAILURE: u64 = 2500;
 
 use crate::{
     clock::Clock,

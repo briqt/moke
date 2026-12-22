@@ -1079,20 +1079,19 @@ async fn a_lasting_send_failure_is_told_once_and_ends_with_the_first_send() {
             assert_eq!(health.borrow_and_update().status, Online);
             let key = || Write::Keys(Zeroizing::new(vec![b'a']));
 
-            // Between two networks: over before it is worth telling.
+            // A network turned off and on again: over before it is worth telling.
             refuse(Some(io::ErrorKind::NetworkUnreachable));
             client.writer.send(key()).await.unwrap();
-            assert!(pass(900).await > 1);
+            assert!(pass(1400).await > 1);
             refuse(None);
             pass(300).await;
-            // A loss without a known reason has none to tell.
-            refuse(Some(io::ErrorKind::Other));
-            client.writer.send(key()).await.unwrap();
-            assert!(pass(1500).await > 1);
             assert!(!health.has_changed().unwrap());
 
             refuse(Some(io::ErrorKind::NetworkUnreachable));
-            pass(1500).await;
+            client.writer.send(key()).await.unwrap();
+            pass(2400).await;
+            assert!(!health.has_changed().unwrap());
+            pass(400).await;
             let told = *health.borrow_and_update();
             assert_eq!((told.status, told.send_failure), (Online, Some(NoNetwork)));
             assert!(pass(1000).await > 1, "no retry to stay silent about");
@@ -1109,6 +1108,12 @@ async fn a_lasting_send_failure_is_told_once_and_ends_with_the_first_send() {
             client.control.path_changed();
             health.wait_for(|s| s.send_failure.is_none()).await.unwrap();
             assert_eq!(restored.elapsed(), Duration::ZERO);
+
+            // A loss without a known reason has none to tell.
+            refuse(Some(io::ErrorKind::Other));
+            client.writer.send(key()).await.unwrap();
+            assert!(pass(4000).await > 0);
+            assert_eq!(health.borrow().send_failure, None);
 
             client.control.revoke();
             assert!(matches!(client.reader.next().await, Event::Draining));
