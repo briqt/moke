@@ -43,6 +43,12 @@ data class TmuxUiState(
     val canCreate: Boolean = false,
 ) {
     val currentBinding: TmuxBinding? get() = (presence as? TmuxPresence.Attached)?.binding
+
+    /**
+     * The same without what another read changes that found nothing new: that it is under way, and which one it was.
+     * With no read to go by, nothing can be chosen from this.
+     */
+    internal fun settled() = copy(refreshing = false, snapshot = snapshot?.copy(generation = 0), currentPane = currentPane?.copy(generation = 0))
 }
 
 object Tmux {

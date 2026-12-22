@@ -128,6 +128,7 @@ class TermSession internal constructor(
     val forwards: PortForwards? = (transport as? KernelForwardSource)?.let { PortForwards(KernelForwardBackend(it)) }
     internal val tmux = bindTmux(this)
     val tmuxState: StateFlow<TmuxUiState> = tmux.state
+    val tmuxShown: StateFlow<TmuxUiState> = tmux.shown
 
     /** Tells the terminal which pane directory, if any, a just published tmux state can vouch for. */
     internal fun notePaneSample(view: TmuxView) {
@@ -313,7 +314,7 @@ class SessionManager internal constructor(
             MokeSessionService.ensureRunning(appContext)
         }
         titleJobs[id] = merge(title.map { Unit }, custom.map { Unit }, prefix.map { Unit },
-            ts.tmuxState.map { Unit }, alive.map { Unit }, ts.directory.map { Unit })
+            ts.tmuxShown.map { Unit }, alive.map { Unit }, ts.directory.map { Unit })
             .onEach { ts.refreshAutomaticTitle(); refreshDisplayTitles() }.launchIn(scope)
         refreshDisplayTitles()
         return ts

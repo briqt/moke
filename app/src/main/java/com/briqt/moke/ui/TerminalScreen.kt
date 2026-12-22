@@ -94,6 +94,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -138,6 +139,7 @@ import com.briqt.moke.terminal.ModState
 import com.briqt.moke.terminal.Modifiers
 import com.briqt.moke.terminal.TermSession
 import com.briqt.moke.terminal.TerminalController
+import com.briqt.moke.terminal.TerminalDirectory
 import com.briqt.moke.terminal.TerminalThemes
 import com.briqt.moke.terminal.TmuxSelection
 import com.briqt.moke.ui.theme.MokeDimens
@@ -148,6 +150,9 @@ import com.briqt.moke.ui.theme.mokeTextFieldColors
 import com.termux.view.TerminalView
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -242,9 +247,11 @@ fun TerminalScreen(
     val loginNetwork by ts.loginNetwork.collectAsState()
     val recovery by ts.recovery.collectAsState()
     val heldPlacement by ts.controller.heldPlacement.collectAsState()
-    val tmuxState by ts.tmuxState.collectAsState()
+    // Read only through what the page shows of it, so that nothing here is composed again for the rest.
+    val tmuxShown = ts.tmuxShown.collectAsState()
     val observeCurrent = observesCurrentTmux(ts.usesMosh, ts.host.persistence == SessionPersistence.TMUX, ts.tmuxIntent)
-    val endNotice = terminalEndNotice(tmuxState, alive, connectFailed)
+    val endNotice = remember(ts) { derivedStateOf { terminalEndNotice(tmuxShown.value, alive, connectFailed) } }.value
+    val tmuxCount by remember(ts) { derivedStateOf { tmuxShown.value.sessions.size } }
     val tmuxRoute = if (ts.jumpHost != null) {
         stringResource(R.string.tmux_via_jump, ts.jumpHost.displayName)
     } else {
@@ -268,8 +275,9 @@ fun TerminalScreen(
     var showNewTmux by remember(ts.id) { mutableStateOf(false) }
     fun requestClose() {
         keyboard?.hide()
-        if (requiresSessionCloseChoice(tmuxState, confirmClose, observeCurrent, alive)) {
-            closeTarget = freezeSessionCloseTarget(tmuxState, title, tmuxTargetLabel, observeCurrent)
+        val now = ts.tmuxState.value
+        if (requiresSessionCloseChoice(now, confirmClose, observeCurrent, alive)) {
+            closeTarget = freezeSessionCloseTarget(now, title, tmuxTargetLabel, observeCurrent)
         } else onClose()
     }
     // Plain SSH (including non-POSIX hosts) is not auto-probed. Explicit tmux requests/panels
@@ -279,16 +287,16 @@ fun TerminalScreen(
     val previewPath by rememberUpdatedState(onPreviewPath)
     val currentDirectory by rememberUpdatedState(directoryEvidence)
     // Output below the cursor when a pane directory is first seen, while the observation can vouch for the
-    // screen, is taken to be written under it. Every publication is looked at, so an anchor dropped by an
-    // invalidating observation, a resize or leaving the page is taken again only from a newer observation.
-    val panePublished by ts.controller.panePublished.collectAsState()
-    val paneDirectory = remember(tmuxState, panePublished) { directoryEvidence()?.takeIf { it.pane } }
-    LaunchedEffect(ts.id, paneDirectory?.key, paneDirectory?.ready, paneDirectory?.observed?.generation, panePublished) {
-        ts.controller.notePaneDirectory(
-            paneDirectory?.key,
-            paneDirectory?.ready == true,
-            paneDirectory?.observed?.generation ?: 0L,
-        )
+    // screen, is taken to be written under it. Every observation of a pane is looked at, so an anchor dropped by
+    // an invalidating observation, a resize or leaving the page is taken again only from a newer observation.
+    LaunchedEffect(ts.id) {
+        ts.tmuxState.map { state ->
+            val usable = state.currentPane?.takeIf { TerminalDirectory.usablePaneKey(it) != null }
+            state.settled() to usable?.generation
+        }.distinctUntilChanged().flowOn(Dispatchers.Default).collect {
+            val pane = currentDirectory()?.takeIf { it.pane }
+            ts.controller.notePaneDirectory(pane?.key, pane?.ready == true, pane?.observed?.generation ?: 0L)
+        }
     }
     TmuxVisibility(ts, panel = showTmux, unknown = closeTarget?.unknown == true)
     // 修饰键三态（一次性/锁定/关）：附加键与面板共用一份状态，并同步给 controller 供 IME 输入使用。
@@ -728,7 +736,7 @@ fun TerminalScreen(
                 alive = alive,
                 fontSizeSp = fontSizeSp,
                 extraKeysVisible = extraKeysVisible,
-                tmuxCount = tmuxState.sessions.size,
+                tmuxCount = tmuxCount,
                 onOpenTmux = { keyboard?.hide(); onOpenTmux() },
                 forwardCount = forwardEntries.size,
                 onOpenForwards = { keyboard?.hide(); showForwards = true },
@@ -979,7 +987,7 @@ fun TerminalScreen(
                                     Text(stringResource(R.string.tmux_select_session))
                                 }
                             } else if (endNotice == TerminalEndNotice.REMOTE_ENDED) {
-                                TextButton(onClick = { showNewTmux = true }, enabled = canCreateTmuxFromEndNotice(tmuxState)) {
+                                TextButton(onClick = { showNewTmux = true }, enabled = canCreateTmuxFromEndNotice(tmuxShown.value)) {
                                     Text(stringResource(R.string.tmux_new))
                                 }
                             } else if (canReconnectFromNotice(endNotice)) {
@@ -1109,24 +1117,28 @@ fun TerminalScreen(
     }
 
     closeTarget?.let { target ->
-        SessionCloseDialog(
-            target = target,
-            state = sessionClosePresentationState(tmuxState, target, observeCurrent),
-            onDisconnect = { closeTarget = null; onClose() },
-            onEnd = onEndTmux,
-            onDismiss = { closeTarget = null },
-            onRefresh = onTmuxRefresh,
-        )
+        WithTmuxState(ts) { tmuxState ->
+            SessionCloseDialog(
+                target = target,
+                state = sessionClosePresentationState(tmuxState, target, observeCurrent),
+                onDisconnect = { closeTarget = null; onClose() },
+                onEnd = onEndTmux,
+                onDismiss = { closeTarget = null },
+                onRefresh = onTmuxRefresh,
+            )
+        }
     }
     if (showNewTmux) {
-        TmuxNameDialog(
-            initial = "",
-            state = tmuxState,
-            onDismiss = { showNewTmux = false },
-            onSubmit = onTmuxNew,
-            onSuccess = { showNewTmux = false },
-            fromEndNotice = true,
-        )
+        WithTmuxState(ts) { tmuxState ->
+            TmuxNameDialog(
+                initial = "",
+                state = tmuxState,
+                onDismiss = { showNewTmux = false },
+                onSubmit = onTmuxNew,
+                onSuccess = { showNewTmux = false },
+                fromEndNotice = true,
+            )
+        }
     }
 
     if (showForwards) {
@@ -1139,6 +1151,13 @@ fun TerminalScreen(
             )
         }
     }
+}
+
+/** 每次读取都会变的完整状态，只让 [content] 跟着重组。 */
+@Composable
+private fun WithTmuxState(ts: TermSession, content: @Composable (com.briqt.moke.terminal.TmuxUiState) -> Unit) {
+    val state by ts.tmuxState.collectAsState()
+    content(state)
 }
 
 /**

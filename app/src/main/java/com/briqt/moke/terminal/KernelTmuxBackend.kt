@@ -112,7 +112,7 @@ internal class KernelTmuxBackend(
                 val ts = link.session
                 if (ts.isClosedByUser) return@item
                 ts.notePaneSample(view)
-                if (packet.samples[i] > 0uL && ts.transport is KernelTransport) {
+                if (packet.samples[i] > 0uL && ts.transport is KernelTransport && !ts.transport.sampleTaken(packet.samples[i])) {
                     fun live() = links[view.scope] === link && !ts.isClosedByUser
                     if (!live()) return@item
                     withContext(Dispatchers.Main.immediate) {

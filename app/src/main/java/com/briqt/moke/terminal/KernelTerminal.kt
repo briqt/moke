@@ -59,6 +59,8 @@ internal abstract class KernelTerminal(context: Context) {
     internal fun projectedSample(value: ULong) {
         if (!closed.get() && ::engine.isInitialized) engine.sampleChanged(value)
     }
+    /** Whether the screen has [value] already, so that nobody has to go to the main thread for it. */
+    internal fun sampleTaken(value: ULong) = ::engine.isInitialized && engine.sample >= value
     var onEstablished: (() -> Unit)? = null
     private lateinit var engine: KernelScreen
     protected val screen: KernelScreen get() = engine

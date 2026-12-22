@@ -12,7 +12,6 @@ import com.briqt.moke.data.SessionPersistence
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 
 /** A read-only projection for one terminal. */
 internal class RustTmuxSession(
@@ -24,7 +23,15 @@ internal class RustTmuxSession(
     val key = session.scopeKey.core()
     val supported = !session.host.isTelnet && session.transport !is RefusedTransport
     private val view = MutableStateFlow(TmuxUiState())
+    private val settled = MutableStateFlow(TmuxUiState())
+    /** Changes with every read. Whatever is chosen or anchored needs to know which one it goes by. */
     val state = view.asStateFlow()
+    /** Follows [state], but changes only with what was found. For what is always on show. */
+    val shown = settled.asStateFlow()
+    private fun update(next: TmuxUiState) {
+        view.value = next
+        settled.value = next.settled()
+    }
     @Volatile var tracker: Job? = null
     @Volatile var refusal: String? = null
 
@@ -46,13 +53,13 @@ internal class RustTmuxSession(
     }
 
     fun publish(value: TmuxView) {
-        view.value = value.ui(context, refusal)
+        update(value.ui(context, refusal))
     }
 
     fun dataEnded() {
         if (session.isClosedByUser) return
         if (session.transport is RefusedTransport) {
-            view.update { it.copy(phase = TmuxPhase.ERROR, presence = TmuxPresence.Ended()) }
+            update(state.value.copy(phase = TmuxPhase.ERROR, presence = TmuxPresence.Ended()))
         } else if (supported && !session.tmuxReportedByKernel) {
             commands.post(TmuxInput.Eof(key))
         }

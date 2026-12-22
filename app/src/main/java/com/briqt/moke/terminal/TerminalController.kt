@@ -352,10 +352,6 @@ open class TerminalController(
     private var publishedPaneKey: String? = null
     private var publishedPaneGeneration = 0L
     private var paneInvalidations = 0L
-    private var panePublications = 0L
-    private val panePublicationsState = MutableStateFlow(0L)
-    /** Counts multiplexer state publications, so the page sees every revocation and every new observation. */
-    internal val panePublished: StateFlow<Long> = panePublicationsState.asStateFlow()
 
     /**
      * Every multiplexer state as it is published, on any thread: [key] is the pane directory key the state can
@@ -374,7 +370,6 @@ open class TerminalController(
         if (usable != null && generation >= publishedPaneGeneration) {
             publishedPaneGeneration = generation
         }
-        panePublicationsState.value = ++panePublications
     }
 
     /**
@@ -432,6 +427,12 @@ open class TerminalController(
     private fun currentPaneAnchor(emulator: TerminalEngine?): PaneAnchor? = synchronized(paneLock) {
         currentPaneAnchorLocked(emulator)
     }
+
+    /**
+     * The screen may have been rebuilt, which ends the anchor. Seen only at the next observation, that observation
+     * would count as one from before and be lost as well.
+     */
+    internal fun onScreenProjected() { currentPaneAnchor(view?.mEmulator) }
 
     private fun currentPaneAnchorLocked(emulator: TerminalEngine?): PaneAnchor? {
         val held = paneAnchor ?: return null

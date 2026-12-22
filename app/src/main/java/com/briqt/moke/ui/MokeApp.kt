@@ -652,7 +652,6 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                     val dataReady by ts.dataReady.collectAsState()
                     val alive by ts.alive.collectAsState()
                     val connectFailed by ts.connectFailed.collectAsState()
-                    val tmuxState by ts.tmuxState.collectAsState()
                     val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
                     val foreground = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
                     val sheetRequest = tmuxSheetRequest?.takeIf {
@@ -774,6 +773,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                         DisposableEffect(refreshFeedback) {
                             onDispose { refreshFeedback.dispose() }
                         }
+                        val tmuxState by ts.tmuxState.collectAsState()
                         // Project only read feedback at the UI boundary. Lists, errors and action
                         // busy remain the live state; background reads never animate this sheet's button.
                         val sheetTmuxState = tmuxState.copy(refreshing = explicitlyRefreshing)
@@ -955,7 +955,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                 key(sendSession.id) {
                     val alive by sendSession.alive.collectAsState()
                     val dataReady by sendSession.dataReady.collectAsState()
-                    val tmuxState by sendSession.tmuxState.collectAsState()
+                    val tmuxState by sendSession.tmuxShown.collectAsState()
                     alive && dataReady && !tmuxState.targetChanged
                 }
             } else {

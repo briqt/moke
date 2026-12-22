@@ -52,7 +52,9 @@ internal class KernelScreen(
     private val screens = arrayOf(History(), History())
 
     private fun visible() = binding > 0 && controller.terminalVisible() && controller.activeTerminalId() == id
-    private var sample = 0uL
+    /** The last pane sample taken. Written on the main thread only. */
+    @Volatile var sample = 0uL
+        private set
     fun sampleChanged(value: ULong) {
         if (value <= sample || dead) return
         sample = value
@@ -89,6 +91,7 @@ internal class KernelScreen(
         // Keep only persistent state. Dispatch this delivery's events below.
         state = if (update.events.isEmpty()) update else update.copy(events = emptyList())
         routes = next.routes
+        controller.onScreenProjected()
         // A lost event changes nothing for search: the flag holds until a pass completes, and passes survive output.
         if (update.searchRefreshNeeded) search?.let { it.changed = maxOf(it.changed, update.textVersion) }
         if (next.gap) {
