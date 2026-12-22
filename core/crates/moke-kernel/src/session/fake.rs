@@ -506,7 +506,23 @@ async fn an_established_link_closes_once_when_cancelled_at_once_or_after_a_scree
         let outcome = session.forward_outcome(1).await;
         assert!(matches!(outcome, Some(crate::forward::Conclusion::Failed { .. })));
         assert_eq!(fake.closes(), 1);
-        finish(&port, op(2), &session).await;
+
+        // No screen could be made in the first place.
+        let mut unusable = seed();
+        unusable.size.cols = 0;
+        let opened = port.open_session(op(3), unusable, Membership::Absent, connector(std::future::pending()));
+        assert_eq!(opened.await.unwrap(), Admission::Accepted);
+        let screenless = port.session(op(3)).await.unwrap().unwrap();
+        let seen = until(&port, op(3), terminal(op(3))).await;
+        settled_once(&seen, Outcome::EngineFault, Outcome::EngineFault);
+
+        // A stop that follows a fault releases what is left and hides nothing.
+        for (serial, session) in [(2, session), (3, screenless)] {
+            port.cancel(op(serial)).await.unwrap();
+            session.tx.closed().await;
+            assert_eq!(session.next(0).await.err(), Some(Gone::Closed));
+            assert!(port.dispose(op(serial)).await.unwrap());
+        }
     })
     .await;
 }

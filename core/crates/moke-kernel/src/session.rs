@@ -86,7 +86,7 @@ fn pty(size: Size) -> Pty {
     }
 }
 type Job = Box<dyn FnOnce(&mut Display) + Send>;
-/// Why a session has no further snapshot.
+/// Why a session has no further snapshot: whichever came first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gone {
     /// It was told to stop: by the host, or by the kernel, as when the
@@ -95,10 +95,21 @@ pub enum Gone {
     /// Its screen broke, or the kernel is gone.
     Closed,
 }
+/// Settled once: a stop after a fault does not hide it, nor the reverse.
+type End = Arc<std::sync::OnceLock<Gone>>;
+/// Held as long as the screen works. A screen that could not be made, an
+/// error and a panic all drop it, which records the fault.
+struct Sound(End);
+impl Drop for Sound {
+    fn drop(&mut self) {
+        let _ = self.0.set(Gone::Closed);
+    }
+}
 #[derive(Clone)]
 pub struct Session {
     pane: Arc<Mutex<u64>>,
     tx: mpsc::Sender<Job>,
+    end: End,
     stop: watch::Sender<bool>,
     updates: watch::Receiver<u64>,
     resume: watch::Sender<(u64, Option<bool>)>,
@@ -161,6 +172,7 @@ impl Session {
         *self.pane.lock().unwrap()
     }
     pub fn stop(&self) {
+        let _ = self.end.set(Gone::Stopped);
         self.stop.send_replace(true);
         if let Some(Some(control)) = self.driver.get() {
             control.close();
@@ -229,8 +241,9 @@ impl Session {
         } else {
             Err(Closed)
         };
-        // A stop is set before anything it ends, so it shows here by now.
-        snapshot.map_err(|Closed| if self.stopped() { Gone::Stopped } else { Gone::Closed })
+        // A stop is recorded before anything it ends. Without one this is a
+        // fault, though the unwinding screen may not have recorded it yet.
+        snapshot.map_err(|Closed| *self.end.get_or_init(|| Gone::Closed))
     }
 }
 
@@ -340,6 +353,7 @@ impl Port {
             let (resume, review) = watch::channel((0, Some(true)));
             let (settings, configured) = watch::channel(None);
             let pane = Arc::new(Mutex::new(0));
+            let end = End::default();
             // Ready may follow at once, so the automatic forwards are in place first.
             let forwards =
                 crate::forward::Registry::new(port.handle.clone(), std::mem::take(&mut seed.forwards));
@@ -348,6 +362,7 @@ impl Port {
                 Session {
                     pane: pane.clone(),
                     tx,
+                    end: end.clone(),
                     stop,
                     updates,
                     resume,
@@ -373,6 +388,7 @@ impl Port {
                 connector,
                 Inbox {
                     rx,
+                    end,
                     cancel,
                     review,
                     pane,
@@ -381,10 +397,11 @@ impl Port {
                 },
                 changed,
             ));
-            // The supervisor owns the final receipt even if the screen future
-            // unwinds before it can notify the application or while serving EOF.
+            // The supervisor owns the final receipt if there never was a screen,
+            // or if its future unwinds before it can notify the application or
+            // while serving EOF.
             port.handle.clone().spawn(async move {
-                if task.await.is_err() {
+                if !matches!(task.await, Ok(Some(()))) {
                     let _ = port
                         .dispatch(move |l, _| l.close(op, Outcome::EngineFault))
                         .await;
@@ -407,29 +424,28 @@ async fn run_screen(
     connector: Connector,
     mut inbox: Inbox,
     changed: watch::Sender<u64>,
-) {
-    let Ok(mut display) = Display::new(&seed, port.clone(), changed) else {
-        let _ = port
-            .dispatch(move |l, _| l.close(op, Outcome::EngineFault))
-            .await;
-        return;
-    };
+) -> Option<()> {
+    let sound = Sound(inbox.end.clone());
+    let mut display = Display::new(&seed, port.clone(), changed).ok()?;
     display.pane = inbox.pane.clone();
     let result = operate(&mut display, &mut inbox, op, &port, &seed, connector).await;
+    // After an error the display only shows what it still has.
+    let _sound = result.is_ok().then_some(sound);
     display.access = None;
     display.insert.take();
     display.claim.take();
     display.queue = Writes::default();
-    let outcome = if *inbox.cancel.borrow() {
-        display.stage = Stage::Ended;
-        Outcome::Cancelled
-    } else if result.is_err() {
-        display.stage = Stage::EngineFault;
-        Outcome::EngineFault
-    } else if display.stage == Stage::Ended {
-        Outcome::Succeeded
-    } else {
-        Outcome::Denied
+    let outcome = match inbox.end.get() {
+        Some(Gone::Stopped) => {
+            display.stage = Stage::Ended;
+            Outcome::Cancelled
+        }
+        Some(Gone::Closed) => {
+            display.stage = Stage::EngineFault;
+            Outcome::EngineFault
+        }
+        None if display.stage == Stage::Ended => Outcome::Succeeded,
+        None => Outcome::Denied,
     };
     display.dirty();
     let _ = port.dispatch(move |l, _| l.close(op, outcome)).await;
@@ -441,11 +457,13 @@ async fn run_screen(
             job=inbox.rx.recv()=>match job{Some(job)=>job(&mut display),None=>break},
         }
     }
+    Some(())
 }
 
 struct Inbox {
     pane: Arc<Mutex<u64>>,
     rx: mpsc::Receiver<Job>,
+    end: End,
     cancel: watch::Receiver<bool>,
     review: watch::Receiver<(u64, Option<bool>)>,
     settings: watch::Receiver<Option<Setting>>,
@@ -1097,7 +1115,8 @@ mod tests {
                     }
                     assert!(port.ack(op.instance, batch.sequence).await.unwrap());
                 }
-                // Nobody stopped it, so its reader hears of a fault.
+                // Its reader hears of the fault even if a stop came since.
+                session.stop();
                 assert_eq!(session.next(0).await.err(), Some(Gone::Closed));
                 assert!(port.dispose(op).await.unwrap());
                 assert!(port.session(op).await.unwrap().is_none());
