@@ -172,8 +172,9 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
     private var cwdSource: TermSession? = null
     val isPaused: Boolean get() = _state.value.host != null && !work.isAttached()
     val canAutoRefresh: Boolean get() = work.isAttached() && _state.value.canUpload && !_viewerState.value.active
+    private val _activeNetwork = MutableStateFlow<String?>(null)
     /** The network the attached page goes through, connected or not. */
-    internal val activeNetwork: String? get() = work.snapshot()?.page?.connection?.networkId
+    internal val activeNetwork: StateFlow<String?> = _activeNetwork.asStateFlow()
 
     fun open(
         host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?, from: TermSession?,
@@ -231,6 +232,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         if (config.refusal != null) return null
         val ticket = work.attach(KernelFiles(config.host, config.jump, appContext, config.network, config.networkEpoch, config.binding))
         work.commit(ticket) { _state.update { it.copy(browsingActive = true) } }
+        _activeNetwork.value = config.network?.id
         // The caller read the route before; its network may have been revoked since.
         (appContext as MokeApplication).kernelHost.networkCuts.value?.let(::cut)
         return ticket.takeIf(work::current)
@@ -998,6 +1000,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         _viewerState.update {
             it.copy(pendingSave = null, savingId = null, sharingId = null, reviewRequired = it.reviewRequired || it.saving)
         }
+        _activeNetwork.value = null
         // Closing never blocks and runs on without this controller's scope, which may be gone already; its
         // prompts end here.
         return work.detachPage()?.also { it.connection.close() }

@@ -708,9 +708,6 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     fun liveSessionsUsing(networkId: String): Int =
         sessions.sessions.value.count { it.network?.id == networkId && it.alive.value }
 
-    /** 文件页、传输和附件上传正在使用的网络（退出、删除或重置这些网络时会中止）。还没连接过的文件页内核不知道，另外补上。 */
-    fun fileNetworks(): Set<String> = transfers.networks.value + setOfNotNull(filesController.activeNetwork)
-
     /** 点主机连接之前、本地就能知道的问题（不必开一个注定失败的会话）。 */
     sealed interface Preflight {
         data object Ok : Preflight
@@ -964,6 +961,8 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     }
     val filesState: StateFlow<FilesUiState> = filesController.state
     val fileViewerState: StateFlow<FileViewerUiState> = filesController.viewerState
+    /** 当前文件页经过的网络。还没连接过的文件页内核不知道，确认提示要另外算上它。 */
+    val filePageNetwork: StateFlow<String?> = filesController.activeNetwork
 
     val downloadTreeUri: StateFlow<String> = settings.downloadTreeUri
         .stateIn(viewModelScope, SharingStarted.Eagerly, "")

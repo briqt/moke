@@ -193,6 +193,10 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
     val filesStateTop by vm.filesState.collectAsState()
     val fileViewerState by vm.fileViewerState.collectAsState()
     val allTransferTasks by vm.transfers.tasks.collectAsState()
+    // 退出、删除、恢复的确认提示据此判断。附件上传没有任务行，只体现在这个集合里，所以必须订阅。
+    val transferNetworks by vm.transfers.networks.collectAsState()
+    val filePageNetwork by vm.filePageNetwork.collectAsState()
+    val fileNetworks = remember(transferNetworks, filePageNetwork) { transferNetworks + setOfNotNull(filePageNetwork) }
     val activeFilesHostId = when (val cur = screen) {
         is Screen.Files -> cur.hostId
         is Screen.FileViewer -> cur.hostId
@@ -349,7 +353,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                 hostsUsing = vm::hostsUsing,
                 moshHostsUsing = vm::moshHostsUsing,
                 liveSessionsUsing = vm::liveSessionsUsing,
-                fileNetworks = vm::fileNetworks,
+                fileNetworks = fileNetworks,
                 onWatch = vm::watchNetworks,
                 onSave = vm::saveNetwork,
                 onLogin = vm::loginTailnet,
@@ -607,7 +611,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                 onDecrypt = vm.sync::open,
                 onRelease = vm.sync::close,
                 onPlan = vm.sync::plan,
-                fileNetworks = vm::fileNetworks,
+                fileNetworks = fileNetworks,
                 run = restoreRun?.takeIf { it.visit == s.visit },
                 busy = backupOp,
                 onStartRestore = { plan -> vm.startRestore(s.visit, plan) },

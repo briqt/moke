@@ -85,6 +85,8 @@ class KernelNetworkTest {
         assertTrue(app.kernelStores.putHost(target, false) is Saved)
     }
 
+    private fun MokeViewModel.usedNetworks() = transfers.networks.value + setOfNotNull(filePageNetwork.value)
+
     @Test(timeout = 40_000)
     fun failedDialKeepsTheLocalizedRecoveryAndLogoutStopsTheNode(): Unit = runBlocking {
         val host = app.kernelHost
@@ -179,12 +181,14 @@ class KernelNetworkTest {
         try {
             vm.openFiles(target.summary())
             other.open(neighbor.summary(), null, sibling.summary(), null, binding = binding)
+            // Named by the page itself until its first operation reaches the kernel.
+            assertEquals(sibling.id, other.activeNetwork.value)
             newer.open(target.summary(), null, network.summary(), null, networkEpoch = 1, binding = binding)
             until { listOf(old, other, newer).all { it.state.value.error.isNotEmpty() } }
             for (page in listOf(old, other, newer)) assertEquals(Phase.OPEN, page.phase())
             val opened = checkNotNull(old.page()?.authentication?.fileRoot)
             // The kernel names the networks of all three pages.
-            until { vm.fileNetworks() == setOf(network.id, sibling.id) }
+            until { vm.usedNetworks() == setOf(network.id, sibling.id) }
             // An edit whose last save was never confirmed.
             val draft = FileViewerUiState(
                 active = true, path = "/a", name = "a", docMode = DocViewMode.EDIT, dirty = true, canUndo = true,
@@ -229,6 +233,7 @@ class KernelNetworkTest {
             assertEquals(untouched, listOf(other, newer).map { it.state.value })
             late.open(target.summary(), null, network.summary(), null, binding = binding)
             assertNull(late.page())
+            assertNull(late.activeNetwork.value)
             assertEquals(app.localized(R.string.session_connect_failed), late.state.value.error)
             assertFalse(late.state.value.loading)
 
@@ -281,35 +286,35 @@ class KernelNetworkTest {
                 until { transfers.storage.value is TransferStorage.Ready }
                 vm.openFiles(target.summary())
                 until { vm.filesState.value.error.isNotEmpty() }
-                assertEquals(setOf(network.id), vm.fileNetworks())
+                assertEquals(setOf(network.id), vm.usedNetworks())
                 download(target, network)
                 until { !task(target).active }
                 vm.closeFiles()
-                until { vm.fileNetworks().isEmpty() }
+                until { vm.usedNetworks().isEmpty() }
 
                 // The failed download goes on after its host moved to the other network. It still names the
                 // old one as its destination, but only waits on the new one.
                 assertTrue(app.kernelStores.putHost(target.copy(networkId = sibling.id), true, target) is Saved)
                 download(front, null)
                 until { task(front).state == TransferState.RUNNING }
-                assertEquals(emptySet<String>(), vm.fileNetworks())
+                assertEquals(emptySet<String>(), vm.usedNetworks())
                 transfers.retry(task(target).id)
                 assertEquals(TransferState.QUEUED, task(target).state)
-                assertEquals(setOf(sibling.id), vm.fileNetworks())
+                assertEquals(setOf(sibling.id), vm.usedNetworks())
 
                 // An upload counts without a file page, waiting as well as running, and no longer than that.
                 assertEquals(EnqueueResult.Added, transfers.enqueueUpload(uploader.summary(), listOf(Uri.parse("content://documents/a")), "/",
                     destination = UploadDestination.from(uploader.summary(), null, network.summary())))
                 assertEquals(TransferState.QUEUED, task(uploader).state)
-                assertEquals(setOf(sibling.id, network.id), vm.fileNetworks())
+                assertEquals(setOf(sibling.id, network.id), vm.usedNetworks())
                 hold.set(true)
                 transfers.cancel(task(front).id)
                 until { task(uploader).state == TransferState.RUNNING }
                 assertEquals(app.localized(R.string.transfer_download_destination_changed), task(target).error)
-                assertEquals(setOf(network.id), vm.fileNetworks())
+                assertEquals(setOf(network.id), vm.usedNetworks())
                 release.countDown()
                 until { !task(uploader).active }
-                assertEquals(emptySet<String>(), vm.fileNetworks())
+                assertEquals(emptySet<String>(), vm.usedNetworks())
             } finally {
                 release.countDown()
                 transfers.interruptActive()
