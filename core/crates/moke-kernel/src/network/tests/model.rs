@@ -6,12 +6,12 @@
 use super::login::{PAGE, Steps, draft};
 use super::*;
 use crate::network::{
-    Lease, LoginDraft, Runtime,
+    Lease, LoginDraft, LoginView, Runtime,
     actor::{self, Actor, Inbox, Now, Purpose},
 };
 use crate::store::StoreStatus;
 use moke_domain::network::due::Stage;
-use moke_domain::network::login::{LIFETIME, Stage as LoginStage};
+use moke_domain::network::login::{Flow, LIFETIME, Stage as LoginStage};
 use moke_domain::network::machine::{NodeState, Phase};
 use std::{
     cell::RefCell,
@@ -74,14 +74,20 @@ struct Lab {
     /// The generation each status sample was sent for, and the attempt whose
     /// node it looked at.
     sampled: HashMap<u64, (u64, Option<u64>)>,
-    /// Samples that returned while nothing could be admitted.
+    /// Samples that complete nothing: they returned while nothing could be
+    /// admitted, or were the first after a login logged its node out.
     barred: HashSet<u64>,
+    /// The login whose logout ended, until the node is sampled again.
+    logged_out: Option<u64>,
+    /// What the open attempt showed after the step before.
+    shown: Option<LoginView>,
     /// When each owned attempt runs out of time.
     deadlines: Rc<RefCell<HashMap<u64, Duration>>>,
     completed: Option<u64>,
     /// An attempt logged its node out while it waited for the browser; one
-    /// outlived its deadline until a resume settled it.
-    reached: [bool; 2],
+    /// outlived its deadline until a resume settled it; one ended because an
+    /// edit stopped its node.
+    reached: [bool; 3],
 }
 impl Lab {
     fn new() -> Self {
@@ -137,9 +143,11 @@ impl Lab {
             unran: HashSet::new(),
             sampled: HashMap::new(),
             barred: HashSet::new(),
+            logged_out: None,
+            shown: None,
             deadlines: Rc::default(),
             completed: None,
-            reached: [false; 2],
+            reached: [false; 3],
             issued: vec![],
             returns: HashMap::new(),
         }
@@ -163,6 +171,10 @@ impl Lab {
             let serial = msg.serial;
             let admitted = msg.settle == Settle::Admitted;
             let answer = matches!(msg.settle, Settle::Answer(_));
+            let logout = self.bridge.call(serial).is_some_and(|c| is("Logout")(&c));
+            if lane == 0 && answer && logout {
+                self.logged_out = a.login.as_ref().map(|r| r.attempt);
+            }
             a.receive(Ok(msg));
             if admitted {
                 self.admissions.insert(serial);
@@ -189,6 +201,22 @@ impl Lab {
             a.elapsed() >= *deadlines.entry(attempt).or_insert(a.elapsed() + LIFETIME)
         });
         self.reached[1] |= late;
+        if lane == 0 {
+            // Out of time, how its steps end changes nothing it shows.
+            let view = a.attempt.as_ref().and_then(|o| o.view());
+            if let (Some(view), Some(before)) = (view, self.shown)
+                && view.attempt == before.attempt
+                && a.elapsed() >= self.deadlines.borrow()[&view.attempt]
+            {
+                assert_eq!(view, before);
+            }
+            self.reached[2] |= view.is_none()
+                && self.shown.is_some_and(|v| v.failure.is_none())
+                && a.m.retire.is_none()
+                && a.m.instance("t").is_none()
+                && a.m.fence > 0;
+            self.shown = view;
+        }
         for serial in before + 1..=*self.sent.borrow() {
             assert_eq!(serial, self.issued.len() + 1);
             self.issued.push(lane);
@@ -225,6 +253,10 @@ impl Lab {
                     let of = ticket.filter(|n| Some((*n, true)) == hold);
                     assert!(of.is_none() || !a.m.instance(&instance).unwrap().logout);
                     self.sampled.insert(serial, (a.m.generation, of));
+                    let by = a.login.as_ref().map(|r| r.attempt);
+                    if self.logged_out.take().is_some_and(|n| Some(n) == by) {
+                        self.barred.insert(serial);
+                    }
                 }
                 // Out of time, an attempt may only learn how it ended.
                 NetCall::StartNode { .. } | NetCall::Logout { .. }
@@ -300,7 +332,9 @@ impl Lab {
             && let Some(done) = completed.filter(owned)
         {
             assert!(runs.is_some());
-            assert!(of.is_none_or(|(_, sampled)| sampled == Some(done)));
+            assert!(of.is_none_or(|(serial, sampled)| {
+                sampled == Some(done) && !self.barred.contains(&serial)
+            }));
         }
         self.completed = completed;
     }
@@ -339,6 +373,8 @@ impl Lab {
         }
         if let Some(s) = live.filter(|s| s.stage() == Some(LoginStage::Browser)) {
             assert!(a.m.login_current(s.attempt()));
+            // It waits for a node that is still there.
+            assert!(a.m.instance("t").is_some());
         }
     }
     fn audit(&mut self) {
@@ -622,7 +658,8 @@ struct Walk {
 
 /// The actions of a walk that is mostly about logins, some more likely than
 /// others so that attempts live long enough to get somewhere.
-const LOGINS: [u8; 56] = [
+const LOGINS: [u8; 59] = [
+    66, 66, 66, //
     0, 4, 8, 12, 16, 17, 20, 25, 28, 29, 30, 31, 32, 37, 42, 44, 44, 44, 45, 45, 45, 47, 48, 50,
     53, 54, 54, 54, 58, 58, 58, 58, 58, 60, 60, 60, 60, 61, 61, 61, 61, 61, 62, 62, 64, 64, 64, 64,
     64, 64, 64, 64, 64, 64, 64, 64,
@@ -771,7 +808,7 @@ impl Walk {
         let action = if self.logins {
             LOGINS[(word % LOGINS.len() as u64) as usize]
         } else {
-            (word % 66) as u8
+            (word % 67) as u8
         };
         self.trace.push(action);
         let lane = (word >> 8) as usize % 2;
@@ -935,6 +972,17 @@ impl Walk {
                     seen.fetch_max(changes.version, Ordering::SeqCst);
                 });
             }
+            // An edit of the control server is given up once the old node was
+            // checked, and perhaps stopped.
+            66 if self.jobs.len() < 12 => {
+                let config = self.lab.catalog.records.lock().unwrap()["t"].clone();
+                let lineage = self.lab.catalog.lineage.load(Ordering::SeqCst);
+                let fence = net.fence("t");
+                self.add(async move {
+                    let _ = net.prepare_control(config, lineage).await;
+                    drop(fence);
+                });
+            }
             57 if self.jobs.len() < 12 => self.add(async move {
                 let _ = net.preflight(id).await;
             }),
@@ -1054,8 +1102,9 @@ async fn replay_bounded_walks() {
     tokio::task::unconstrained(async {
         // Walks in which a login of the kernel's own completed, asked again
         // after a request that never ran, had its page opened by itself,
-        // logged its node out late, or outlived its deadline for a while.
-        let mut hits = [0u32; 5];
+        // logged its node out late, outlived its deadline for a while, or
+        // ended with a node an edit had stopped.
+        let mut hits = [0u32; 6];
         for seed in 1..=2000u64 {
             let mut w = Walk::new();
             w.logins = seed.is_multiple_of(3);
@@ -1081,12 +1130,13 @@ async fn replay_bounded_walks() {
                 !w.opened.lock().unwrap().is_empty(),
                 w.lab.reached[0],
                 w.lab.reached[1],
+                w.lab.reached[2],
             ];
             for (hit, reached) in hits.iter_mut().zip(reached) {
                 *hit += u32::from(reached);
             }
         }
-        eprintln!("completed, asked again, opened, logged out, overdue: {hits:?}");
+        eprintln!("completed, asked again, opened, logged out, overdue, stopped: {hits:?}");
         assert!(hits.into_iter().all(|n| n > 0));
     })
     .await
@@ -1422,11 +1472,42 @@ async fn an_ended_look_does_not_undo_the_next_one() {
     assert_eq!(w.lab.count("Status"), 4);
 }
 
+/// An edit of the control server stops the node a login waits for, and is
+/// then given up. The login has nothing left to wait for: it ends with the
+/// node, and nothing it asked for before starts another one.
+#[tokio::test(start_paused = true)]
+async fn a_login_ends_with_the_node_it_waits_for() {
+    let mut w = Walk::new();
+    w.own_login(false);
+    w.settle_login();
+    w.lab.ok("StartNode");
+    w.lab.advance_clock(20);
+    w.lab.reply("Status", node("Starting", false));
+    let fence = w.lab.net.fence("t");
+    let net = w.lab.net.clone();
+    let lineage = w.lab.catalog.lineage.load(Ordering::SeqCst);
+    let mut edit = begin(async move { net.prepare_control(tailnet("t"), lineage).await });
+    w.lab.pump();
+    w.lab.reply("MarkerRead", NetReply::Exists(false));
+    // This sample calls for the page; the task has not heard of it yet.
+    w.lab.reply("Status", node("NeedsLogin", false));
+    assert!(poll(&mut edit).is_pending());
+    w.lab.pump();
+    assert!(open_attempt(&w.lab.lanes[0].0).is_some());
+    w.lab.ok("Stop");
+    assert_eq!(poll(&mut edit), Poll::Ready(Ok(())));
+    assert_eq!(open_attempt(&w.lab.lanes[0].0), None);
+    drop(fence);
+    w.settle_login();
+    assert_eq!(w.lab.count("StartNode"), 1);
+}
+
 /// Past its deadline an attempt sends nothing new and hands no page out,
-/// even while a resume still samples its node. That sample may complete it.
+/// even while a resume still samples its node. That sample alone decides
+/// how it ends, whatever a page request still under way returns.
 #[tokio::test(start_paused = true)]
 async fn a_resume_past_the_deadline_only_looks() {
-    for (waits, finished) in ["slot", "review", "page"]
+    for (waits, finished) in ["slot", "review", "page", "asked", "failed"]
         .map(|w| [(w, true), (w, false)])
         .concat()
     {
@@ -1447,20 +1528,31 @@ async fn a_resume_past_the_deadline_only_looks() {
                 w.lab.catalog.lineage.fetch_add(1, Ordering::SeqCst);
                 w.lab.reply("Status", node("NeedsLogin", false));
             }
-            _ => {
+            "page" => {
                 w.lab.reply("Status", node("NeedsLogin", false));
                 w.lab.reply("LoginUrl", NetReply::Text(PAGE.into()));
             }
+            _ => w.lab.reply("Status", node("NeedsLogin", false)),
         }
         let pages = w.lab.count("LoginUrl");
         w.lab.clock.1.fetch_add(601, Ordering::SeqCst);
         let net = w.lab.net.clone();
         let _resumed = begin(async move { net.resumed(vec!["t".into()]).await });
         w.lab.pump();
-        if waits == "slot" {
-            w.lab.reply("OpenDial", dial("free"));
+        match waits {
+            "slot" => w.lab.reply("OpenDial", dial("free")),
+            "asked" => w.lab.reply("LoginUrl", NetReply::Text(PAGE.into())),
+            "failed" => {
+                let asked = w.lab.next("LoginUrl");
+                w.lab.answered.insert(asked);
+                assert!(w.lab.bridge.error(asked, "CONTROL_UNREACHABLE"));
+            }
+            _ => {}
         }
         w.settle_login();
+        let shown = w.lab.lanes[0].0.attempt.as_ref().and_then(|o| o.view());
+        let flow = shown.unwrap().flow;
+        assert_eq!(flow != Flow::Busy, waits == "page", "{waits}: {flow:?}");
         assert_eq!(w.lab.count("LoginUrl"), pages, "{waits}");
         for auto in [true, false] {
             let net = w.lab.net.clone();

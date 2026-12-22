@@ -219,6 +219,15 @@ impl Actor {
     // by the call that began it: do not publish success before that returns.
     pub(super) fn observe_login(&mut self, ticket: Option<u64>, status: &NodeStatus, unix: i64) {
         let owned = ticket.is_some_and(|t| self.owns_attempt(t));
+        // The first sample after a logout only shows whether it worked.
+        if owned
+            && self
+                .login
+                .as_ref()
+                .is_some_and(|r| r.stage == Stage::Reread)
+        {
+            return;
+        }
         if !owned && let Some(run) = self.login.as_mut() {
             if ticket == Some(run.attempt)
                 && machine::login_step(Some(status), unix) == machine::LoginStep::Done

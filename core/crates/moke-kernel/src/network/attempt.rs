@@ -254,6 +254,14 @@ impl Actor {
         }
     }
 
+    /// The node was stopped. An attempt that waits for the browser has
+    /// nothing left to log in to.
+    pub(super) fn attempt_stranded(&mut self) {
+        if self.attempt.as_ref().is_some_and(|o| o.a.samples()) {
+            self.attempt_step(Event::Cancel);
+        }
+    }
+
     /// The start steps of `attempt` ended in this step. `Ok(None)`: they
     /// never asked for a login page. `acted`: they logged the node out or
     /// asked for the page.
@@ -263,6 +271,10 @@ impl Actor {
         result: Result<Option<LoginUrl>, NetCode>,
         acted: bool,
     ) {
+        // Out of time: only what the resume finds decides how it ends.
+        if self.attempt_overdue(attempt) {
+            return;
+        }
         // An attempt that already ended keeps the end it had.
         let Some(stage) = self
             .attempt

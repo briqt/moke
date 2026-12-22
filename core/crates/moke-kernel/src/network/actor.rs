@@ -2239,6 +2239,7 @@ impl Actor {
         self.login_stopped(due, result);
         if result == Stop::Stopped {
             self.lost_instance(instance);
+            self.attempt_stranded();
         }
         if result == Stop::Stopped && self.m.kind == NetKind::Tailnet {
             self.state = None;

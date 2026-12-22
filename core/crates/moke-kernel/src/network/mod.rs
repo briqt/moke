@@ -503,10 +503,11 @@ impl Network {
         let mut bound = self.hub.bound.lock().unwrap();
         if bound.as_ref().is_some_and(|b| Arc::ptr_eq(b, &rt)) {
             *bound = None;
+            // Before another binding can open and be watched.
+            self.hub.board.unwatch();
         }
         drop(bound);
         rt.release();
-        self.hub.board.unwatch();
         self.hub.board.changed();
         true
     }

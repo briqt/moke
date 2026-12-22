@@ -438,7 +438,8 @@ async fn e10_each_failed_step_ends_the_attempt_with_its_reason() {
 /// to wait for.
 #[tokio::test(start_paused = true)]
 async fn e10_an_expired_node_must_need_login_after_logout() {
-    for answers in [true, false] {
+    // Running and unexpired is no login either: the logout had no effect.
+    for answer in [Some(node("Starting", true)), Some(running(0)), None] {
         let rig = Rig::new().await;
         rig.put(tailnet("t"));
         let out = Arc::new(AtomicBool::new(false));
@@ -447,9 +448,7 @@ async fn e10_an_expired_node_must_need_login_after_logout() {
                 out.store(true, Ordering::SeqCst);
                 Some(NetReply::Done)
             }
-            NetCall::Status { .. } if out.load(Ordering::SeqCst) => {
-                answers.then(|| node("Starting", true))
-            }
+            NetCall::Status { .. } if out.load(Ordering::SeqCst) => answer.clone(),
             NetCall::Status { .. } => Some(NetReply::Json(
                 r#"{"state":"Running","keyExpiry":1,"haveNodeKey":true}"#.into(),
             )),
@@ -464,6 +463,7 @@ async fn e10_an_expired_node_must_need_login_after_logout() {
         assert!(from.elapsed() <= Duration::from_secs(20));
         let failure = view.login.unwrap().failure;
         assert_eq!(failure, Some(LoginError::Net(NetCode::NotReady)));
+        assert_eq!(rig.live("t").completed, None);
         assert_eq!(rig.count(is("Logout")), 1);
         assert_eq!(rig.count(is("LoginUrl")), 0);
     }
