@@ -1096,9 +1096,10 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     fun cancelFileViewerLargePreview(): Boolean = filesController.cancelLargePreview()
     fun loadFileViewerTail() = filesController.loadViewerTail()
     fun setFileViewerDocMode(mode: DocViewMode) = filesController.setViewerDocMode(mode)
+    fun fileViewerSavedShown(savedCount: Int) = filesController.viewerSavedShown(savedCount)
     fun toggleFileViewerWrap() = filesController.toggleViewerWrap()
-    fun updateFileViewerEditorState(dirty: Boolean, canUndo: Boolean, canRedo: Boolean) =
-        filesController.updateViewerEditorState(dirty, canUndo, canRedo)
+    fun updateFileViewerEditorState(savedCount: Int, dirty: Boolean, canUndo: Boolean, canRedo: Boolean) =
+        filesController.updateViewerEditorState(savedCount, dirty, canUndo, canRedo)
     fun saveFileViewerText(content: String) = filesController.saveViewerText(content)
     fun confirmFileViewerConflictOverwrite(requestId: Long) = filesController.confirmViewerConflictOverwrite(requestId)
     fun dismissFileViewerConflict(requestId: Long) = filesController.dismissViewerConflict(requestId)

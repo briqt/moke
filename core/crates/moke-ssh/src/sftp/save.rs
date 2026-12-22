@@ -248,7 +248,9 @@ impl Save<'_> {
         Ok(())
     }
 
-    async fn refresh(&self, written: &SftpAttrs, replaced: bool) -> SaveResult {
+    /// Adopts the path as the next baseline only while it still is what this
+    /// save left, as its own handle last saw it.
+    async fn refresh(&self, written: &SftpAttrs) -> SaveResult {
         let snapshot = match self.client.save_evidence(&self.expected.path).await {
             Ok(s) => s,
             Err(error) => {
@@ -267,9 +269,7 @@ impl Save<'_> {
         }
         if snapshot.link != self.expected.link
             || attrs.size != Some(self.bytes.len() as u64)
-            || attrs.mode != written.mode
-            || owner(attrs) != owner(written)
-            || (replaced && attrs.mtime != written.mtime)
+            || !same(attrs, written)
         {
             return CommittedNeedsRefresh {
                 reason: SaveReason::InvalidTarget,
@@ -313,14 +313,26 @@ impl Save<'_> {
             }
             self.write(&file)
                 .await
-                .map_err(|_| PossiblyPartial { stage: Write })
+                .map_err(|_| PossiblyPartial { stage: Write })?;
+            // Whoever writes after the close must not become the baseline.
+            Ok(file.stat().await)
         }
         .await;
         let close = file.close().await;
         match result {
             Err(result) => result,
-            Ok(()) if close.is_err() => PossiblyPartial { stage: Close },
-            Ok(()) => self.refresh(expected, false).await,
+            Ok(_) if close.is_err() => PossiblyPartial { stage: Close },
+            Ok(Err(error)) => CommittedNeedsRefresh {
+                reason: reason(error),
+            },
+            Ok(Ok(written))
+                if written.mode != expected.mode || owner(&written) != owner(expected) =>
+            {
+                CommittedNeedsRefresh {
+                    reason: SaveReason::InvalidTarget,
+                }
+            }
+            Ok(Ok(written)) => self.refresh(&written).await,
         }
     }
 
@@ -411,7 +423,7 @@ impl Save<'_> {
                 .rename_tracked(&temp, target, overwrite, &mut started)
                 .await
             {
-                Ok(()) => return self.refresh(&attrs, true).await,
+                Ok(()) => return self.refresh(&attrs).await,
                 Err(SshError::Sftp { status: 8 }) if overwrite => {
                     if !self.cleanup(&temp, witness.as_ref()).await {
                         return residue(stopped(Cleanup, SaveReason::Failed));

@@ -128,8 +128,8 @@ data class FileViewerUiState(
     val editRevision: Long = 0,
     val reviewRequired: Boolean = false,
     val sharingId: Long? = null,
-    val cleanCount: Int = 0,
     val documentRevision: Int = 0,
+    /** Saves that reached the file. After each one the editor compares and discards edits against its content. */
     val savedCount: Int = 0,
     /** The user confirmed loading a file between the soft and hard preview limit; refresh/retry keep it. */
     val previewConfirmed: Boolean = false,
@@ -736,13 +736,15 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         }
     }
 
+    fun viewerSavedShown(savedCount: Int) = _viewerState.update { it.savedShown(savedCount) }
+
     fun toggleViewerWrap() {
         _viewerState.update { it.copy(wrapLines = !it.wrapLines) }
     }
 
-    fun updateViewerEditorState(dirty: Boolean, canUndo: Boolean, canRedo: Boolean) {
+    fun updateViewerEditorState(savedCount: Int, dirty: Boolean, canUndo: Boolean, canRedo: Boolean) {
         _viewerState.update {
-            it.editorChanged(dirty, canUndo, canRedo)
+            it.editorChanged(savedCount, dirty, canUndo, canRedo)
         }
     }
 

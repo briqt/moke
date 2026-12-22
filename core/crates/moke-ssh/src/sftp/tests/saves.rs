@@ -131,6 +131,9 @@ async fn run(case: &str, mut expected: SaveEvidence, bytes: &[u8]) -> (save::Sav
                     if case == "refresh-mismatch" && committed {
                         a.size = Some(100);
                     }
+                    if case == "direct-overtaken" && committed {
+                        a.mtime = Some(1);
+                    }
                     metadata(&mut peer, id, &a).await;
                     continue;
                 }
@@ -201,6 +204,7 @@ async fn run(case: &str, mut expected: SaveEvidence, bytes: &[u8]) -> (save::Sav
                 continue;
             }
             Packet::Fstat(_) if case == "stat-failed" => 4,
+            Packet::Fstat(_) if case == "direct-unwitnessed" && trace.writes > 0 => 4,
             Packet::Fstat(_) => {
                 let a = if case == "direct-mismatch" {
                     attrs(9, 0o100640)
@@ -449,6 +453,8 @@ fn lost_replies_and_post_commit_failures_keep_their_stage() {
             "direct-rejected",
             "direct-write",
             "direct-close",
+            "direct-overtaken",
+            "direct-unwitnessed",
             "refresh",
             "refresh-mismatch",
             "cancel-after",
@@ -480,7 +486,10 @@ fn lost_replies_and_post_commit_failures_keep_their_stage() {
                 )),
                 "direct-write" => assert_eq!(result, PossiblyPartial { stage: Write }),
                 "direct-close" => assert_eq!(result, PossiblyPartial { stage: Close }),
-                _ => assert!(matches!(result, CommittedNeedsRefresh { .. })),
+                _ => assert!(
+                    matches!(result, CommittedNeedsRefresh { .. }),
+                    "{case}: {result:?}"
+                ),
             }
             assert_eq!(
                 t.live,

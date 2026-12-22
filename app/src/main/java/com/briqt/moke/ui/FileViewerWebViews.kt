@@ -104,7 +104,8 @@ internal class UntrustedSearchHandle {
 class ViewerBridge(
     token: String,
     initialDocument: String,
-    private val onEditorStateChanged: (dirty: Boolean, canUndo: Boolean, canRedo: Boolean) -> Unit,
+    private val onEditorStateChanged: (savedCount: Int, dirty: Boolean, canUndo: Boolean, canRedo: Boolean) -> Unit,
+    private val onSavedShown: (savedCount: Int) -> Unit,
     private val onSearchStateChanged: (current: Int, total: Int) -> Unit,
     private val onSaveSubmitted: (content: String) -> Unit,
     private val onExternalLink: (url: String) -> Unit,
@@ -137,9 +138,15 @@ class ViewerBridge(
     }
 
     @JavascriptInterface
-    fun onEditorState(callToken: String?, dirty: Boolean, canUndo: Boolean, canRedo: Boolean) {
+    fun onEditorState(callToken: String?, savedCount: Int, dirty: Boolean, canUndo: Boolean, canRedo: Boolean) {
         if (!valid(callToken)) return
-        mainHandler.post { if (!disposed) onEditorStateChanged(dirty, canUndo, canRedo) }
+        mainHandler.post { if (!disposed) onEditorStateChanged(savedCount, dirty, canUndo, canRedo) }
+    }
+
+    @JavascriptInterface
+    fun onSavedShown(callToken: String?, savedCount: Int) {
+        if (!valid(callToken)) return
+        mainHandler.post { if (!disposed) onSavedShown(savedCount) }
     }
 
     @JavascriptInterface
@@ -326,6 +333,7 @@ private fun buildInitOptionsJson(
     jsMode: String,
     wrapLines: Boolean,
     editableAllowed: Boolean,
+    savedCount: Int,
     docUrl: String?,
     docEncoding: String,
 ): String = JSONObject()
@@ -335,6 +343,7 @@ private fun buildInitOptionsJson(
     .put("mode", jsMode)
     .put("wrap", wrapLines)
     .put("editable", editableAllowed)
+    .put("savedCount", savedCount)
     .apply {
         if (docUrl != null) {
             put("docUrl", docUrl)
@@ -381,7 +390,7 @@ internal fun TrustedCodeViewerWebView(
     schemeId: String = TerminalThemes.DEFAULT_ID,
     openFontStream: (String) -> InputStream? = { null },
     searchQuery: String,
-    onEditorState: (dirty: Boolean, canUndo: Boolean, canRedo: Boolean) -> Unit,
+    onEditorState: (savedCount: Int, dirty: Boolean, canUndo: Boolean, canRedo: Boolean) -> Unit,
     onSearchState: (current: Int, total: Int) -> Unit,
     onSubmitSave: (String) -> Unit,
     onRenderProcessGone: () -> Unit,
@@ -389,6 +398,9 @@ internal fun TrustedCodeViewerWebView(
     /** Large read-only text: fetched by the page from `/doc` and decoded in the renderer process. */
     documentFile: File? = null,
     documentEncoding: String = "utf-8",
+    /** The mode the page takes by itself once it shows exactly what save number [savedCount] wrote, and the news of it. */
+    restingJsMode: String = "code",
+    onSavedShown: (savedCount: Int) -> Unit = {},
     /** The page could not fetch or decode the large document. */
     onDocumentLoadFailed: () -> Unit = {},
 ) {
@@ -416,12 +428,18 @@ internal fun TrustedCodeViewerWebView(
     val latestOpenFontStream by rememberUpdatedState(openFontStream)
     val latestSearch by rememberUpdatedState(searchQuery)
 
+    var appliedJsMode by remember { mutableStateOf("") }
+    val currentSavedShownCb by rememberUpdatedState { count: Int ->
+        appliedJsMode = restingJsMode
+        onSavedShown(count)
+    }
     val bridgeToken = remember { UUID.randomUUID().toString() + UUID.randomUUID().toString() }
     val bridge: ViewerBridge = remember {
         ViewerBridge(
             token = bridgeToken,
             initialDocument = documentText,
-            onEditorStateChanged = { dirty, undo, redo -> currentEditorStateCb(dirty, undo, redo) },
+            onEditorStateChanged = { count, dirty, undo, redo -> currentEditorStateCb(count, dirty, undo, redo) },
+            onSavedShown = { count -> currentSavedShownCb(count) },
             onSearchStateChanged = { cur, total -> currentSearchStateCb(cur, total) },
             onSaveSubmitted = { content -> currentSubmitSaveCb(content) },
             onExternalLink = { url -> openWebUrl(context, url) },
@@ -432,7 +450,6 @@ internal fun TrustedCodeViewerWebView(
 
     var initializedRevision by remember { mutableIntStateOf(-1) }
     var initializedSavedCount by remember { mutableIntStateOf(savedCount) }
-    var appliedJsMode by remember { mutableStateOf("") }
     var appliedWrap by remember { mutableStateOf<Boolean?>(null) }
     var appliedAppearanceKey by remember { mutableStateOf("") }
     var appliedSearch by remember { mutableStateOf("") }
@@ -598,6 +615,7 @@ internal fun TrustedCodeViewerWebView(
                         jsMode = initMode,
                         wrapLines = initWrap,
                         editableAllowed = latestEditable,
+                        savedCount = latestSavedCount,
                         docUrl = latestDocumentFile?.let { largeDocumentUrl(bridgeToken, latestDocumentRevision) },
                         docEncoding = latestDocumentEncoding,
                     )
@@ -649,6 +667,7 @@ internal fun TrustedCodeViewerWebView(
     LaunchedEffect(pageLoadedTick, documentRevision) {
         if (!handle.pageReady || initializedRevision == documentRevision) return@LaunchedEffect
         initializedRevision = documentRevision
+        initializedSavedCount = savedCount
         appliedJsMode = jsMode
         appliedWrap = wrapLines
         appliedAppearanceKey = currentAppearanceKey
@@ -656,7 +675,7 @@ internal fun TrustedCodeViewerWebView(
         webView.setBackgroundColor(viewerCanvasBackgroundColor(darkTheme, jsMode, schemeId))
         val appearance = buildAppearanceJson(darkTheme, primaryFontId, fallbackFontId, schemeId)
         val opts = buildInitOptionsJson(
-            appearance, fileName, jsMode, wrapLines, editableAllowed,
+            appearance, fileName, jsMode, wrapLines, editableAllowed, savedCount,
             docUrl = documentFile?.let { largeDocumentUrl(bridgeToken, documentRevision) },
             docEncoding = documentEncoding,
         )
@@ -666,12 +685,11 @@ internal fun TrustedCodeViewerWebView(
     LaunchedEffect(pageLoadedTick, savedCount) {
         if (!handle.pageReady || savedCount == initializedSavedCount) return@LaunchedEffect
         initializedSavedCount = savedCount
-        appliedJsMode = jsMode
-        webView.setBackgroundColor(viewerCanvasBackgroundColor(darkTheme, jsMode, schemeId))
-        handle.eval("window.MokeViewer && window.MokeViewer.markSaved(${JSONObject.quote(jsMode)});")
+        handle.eval("window.MokeViewer && window.MokeViewer.markSaved(${JSONObject.quote(restingJsMode)}, $savedCount);")
     }
 
-    LaunchedEffect(pageLoadedTick, jsMode) {
+    // The page can have left editing by itself. If the state did not follow, the page returns to it.
+    LaunchedEffect(pageLoadedTick, jsMode, appliedJsMode) {
         webView.setBackgroundColor(viewerCanvasBackgroundColor(darkTheme, jsMode, schemeId))
         if (!handle.pageReady || appliedJsMode == jsMode) return@LaunchedEffect
         appliedJsMode = jsMode

@@ -116,7 +116,9 @@ fun FileViewerScreen(
     onLoadTail: () -> Unit,
     onSetDocMode: (DocViewMode) -> Unit,
     onToggleWrap: () -> Unit,
-    onEditorState: (dirty: Boolean, canUndo: Boolean, canRedo: Boolean) -> Unit,
+    onEditorState: (savedCount: Int, dirty: Boolean, canUndo: Boolean, canRedo: Boolean) -> Unit,
+    /** The editor shows what save number `savedCount` wrote and has stopped taking input. */
+    onSavedShown: (savedCount: Int) -> Unit,
     onSave: (String) -> Unit,
     onConfirmConflictOverwrite: (Long) -> Unit,
     onDismissConflict: (Long) -> Unit,
@@ -150,7 +152,7 @@ fun FileViewerScreen(
     // Unsaved edits lived in the dead renderer: leave edit mode instead of offering Save/Undo that do nothing.
     LaunchedEffect(rendererGone) {
         if (rendererGone && isEditing) {
-            onEditorState(false, false, false)
+            onEditorState(state.savedCount, false, false, false)
             onSetDocMode(state.modeBeforeEdit)
         }
     }
@@ -265,7 +267,7 @@ fun FileViewerScreen(
                     if (isEditing) {
                         IconButton(
                             onClick = { trustedHandle.undo() },
-                            enabled = state.canUndo && !state.saving,
+                            enabled = state.canUndo,
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Filled.Undo,
@@ -274,7 +276,7 @@ fun FileViewerScreen(
                         }
                         IconButton(
                             onClick = { trustedHandle.redo() },
-                            enabled = state.canRedo && !state.saving,
+                            enabled = state.canRedo,
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Filled.Redo,
@@ -539,18 +541,13 @@ fun FileViewerScreen(
                                 modifier = Modifier.fillMaxSize(),
                             )
                         } else {
-                            val jsMode = when {
-                                state.docMode == DocViewMode.EDIT && !state.saving -> "edit"
-                                content.format == ViewerFormat.MARKDOWN && state.docMode == DocViewMode.PREVIEW -> "markdown"
-                                else -> "code"
-                            }
                             TrustedCodeViewerWebView(
                                 handle = trustedHandle,
                                 documentText = content.decoded.text,
                                 documentRevision = state.documentRevision,
-                                savedCount = state.cleanCount,
+                                savedCount = state.savedCount,
                                 fileName = content.snapshot.name,
-                                jsMode = jsMode,
+                                jsMode = jsModeOf(content, state.docMode),
                                 editableAllowed = content.decoded.canEdit,
                                 wrapLines = state.wrapLines,
                                 darkTheme = darkTheme,
@@ -564,6 +561,8 @@ fun FileViewerScreen(
                                 onSubmitSave = onSave,
                                 modifier = Modifier.fillMaxSize(),
                                 onRenderProcessGone = { rendererGone = true },
+                                restingJsMode = jsModeOf(content, state.modeBeforeEdit),
+                                onSavedShown = onSavedShown,
                             )
                         }
                     }
@@ -596,7 +595,7 @@ fun FileViewerScreen(
                                 schemeId = schemeId,
                                 openFontStream = openFontStream,
                                 searchQuery = if (searchOpen) searchQuery else "",
-                                onEditorState = { _, _, _ -> },
+                                onEditorState = { _, _, _, _ -> },
                                 onSearchState = { cur, tot -> searchCurrent = cur; searchTotal = tot },
                                 onSubmitSave = {},
                                 modifier = Modifier.fillMaxSize(),
@@ -623,7 +622,7 @@ fun FileViewerScreen(
                             schemeId = schemeId,
                             openFontStream = openFontStream,
                             searchQuery = if (searchOpen) searchQuery else "",
-                            onEditorState = { _, _, _ -> },
+                            onEditorState = { _, _, _, _ -> },
                             onSearchState = { cur, tot -> searchCurrent = cur; searchTotal = tot },
                             onSubmitSave = {},
                             modifier = Modifier.fillMaxSize(),
@@ -726,12 +725,8 @@ fun FileViewerScreen(
                 keyboard?.hide()
                 when (target) {
                     is DiscardTarget.SwitchMode -> {
-                        val jsTarget = if (content is RemoteFileContent.Text &&
-                            content.format == ViewerFormat.MARKDOWN &&
-                            target.mode == DocViewMode.PREVIEW
-                        ) "markdown" else "code"
-                        trustedHandle.discardEdits(jsTarget)
-                        onEditorState(false, false, false)
+                        if (content is RemoteFileContent.Text) trustedHandle.discardEdits(jsModeOf(content, target.mode))
+                        onEditorState(state.savedCount, false, false, false)
                         onSetDocMode(target.mode)
                     }
                 }
@@ -764,6 +759,12 @@ fun FileViewerScreen(
             onDismiss = { onDismissConflict(pending.id) },
         )
     }
+}
+
+private fun jsModeOf(content: RemoteFileContent.Text, mode: DocViewMode) = when {
+    mode == DocViewMode.EDIT -> "edit"
+    mode == DocViewMode.PREVIEW && content.format == ViewerFormat.MARKDOWN -> "markdown"
+    else -> "code"
 }
 
 private sealed interface DiscardTarget {

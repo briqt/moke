@@ -160,6 +160,8 @@ const dosBatch = {
   let bridgeToken = "";
   let view = null;
   let cleanDoc = null;
+  // Which save of the host wrote cleanDoc. A report says what it was compared with.
+  let savedCount = 0;
   let currentMode = "code"; // "code" | "edit" | "markdown"
   let currentFilename = "";
   let currentWrap = true;
@@ -525,7 +527,7 @@ const dosBatch = {
     const dirty = !view.state.doc.eq(cleanDoc);
     const canUndo = undoDepth(view.state) > 0;
     const canRedo = redoDepth(view.state) > 0;
-    b.onEditorState(bridgeToken, dirty, canUndo, canRedo);
+    b.onEditorState(bridgeToken, savedCount, dirty, canUndo, canRedo);
   }
 
   function reportSearchState(current, total) {
@@ -598,6 +600,7 @@ const dosBatch = {
     if (typeof options.filename === "string") currentFilename = options.filename;
     if (typeof options.wrap === "boolean") currentWrap = options.wrap;
     if (typeof options.editable === "boolean") editableAllowed = options.editable;
+    if (typeof options.savedCount === "number") savedCount = options.savedCount;
     if (options.mode) currentMode = options.mode;
     if (currentMode === "edit" && !editableAllowed) currentMode = "code";
   }
@@ -967,13 +970,24 @@ const dosBatch = {
       }
     },
 
-    markSaved(targetMode) {
+    /**
+     * The host now holds what save number [count] wrote. That is what edits are compared with and discarded to;
+     * the document may already be ahead of it and keeps its own content and history. Only when it is exactly that
+     * text does editing end here, in the same step, so that nothing typed meanwhile is left behind.
+     */
+    markSaved(targetMode, count) {
       if (!view) return;
-      cleanDoc = view.state.doc;
-      reportEditorState();
-      if (targetMode) {
-        this.setMode(targetMode);
-      }
+      cleanDoc = view.state.toText(readBridgeDocument());
+      savedCount = count;
+      // Input that is on the page but not in the document yet enters it right after any update.
+      view.dispatch({});
+      Promise.resolve().then(() => {
+        const shown = currentMode === "edit" && !view.composing && view.state.doc.eq(cleanDoc);
+        if (shown) this.setMode(targetMode);
+        reportEditorState();
+        const b = bridge();
+        if (shown && b) b.onSavedShown(bridgeToken, count);
+      });
     },
 
     requestSave() {

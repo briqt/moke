@@ -61,7 +61,7 @@ class SftpSaveIntegrationTest {
                     suspend fun settled() = withTimeout(15_000) { files.viewerState.first { !it.saving } }
                     try {
                         replace("first")
-                        files.updateViewerEditorState(true, true, false)
+                        files.updateViewerEditorState(files.viewerState.value.savedCount, true, true, false)
                         files.saveViewerText("draft\n")
                         val first = checkNotNull(settled().pendingSave)
                         replace("second version")
@@ -75,7 +75,8 @@ class SftpSaveIntegrationTest {
                         files.confirmViewerConflictOverwrite(next.id)
                         val saved = settled()
                         assertEquals(1, saved.savedCount)
-                        assertFalse(saved.dirty)
+                        files.viewerSavedShown(1)
+                        assertFalse(files.viewerState.value.dirty)
                         assertEquals(6L, files.state.value.entries.single { it.path == path }.size)
                         val loaded = other.inspectAndRead(path)
                         assertEquals("draft\n", (loaded as RemoteFileContent.Text).decoded.text)

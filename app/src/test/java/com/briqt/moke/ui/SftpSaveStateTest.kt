@@ -60,28 +60,37 @@ class SftpSaveStateTest {
         assertNull(shown.copy(savingId = 8, pendingSave = null).confirmation(7, 8))
         assertNull(shown.copy(path = "/other").confirmation(7, 7))
         assertNull(shown.copy(documentRevision = 3).confirmation(7, 7))
-        assertNull(shown.editorChanged(true, true, false).confirmation(7, 7))
-        val edited = current.editorChanged(true, true, false).finishSave(request, conflict, "", "changed")
+        assertNull(shown.editorChanged(0, true, true, false).confirmation(7, 7))
+        val edited = current.editorChanged(0, true, true, false).finishSave(request, conflict, "", "changed")
         assertNull(edited.pendingSave)
         assertEquals("changed", edited.saveError)
     }
 
-    @Test fun commitsPublishOnlyOnceAndOnlyClearTheMatchingDraft() {
+    @Test fun onlyTheEditorSaysThatNothingWasTypedSinceTheSave() {
         for (result in listOf(SaveResult.Committed(wire), SaveResult.CommittedNeedsRefresh(SaveReason.Failed))) {
-            val done = current.finishSave(request, result, "message")
-            assertEquals(1, done.savedCount)
-            assertEquals(1, done.cleanCount)
-            assertEquals(DocViewMode.PREVIEW, done.docMode)
-            assertFalse(done.saving || done.dirty)
-            val text = done.content as RemoteFileContent.Text
+            val written = current.finishSave(request, result, "message")
+            assertEquals(1, written.savedCount)
+            val text = written.content as RemoteFileContent.Text
             assertEquals(request.body, text.decoded.text)
             assertEquals(result is SaveResult.Committed, text.snapshot.evidence != null)
-            assertSame(done, done.finishSave(request, result, ""))
-            val newer = current.editorChanged(true, true, false).finishSave(request, result, "")
-            assertTrue(newer.dirty)
-            assertEquals(DocViewMode.EDIT, newer.docMode)
-            assertEquals(1, newer.savedCount)
-            assertEquals(0, newer.cleanCount)
+            assertSame(written, written.finishSave(request, result, ""))
+            // Until then more may have been typed than was reported.
+            assertEquals(DocViewMode.EDIT, written.docMode)
+            assertTrue(written.dirty)
+            assertSame(written, written.savedShown(0))
+            // Undone to what was opened before the answer came, which is not what the file holds now.
+            assertTrue(written.editorChanged(0, false, false, true).dirty)
+            assertFalse(written.editorChanged(1, false, true, false).dirty)
+            // The same text sent once more: the first save cannot settle what became of the second.
+            val again = written.copy(savingId = 8)
+            assertSame(again, again.savedShown(1))
+            val second = EditorSave(8, "/doc", 2, 1, request.body, wire.freeze(), false)
+            val doubt = again.finishSave(second, SaveResult.PossiblyPartial(SaveStage.WRITE), "in doubt")
+            assertSame(doubt, doubt.savedShown(1))
+
+            val shown = written.savedShown(1)
+            assertEquals(DocViewMode.PREVIEW, shown.docMode)
+            assertFalse(shown.saving || shown.dirty)
         }
     }
 

@@ -16,9 +16,10 @@ class EditorSave internal constructor(
     internal val reviewOnly: Boolean,
 )
 
-internal fun FileViewerUiState.editorChanged(dirty: Boolean, undo: Boolean, redo: Boolean) =
+/** [count] is the save the editor compared its text with. That nothing differs from an earlier one says nothing about the file as it is now. */
+internal fun FileViewerUiState.editorChanged(count: Int, dirty: Boolean, undo: Boolean, redo: Boolean) =
     if (!active) this else copy(
-        dirty = dirty, canUndo = undo, canRedo = redo, editRevision = editRevision + 1, pendingSave = null,
+        dirty = dirty || this.dirty && count != savedCount, canUndo = undo, canRedo = redo, editRevision = editRevision + 1, pendingSave = null,
     )
 
 internal fun FileViewerUiState.confirmation(id: Long, operation: Long?): EditorSave? =
@@ -28,6 +29,7 @@ internal fun FileViewerUiState.confirmation(id: Long, operation: Long?): EditorS
             it.documentRevision == documentRevision && it.editRevision == editRevision
     }
 
+/** Editing goes on after a write: only the editor knows whether more was typed, see [savedShown]. */
 internal fun FileViewerUiState.finishSave(request: EditorSave, result: SaveResult, message: String, draftChanged: String = ""): FileViewerUiState {
     val text = content as? RemoteFileContent.Text ?: return this
     if (!active || savingId != request.id || path != request.path || documentRevision != request.documentRevision) return this
@@ -48,12 +50,15 @@ internal fun FileViewerUiState.finishSave(request: EditorSave, result: SaveResul
             else text.snapshot.copy(size = -1, mtime = -1, permissionsMask = null, permissions = "", evidence = null)
             finished.copy(
                 content = text.copy(snapshot = updated, decoded = text.decoded.copy(text = request.body)),
-                dirty = !sameDraft,
-                docMode = if (sameDraft) modeBeforeEdit else docMode,
+                dirty = true,
                 reviewRequired = false,
                 savedCount = savedCount + 1,
-                cleanCount = if (sameDraft) cleanCount + 1 else cleanCount,
             )
         }
     }
 }
+
+/** The editor holds exactly what save number [count] wrote and has stopped taking input. That does not settle a later save in doubt. */
+internal fun FileViewerUiState.savedShown(count: Int) =
+    if (!active || saving || savedCount != count || docMode != DocViewMode.EDIT || reviewRequired) this
+    else copy(docMode = modeBeforeEdit, dirty = false)
