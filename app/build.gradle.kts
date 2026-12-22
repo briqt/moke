@@ -129,6 +129,8 @@ android {
                 "--add-opens=java.desktop/java.awt.font=ALL-UNNAMED",
             )
             it.systemProperty("jna.library.path", hostLibDir.absolutePath)
+            // The short form leaves out the message, and a build server keeps nothing but this log.
+            it.testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
             for (prop in listOf("http.proxyHost", "http.proxyPort", "https.proxyHost", "https.proxyPort", "http.nonProxyHosts", "https.nonProxyHosts")) {
                 System.getProperty(prop)?.takeIf { v -> v.isNotBlank() }?.let { v -> it.systemProperty(prop, v) }
             }
