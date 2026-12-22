@@ -23,6 +23,8 @@ internal open class RecordingTerminal(context: Context) : KernelTerminal(context
     @Volatile var resizes = 0
     /** What [insert] answers, as the kernel would once it took or refused the insertion. */
     @Volatile var accepts = false
+    /** False while the session is not ready and drops what is sent, as the kernel terminal does. */
+    @Volatile override var usable = true
     private val typing = StringBuilder()
     /** Typed characters and literal writes, as text in the order they came. */
     val typed: String get() = synchronized(typing) { typing.toString() }
@@ -37,6 +39,7 @@ internal open class RecordingTerminal(context: Context) : KernelTerminal(context
     }
 
     override fun send(input: VtInput, count: Int, token: ULong?, mode: Long) {
+        if (!usable) return
         repeat(count) { sent += input }
         if (input is VtInput.Character) synchronized(typing) { repeat(count) { typing.appendCodePoint(input.scalar.toInt()) } }
     }

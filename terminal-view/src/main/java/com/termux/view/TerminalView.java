@@ -24,6 +24,7 @@ import android.view.ViewTreeObserver;
 import android.view.accessibility.AccessibilityManager;
 import android.view.autofill.AutofillManager;
 import android.view.autofill.AutofillValue;
+import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import java.util.IdentityHashMap;
@@ -920,6 +921,16 @@ public final class TerminalView extends View {
         } finally {
             mUserInputDepth--;
         }
+    }
+
+    /**
+     * Submits the text the input method is still composing, so that input from outside it comes after that text.
+     * Returns whether there was any: the input method keeps its own copy and then has to be restarted.
+     */
+    public boolean mokeSubmitComposition() {
+        TerminalInputConnection connection = mCurrentInputConnection;
+        if (connection == null || BaseInputConnection.getComposingSpanStart(connection.getEditable()) < 0) return false;
+        return connection.finishComposingText();
     }
 
     public void mokeScrollToBottom() {

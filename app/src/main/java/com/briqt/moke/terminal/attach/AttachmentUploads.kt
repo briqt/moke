@@ -217,6 +217,7 @@ class AttachmentUploads(
         if (done.inserted) return
         val terminal = ts.transport
         if (!inserting.add(ts.id)) return
+        ts.controller.submitComposition()
         scope.launch {
             try {
                 if (canTake(ts) && terminal.insert(attachmentInsertion(done.paths), null)) {

@@ -101,7 +101,8 @@ internal abstract class KernelTerminal(context: Context) {
     protected val currentHandle: TerminalHandle? get() = handle
     /** The live handle while the session accepts work. */
     protected fun usableHandle(): TerminalHandle? = handle?.takeIf { usable }
-    protected val usable: Boolean get() = ready && !closed.get()
+    /** Whether input reaches the session now; anything sent before or after that is dropped. */
+    internal open val usable: Boolean get() = ready && !closed.get()
 
     /** Creates the screen [session] shows, before [start]. */
     open fun create(session: HostTerminalSession, controller: TerminalController, size: VtSize): KernelScreen =

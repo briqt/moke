@@ -935,7 +935,7 @@ fun TerminalScreen(
                         sections = panelKeys,
                         mods = mods,
                         keyHeight = extraKeyConfig.height,
-                        onKey = { key -> mods = sendKey(ts, controller, mods, key) },
+                        onKey = { key -> mods = sendKey(ts.transport, controller, { mods }, key) },
                         onToggleMod = { kind -> mods = applyMod(controller, mods, kind, hold = false) },
                         onHoldMod = { kind -> mods = applyMod(controller, mods, kind, hold = true) },
                         onAction = { id ->
@@ -1027,7 +1027,7 @@ fun TerminalScreen(
                     mods = mods,
                     panelOpen = panelOpen,
                     keyHeight = extraKeyConfig.height,
-                    onKey = { key -> mods = sendKey(ts, controller, mods, key) },
+                    onKey = { key -> mods = sendKey(ts.transport, controller, { mods }, key) },
                     onToggleMod = { kind -> mods = applyMod(controller, mods, kind, hold = false) },
                     onHoldMod = { kind -> mods = applyMod(controller, mods, kind, hold = true) },
                     onAction = { id ->
@@ -1184,23 +1184,31 @@ private fun KeyboardPanelOverlay(
 /**
  * 按当前修饰把一个附加键编码后写入会话，并消费一次性修饰（锁定态保留）。
  * 引擎就绪后由内核按当前终端模式编码。
+ * [mods] 在组合文字发出后才读：点亮修饰后打的字会用掉一次性 Ctrl/Alt，这个键就不再带它；Shift 只归附加键，仍留给这个键。
  */
-private fun sendKey(ts: TermSession, controller: TerminalController, mods: Modifiers, key: KeyId): Modifiers {
-    val terminal = ts.transport
-    val input = ExtraInput(key, mods)
+internal fun sendKey(terminal: KernelTerminal, controller: TerminalController, mods: () -> Modifiers, key: KeyId): Modifiers {
+    val shift = mods().shift
+    controller.submitComposition()
+    val input = ExtraInput(key, mods().copy(shift = shift))
     controller.view?.mokePrepareForUserInput()
     terminal.send(input.input())
     // 附加键消费掉一次性修饰后必须同步 controller，否则输入法打的下一个字母会被重复加上 Ctrl。
     return input.consumed().also { syncMods(controller, it) }
 }
 
-/** 点一下切换一次性/关，按住锁定。并把 Ctrl/Alt 同步给 controller（输入法打字那条路要用）。 */
-private fun applyMod(
+/**
+ * 点一下切换一次性/关，按住锁定。并把 Ctrl/Alt 同步给 controller（输入法打字那条路要用）。
+ * 点亮 Ctrl/Alt 前先发出组合文字，修饰只作用于之后打的字；已有修饰亮着时，组合中的字归它，不在这里发出。
+ */
+internal fun applyMod(
     controller: TerminalController,
     mods: Modifiers,
     kind: ModKind,
     hold: Boolean,
-): Modifiers = (if (hold) mods.hold(kind) else mods.tap(kind)).also { syncMods(controller, it) }
+): Modifiers {
+    if (kind != ModKind.Shift && !mods.ctrlOn && !mods.altOn) controller.submitComposition()
+    return (if (hold) mods.hold(kind) else mods.tap(kind)).also { syncMods(controller, it) }
+}
 
 /**
  * 把修饰状态下发给 [TerminalController]（TerminalView 在处理输入法/硬件按键时读它）。

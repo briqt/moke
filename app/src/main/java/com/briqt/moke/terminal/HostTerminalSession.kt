@@ -66,6 +66,8 @@ internal class HostTerminalSession(
     }
 
     private val takesInput get() = !disposed && ended == null
+    /** Whether what is typed now reaches the session instead of being dropped. */
+    val acceptsInput: Boolean get() = takesInput && terminal.usable
 
     override fun onPasteTextFromClipboard() = controller.onPasteTextFromClipboard(this)
 
