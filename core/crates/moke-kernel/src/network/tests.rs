@@ -2420,7 +2420,21 @@ async fn refresh_tracks_each_live_proxy_revision() {
     let snapshot = within(rig.net.live(vec!["p".into()], true)).await.remove(0);
     assert_eq!(snapshot.proxies, HashMap::from([(1, 1), (2, 1)]));
     assert_eq!(snapshot.leases, 2);
+    // Without connections the instance of the old configuration goes with
+    // the next tick; the current one stays for the full idle time.
     drop(connections);
+    rig.set_policy(routine);
+    let started = rig.bridge.find(is("StartProxy"));
+    let instance = |serial| match rig.bridge.call(serial) {
+        Some(NetCall::StartProxy { instance, .. } | NetCall::Stop { instance }) => instance,
+        call => panic!("{call:?}"),
+    };
+    let from = tokio::time::Instant::now();
+    for (n, start) in started.into_iter().enumerate() {
+        let stop = rig.seen(n + 1, is("Stop")).await;
+        assert_eq!(instance(stop), instance(start));
+        assert_eq!(from.elapsed() < Duration::from_secs(30), n == 0);
+    }
 }
 
 #[tokio::test(start_paused = true)]
