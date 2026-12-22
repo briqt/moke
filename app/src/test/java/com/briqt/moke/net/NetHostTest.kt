@@ -138,7 +138,6 @@ class NetHostTest {
             calls["open"] = config
             return """{"localPort":61234}"""
         }
-        override fun startRelay(relay: String, port: Long, key: String) { calls["start"] = "$relay/$port/$key" }
         override fun startLocalRelay(relay: String, port: Long, auth: ByteArray) {
             check(auth.size == 32 && auth.all { it == 7.toByte() })
             calls["local"] = "$relay/$port"
@@ -328,8 +327,6 @@ class NetHostTest {
         assertEquals("r", relay.getString("id"))
         assertEquals("node", relay.getString("networkID"))
         assertEquals("target", relay.getString("targetHost"))
-        assertEquals(NetReply.Done, ask(NetCall.StartRelay("r", 60123u, "secret")))
-        assertEquals("r/60123/secret", bridge.calls["start"])
         val auth = ByteArray(32) { 7 }
         val startLocal = NetCall.StartLocalRelay("r", 60123u, LocalRelayMaterial(auth))
         assertFalse(startLocal.toString().contains("7, 7, 7"))

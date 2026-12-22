@@ -206,7 +206,7 @@ func DialError(username string) string {
 // OpenUDPRelay opens a mosh relay before the bootstrap: {"id","networkID","targetHost"}.
 // targetHost is a literal IP (a tailnet address from ResolveTarget), or for a
 // SOCKS5 proxy also a name the proxy resolves. Nothing is forwarded until
-// StartUDPRelay; it fails with PROXY_NO_UDP when the network cannot carry UDP.
+// StartLocalRelay; it fails with PROXY_NO_UDP when the network cannot carry UDP.
 func OpenUDPRelay(configJSON string) (string, error) {
 	info, err := defaultBridge.openUDPRelay(configJSON)
 	if err != nil {
@@ -216,19 +216,13 @@ func OpenUDPRelay(configJSON string) (string, error) {
 	return string(data), err
 }
 
-// StartUDPRelay starts forwarding to mosh-server's UDP port, accepting only
-// datagrams that authenticate with the session key (MOSH_KEY).
-func StartUDPRelay(id string, port int, key string) error {
-	return defaultBridge.startUDPRelay(id, port, key)
-}
-
 // StartLocalRelay starts forwarding to mosh-server's UDP port for the
 // in-process client, which wraps each datagram for this relay: one version
 // byte, the datagram, and HMAC-SHA256 keyed with localAuth over
 // "moke-relay-v1", the sending and listening loopback ports (big-endian u16)
 // and the datagram. localAuth is the relay lease's 32 random bytes, unrelated
 // to the session key; the relay keeps a copy and clears the given slice. Only
-// the datagram is forwarded. A relay is started once, by this or StartUDPRelay.
+// the datagram is forwarded. A relay is started once.
 func StartLocalRelay(id string, port int, localAuth []byte) error {
 	return defaultBridge.startLocalUDPRelay(id, port, localAuth)
 }

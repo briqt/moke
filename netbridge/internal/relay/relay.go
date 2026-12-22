@@ -2,26 +2,21 @@
 //
 // A relay is opened before the mosh bootstrap (so a network without UDP fails
 // before anything starts on the server) and started once mosh-server has
-// printed its port. Only datagrams that authenticate as the session's client
-// are forwarded, and the relay follows a new client source port by the same
-// rule mosh-server uses for roaming.
+// printed its port. Only datagrams from the session's client are forwarded, and
+// the relay follows a new client source port by the same rule mosh-server uses
+// for roaming.
 //
-// A relay is started in one of two ways, fixed for its lifetime. Start takes
-// the mosh session key and checks each datagram's own authentication.
-// StartLocal takes a random key of the relay lease instead: the in-process
-// client wraps each datagram as one version byte, the datagram and an
-// HMAC-SHA256 tag over "moke-relay-v1", the sending and listening loopback
-// ports (big-endian) and the datagram. The relay forwards only the datagram,
-// so the server receives it unchanged, and never needs the session key.
+// StartLocal takes a random key of the relay lease: the in-process client wraps
+// each datagram as one version byte, the datagram and an HMAC-SHA256 tag over
+// "moke-relay-v1", the sending and listening loopback ports (big-endian) and
+// the datagram. The relay forwards only the datagram, so the server receives it
+// unchanged, and the session key never reaches the relay.
 package relay
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -34,8 +29,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/ProtonMail/go-crypto/ocb"
 )
 
 const (
@@ -43,8 +36,8 @@ const (
 	maxPayload   = 65507 // The IPv4 UDP payload limit also bounds IPv6 relays.
 	writeTimeout = 2 * time.Second
 
-	// mosh datagram: 8-byte nonce (direction bit + 63-bit sequence), then
-	// AES-128-OCB ciphertext with a 16-byte tag (mosh src/crypto, src/network).
+	// mosh datagram: 8-byte nonce (direction bit + 63-bit sequence), then the
+	// ciphertext with a 16-byte tag (mosh src/crypto, src/network).
 	moshNonceWire = 8
 	moshTag       = 16
 	directionMask = uint64(1) << 63 // Set = TO_CLIENT.
@@ -52,7 +45,7 @@ const (
 	reopenMin = time.Second
 	reopenMax = 10 * time.Second
 
-	// Loopback frames of StartLocal (see the package comment).
+	// Loopback frames (see the package comment).
 	localKeySize = 32
 	localVersion = 1
 	localTag     = sha256.Size
@@ -73,11 +66,11 @@ const (
 var localLabel = []byte("moke-relay-v1")
 
 // ErrRefused marks a Refresh that cannot apply: the relay is not open, not
-// started with StartLocal or closing, or the request or backend is stale or
-// unknown. Nothing was opened.
+// started or closing, or the request or backend is stale or unknown. Nothing
+// was opened.
 var ErrRefused = errors.New("UDP relay refresh refused")
 
-// Config opens one session. The mosh port and key are given later to Start.
+// Config opens one session. The mosh port is given later to StartLocal.
 type Config struct {
 	ID        string `json:"id"`
 	NetworkID string `json:"networkID"`
@@ -229,23 +222,6 @@ func sourceIP(ips []netip.Addr, target netip.Addr) (netip.Addr, error) {
 	return netip.Addr{}, errors.New("selected node has no assigned IP matching the UDP target family")
 }
 
-// moshCipher builds the session cipher from a mosh key (22 base64 characters,
-// 128 bits; the same canonical form mosh's Base64Key requires).
-func moshCipher(key string) (cipher.AEAD, error) {
-	if len(key) != 22 {
-		return nil, errors.New("mosh key must be 22 base64 characters")
-	}
-	raw, err := base64.StdEncoding.Strict().DecodeString(key + "==")
-	if err != nil || len(raw) != 16 {
-		return nil, errors.New("mosh key must encode 128 bits")
-	}
-	block, err := aes.NewCipher(raw)
-	if err != nil {
-		return nil, err
-	}
-	return ocb.NewOCBWithNonceAndTagSize(block, 12, moshTag)
-}
-
 func (m *Manager) Open(c Config, network Network) (Info, error) {
 	target, err := c.targetFor(network.AnySource)
 	if err != nil {
@@ -266,7 +242,7 @@ func (m *Manager) Open(c Config, network Network) (Info, error) {
 		return Info{}, err
 	}
 	// Bind outside the registry lock: a proxy association can take seconds,
-	// and Start, Refresh and Close of other relays must not wait for it.
+	// and StartLocal, Refresh and Close of other relays must not wait for it.
 	remote, err := network.ListenPacket("udp", bind)
 	if err != nil {
 		return Info{}, fmt.Errorf("bind UDP on selected node: %w", err)
@@ -333,36 +309,6 @@ func (m *Manager) admitsLocked(id string) error {
 	return nil
 }
 
-// Start begins forwarding once mosh-server has printed its UDP port and key.
-// Until then every datagram is dropped.
-func (m *Manager) Start(id string, port int, key string) error {
-	if port < 1 || port > 65535 {
-		return errors.New("UDP target port must be between 1 and 65535")
-	}
-	aead, err := moshCipher(key)
-	if err != nil {
-		return err
-	}
-	// Linearize Start with registry removal. No I/O or shutdown is performed
-	// under either lock, and an old Start cannot act on a reused relay ID.
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	s := m.relays[id]
-	if s == nil {
-		return errors.New("UDP relay is not open")
-	}
-	s.clientMu.Lock()
-	defer s.clientMu.Unlock()
-	if s.ctx.Err() != nil {
-		return errors.New("UDP relay is closed")
-	}
-	if s.aead != nil || s.key != nil {
-		return errors.New("UDP relay is already started")
-	}
-	s.port, s.aead = uint16(port), aead
-	return nil
-}
-
 // StartLocal begins forwarding to mosh-server's UDP port for a client that
 // wraps each datagram for this relay (see the package comment). key is the
 // relay lease's 32 random bytes; the relay keeps its own copy, cleared when the
@@ -378,7 +324,8 @@ func (m *Manager) StartLocal(id string, port int, key []byte) error {
 	if len(key) != localKeySize || set == 0 {
 		return errors.New("loopback key must be 32 random bytes")
 	}
-	// Linearized with registry removal, exactly like Start.
+	// Linearized with registry removal. No I/O or shutdown is performed under
+	// either lock, and an old start cannot act on a reused relay ID.
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s := m.relays[id]
@@ -390,7 +337,7 @@ func (m *Manager) StartLocal(id string, port int, key []byte) error {
 	if s.ctx.Err() != nil {
 		return errors.New("UDP relay is closed")
 	}
-	if s.aead != nil || s.key != nil {
+	if s.key != nil {
 		return errors.New("UDP relay is already started")
 	}
 	s.port, s.key = uint16(port), newLocalKey(key)
@@ -416,8 +363,7 @@ func (m *Manager) StartLocal(id string, port int, key []byte) error {
 // earlier backend is answered with the current one only while that one is
 // attached; while it is being replaced after a failed read, the request waits
 // for the replacement. A request that finds its time already spent starts
-// nothing. Only relays started with StartLocal
-// can be refreshed.
+// nothing. Only started relays can be refreshed.
 func (m *Manager) Refresh(id string, backend, request uint64) (uint64, error) {
 	deadline := time.Now().Add(refreshWait)
 	if m.hook != nil {
@@ -433,10 +379,10 @@ func (m *Manager) Refresh(id string, backend, request uint64) (uint64, error) {
 		return 0, fmt.Errorf("%w: UDP relay is not open", ErrRefused)
 	}
 	s.clientMu.Lock()
-	local := s.key != nil
+	started := s.key != nil
 	s.clientMu.Unlock()
-	if !local || s.reopen == nil {
-		return 0, fmt.Errorf("%w: UDP relay was not started for a local client on a reopenable network", ErrRefused)
+	if !started || s.reopen == nil {
+		return 0, fmt.Errorf("%w: UDP relay was not started on a reopenable network", ErrRefused)
 	}
 	s.remoteMu.Lock()
 	call := s.last
@@ -577,9 +523,8 @@ func (m *Manager) Rebinds() int64 {
 }
 
 // Rejected counts datagrams from this device that did not authenticate as the
-// session's client (wrong key, wrong direction, malformed) and were dropped. A
-// StartLocal relay also refuses here an older datagram that is repeated, too
-// old or not from the client source.
+// session's client (wrong key, wrong direction, malformed), or were older ones
+// repeated, too old or not from the client source, and were dropped.
 func (m *Manager) Rejected() int64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -667,19 +612,16 @@ type session struct {
 	hook   func(point string) // Tests only; see Manager.
 
 	clientMu sync.Mutex
-	// Set by Start or StartLocal; both nil until then (every datagram is dropped).
+	// Set by StartLocal; nil until then (every datagram is dropped).
 	port uint16
-	aead cipher.AEAD
 	key  *localKey
-	// StartLocal only: bit i marks sequence expectedSeq-1-i as forwarded.
+	// Bit i marks sequence expectedSeq-1-i as forwarded.
 	seen uint64
-	// The current client source. mosh-client hops to a new source port after
-	// 10 s without a round trip (PORT_HOP_INTERVAL); the relay follows it exactly
-	// as mosh-server roams: only for a datagram that authenticates (with the
-	// session key, or as a frame under the lease's loopback key), travels toward
-	// the server, and is not older than one already seen. Other apps on this
-	// device can therefore neither take the session over (they lack the key) nor
-	// replay a captured datagram to divert it.
+	// The current client source. The relay follows a new one as mosh-server
+	// roams: only for a datagram that authenticates under the lease's loopback
+	// key, travels toward the server, and is newer than every one already seen.
+	// Other apps on this device can therefore neither take the session over (they
+	// lack the key) nor replay a captured datagram to divert it.
 	client      netip.AddrPort
 	expectedSeq uint64
 
@@ -838,50 +780,17 @@ func (k *localKey) wipe() {
 	k.h.Reset()
 }
 
-// admit authenticates a datagram from the client and returns what to forward
-// and the target port. It follows a new source under mosh-server's own roaming
-// rule (recv_one), and changes nothing before the datagram authenticates.
-// scratch receives the plaintext of a Start relay, which is discarded.
-func (s *session) admit(datagram, scratch []byte, from netip.AddrPort) ([]byte, uint16, bool) {
+// admit unwraps a loopback frame and returns the datagram to forward and the
+// target port. Nothing changes before the frame authenticates. Only a sequence
+// newer than every one seen may move the client; an older one is forwarded once,
+// from the current client source, within the window. Repeats and old sources are
+// refused.
+func (s *session) admit(frame []byte, from netip.AddrPort) ([]byte, uint16, bool) {
 	s.clientMu.Lock()
 	defer s.clientMu.Unlock()
-	switch {
-	case s.key != nil:
-		return s.admitLocal(datagram, from)
-	case s.aead != nil:
-		port, ok := s.admitSession(datagram, scratch, from)
-		return datagram, port, ok
+	if s.key == nil {
+		return nil, 0, false
 	}
-	return nil, 0, false
-}
-
-func (s *session) admitSession(datagram, scratch []byte, from netip.AddrPort) (uint16, bool) {
-	if len(datagram) < moshNonceWire+moshTag {
-		return 0, false
-	}
-	wire := binary.BigEndian.Uint64(datagram[:moshNonceWire])
-	if wire&directionMask != 0 {
-		return 0, false // Toward the client: never forwarded to the server.
-	}
-	var nonce [12]byte // Four zero bytes, then the wire nonce (mosh Nonce).
-	copy(nonce[4:], datagram[:moshNonceWire])
-	if _, err := s.aead.Open(scratch[:0], nonce[:], datagram[moshNonceWire:], nil); err != nil {
-		return 0, false
-	}
-	if seq := wire &^ directionMask; seq >= s.expectedSeq {
-		s.expectedSeq = seq + 1
-		if s.client.IsValid() && s.client != from {
-			s.rebinds.Add(1)
-		}
-		s.client = from
-	}
-	return s.port, true
-}
-
-// admitLocal unwraps a loopback frame. Only a sequence newer than every one
-// seen may move the client; an older one is forwarded once, from the current
-// client source, within the window. Repeats and old sources are refused.
-func (s *session) admitLocal(frame []byte, from netip.AddrPort) ([]byte, uint16, bool) {
 	datagram, ok := s.key.open(frame, from.Port(), s.localPort)
 	if !ok || len(datagram) < moshNonceWire+moshTag {
 		return nil, 0, false
@@ -916,7 +825,6 @@ func (s *session) fromLocal() {
 	defer s.wg.Done()
 	defer s.shutdown()
 	buffer := make([]byte, maxPayload+1)
-	scratch := make([]byte, maxPayload)
 	for s.ctx.Err() == nil {
 		n, addr, err := s.local.ReadFrom(buffer)
 		if err != nil {
@@ -930,7 +838,7 @@ func (s *session) fromLocal() {
 		if !ok || client.Addr() != netip.MustParseAddr("127.0.0.1") || client.Port() == 0 {
 			continue
 		}
-		payload, port, ok := s.admit(buffer[:n], scratch, client)
+		payload, port, ok := s.admit(buffer[:n], client)
 		if !ok {
 			s.rejected.Add(1)
 			continue
@@ -1122,7 +1030,7 @@ func (s *session) fromRemote() {
 			continue // Read from a backend already replaced: never delivered.
 		}
 		s.clientMu.Lock()
-		client, port, started := s.client, s.port, s.aead != nil || s.key != nil
+		client, port, started := s.client, s.port, s.key != nil
 		s.clientMu.Unlock()
 		if !started {
 			continue

@@ -96,11 +96,7 @@ bash scripts/test-verify-rust-core.sh
 bash scripts/test-verify-netbridge.sh
 ```
 
-The unqualified Gradle tasks cover all modules. Go race tests require a host C compiler. Optional real-mosh relay interoperability tests also require `mosh-server`, `mosh-client` and `script` on `PATH`:
-
-```bash
-(cd netbridge && go test -race -count=1 -tags moshlab ./internal/relay)
-```
+The unqualified Gradle tasks cover all modules. Go race tests require a host C compiler.
 
 CI builds the Rust core and Go network bridge in parallel with Rust tests and Clippy. The bridge job runs Go race tests. Once both builds finish, CI assembles the debug APK, checks fonts, 16 KB alignment, the packaged core and notices, then runs JVM tests and Android Lint.
 

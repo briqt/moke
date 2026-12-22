@@ -6,7 +6,7 @@
 use super::login::{PAGE, Steps, draft};
 use super::*;
 use crate::network::{
-    Lease, LoginDraft, LoginError, LoginView, Runtime,
+    Lease, LoginDraft, LoginError, LoginView, RelayLease, Runtime,
     actor::{self, Actor, Inbox, Now, Purpose},
 };
 use crate::store::StoreStatus;
@@ -254,7 +254,7 @@ impl Lab {
                     | NetCall::OpenRelay { .. }
                     | NetCall::Resolve { .. }
                     | NetCall::LoginUrl { .. }
-                    | NetCall::StartRelay { .. }
+                    | NetCall::StartLocalRelay { .. }
                     | NetCall::DialError { .. }
                     | NetCall::Peers { .. }
                     | NetCall::StartProxy { .. }
@@ -519,6 +519,15 @@ impl Lab {
         let (net, mut r, h) = (self.net.clone(), self.route(id), self.holder());
         begin(async move { net.open_dial(h, r.grant.clone(), None, &mut r).await })
     }
+    /// Starts a relay of the tailnet for a session in good standing.
+    fn start(&self, relay: &Arc<RelayLease>) -> Job<Result<(), NetCode>> {
+        let (relay, mut r) = (relay.clone(), self.route("t"));
+        begin(async move {
+            let (session, _live) = standing();
+            let auth = RelayAuth::new(vec![7; 32]);
+            relay.start_local(1234, auth, session, &mut r).await
+        })
+    }
     /// Login `n`, whose storage steps succeed at once, up to where its start
     /// steps are on their way to the executor.
     fn login(&mut self, n: u64, key: &str) {
@@ -687,10 +696,9 @@ async fn a_guard_cannot_start_a_revoked_relay() {
     };
     let _retire = l.retire(true);
     l.pump();
-    let net = l.net.clone();
-    let mut start = begin(async move { net.start_relay(&relay, 1234, Secret::default()).await });
+    let mut start = l.start(&Arc::new(relay));
     l.pump();
-    assert_eq!(l.count("StartRelay"), 0);
+    assert_eq!(l.count("StartLocalRelay"), 0);
     assert_eq!(poll(&mut start), Poll::Ready(Err(NetCode::Busy)));
 }
 
@@ -791,7 +799,7 @@ impl Walk {
                 let reply = match &call {
                     NetCall::OpenDial { .. } => dial(&format!("u{id}")),
                     NetCall::OpenRelay { .. } => NetReply::Port(1234),
-                    NetCall::StartRelay { .. } => NetReply::Done,
+                    NetCall::StartLocalRelay { .. } => NetReply::Done,
                     NetCall::Resolve { target, .. } => NetReply::Text(target.clone()),
                     NetCall::Peers { .. } => NetReply::Json("[]".into()),
                     NetCall::DialError { .. } => NetReply::Text(String::new()),
@@ -909,7 +917,9 @@ impl Walk {
                         .open_relay(h, r.grant.clone(), "target".into(), &mut r)
                         .await
                     {
-                        let _ = net.start_relay(&relay, 1234, Secret::default()).await;
+                        let (session, _live) = standing();
+                        let auth = RelayAuth::new(vec![7; 32]);
+                        let _ = relay.start_local(1234, auth, session, &mut r).await;
                     }
                 });
             }
@@ -2320,26 +2330,22 @@ mod grants {
                 panic!()
             };
             let relay = Arc::new(lease);
-            let start = |net: Network| {
-                let r = relay.clone();
-                begin(async move { net.start_relay(&r, 1234, Secret::default()).await })
-            };
-            let mut early = submitted.then(|| start(l.net.clone()));
+            let mut early = submitted.then(|| l.start(&relay));
             l.pump();
             l.login(1, "key");
             l.pump();
-            let mut job = early.take().unwrap_or_else(|| start(l.net.clone()));
+            let mut job = early.take().unwrap_or_else(|| l.start(&relay));
             l.pump();
-            assert_eq!(l.count("StartRelay"), usize::from(submitted));
+            assert_eq!(l.count("StartLocalRelay"), usize::from(submitted));
             if submitted {
-                l.ok("StartRelay");
+                l.ok("StartLocalRelay");
             }
             assert_eq!(poll(&mut job), Poll::Ready(Err(NetCode::Busy)));
             l.bridge.error(l.next("Stop"), "BUSY");
             l.pump();
-            let mut retry = start(l.net.clone());
+            let mut retry = l.start(&relay);
             l.pump();
-            l.ok("StartRelay");
+            l.ok("StartLocalRelay");
             assert_eq!(poll(&mut retry), Poll::Ready(Ok(())));
             drop(relay);
             l.pump();

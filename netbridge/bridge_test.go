@@ -2,6 +2,7 @@ package netbridge
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -568,14 +569,14 @@ func TestRelayHoldsLeaseAndStaysInTailnet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const key = "AAAAAAAAAAAAAAAAAAAAAA"
-	if err := tb.startUDPRelay("r1", 60001, key[:21]+"B"); err == nil {
-		t.Fatal("non-canonical key accepted")
+	key := []byte(strings.Repeat("k", 32))
+	if err := tb.startLocalUDPRelay("r1", 60001, bytes.Clone(key[:31])); err == nil {
+		t.Fatal("short key accepted")
 	}
-	if err := tb.startUDPRelay("r1", 0, key); err == nil || strings.Contains(err.Error(), key) {
+	if err := tb.startLocalUDPRelay("r1", 0, bytes.Clone(key)); err == nil || strings.Contains(err.Error(), string(key)) {
 		t.Fatalf("bad port: %v", err)
 	}
-	if err := tb.startUDPRelay("r1", 60001, key); err != nil {
+	if err := tb.startLocalUDPRelay("r1", 60001, bytes.Clone(key)); err != nil {
 		t.Fatal(err)
 	}
 	if info.LocalPort == 0 || tb.leaseCount("home") != 1 {
@@ -705,7 +706,7 @@ func TestRelayClosingRetainsLeaseUntilShutdownAndIDReuse(t *testing.T) {
 	if _, err := tb.openUDPRelay(cfg); err != nil {
 		t.Fatal(err)
 	}
-	if err := tb.startUDPRelay("r", 60000, "AAAAAAAAAAAAAAAAAAAAAA"); err != nil {
+	if err := tb.startLocalUDPRelay("r", 60000, bytes.Repeat([]byte{1}, 32)); err != nil {
 		t.Fatal(err)
 	}
 	if err := tb.relays.CloseAll(); err != nil || tb.leaseCount("home") != 2 {
@@ -997,8 +998,7 @@ func TestTailnetUDPRelayReopensEndedNodeSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const key = "AAAAAAAAAAAAAAAAAAAAAA"
-	if err := tb.startUDPRelay("r-reopen", 60001, key); err != nil {
+	if err := tb.startLocalUDPRelay("r-reopen", 60001, bytes.Repeat([]byte{1}, 32)); err != nil {
 		t.Fatal(err)
 	}
 	if info.LocalPort == 0 || tb.leaseCount("home") != 1 {

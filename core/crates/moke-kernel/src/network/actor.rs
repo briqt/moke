@@ -210,13 +210,6 @@ pub(crate) enum Op {
         due: u64,
         reply: oneshot::Sender<Option<NetError>>,
     },
-    StartRelay {
-        work: Arc<Work>,
-        due: u64,
-        port: u16,
-        key: Secret,
-        reply: oneshot::Sender<Result<(), NetCode>>,
-    },
 }
 
 #[derive(Clone, Debug)]
@@ -332,18 +325,7 @@ impl Op {
     fn work(&self) -> &Work {
         match self {
             Self::LocalRelay(call, _) => &call.work,
-            Self::DialError { work, .. } | Self::StartRelay { work, .. } => work,
-            _ => unreachable!(),
-        }
-    }
-    fn refuse(self, code: NetCode) {
-        match self {
-            Self::StartRelay { work, reply, .. } => {
-                let _ = reply.send(work.terminal(Err(code)));
-            }
-            Self::DialError { work, reply, .. } => {
-                let _ = reply.send(work.terminal(None));
-            }
+            Self::DialError { work, .. } => work,
             _ => unreachable!(),
         }
     }
@@ -464,10 +446,6 @@ pub(super) enum Purpose {
     LocalRelay {
         source: u64,
         call: Option<LocalCall>,
-    },
-    StartRelay {
-        source: u64,
-        reply: Option<Borrowed<Result<(), NetCode>>>,
     },
     Evicted(u64),
 }
@@ -1082,7 +1060,6 @@ impl Actor {
                 Purpose::Use { .. } => rec.r.stage == Stage::Returning,
                 Purpose::LocalRelay { .. }
                 | Purpose::DialError { .. }
-                | Purpose::StartRelay { .. }
                 | Purpose::LoginUrl => false,
             });
         if needed {
@@ -1604,16 +1581,6 @@ impl Actor {
                 self.local_relay(call, LocalControl::Claim(result));
             }
             Purpose::LocalRelay { call: None, .. } => {}
-            Purpose::StartRelay { source, reply: tx } => {
-                if let Some(tx) = tx {
-                    let result = if ok {
-                        self.borrow_access(&tx.work, source)
-                    } else {
-                        Err(failure(how))
-                    };
-                    let _ = tx.reply.send(tx.work.terminal(result));
-                }
-            }
             Purpose::Evicted(sent) => {
                 if self.evict.is_none_or(|(epoch, _)| epoch != sent) || discard {
                     return;
@@ -1654,10 +1621,9 @@ impl Actor {
     }
 
     fn control_busy(&self, source: u64) -> bool {
-        self.records.values().any(|r| {
-            matches!(r.purpose, Purpose::LocalRelay { source: owner, .. }
-                | Purpose::StartRelay { source: owner, .. } if owner == source)
-        })
+        self.records
+            .values()
+            .any(|r| matches!(r.purpose, Purpose::LocalRelay { source: owner, .. } if owner == source))
     }
 
     // Initial submission, re-entry with quota and receipt delivery use the
@@ -1733,79 +1699,51 @@ impl Actor {
             Op::LocalRelay(call, action) => self.local_relay(call, action),
             Op::Use(u) => self.begin_use(u),
             Op::Login(l) => self.begin_login(l),
-            op => {
-                let source = match &op {
-                    Op::DialError { due, .. } | Op::StartRelay { due, .. } => *due,
-                    _ => unreachable!(),
-                };
-                if let Err(code) = self.borrow_access(op.work(), source) {
-                    return op.refuse(code);
-                }
-                // Repeat the check after a slot grant. An overdue call still
-                // owns the control slot, but never the separate return lane.
-                if !matches!(op, Op::DialError { .. }) && self.control_busy(source) {
-                    return op.refuse(NetCode::Busy);
-                }
-                if self.slot.is_none() {
-                    let id = self.rt.next_due();
-                    if !self
-                        .rt
-                        .table
-                        .lock()
-                        .unwrap()
-                        .request(Channel::Normal, id, &self.to_self)
-                    {
-                        self.pending.insert(id, Intent::Borrow(Box::new(op)));
-                        return;
-                    }
-                    self.slot = Some(Channel::Normal);
-                }
-                match op {
-                    Op::DialError {
-                        due: _,
-                        username,
-                        reply,
-                        work,
-                    } => {
-                        self.foreground(
-                            Purpose::DialError {
-                                source,
-                                generation: self.records[&source].generation,
-                                owner: self.records[&source]
-                                    .source
-                                    .clone()
-                                    .expect("validated ticket owner"),
-                                reply: Some(Borrowed { work, reply }),
-                            },
-                            NetCall::DialError { username },
-                        );
-                    }
-                    Op::StartRelay {
-                        due,
-                        port,
-                        key,
-                        reply,
-                        work,
-                    } => {
-                        let Resource::Relay { id, .. } = &self.records[&due].resource else {
-                            unreachable!()
-                        };
-                        self.foreground(
-                            Purpose::StartRelay {
-                                source,
-                                reply: Some(Borrowed { work, reply }),
-                            },
-                            NetCall::StartRelay {
-                                relay: id.clone(),
-                                port,
-                                key,
-                            },
-                        );
-                    }
-                    _ => unreachable!(),
-                }
-            }
+            Op::DialError {
+                work,
+                username,
+                due,
+                reply,
+            } => self.dial_error(Borrowed { work, reply }, username, due),
         }
+    }
+
+    // Checked again once a slot is granted.
+    fn dial_error(&mut self, to: Borrowed<Option<NetError>>, username: String, source: u64) {
+        if self.borrow_access(&to.work, source).is_err() {
+            let _ = to.reply.send(to.work.terminal(None));
+            return;
+        }
+        if self.slot.is_none() {
+            let id = self.rt.next_due();
+            if !self
+                .rt
+                .table
+                .lock()
+                .unwrap()
+                .request(Channel::Normal, id, &self.to_self)
+            {
+                let op = Op::DialError {
+                    work: to.work,
+                    username,
+                    due: source,
+                    reply: to.reply,
+                };
+                self.pending.insert(id, Intent::Borrow(Box::new(op)));
+                return;
+            }
+            self.slot = Some(Channel::Normal);
+        }
+        let rec = &self.records[&source];
+        self.foreground(
+            Purpose::DialError {
+                source,
+                generation: rec.generation,
+                owner: rec.source.clone().expect("validated ticket owner"),
+                reply: Some(to),
+            },
+            NetCall::DialError { username },
+        );
     }
 
     /// The instance a use of `config` runs on, if one exists.
@@ -3259,10 +3197,6 @@ fn take_purpose(p: &mut Purpose) -> Purpose {
         Purpose::LocalRelay { source, .. } => Purpose::LocalRelay {
             source: *source,
             call: None,
-        },
-        Purpose::StartRelay { source, .. } => Purpose::StartRelay {
-            source: *source,
-            reply: None,
         },
         Purpose::Sample {
             instance,

@@ -103,11 +103,6 @@ pub enum NetCall {
         instance: String,
         target: String,
     },
-    StartRelay {
-        relay: String,
-        port: u16,
-        key: Secret,
-    },
     CancelDial {
         username: String,
     },
@@ -185,7 +180,6 @@ impl Expected {
             | Stop { .. }
             | Logout { .. }
             | SweepTickets
-            | StartRelay { .. }
             | CancelDial { .. }
             | CloseRelay { .. }
             | MarkerWrite { .. }

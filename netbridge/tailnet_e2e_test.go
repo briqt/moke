@@ -2,10 +2,9 @@ package netbridge
 
 import (
 	"bufio"
-	"crypto/aes"
+	"bytes"
 	"crypto/rand"
 	"crypto/tls"
-	"encoding/base64"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -18,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ProtonMail/go-crypto/ocb"
 	"github.com/briqt/moke/netbridge/internal/codes"
 	"github.com/briqt/moke/netbridge/internal/tailnet"
 	"tailscale.com/derp/derpserver"
@@ -225,25 +223,6 @@ func clientMetricValue(name string) int64 {
 	return 0
 }
 
-func makeMoshClientDatagram(t *testing.T, keyBase64 string, seq uint64, payload string) []byte {
-	t.Helper()
-	rawKey, err := base64.RawStdEncoding.DecodeString(keyBase64)
-	if err != nil {
-		t.Fatal(err)
-	}
-	block, err := aes.NewCipher(rawKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	aead, err := ocb.NewOCBWithNonceAndTagSize(block, 12, 16)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var nonce [12]byte
-	binary.BigEndian.PutUint64(nonce[4:], seq)
-	return aead.Seal(append([]byte(nil), nonce[4:]...), nonce[:], []byte(payload), nil)
-}
-
 // TestUserspaceTailnetDataPlane exercises the real tsnet WireGuard + DERP data plane
 // end-to-end across both ML-KEM-768 hybrid post-quantum handshakes (Cap >= 152) and
 // classical WireGuard fallback for older peers (Cap < 152), covering TCP SOCKS5 dials,
@@ -335,17 +314,16 @@ func TestUserspaceTailnetDataPlane(t *testing.T) {
 		if err != nil || resolved != net.JoinHostPort(peerIP, strconv.Itoa(udpPort)) {
 			t.Fatalf("resolveTarget = %q, %v", resolved, err)
 		}
-		rawKey := make([]byte, 16)
-		_, _ = rand.Read(rawKey)
-		moshKey := base64.RawStdEncoding.EncodeToString(rawKey)
+		key := make([]byte, 32)
+		_, _ = rand.Read(key)
 
 		relayInfo, err := b.openUDPRelay(fmt.Sprintf(`{"id":"mosh1","networkID":"pq","targetHost":%q}`, peerIP))
 		if err != nil {
 			t.Fatalf("openUDPRelay: %v", err)
 		}
 		defer b.closeUDPRelay(relayInfo.ID)
-		if err := b.startUDPRelay(relayInfo.ID, udpPort, moshKey); err != nil {
-			t.Fatalf("startUDPRelay: %v", err)
+		if err := b.startLocalUDPRelay(relayInfo.ID, udpPort, bytes.Clone(key)); err != nil {
+			t.Fatalf("startLocalUDPRelay: %v", err)
 		}
 
 		localClient, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.ParseIP(relayInfo.LocalHost), Port: relayInfo.LocalPort})
@@ -353,8 +331,9 @@ func TestUserspaceTailnetDataPlane(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer localClient.Close()
-		pkt := makeMoshClientDatagram(t, moshKey, 1, "hello-tailnet-udp")
-		if _, err := localClient.Write(pkt); err != nil {
+		pkt := append(binary.BigEndian.AppendUint64(nil, 1), "hello-tailnet-udp with a tag"...)
+		source := uint16(localClient.LocalAddr().(*net.UDPAddr).Port)
+		if _, err := localClient.Write(loopbackFrame(key, source, uint16(relayInfo.LocalPort), pkt)); err != nil {
 			t.Fatal(err)
 		}
 		localClient.SetReadDeadline(time.Now().Add(5 * time.Second))

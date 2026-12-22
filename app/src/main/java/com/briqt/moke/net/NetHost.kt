@@ -58,7 +58,6 @@ internal interface NetworkBridge {
     fun openDial(instance: String, fileRoot: String?): String
     fun cancelDial(username: String)
     fun openRelay(config: String): String
-    fun startRelay(relay: String, port: Long, key: String)
     fun startLocalRelay(relay: String, port: Long, auth: ByteArray)
     fun refreshLocalRelay(relay: String, backend: Long, request: Long): Long
     fun closeRelay(relay: String)
@@ -95,7 +94,6 @@ private class GoBridge(private val app: Context) : NetworkBridge {
         if (fileRoot == null) Netbridge.openDial(instance) else Netbridge.openFileDial(instance, fileRoot)
     override fun cancelDial(username: String) = Netbridge.cancelDial(username)
     override fun openRelay(config: String): String = Netbridge.openUDPRelay(config)
-    override fun startRelay(relay: String, port: Long, key: String) = Netbridge.startUDPRelay(relay, port, key)
     override fun startLocalRelay(relay: String, port: Long, auth: ByteArray) =
         Netbridge.startLocalRelay(relay, port, auth)
     override fun refreshLocalRelay(relay: String, backend: Long, request: Long) =
@@ -236,7 +234,6 @@ internal class NetHost(
                 check(port in 1..65535)
                 return NetReply.Port(port.toUShort())
             }
-            is NetCall.StartRelay -> initialized.startRelay(call.relay, call.port.toLong(), call.key)
             is NetCall.StartLocalRelay -> {
                 val local = initialized
                 if (android.os.SystemClock.elapsedRealtime().toULong() >= deadline) return NetReply.NotExecuted

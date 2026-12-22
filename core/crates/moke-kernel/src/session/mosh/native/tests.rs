@@ -256,7 +256,6 @@ async fn exercise(case: Scenario) {
                                     NetReply::Done
                                 }
                                 NetCall::RefreshLocalRelay{..}=>continue,
-                                NetCall::StartRelay{..}=>panic!("legacy relay"),
                                 NetCall::Leases{..}=>NetReply::Count(1),
                                 _=> NetReply::Done,
                             };

@@ -711,32 +711,6 @@ impl Network {
         }
     }
 
-    /// Starts relaying to the server's `port`; `key` authenticates its packets.
-    pub async fn start_relay(
-        &self,
-        relay: &RelayLease,
-        port: u16,
-        key: Secret,
-    ) -> Result<(), NetCode> {
-        let (tx, rx) = oneshot::channel();
-        let rt = relay.runtime().ok_or(NetCode::Cancelled)?;
-        let actor = rt.actor(&relay.network)?;
-        let caller = rt.caller(&actor, Some(relay.root()))?;
-        actor
-            .post(Op::StartRelay {
-                work: caller.work.clone(),
-                due: relay.due,
-                port,
-                key,
-                reply: tx,
-            })
-            .map_err(|_| NetCode::Busy)?;
-        let answer = rx.await;
-        #[cfg(test)]
-        caller.assert_answered();
-        answer.unwrap_or(Err(NetCode::Cancelled))
-    }
-
     /// The literal address of `host` inside the network of `grant`.
     pub async fn resolve(
         &self,

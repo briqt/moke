@@ -785,12 +785,6 @@ func (b *bridge) openUDPRelay(configJSON string) (relay.Info, error) {
 	return info, nil
 }
 
-// startUDPRelay gives an open relay the mosh-server port and session key. The
-// key stays in memory and is removed from any error text.
-func (b *bridge) startUDPRelay(id string, port int, key string) error {
-	return codes.Boundary("start UDP relay", b.relays.Start(id, port, key), codes.InvalidArgument, key)
-}
-
 // startLocalUDPRelay starts an open relay for the in-process client with the
 // lease's loopback key. The relay keeps its own copy; key is cleared here and
 // never enters error text.

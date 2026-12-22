@@ -474,9 +474,15 @@ fn routine(call: &NetCall) -> Option<NetReply> {
         MarkerWrite { .. } | MarkerClear { .. } | StateDelete { .. } => NetReply::Done,
         RetireWrite { .. } | RetireClear { .. } => NetReply::Done,
         RetireList | IdentityList => NetReply::Ids(vec![]),
-        StartRelay { .. } => NetReply::Done,
         _ => return None,
     })
+}
+
+/// A session that is neither stopped nor under review, while the senders live.
+fn standing() -> (super::actor::RelaySession, impl Sized) {
+    let (review, resume) = tokio::sync::watch::channel((0, Some(true)));
+    let (end, stop) = tokio::sync::watch::channel(false);
+    (super::actor::RelaySession { resume, stop }, (review, end))
 }
 
 fn tailnet(id: &str) -> Config {
@@ -555,6 +561,19 @@ impl Rig {
             rig.listed().await;
         }
         rig
+    }
+
+    /// Starts an open relay on network `id` for a session in good standing.
+    async fn start(&self, relay: &super::RelayLease, id: &str) -> Result<(), NetCode> {
+        let (session, _live) = standing();
+        let auth = RelayAuth::new(vec![7; 32]);
+        let mut route = self.route(id);
+        let starting = within(relay.start_local(60001, auth, session, &mut route));
+        let (started, ()) = tokio::join!(starting, async {
+            let call = self.next(is("StartLocalRelay")).await;
+            self.bridge.reply(call, NetReply::Done);
+        });
+        started
     }
 
     /// Waits until the startup listing is in.
@@ -740,7 +759,6 @@ fn call_name(c: &NetCall) -> &'static str {
         DialError { .. } => "DialError",
         OpenDial { .. } => "OpenDial",
         OpenRelay { .. } => "OpenRelay",
-        StartRelay { .. } => "StartRelay",
         StartLocalRelay { .. } => "StartLocalRelay",
         RefreshLocalRelay { .. } => "RefreshLocalRelay",
         CancelDial { .. } => "CancelDial",
@@ -930,7 +948,7 @@ async fn e9_relays_close_once_and_only_after_opening() {
     rig.bridge.reply(open, NetReply::Port(40001));
     let lease = within(opening).await.unwrap().unwrap();
     assert_eq!(lease.port, 40001);
-    let started = within(rig.net.start_relay(&lease, 60001, Secret::new("key"))).await;
+    let started = rig.start(&lease, "p").await;
     assert_eq!(started, Ok(()));
     rig.set_policy(|c| match c {
         NetCall::CloseRelay { .. } => None,
@@ -1668,7 +1686,7 @@ async fn e6_held_resources_take_no_slot_and_returns_have_their_own() {
         rig.settle().await;
         assert_eq!(used(&rig), 0);
     }
-    let started = within(rig.net.start_relay(&relays[8], 60001, Secret::new("k"))).await;
+    let started = rig.start(&relays[8], "p").await;
     rig.put(tailnet("other"));
     assert_eq!(within(rig.log_in("other", "")).await, Ok(String::new()));
     rig.seen(1, is("Status")).await;

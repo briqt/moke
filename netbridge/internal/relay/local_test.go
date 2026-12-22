@@ -201,7 +201,7 @@ func TestStartLocalIsOneWayAndWipesItsOwnKeyCopy(t *testing.T) {
 	d := clientDatagram(1, false)
 	sendFrame(local, key, 40000, d)
 	receivePacket(t, remote, d, "100.64.0.2:60000")
-	if m.StartLocal("s", 60000, key) == nil || m.Start("s", 60000, testKey) == nil {
+	if m.StartLocal("s", 60000, key) == nil {
 		t.Fatal("a started relay accepted another start")
 	}
 	if _, err := m.Refresh("s", 1, 1); !errors.Is(err, ErrRefused) {
@@ -219,21 +219,6 @@ func TestStartLocalIsOneWayAndWipesItsOwnKeyCopy(t *testing.T) {
 	}
 	if m.StartLocal("s", 60000, key) == nil {
 		t.Fatal("started a closed relay")
-	}
-
-	// A relay started with the session key stays that way.
-	m.listenLocal = func(string, string) (net.PacketConn, error) { return fakeConn("127.0.0.1:32001"), nil }
-	if _, err := m.Open(Config{ID: "k", NetworkID: "a", TargetHost: "100.64.0.2"}, node(fakeConn("100.64.0.1:33001"))); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.Start("k", 60000, testKey); err != nil {
-		t.Fatal(err)
-	}
-	if m.StartLocal("k", 60000, key) == nil {
-		t.Fatal("a session-key relay switched to loopback frames")
-	}
-	if _, err := m.Refresh("k", 1, 1); !errors.Is(err, ErrRefused) {
-		t.Fatalf("refreshed a session-key relay: %v", err)
 	}
 }
 

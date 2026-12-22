@@ -65,7 +65,6 @@
 |---|---|---|
 | [OkHttp](https://github.com/square/okhttp)（含 Okio） | Apache-2.0 | WebDAV 同步的 HTTP 客户端 |
 | [Tailscale](https://github.com/tailscale/tailscale)（`tailscale.com`） | BSD-3-Clause | 用户态 tailnet 节点 |
-| [ProtonMail/go-crypto](https://github.com/ProtonMail/go-crypto) | BSD-3-Clause | mosh 中继 AES-OCB 认证 |
 | Go 运行时与 `golang.org/x/*` | BSD-3-Clause | 网络桥接 |
 | [UniFFI](https://github.com/mozilla/uniffi-rs)（`uniffi`） | MPL-2.0 | Rust 与 Kotlin 跨语言绑定 |
 | [encoding_rs](https://github.com/hsivonen/encoding_rs) | Apache-2.0 / MIT 与 BSD-3-Clause | Telnet 字符编码流式转换 |

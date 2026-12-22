@@ -3,7 +3,6 @@ package relay
 import (
 	"bytes"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -17,28 +16,29 @@ import (
 	"time"
 )
 
-// testKey is a mosh session key (22 base64 characters, 128 bits).
-var testKey = func() string {
-	raw := make([]byte, 16)
-	rand.Read(raw)
-	return base64.RawStdEncoding.EncodeToString(raw)
+// testKey is the loopback key these tests start their relays with.
+var testKey = func() []byte {
+	key := make([]byte, localKeySize)
+	rand.Read(key)
+	return key
 }()
 
-// moshDatagram builds a datagram as mosh-client sends it: an 8-byte nonce
-// (direction bit + sequence) followed by AES-128-OCB ciphertext and tag.
-func moshDatagram(t *testing.T, key string, seq uint64, toClient bool, payload string) []byte {
-	t.Helper()
-	aead, err := moshCipher(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wire := seq
+// moshDatagram is shaped like a datagram of the session: an 8-byte nonce
+// (direction bit and sequence), the payload and room for a tag. The relay never
+// decrypts it.
+func moshDatagram(seq uint64, toClient bool, payload string) []byte {
 	if toClient {
-		wire |= directionMask
+		seq |= directionMask
 	}
-	var nonce [12]byte
-	binary.BigEndian.PutUint64(nonce[4:], wire)
-	return aead.Seal(append([]byte(nil), nonce[4:]...), nonce[:], []byte(payload), nil)
+	d := append(binary.BigEndian.AppendUint64(nil, seq), payload...)
+	return append(d, make([]byte, moshTag)...)
+}
+
+// sendSealed delivers d to the relay in a loopback frame under key, sent from source.
+func sendSealed(f *fakePacketConn, key, d []byte, source string) {
+	from := netip.MustParseAddrPort(source)
+	relay := uint16(f.addr.(*net.UDPAddr).Port)
+	sendPacket(f, localFrame(key, from.Port(), relay, d), source)
 }
 
 type datagram struct {
@@ -143,7 +143,7 @@ func newFixture(t *testing.T) (*Manager, *fakePacketConn, *fakePacketConn) {
 		t.Fatalf("unexpected info: %+v", info)
 	}
 	t.Cleanup(func() { m.CloseAll() })
-	if err := m.Start("s1", 60000, testKey); err != nil {
+	if err := m.StartLocal("s1", 60000, testKey); err != nil {
 		t.Fatal(err)
 	}
 	return m, local, remote
@@ -152,15 +152,15 @@ func newFixture(t *testing.T) (*Manager, *fakePacketConn, *fakePacketConn) {
 func TestDatagramBoundariesAndFiltering(t *testing.T) {
 	m, local, remote := newFixture(t)
 	// Non-loopback traffic cannot claim the local endpoint, even when authentic.
-	sendPacket(local, moshDatagram(t, testKey, 0, false, "reject"), "192.0.2.1:40000")
-	first := moshDatagram(t, testKey, 1, false, "first")
-	sendPacket(local, first, "127.0.0.1:40000")
+	sendSealed(local, testKey, moshDatagram(0, false, "reject"), "192.0.2.1:40000")
+	first := moshDatagram(1, false, "first")
+	sendSealed(local, testKey, first, "127.0.0.1:40000")
 	receivePacket(t, remote, first, "100.64.0.2:60000")
-	// Too short to carry a nonce and tag: dropped.
+	// Too short to be a frame, or to carry a nonce and tag: dropped.
 	sendPacket(local, nil, "127.0.0.1:40000")
-	sendPacket(local, make([]byte, moshNonceWire+moshTag-1), "127.0.0.1:40000")
-	second := moshDatagram(t, testKey, 2, false, "")
-	sendPacket(local, second, "127.0.0.1:40000")
+	sendSealed(local, testKey, make([]byte, moshNonceWire+moshTag-1), "127.0.0.1:40000")
+	second := moshDatagram(2, false, "")
+	sendSealed(local, testKey, second, "127.0.0.1:40000")
 	receivePacket(t, remote, second, "100.64.0.2:60000")
 	if got := m.Rejected(); got != 2 {
 		t.Fatalf("rejected = %d, want 2", got)
@@ -174,10 +174,10 @@ func TestDatagramBoundariesAndFiltering(t *testing.T) {
 
 func TestPayloadBoundedBothDirections(t *testing.T) {
 	_, local, remote := newFixture(t)
-	overhead := moshNonceWire + moshTag
-	sendPacket(local, moshDatagram(t, testKey, 0, false, strings.Repeat("x", maxPayload+1-overhead)), "127.0.0.1:40000")
-	fits := moshDatagram(t, testKey, 1, false, strings.Repeat("x", maxPayload-overhead))
-	sendPacket(local, fits, "127.0.0.1:40000")
+	overhead := 1 + localTag + moshNonceWire + moshTag // The frame and the datagram in it.
+	sendSealed(local, testKey, moshDatagram(0, false, strings.Repeat("x", maxPayload+1-overhead)), "127.0.0.1:40000")
+	fits := moshDatagram(1, false, strings.Repeat("x", maxPayload-overhead))
+	sendSealed(local, testKey, fits, "127.0.0.1:40000")
 	receivePacket(t, remote, fits, "100.64.0.2:60000")
 	big := bytes.Repeat([]byte{0xa5}, maxPayload)
 	sendPacket(remote, append(append([]byte(nil), big...), 1), "100.64.0.2:60000")
@@ -259,7 +259,7 @@ func TestCloseOwnershipSurvivesIDReuseAndBulkClose(t *testing.T) {
 	}
 	old := open(0, "a")
 	old.dropped.Store(7)
-	if err := m.Start("same", 60000, testKey); err != nil {
+	if err := m.StartLocal("same", 60000, testKey); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
@@ -279,7 +279,7 @@ func TestCloseOwnershipSurvivesIDReuseAndBulkClose(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("registry locked across socket Close")
 	}
-	if err := m.Start("same", 60000, testKey); err == nil {
+	if err := m.StartLocal("same", 60000, testKey); err == nil {
 		t.Fatal("started a detached session")
 	}
 	// A repeated single close and bulk closes cannot take the pending owner's
@@ -292,7 +292,7 @@ func TestCloseOwnershipSurvivesIDReuseAndBulkClose(t *testing.T) {
 	if err := m.CloseNetwork("a"); err != nil || m.Count() != 1 {
 		t.Fatalf("old network bulk close touched replacement: %v", err)
 	}
-	if err := m.Start("same", 60001, testKey); err != nil {
+	if err := m.StartLocal("same", 60001, testKey); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.CloseAll(); err != nil || closed[1].Load() != 1 || closed[0].Load() != 0 {
@@ -405,11 +405,11 @@ func TestIPv6UsesExplicitAssignedSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Start("s", 60000, testKey); err != nil {
+	if err := m.StartLocal("s", 60000, testKey); err != nil {
 		t.Fatal(err)
 	}
-	v6 := moshDatagram(t, testKey, 0, false, "v6")
-	sendPacket(local, v6, "127.0.0.1:40000")
+	v6 := moshDatagram(0, false, "v6")
+	sendSealed(local, testKey, v6, "127.0.0.1:40000")
 	receivePacket(t, remote, v6, "[fd7a:115c:a1e0::2]:60000")
 	sendPacket(remote, []byte("reply"), "[fd7a:115c:a1e0::2]:60000")
 	receivePacket(t, local, []byte("reply"), "127.0.0.1:40000")
@@ -431,13 +431,13 @@ func TestNetworkCloseDoesNotTouchOtherNode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := m.Start(id, 60000, testKey); err != nil {
+		if err := m.StartLocal(id, 60000, testKey); err != nil {
 			t.Fatal(err)
 		}
 	}
-	a, b := moshDatagram(t, testKey, 0, false, "network-a"), moshDatagram(t, testKey, 0, false, "network-b")
-	sendPacket(locals[0], a, "127.0.0.1:40000")
-	sendPacket(locals[1], b, "127.0.0.1:40000")
+	a, b := moshDatagram(0, false, "network-a"), moshDatagram(0, false, "network-b")
+	sendSealed(locals[0], testKey, a, "127.0.0.1:40000")
+	sendSealed(locals[1], testKey, b, "127.0.0.1:40000")
 	receivePacket(t, remotes[0], a, "100.64.0.2:60000")
 	receivePacket(t, remotes[1], b, "100.64.0.2:60000")
 	if err := m.CloseNetwork("a"); err != nil {
@@ -470,10 +470,10 @@ func TestPartialOpenCleansRemoteAndCanRetry(t *testing.T) {
 func TestTransientSendFailureDropsDatagramOnly(t *testing.T) {
 	m, local, remote := newFixture(t)
 	remote.failWrites.Store(2)
-	sendPacket(local, moshDatagram(t, testKey, 0, false, "lost-1"), "127.0.0.1:40000")
-	sendPacket(local, moshDatagram(t, testKey, 1, false, "lost-2"), "127.0.0.1:40000")
-	after := moshDatagram(t, testKey, 2, false, "after")
-	sendPacket(local, after, "127.0.0.1:40000")
+	sendSealed(local, testKey, moshDatagram(0, false, "lost-1"), "127.0.0.1:40000")
+	sendSealed(local, testKey, moshDatagram(1, false, "lost-2"), "127.0.0.1:40000")
+	after := moshDatagram(2, false, "after")
+	sendSealed(local, testKey, after, "127.0.0.1:40000")
 	receivePacket(t, remote, after, "100.64.0.2:60000")
 	if got := m.Dropped(); got != 2 {
 		t.Fatalf("dropped = %d, want 2", got)
@@ -507,10 +507,10 @@ func TestClosedSocketEndsRelay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Start("s", 60000, testKey); err != nil {
+	if err := m.StartLocal("s", 60000, testKey); err != nil {
 		t.Fatal(err)
 	}
-	sendPacket(local, moshDatagram(t, testKey, 0, false, "failure"), "127.0.0.1:40000")
+	sendSealed(local, testKey, moshDatagram(0, false, "failure"), "127.0.0.1:40000")
 	select {
 	case <-remote.closed:
 	case <-time.After(2 * time.Second):
@@ -533,12 +533,12 @@ func TestClosedSocketEndsRelay(t *testing.T) {
 
 func TestFollowsClientSourcePortHop(t *testing.T) {
 	m, local, remote := newFixture(t)
-	old := moshDatagram(t, testKey, 0, false, "old-port")
-	sendPacket(local, old, "127.0.0.1:40000")
+	old := moshDatagram(0, false, "old-port")
+	sendSealed(local, testKey, old, "127.0.0.1:40000")
 	receivePacket(t, remote, old, "100.64.0.2:60000")
-	// mosh-client hop_port(): later datagrams come from a new loopback source port.
-	hop := moshDatagram(t, testKey, 1, false, "new-port")
-	sendPacket(local, hop, "127.0.0.1:40001")
+	// The client may change ports: later datagrams come from a new loopback source.
+	hop := moshDatagram(1, false, "new-port")
+	sendSealed(local, testKey, hop, "127.0.0.1:40001")
 	receivePacket(t, remote, hop, "100.64.0.2:60000")
 	sendPacket(remote, []byte("reply"), "100.64.0.2:60000")
 	receivePacket(t, local, []byte("reply"), "127.0.0.1:40001")
@@ -546,7 +546,7 @@ func TestFollowsClientSourcePortHop(t *testing.T) {
 		t.Fatalf("rebinds = %d, want 1", got)
 	}
 	// Non-loopback senders still never claim the session.
-	sendPacket(local, moshDatagram(t, testKey, 5, false, "reject"), "192.0.2.1:40002")
+	sendSealed(local, testKey, moshDatagram(5, false, "reject"), "192.0.2.1:40002")
 	sendPacket(remote, []byte("reply-2"), "100.64.0.2:60000")
 	receivePacket(t, local, []byte("reply-2"), "127.0.0.1:40001")
 }
@@ -574,29 +574,31 @@ func TestLoopbackTargetOnlyForProxyBackends(t *testing.T) {
 
 func TestOnlyAuthenticClientDatagramsAreForwardedOrFollowed(t *testing.T) {
 	m, local, remote := newFixture(t)
-	legit := moshDatagram(t, testKey, 10, false, "legit")
-	sendPacket(local, legit, "127.0.0.1:40000")
+	legit := moshDatagram(10, false, "legit")
+	sendSealed(local, testKey, legit, "127.0.0.1:40000")
 	receivePacket(t, remote, legit, "100.64.0.2:60000")
 
-	other := base64.RawStdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 16))
-	tampered := moshDatagram(t, testKey, 11, false, "tampered")
+	const hop = "127.0.0.1:40666"
+	next := moshDatagram(11, false, "next")
+	tampered := localFrame(testKey, 40666, 32000, next)
 	tampered[len(tampered)-1] ^= 1
-	for _, d := range [][]byte{
-		moshDatagram(t, other, 11, false, "wrong key"),
-		moshDatagram(t, testKey, 11, true, "toward the client"),
-		tampered,
-		bytes.Repeat([]byte{0}, 64),
-	} {
-		sendPacket(local, d, "127.0.0.1:40666")
-	}
-	// A replayed authentic datagram reaches the server (which ignores it, as it
-	// would on the wire) but cannot move the session to the replaying port.
-	sendPacket(local, legit, "127.0.0.1:40666")
-	receivePacket(t, remote, legit, "100.64.0.2:60000")
+	sendSealed(local, bytes.Repeat([]byte{7}, localKeySize), next, hop) // Another key.
+	sendSealed(local, testKey, moshDatagram(11, true, "toward the client"), hop)
+	sendPacket(local, tampered, hop)
+	sendPacket(local, bytes.Repeat([]byte{0}, 64), hop)
+	sendPacket(local, next, hop) // Not framed at all.
+	// A captured frame cannot move the session to the replaying port: its tag
+	// covers the port it was sent from. Nor can its datagram, framed anew.
+	sendPacket(local, localFrame(testKey, 40000, 32000, legit), hop)
+	sendSealed(local, testKey, legit, hop)
+	// Handled last, so everything before it was as well.
+	after := moshDatagram(12, false, "after")
+	sendSealed(local, testKey, after, "127.0.0.1:40000")
+	receivePacket(t, remote, after, "100.64.0.2:60000")
 	sendPacket(remote, []byte("reply"), "100.64.0.2:60000")
 	receivePacket(t, local, []byte("reply"), "127.0.0.1:40000")
-	if m.Rejected() != 4 || m.Rebinds() != 0 {
-		t.Fatalf("rejected = %d, rebinds = %d; want 4, 0", m.Rejected(), m.Rebinds())
+	if m.Rejected() != 7 || m.Rebinds() != 0 {
+		t.Fatalf("rejected = %d, rebinds = %d; want 7, 0", m.Rejected(), m.Rebinds())
 	}
 	select {
 	case d := <-remote.writes:
@@ -614,7 +616,7 @@ func TestNothingFlowsBeforeStart(t *testing.T) {
 		IPs: []netip.Addr{netip.MustParseAddr("100.64.0.1")}, ListenPacket: func(string, string) (net.PacketConn, error) { return remote, nil }}); err != nil {
 		t.Fatal(err)
 	}
-	sendPacket(local, moshDatagram(t, testKey, 0, false, "early"), "127.0.0.1:40000")
+	sendSealed(local, testKey, moshDatagram(0, false, "early"), "127.0.0.1:40000")
 	sendPacket(remote, []byte("early reply"), "100.64.0.2:60000")
 	for deadline := time.Now().Add(2 * time.Second); m.Rejected() == 0 || len(remote.reads) > 0; {
 		if time.Now().After(deadline) {
@@ -624,23 +626,23 @@ func TestNothingFlowsBeforeStart(t *testing.T) {
 	}
 	for _, bad := range []struct {
 		port int
-		key  string
-	}{{0, testKey}, {65536, testKey}, {60000, ""}, {60000, testKey[:21]}, {60000, testKey[:21] + "!"}, {60000, "AAAAAAAAAAAAAAAAAAAAAB"}} {
-		if err := m.Start("s", bad.port, bad.key); err == nil {
-			t.Fatalf("Start accepted port %d key %q", bad.port, bad.key)
+		key  []byte
+	}{{0, testKey}, {65536, testKey}, {60000, nil}, {60000, testKey[:31]}, {60000, append(bytes.Clone(testKey), 1)}, {60000, make([]byte, 32)}} {
+		if err := m.StartLocal("s", bad.port, bad.key); err == nil {
+			t.Fatalf("StartLocal accepted port %d with a %d-byte key", bad.port, len(bad.key))
 		}
 	}
-	if err := m.Start("missing", 60000, testKey); err == nil {
+	if err := m.StartLocal("missing", 60000, testKey); err == nil {
 		t.Fatal("started a relay that is not open")
 	}
-	if err := m.Start("s", 60000, testKey); err != nil {
+	if err := m.StartLocal("s", 60000, testKey); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Start("s", 60001, testKey); err == nil {
+	if err := m.StartLocal("s", 60001, testKey); err == nil {
 		t.Fatal("a started relay accepted a second key")
 	}
-	d := moshDatagram(t, testKey, 1, false, "after start")
-	sendPacket(local, d, "127.0.0.1:40000")
+	d := moshDatagram(1, false, "after start")
+	sendSealed(local, testKey, d, "127.0.0.1:40000")
 	receivePacket(t, remote, d, "100.64.0.2:60000")
 	if got := m.Rejected(); got != 1 {
 		t.Fatalf("rejected = %d, want the one datagram sent before Start", got)
@@ -679,11 +681,11 @@ func TestNameTargetGoesToTheProxy(t *testing.T) {
 	if _, err := m.Open(c, proxy); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Start("n", 60010, testKey); err != nil {
+	if err := m.StartLocal("n", 60010, testKey); err != nil {
 		t.Fatal(err)
 	}
-	d := moshDatagram(t, testKey, 0, false, "named")
-	sendPacket(local, d, "127.0.0.1:40000")
+	d := moshDatagram(0, false, "named")
+	sendSealed(local, testKey, d, "127.0.0.1:40000")
 	receivePacket(t, assoc.fakePacketConn, d, "target.lab:60010")
 	// The proxy reports the address it resolved, or the name itself; the
 	// association is ours alone.
@@ -710,11 +712,11 @@ func TestReopensAnEndedBackendSocket(t *testing.T) {
 	if _, err := m.Open(Config{ID: "r", NetworkID: "p", TargetHost: "198.51.100.7"}, proxy); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Start("r", 60020, testKey); err != nil {
+	if err := m.StartLocal("r", 60020, testKey); err != nil {
 		t.Fatal(err)
 	}
-	d0 := moshDatagram(t, testKey, 0, false, "before")
-	sendPacket(local, d0, "127.0.0.1:40000")
+	d0 := moshDatagram(0, false, "before")
+	sendSealed(local, testKey, d0, "127.0.0.1:40000")
 	receivePacket(t, first, d0, "198.51.100.7:60020")
 	first.Close() // The association's control connection dropped.
 	deadline := time.Now().Add(5 * time.Second)
@@ -724,8 +726,8 @@ func TestReopensAnEndedBackendSocket(t *testing.T) {
 	if m.Reopens() != 1 || opens.Load() != 2 || m.Count() != 1 {
 		t.Fatalf("reopens = %d, opens = %d, relays = %d", m.Reopens(), opens.Load(), m.Count())
 	}
-	d1 := moshDatagram(t, testKey, 1, false, "after")
-	sendPacket(local, d1, "127.0.0.1:40000")
+	d1 := moshDatagram(1, false, "after")
+	sendSealed(local, testKey, d1, "127.0.0.1:40000")
 	receivePacket(t, second, d1, "198.51.100.7:60020")
 	sendPacket(second, []byte("reply"), "198.51.100.7:60020")
 	receivePacket(t, local, []byte("reply"), "127.0.0.1:40000")
@@ -761,16 +763,16 @@ func TestReopensAssignedSourceBackendSocket(t *testing.T) {
 	if _, err := m.Open(Config{ID: "t", NetworkID: "tailnet", TargetHost: "100.64.0.2"}, node); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Start("t", 60030, testKey); err != nil {
+	if err := m.StartLocal("t", 60030, testKey); err != nil {
 		t.Fatal(err)
 	}
-	d0 := moshDatagram(t, testKey, 0, false, "before")
-	sendPacket(local, d0, "127.0.0.1:40000")
+	d0 := moshDatagram(0, false, "before")
+	sendSealed(local, testKey, d0, "127.0.0.1:40000")
 	receivePacket(t, first, d0, "100.64.0.2:60030")
 
 	// Close the assigned-source socket; sends while reopening drop datagrams without ending the session.
 	first.Close()
-	sendPacket(local, moshDatagram(t, testKey, 1, false, "during-reopen"), "127.0.0.1:40000")
+	sendSealed(local, testKey, moshDatagram(1, false, "during-reopen"), "127.0.0.1:40000")
 
 	deadline := time.Now().Add(8 * time.Second)
 	for m.Reopens() == 0 && time.Now().Before(deadline) {
@@ -788,8 +790,8 @@ func TestReopensAssignedSourceBackendSocket(t *testing.T) {
 		}
 	}
 
-	d2 := moshDatagram(t, testKey, 2, false, "after")
-	sendPacket(local, d2, "127.0.0.1:40000")
+	d2 := moshDatagram(2, false, "after")
+	sendSealed(local, testKey, d2, "127.0.0.1:40000")
 	receivePacket(t, second, d2, "100.64.0.2:60030")
 	sendPacket(second, []byte("reply"), "100.64.0.2:60030")
 	receivePacket(t, local, []byte("reply"), "127.0.0.1:40000")

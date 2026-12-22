@@ -96,11 +96,7 @@ bash scripts/test-verify-rust-core.sh
 bash scripts/test-verify-netbridge.sh
 ```
 
-不带模块前缀的 Gradle 任务覆盖全部模块。Go race 测试需要主机 C 编译器。可选的真实 mosh 中继互通测试还需要 `PATH` 中有 `mosh-server`、`mosh-client` 与 `script`：
-
-```bash
-(cd netbridge && go test -race -count=1 -tags moshlab ./internal/relay)
-```
+不带模块前缀的 Gradle 任务覆盖全部模块。Go race 测试需要主机 C 编译器。
 
 CI 并行构建 Rust 核心和 Go 网络桥接，同时执行 Rust 测试与 Clippy。网络桥接任务包含 Go race 测试。两项构建完成后，CI 组装 Debug APK，校验随包字体、16 KB 对齐、包内核心库和声明文件，再执行 JVM 测试与 Android Lint。
 

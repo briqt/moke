@@ -3,7 +3,6 @@ module github.com/briqt/moke/netbridge
 go 1.27.5
 
 require (
-	github.com/ProtonMail/go-crypto v1.5.2
 	golang.org/x/net v0.64.0
 	tailscale.com v1.106.4
 )
