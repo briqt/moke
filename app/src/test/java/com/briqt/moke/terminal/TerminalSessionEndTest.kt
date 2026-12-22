@@ -32,9 +32,12 @@ class TerminalSessionEndTest {
     /** What the terminal reports in [Step.END], with the code the session ends with and whether it is a failure. */
     private enum class Ending(val code: Int, val fails: Boolean) {
         EXITED(0, false), DISCONNECTED(-1, false), ENGINE_FAULT(-1, true),
+        /** No last projection: the kernel stopped the session itself, or its screen is gone though nobody stopped it. */
+        WITHDRAWN(1, false), SCREEN_GONE(-1, true),
         /** Starting failed before the terminal was admitted; a terminal may report that as a plain end. */
         NOT_STARTED(-1, true), NOT_STARTED_QUIETLY(-1, false);
         val starting get() = this == NOT_STARTED || this == NOT_STARTED_QUIETLY
+        val projected get() = !starting && this != WITHDRAWN && this != SCREEN_GONE
     }
 
     private fun session(terminal: KernelTerminal, controller: TerminalController) =
@@ -59,7 +62,10 @@ class TerminalSessionEndTest {
             /** The final projection still arrives when it was already on its way as the terminal closed. */
             override suspend fun next(after: ULong): TerminalProjection = when (asked++) {
                 0 -> first.await()
-                1 -> last.await()
+                1 -> last.await().also {
+                    if (ending == Ending.WITHDRAWN) throw KernelException.Stopped()
+                    if (ending == Ending.SCREEN_GONE) throw KernelException.Closed()
+                }
                 else -> { stopped.await(); throw KernelException.Closed() }
             }
             override suspend fun framePart(q: VtFrameRequest): ByteArray {
@@ -179,7 +185,7 @@ class TerminalSessionEndTest {
                 Step.END -> ending.code
                 else -> -1
             }
-            val outcome = "outcome known".takeIf { heard.firstOrNull() == Step.END && !ending.starting }
+            val outcome = "outcome known".takeIf { heard.firstOrNull() == Step.END && ending.projected }
             assertEquals(case, listOfNotNull(outcome, code?.let { "finished $it" }),
                 events.filter { it.startsWith("outcome") || it.startsWith("finished") })
             val failed = Step.FRAME_FAULT in heard || (Step.END in heard && ending.fails)

@@ -478,6 +478,7 @@ async fn an_established_link_closes_once_when_cancelled_at_once_or_after_a_scree
         assert!(handoff.send(session.clone()).is_ok());
         let seen = until(&port, op(1), terminal(op(1))).await;
         settled_once(&seen, Outcome::Cancelled, Outcome::Cancelled);
+        assert_eq!(session.next(0).await.err(), Some(Gone::Stopped));
         assert_eq!(fake.closes(), 1);
         assert!(fake.writes().is_empty());
         assert!(port.dispose(op(1)).await.unwrap());

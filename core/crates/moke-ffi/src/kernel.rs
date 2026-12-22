@@ -10,6 +10,7 @@ use moke_kernel::files::{
 };
 use moke_kernel::network::bridge::{NetCall, NetReply};
 use moke_kernel::platform::{self, HostRequest};
+use moke_kernel::session::Gone;
 use moke_kernel::store::{StoreCall, StoreReply, SyncCall, SyncReply};
 use moke_kernel::{
     control::*,
@@ -399,13 +400,26 @@ pub enum ViewBatch {
 #[derive(Debug, uniffi::Error)]
 pub enum KernelError {
     Closed,
+    /// The terminal was told to stop, by the host or by the kernel itself.
+    Stopped,
 }
 impl std::fmt::Display for KernelError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("kernel unavailable")
+        f.write_str(match self {
+            Self::Closed => "kernel unavailable",
+            Self::Stopped => "terminal stopped",
+        })
     }
 }
 impl std::error::Error for KernelError {}
+impl From<Gone> for KernelError {
+    fn from(gone: Gone) -> Self {
+        match gone {
+            Gone::Stopped => Self::Stopped,
+            Gone::Closed => Self::Closed,
+        }
+    }
+}
 impl From<Closed> for KernelError {
     fn from(_: Closed) -> Self {
         Self::Closed

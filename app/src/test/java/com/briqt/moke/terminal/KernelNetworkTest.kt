@@ -15,6 +15,7 @@ import com.briqt.moke.core.uniffi.PreviewFormat
 import com.briqt.moke.core.uniffi.StoreEdit
 import com.briqt.moke.core.uniffi.StoreStatus
 import com.briqt.moke.data.Host
+import com.briqt.moke.data.HostProtocol
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.StoreResult.Saved
@@ -44,12 +45,16 @@ import com.briqt.moke.ui.MokeViewModel
 import com.briqt.moke.ui.PreviewTestStorage
 import com.briqt.moke.ui.finishTerminalApplication
 import com.briqt.moke.ui.networkPrepared
+import java.io.DataInputStream
+import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
@@ -59,6 +64,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowToast
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = MokeApplication::class, shadows = [PreviewTestStorage::class])
@@ -115,6 +121,89 @@ class KernelNetworkTest {
         assertEquals(NetworkCleanupResult.Cleared(true), result.await().cleanup)
         assertEquals(network.id, withTimeout(3000) { stopped.await() })
         assertEquals(network.id, bridge.calls["logout"])
+    }
+
+    /**
+     * The local end of a dial: a SOCKS server that is also every host behind it. Port 23 greets as a Telnet host; any
+     * other port keeps the connection and says nothing, so a secure shell login there never gets past its start.
+     */
+    private class Gateway : AutoCloseable {
+        private val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val ticket = """{"addr":"127.0.0.1:${server.localPort}","username":"user","password":"pass"}"""
+        val reached = CopyOnWriteArrayList<Int>()
+        private val peers = CopyOnWriteArrayList<Socket>()
+
+        init {
+            thread(isDaemon = true) {
+                while (true) {
+                    val peer = try { server.accept() } catch (_: IOException) { return@thread }
+                    peers.add(peer)
+                    thread(isDaemon = true) { try { serve(peer) } catch (_: IOException) { /* The dial was dropped. */ } }
+                }
+            }
+        }
+
+        private fun serve(peer: Socket) {
+            val input = DataInputStream(peer.getInputStream())
+            val output = peer.getOutputStream()
+            fun skip(bytes: Int) = input.readFully(ByteArray(bytes))
+            skip(3)
+            output.write(byteArrayOf(5, 2))
+            skip(1)
+            repeat(2) { skip(input.readUnsignedByte()) }
+            output.write(byteArrayOf(1, 0))
+            skip(4)
+            skip(input.readUnsignedByte())
+            val port = input.readUnsignedShort()
+            output.write(byteArrayOf(5, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+            if (port == 23) output.write("ready\r\n".toByteArray())
+            reached.add(port)
+        }
+
+        override fun close() {
+            server.close()
+            peers.forEach { it.close() }
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun aRetiredNetworkEndsItsTerminalsWithoutAFault(): Unit = runBlocking {
+        val host = app.kernelHost
+        val told = CompletableDeferred<Unit>()
+        Gateway().use { gateway ->
+            host.netRequests = NetHost(app, host.scope, host::networkPathChanged, bridge = object : NetHostTest.Bridge() {
+                override fun openDial(instance: String, fileRoot: String?) = gateway.ticket
+                override fun resolve(instance: String, target: String) = target
+                override fun leases(instance: String) = 0L
+                override fun stop(instance: String) {}
+            }, snapshot = { "{}" }, observe = {}, evicted = { id, epoch -> told.await(); host.evicted(id, epoch) })
+            prepare()
+            val telnet = Host(hostProtocol = HostProtocol.TELNET, host = "switch", port = 23, networkId = network.id)
+            val mosh = Host(host = "mosh", port = 24, username = "user", useMosh = true, networkId = network.id)
+            for (entry in listOf(telnet, mosh)) assertTrue(app.kernelStores.putHost(entry, false) is Saved)
+            val tabs = listOf(telnet, target, mosh).map { entry ->
+                app.sessions.open(entry.summary(), network = network.summary(), networkEpoch = 0, ephemeral = true).also {
+                    it.session.updateSize(80, 12, 8, 16)
+                    until { entry.port in gateway.reached }
+                }
+            }
+            until { tabs[0].dataReady.value }
+            ShadowToast.reset()
+            val logout = async { app.kernelStores.submit(StoreEdit.NetworkLogout(network.summary().routeSpec(), null)) }
+            try {
+                // The kernel ends every terminal before the host learns that it is to close them.
+                until { tabs.none { it.alive.value } }
+                assertEquals(tabs, app.sessions.sessions.value)
+                // Ended like any lost connection, or like one that never came up.
+                assertEquals(listOf(1, -1, -1), tabs.map { it.session.exitStatus })
+            } finally {
+                told.complete(Unit)
+            }
+            until { logout.isCompleted && app.sessions.sessions.value.isEmpty() }
+            assertEquals(NetworkCleanupResult.Cleared(true), logout.await().cleanup)
+            assertEquals(List(3) { false }, tabs.map { it.controller.engineFailed.value })
+            assertEquals(0, ShadowToast.shownToastCount())
+        }
     }
 
     @Test(timeout = 40_000)

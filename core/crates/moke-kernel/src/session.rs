@@ -86,6 +86,15 @@ fn pty(size: Size) -> Pty {
     }
 }
 type Job = Box<dyn FnOnce(&mut Display) + Send>;
+/// Why a session has no further snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gone {
+    /// It was told to stop: by the host, or by the kernel, as when the
+    /// network it uses is retired. Nothing broke.
+    Stopped,
+    /// Its screen broke, or the kernel is gone.
+    Closed,
+}
 #[derive(Clone)]
 pub struct Session {
     pane: Arc<Mutex<u64>>,
@@ -211,10 +220,17 @@ impl Session {
     pub async fn extension(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
         self.turn(|d| d.extension.clone()).await.ok().flatten()
     }
-    pub async fn next(&self, after: u64) -> Result<Snapshot, Closed> {
+    /// The first snapshot past `after`.
+    pub async fn next(&self, after: u64) -> Result<Snapshot, Gone> {
         let mut updates = self.updates.clone();
-        updates.wait_for(|v| *v > after).await.map_err(|_| Closed)?;
-        self.turn(move |d| d.snapshot(after)).await
+        let live = updates.wait_for(|v| *v > after).await.is_ok();
+        let snapshot = if live {
+            self.turn(move |d| d.snapshot(after)).await
+        } else {
+            Err(Closed)
+        };
+        // A stop is set before anything it ends, so it shows here by now.
+        snapshot.map_err(|Closed| if self.stopped() { Gone::Stopped } else { Gone::Closed })
     }
 }
 
@@ -1081,6 +1097,8 @@ mod tests {
                     }
                     assert!(port.ack(op.instance, batch.sequence).await.unwrap());
                 }
+                // Nobody stopped it, so its reader hears of a fault.
+                assert_eq!(session.next(0).await.err(), Some(Gone::Closed));
                 assert!(port.dispose(op).await.unwrap());
                 assert!(port.session(op).await.unwrap().is_none());
             })

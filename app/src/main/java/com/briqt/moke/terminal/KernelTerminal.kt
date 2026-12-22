@@ -136,7 +136,12 @@ internal abstract class KernelTerminal(context: Context) {
                 var after = 0uL
                 var over = false
                 while (!closed.get()) {
-                    val snapshot = terminal.next(after)
+                    val snapshot = try {
+                        terminal.next(after)
+                    } catch (_: KernelException.Stopped) {
+                        withContext(Dispatchers.Main.immediate) { if (!over) withdrawn(session) }
+                        break
+                    }
                     after = snapshot.through
                     val failure = if (snapshot.displayCode < 0) failureOf(snapshot, terminal) else null
                     withContext(Dispatchers.Main.immediate) {
@@ -178,6 +183,19 @@ internal abstract class KernelTerminal(context: Context) {
                 released()
             }
         }
+    }
+
+    /**
+     * The kernel ended [session] by itself, as when the network it uses is retired. That is an ordinary end, even
+     * though no last projection tells of it; the host closes the session as soon as it hears why.
+     */
+    private fun withdrawn(session: HostTerminalSession) {
+        if (closed.get()) return
+        val code = if (ready) 1 else -1
+        ready = false
+        projectHealth(null)
+        owner.cancel()
+        session.onProjectedEnd(code)
     }
 
     private suspend fun runPump(terminal: TerminalHandle) {
