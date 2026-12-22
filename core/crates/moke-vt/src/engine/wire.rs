@@ -5,8 +5,8 @@ use super::{
     paint::{self, Borrow, Brush, Paint},
     *,
 };
-use crate::Width;
 use crate::native::{Links, Native};
+use crate::{Style, Width};
 
 pub(super) const MAX_PART: usize = 8 << 20;
 /// Header bytes before the rows, excluding the session ID text.
@@ -156,7 +156,14 @@ pub(super) struct Writer {
     tails: Vec<bool>,
     digest: super::anchor::Digest,
 }
+/// The terminal's own text follows the row, which is drawn with other cells.
+pub(super) const SHADOWED: u8 = 4;
+
+type Visit<'a> = dyn FnMut(u16, Width, Style, Option<usize>, &[u32]) -> Result<()> + 'a;
+
 impl Writer {
+    /// Only drawing sees the shadow. The digest, the edges of the marks and
+    /// the text are those of the terminal's own row.
     pub(super) fn row(
         &mut self,
         native: &Native,
@@ -164,12 +171,77 @@ impl Writer {
         cols: u16,
         brush: &Brush<'_>,
         overlays: &[Mark],
+        shadow: &[ShadowCell],
     ) -> Result<(Arc<[u8]>, u64)> {
+        self.tails.clear();
+        self.digest.reset();
+        let mut links = Links::default();
+        if shadow.is_empty() {
+            let (bytes, digest) = self.encode(cols, brush, overlays, true, |visit| {
+                let wrap = native.visit_row(y, cols, &mut { MAX_PART }, Some(&mut links), visit)?;
+                Ok((wrap, links.finish()))
+            })?;
+            return Ok((Arc::from(bytes), digest));
+        }
+        let mut row = native.row(y, cols, &mut { MAX_PART }, Some(&mut links))?;
+        let mut text = String::new();
+        for cell in &row.cells {
+            let chars = cell.text.chars().map(u32::from);
+            self.digest
+                .cell(cell.col, cell.width, cell.link_index, chars);
+            self.tails.push(cell.width == Width::Tail);
+            match cell.width {
+                Width::Single | Width::Double if cell.text.is_empty() => text.push(' '),
+                _ => text.push_str(&cell.text),
+            }
+        }
+        // A mark covers whole glyphs of the terminal, also where only half of
+        // one is still drawn. Coloring and borrowing go by the same columns.
+        let marks: Vec<_> = overlays.iter().map(|m| self.whole(m)).collect();
+        if !super::shadow::lay(&mut row, shadow) {
+            return Err(Error::Native);
+        }
+        let mut chars = Vec::new();
+        let (mut bytes, digest) = self.encode(cols, brush, &marks, false, |visit| {
+            for cell in &row.cells {
+                chars.clear();
+                chars.extend(cell.text.chars().map(u32::from));
+                visit(cell.col, cell.width, cell.style, cell.link_index, &chars)?;
+            }
+            Ok((row.wrapped, links.finish()))
+        })?;
+        bytes[0] |= SHADOWED;
+        for unit in text.trim_end_matches(' ').encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        if bytes.len() > MAX_PART {
+            return Err(Error::Limit);
+        }
+        Ok((Arc::from(bytes), digest))
+    }
+
+    /// Include an adjacent half only if its cluster crossed this edge.
+    fn whole(&self, mark: &Mark) -> Mark {
+        let tail = |x: u16| self.tails.get(usize::from(x)).is_some_and(|t| *t);
+        Mark {
+            start: mark.start.saturating_sub(tail(mark.start).into()),
+            end: mark.end + u16::from(tail(mark.end)),
+            ..*mark
+        }
+    }
+
+    fn encode(
+        &mut self,
+        cols: u16,
+        brush: &Brush<'_>,
+        overlays: &[Mark],
+        // Otherwise the digest and the tails are already those of the row.
+        measure: bool,
+        source: impl FnOnce(&mut Visit<'_>) -> Result<(bool, Vec<Vec<u8>>)>,
+    ) -> Result<(Vec<u8>, u64)> {
         self.clusters.clear();
         self.runs.clear();
         self.marks.clear();
-        self.tails.clear();
-        self.digest.reset();
         self.marks.resize(cols.into(), 0);
         for mark in overlays {
             for slot in &mut self.marks[mark.start as usize..mark.end as usize] {
@@ -177,8 +249,6 @@ impl Writer {
             }
         }
         let mut bytes = vec![0; 21];
-        let mut links = Links::default();
-        let mut budget = MAX_PART;
         let mut tail = false;
         let mut pad = false;
         let mut last = None::<(u16, Paint)>;
@@ -186,122 +256,117 @@ impl Writer {
         // Pending only for odd positions of a physical row's indicator run.
         // A conflict consumes both positions, so the next pair never slides left.
         let mut indicator = None;
-        let wrap = native.visit_row(
-            y,
-            cols,
-            &mut budget,
-            Some(&mut links),
-            |x, width, style, link, chars| {
+        let (wrap, links) = source(&mut |x, width, style, link, chars| {
+            if measure {
                 self.digest.cell(x, width, link, chars.iter().copied());
                 self.tails.push(tail);
-                if tail != (width == Width::Tail) {
-                    return Err(Error::Native);
+            }
+            if tail != (width == Width::Tail) {
+                return Err(Error::Native);
+            }
+            if tail {
+                tail = false;
+                return Ok(());
+            }
+            pad = width == Width::Padding;
+            if pad && x != cols - 1 {
+                return Err(Error::Native);
+            }
+            tail = width == Width::Double;
+            if tail && x == cols - 1 {
+                return Err(Error::Native);
+            }
+            let w = if tail { 2 } else { 1 };
+            let begin = (bytes.len() - 21) / 2;
+            let cp = chars.first().copied().unwrap_or(32);
+            if !pad {
+                if chars.is_empty() {
+                    bytes.extend_from_slice(&32u16.to_le_bytes());
                 }
-                if tail {
-                    tail = false;
-                    return Ok(());
-                }
-                pad = width == Width::Padding;
-                if pad && x != cols - 1 {
-                    return Err(Error::Native);
-                }
-                tail = width == Width::Double;
-                if tail && x == cols - 1 {
-                    return Err(Error::Native);
-                }
-                let w = if tail { 2 } else { 1 };
-                let begin = (bytes.len() - 21) / 2;
-                let cp = chars.first().copied().unwrap_or(32);
-                if !pad {
-                    if chars.is_empty() {
-                        bytes.extend_from_slice(&32u16.to_le_bytes());
+                for &scalar in chars {
+                    let ch = char::from_u32(scalar).ok_or(Error::Native)?;
+                    for u in ch.encode_utf16(&mut [0; 2]) {
+                        bytes.extend_from_slice(&u.to_le_bytes());
                     }
-                    for &scalar in chars {
-                        let ch = char::from_u32(scalar).ok_or(Error::Native)?;
-                        for u in ch.encode_utf16(&mut [0; 2]) {
-                            bytes.extend_from_slice(&u.to_le_bytes());
-                        }
-                    }
                 }
-                let end = (bytes.len() - 21) / 2;
-                // A retained search hit can cross a newly painted wide cell
-                // before the debounced refresh. Paint both halves together.
-                let mark = if tail {
-                    let m = self.marks[x as usize] | self.marks[x as usize + 1];
-                    self.marks[x as usize..x as usize + 2].fill(m);
-                    m
-                } else {
-                    self.marks[x as usize]
-                };
-                let cursor = brush
-                    .cursor
-                    .filter(|c| (i32::from(x)..i32::from(x + w)).contains(&c.col));
-                let p = brush.resolve(
-                    style,
-                    mark & 9 != 0,
-                    mark & 4 != 0,
-                    cursor.is_some_and(|c| c.shape == 0),
-                    link.map_or(-1, |n| n as i32),
-                );
-                if p.underline > 5 {
-                    return Err(Error::Native);
-                }
-                if let Some((start, old)) = last
-                    && p != old
-                {
-                    run(&mut self.runs, start, x, old);
-                    last = None;
-                }
-                last.get_or_insert((x, p));
-                let cell = Borrow {
-                    style,
-                    background: p.colors[1],
-                    covered: mark != 0,
-                    cursor: cursor.is_some(),
-                };
-                if let Some((at, symbol)) = borrow.take()
-                    && w == 1
-                    && (pad || (cp == 32 && chars.len() <= 1))
-                {
-                    self.clusters[at] |= symbol.mask(cell);
-                }
-                number(&mut self.clusters, x.into());
-                number(&mut self.clusters, begin);
-                number(&mut self.clusters, end);
-                self.clusters.push(w as u8);
-                let single = !pad && chars.len() == 1;
-                let graphic = if single { paint::primitive(cp) } else { [0; 3] };
-                let symbol = single && w == 1 && graphic[0] == 0 && paint::symbol(cp);
-                let ri = single && w == 1 && (0x1f1e6..=0x1f1ff).contains(&cp);
-                if ri {
-                    let eligible = cursor.is_none() && mark & 6 == 0;
-                    if let Some((at, first)) = indicator.take() {
-                        if eligible && first == Some((style, p.link, mark)) {
-                            self.clusters[at] |= paint::FLAG_START;
-                        }
-                    } else {
-                        indicator = Some((
-                            self.clusters.len(),
-                            eligible.then_some((style, p.link, mark)),
-                        ));
+            }
+            let end = (bytes.len() - 21) / 2;
+            // A retained search hit can cross a newly painted wide cell
+            // before the debounced refresh. Paint both halves together.
+            let mark = if tail {
+                let m = self.marks[x as usize] | self.marks[x as usize + 1];
+                self.marks[x as usize..x as usize + 2].fill(m);
+                m
+            } else {
+                self.marks[x as usize]
+            };
+            let cursor = brush
+                .cursor
+                .filter(|c| (i32::from(x)..i32::from(x + w)).contains(&c.col));
+            let p = brush.resolve(
+                style,
+                mark & 9 != 0,
+                mark & 4 != 0,
+                cursor.is_some_and(|c| c.shape == 0),
+                link.map_or(-1, |n| n as i32),
+            );
+            if p.underline > 5 {
+                return Err(Error::Native);
+            }
+            if let Some((start, old)) = last
+                && p != old
+            {
+                run(&mut self.runs, start, x, old);
+                last = None;
+            }
+            last.get_or_insert((x, p));
+            let cell = Borrow {
+                style,
+                background: p.colors[1],
+                covered: mark != 0,
+                cursor: cursor.is_some(),
+            };
+            if let Some((at, symbol)) = borrow.take()
+                && w == 1
+                && (pad || (cp == 32 && chars.len() <= 1))
+            {
+                self.clusters[at] |= symbol.mask(cell);
+            }
+            number(&mut self.clusters, x.into());
+            number(&mut self.clusters, begin);
+            number(&mut self.clusters, end);
+            self.clusters.push(w as u8);
+            let single = !pad && chars.len() == 1;
+            let graphic = if single { paint::primitive(cp) } else { [0; 3] };
+            let symbol = single && w == 1 && graphic[0] == 0 && paint::symbol(cp);
+            let ri = single && w == 1 && (0x1f1e6..=0x1f1ff).contains(&cp);
+            if ri {
+                let eligible = cursor.is_none() && mark & 6 == 0;
+                if let Some((at, first)) = indicator.take() {
+                    if eligible && first == Some((style, p.link, mark)) {
+                        self.clusters[at] |= paint::FLAG_START;
                     }
                 } else {
-                    indicator = None;
-                    if symbol {
-                        borrow = Some((self.clusters.len(), cell));
-                    }
+                    indicator = Some((
+                        self.clusters.len(),
+                        eligible.then_some((style, p.link, mark)),
+                    ));
                 }
-                self.clusters.push(u8::from(symbol) << 2);
-                self.clusters.extend_from_slice(&graphic);
-                Ok(())
-            },
-        )?;
+            } else {
+                indicator = None;
+                if symbol {
+                    borrow = Some((self.clusters.len(), cell));
+                }
+            }
+            self.clusters.push(u8::from(symbol) << 2);
+            self.clusters.extend_from_slice(&graphic);
+            Ok(())
+        })?;
         if tail {
             return Err(Error::Native);
         }
         let (start, p) = last.ok_or(Error::Native)?;
         run(&mut self.runs, start, cols, p);
-        let links = links.finish();
         let digest = self.digest.finish(wrap, &links);
         bytes[0] = wrap as u8 | ((pad as u8) << 1);
         for (index, count) in [
@@ -319,18 +384,10 @@ impl Writer {
         bytes.extend_from_slice(&self.clusters);
         bytes.extend_from_slice(&self.runs);
         for m in overlays {
+            let m = self.whole(m);
             bytes.push(m.kind);
-            let mut start = usize::from(m.start);
-            let mut end = usize::from(m.end);
-            // Include an adjacent half only if its cluster crossed this edge.
-            if start > 0 && self.tails[start] {
-                start -= 1;
-            }
-            if end < self.tails.len() && self.tails[end] {
-                end += 1;
-            }
-            number(&mut bytes, start);
-            number(&mut bytes, end);
+            number(&mut bytes, m.start.into());
+            number(&mut bytes, m.end.into());
         }
         for link in links {
             if link.is_empty() || std::str::from_utf8(&link).is_err() {
@@ -343,6 +400,6 @@ impl Writer {
         if bytes.len() > MAX_PART {
             return Err(Error::Limit);
         }
-        Ok((Arc::from(bytes), digest))
+        Ok((bytes, digest))
     }
 }

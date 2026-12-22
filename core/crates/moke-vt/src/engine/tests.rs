@@ -1592,3 +1592,137 @@ fn search_completes_while_the_drawn_frame_lags() {
     t.detach_view(1).unwrap();
     assert_eq!(find(&mut t, 2, Find::Clear).err(), Some(Error::Stale));
 }
+
+#[test]
+fn a_shadow_is_drawn_and_nothing_that_reads_the_terminal_sees_it() {
+    let drawn = |row: &Row| -> String { row.cells.iter().map(|c| c.text.as_ref()).collect() };
+    let style = crate::Style {
+        fg: 1,
+        bg: -1,
+        underline: -1,
+        flags: 1 << 8,
+        protected: false,
+    };
+    let cell = |col, text| ShadowCell {
+        row: 1,
+        col,
+        text,
+        style,
+    };
+    let cast = |t: &mut Terminal, cursor, cells: &[ShadowCell]| {
+        let shadow = Shadow {
+            cursor: Some(point(1, cursor)),
+            cells: cells.into(),
+        };
+        t.apply_mutation("test".into(), Mutation::Shadow(Some(shadow)))
+            .unwrap()
+    };
+    let feed = |t: &mut Terminal, bytes: &[u8]| {
+        let feed = Mutation::Feed {
+            bytes: bytes.into(),
+            visible: true,
+            visibility_epoch: 0,
+        };
+        t.apply_mutation("test".into(), feed).unwrap();
+    };
+    let digests = |t: &Terminal| -> Vec<u64> {
+        let rows = &t.frames.published.as_ref().unwrap().rows;
+        rows.iter().map(|r| r.digest).collect()
+    };
+    let mut t = terminal(10, 3);
+    t.feed("top\r\n$ \x1b]8;;http://a\x07ab\x1b]8;;\x07界c\x1b[2;3H".as_bytes())
+        .unwrap();
+    let plain = draw(&mut t, None);
+    let (version, before) = (t.version(), digests(&t));
+
+    let update = cast(&mut t, 5, &[cell(3, Some('X')), cell(4, Some('Y'))]);
+    let shown = draw(&mut t, Some(&plain));
+    // Only that row is sent again, with the cursor where typing goes on.
+    assert_eq!((shown.reused, shown.meta.cursor), (2, (1, 5, 0)));
+    let row = &shown.rows[1];
+    // The other half of the wide glyph is gone, and the link stays elsewhere.
+    assert_eq!(drawn(row), "$ aXY c   ");
+    assert!(row.cells[2].link.is_some() && row.cells[3].link.is_none());
+    assert_eq!((row.cells[3].line, row.cells[2].line), (1, 0));
+    assert_eq!(row.text.as_deref(), Some("$ ab界c"));
+    // The host has to fetch it, although no text changed.
+    assert_eq!(update.text_version, plain.stamp.text_version);
+    assert!(update.view_revision > plain.stamp.view_revision);
+    assert_eq!((t.version(), digests(&t)), (version, before));
+    assert_eq!(t.search(version, "XY").unwrap().len(), 0);
+    assert_eq!(t.search(version, "ab界c").unwrap().len(), 1);
+    assert_eq!(t.transcript_text().unwrap().lines().nth(1), Some("$ ab界c"));
+
+    // The same again is no news. Another style alone is, and so is its end,
+    // even while no cursor is visible.
+    let same = cast(&mut t, 5, &[cell(3, Some('X')), cell(4, Some('Y'))]);
+    assert_eq!(same.view_revision, update.view_revision);
+    feed(&mut t, b"\x1b[?25l");
+    let hidden = draw(&mut t, Some(&shown));
+    let bare = ShadowCell {
+        style: crate::Style { flags: 0, ..style },
+        ..cell(3, Some('X'))
+    };
+    cast(&mut t, 5, &[bare, cell(4, Some('Y'))]);
+    let bared = draw(&mut t, Some(&hidden));
+    assert_eq!((bared.reused, bared.rows[1].cells[3].line), (2, 0));
+    feed(&mut t, b"\x1b[4;31m");
+    let pen = t.pen().unwrap();
+    assert_eq!((pen.fg, pen.flags), (1, 1 << 8));
+    feed(&mut t, b"\x1b[m");
+    // Rows that move into history leave it behind.
+    feed(&mut t, b"\x1b[3;1H\r\nend");
+    let moved = draw(&mut t, Some(&bared));
+    assert!(moved.rows[0].text.is_none() && drawn(&moved.rows[0]).starts_with("$ ab界"));
+    assert_eq!(drawn(&moved.rows[1]), "   XY     ");
+    t.apply_mutation("test".into(), Mutation::Shadow(None))
+        .unwrap();
+    compare_full(&mut t, &moved);
+
+    // Too much of it, or anything that cannot be drawn, is not shown in part.
+    // A new grid starts without any.
+    cast(&mut t, 5, &[cell(3, Some('X')); 257]);
+    assert!(!t.shadowed());
+    cast(&mut t, 5, &[cell(3, Some('\u{7}'))]);
+    assert!(matches!(collect(&mut t, request(0)), Err(Error::Native)));
+    cast(&mut t, 10, &[cell(3, Some('X'))]);
+    assert!(matches!(collect(&mut t, request(0)), Err(Error::Native)));
+    let size = Size { cols: 9, ..t.size };
+    t.apply_mutation("test".into(), Mutation::Resize { size, anchor: None })
+        .unwrap();
+    assert!(!t.shadowed());
+    assert!(draw(&mut t, None).rows.iter().all(|r| r.text.is_none()));
+}
+
+#[test]
+fn a_hit_on_a_covered_wide_glyph_marks_both_of_its_columns() {
+    let mut t = terminal(6, 2);
+    t.feed("\u{e100}ab\x1b[2;1H".as_bytes()).unwrap();
+    let first = draw(&mut t, None);
+    t.find_text(&first.stamp, 1, Find::Start("b".into()))
+        .unwrap();
+    // The hit is still there when a wide glyph takes its place, and half of
+    // that is covered. The symbol must not borrow a column that is marked.
+    t.feed("\x1b[1;2H界\x1b[2;1H".as_bytes()).unwrap();
+    let style = t.pen().unwrap();
+    let cell = ShadowCell {
+        row: 0,
+        col: 2,
+        text: Some('X'),
+        style,
+    };
+    let shadow = Shadow {
+        cursor: None,
+        cells: vec![cell],
+    };
+    t.apply_mutation("test".into(), Mutation::Shadow(Some(shadow)))
+        .unwrap();
+    let cells = &draw(&mut t, None).rows[0].cells;
+    assert_eq!((&*cells[1].text, &*cells[2].text), (" ", "X"));
+    assert!(cells[1].marks != 0 && cells[1].marks == cells[2].marks);
+    assert_eq!((cells[0].marks, cells[0].borrow), (0, 0));
+    // Without a peer that draws, nothing is expected any more.
+    t.apply_mutation("test".into(), Mutation::Drawn(None))
+        .unwrap();
+    assert!(!t.shadowed());
+}

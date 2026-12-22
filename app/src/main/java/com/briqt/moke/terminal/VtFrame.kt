@@ -11,6 +11,8 @@ internal const val CLUSTER_BYTES = 17
 internal const val BORROW_MASK = 3
 internal const val SYMBOL_FLAG = 4
 internal const val FLAG_START = 8
+/** The terminal's own text follows the row, which is drawn with other cells. */
+private const val SHADOWED = 4
 internal const val RUN_BYTES = 38
 internal const val ROW_HEADER = 21
 /** Header bytes before the rows, excluding the session ID text. */
@@ -23,9 +25,15 @@ internal fun ByteArray.u16(i: Int) = u8(i) or (u8(i + 1) shl 8)
 internal fun ByteArray.i32(i: Int) = u16(i) or (u16(i + 2) shl 16)
 
 /** Every retained row owns exactly its payload, including the row-local link table.
- * A single surviving row must never keep an old frame or a whole part alive. */
-internal class VtLine(val bytes: ByteArray, val overlays: ByteArray?, val hasGraphics: Boolean, val hasFocus: Boolean = false) {
+ * A single surviving row must never keep an old frame or a whole part alive.
+ * [own] is the terminal's own text as UTF-16, for a row drawn with cells the terminal does not have. */
+internal class VtLine(val bytes: ByteArray, val overlays: ByteArray?, val hasGraphics: Boolean, val hasFocus: Boolean = false,
+    private val own: ByteArray? = null) {
+    val size: Int get() = bytes.size + (own?.size ?: 0)
     val units = bytes.i32(1)
+    /** What the terminal holds here, never what is only drawn. */
+    fun text(): String = (if (own != null) String(own, Charsets.UTF_16LE)
+        else String(bytes, ROW_HEADER, units * 2, Charsets.UTF_16LE)).trimEnd()
     val clusters = ROW_HEADER + 2 * units
     val runs = clusters + CLUSTER_BYTES * bytes.i32(5)
     val padded = bytes.u8(0) and 2 != 0
@@ -234,7 +242,7 @@ internal class VtFrameReader {
                     require(size in ROW_HEADER..(limit - offset) && total + size + 4 <= MAX_WINDOW)
                     row(size, f.columns(), f.cursorAt(f.firstRow() + f.lines.size))
                 }
-                total += line.bytes.size + 4
+                total += line.size + 4
                 require(total <= MAX_WINDOW)
                 f.addLine(line)
             }
@@ -253,7 +261,7 @@ internal class VtFrameReader {
         val runs = int()
         val overlays = int()
         val links = int()
-        require(flags < 4 && units in 0..(size / 2) && clusters in 1..cols && runs in 1..clusters &&
+        require(flags < 2 * SHADOWED && units in 0..(size / 2) && clusters in 1..cols && runs in 1..clusters &&
             overlays in 0..cols * 4 && links in 0..cols)
         val text = take(units * 2)
         if (boundaries.size <= cols) boundaries = BooleanArray(cols + 1)
@@ -377,9 +385,25 @@ internal class VtFrameReader {
                 else -> throw IllegalArgumentException("Invalid link tag")
             }
         }
-        require(offset == limit)
+        val end = offset
+        val own = if (flags and SHADOWED == 0) null else take(limit - end).let { data.copyOfRange(it, limit) }
+        require(offset == limit && (own == null || paired(own)))
         limit = data.size
-        return VtLine(data.copyOfRange(begin, offset), marks, graphics, hasFocus)
+        return VtLine(data.copyOfRange(begin, end), marks, graphics, hasFocus, own)
+    }
+
+    /** Whole UTF-16 units and no lone surrogate. */
+    private fun paired(text: ByteArray): Boolean {
+        if (text.size % 2 != 0) return false
+        var p = 0
+        while (p < text.size) {
+            val c = text.u16(p)
+            p += 2
+            if (c !in 0xd800..0xdfff) continue
+            if (c >= 0xdc00 || p == text.size || text.u16(p) !in 0xdc00..0xdfff) return false
+            p += 2
+        }
+        return true
     }
 
     // Check link bytes without allocating per-link strings. Recognition uses the native table.

@@ -20,6 +20,8 @@ pub enum Mutation {
     Palette(Box<Palette>),
     CursorStyle(u8),
     PrimaryOnly(bool),
+    /// Show this over the screen until it is replaced.
+    Shadow(Option<super::Shadow>),
     /// A peer draws the screen while this holds the account its copies use.
     Drawn(Option<crate::replica::Budget>),
     Reset,
@@ -282,12 +284,19 @@ impl Terminal {
             }
             Mutation::Palette(colors) => return self.set_palette(*colors),
             Mutation::PrimaryOnly(enabled) => self.primary_only(enabled)?,
-            Mutation::Drawn(budget) => self.set_drawn(budget)?,
+            Mutation::Shadow(shadow) => self.frames.cast(shadow),
+            Mutation::Drawn(budget) => {
+                if budget.is_none() {
+                    self.frames.cast(None);
+                }
+                self.set_drawn(budget)?;
+            }
             Mutation::Reset => return self.reset(),
             Mutation::Eof => {
                 // Mutations are synchronous. All complete effects have already
                 // been handed off before this barrier. Discard incomplete OSC.
                 self.life.eof = true;
+                self.frames.cast(None);
                 self.osc = None;
                 self.revoke_visibility();
             }

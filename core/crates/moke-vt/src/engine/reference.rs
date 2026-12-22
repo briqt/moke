@@ -24,6 +24,8 @@ pub(super) struct Row {
     pub wrapped: bool,
     pub padded: bool,
     pub cells: Vec<Cell>,
+    /// The terminal's own text, if the row is drawn with other cells.
+    pub text: Option<String>,
     len: usize,
 }
 #[derive(Debug, PartialEq, Eq)]
@@ -152,7 +154,7 @@ impl<'a> Reader<'a> {
         let (units, clusters, runs, overlays, links) =
             (self.n()?, self.n()?, self.n()?, self.n()?, self.n()?);
         check(
-            flags <= 3
+            flags <= 7
                 && (1..=cols).contains(&clusters)
                 && (1..=clusters).contains(&runs)
                 && links <= cols
@@ -313,9 +315,18 @@ impl<'a> Reader<'a> {
                 )?;
             }
         }
+        let text = if flags & super::wire::SHADOWED == 0 {
+            None
+        } else {
+            let (units, rest) = std::mem::take(&mut self.0).as_chunks::<2>();
+            check(rest.is_empty())?;
+            let units: Vec<_> = units.iter().map(|b| u16::from_le_bytes(*b)).collect();
+            Some(String::from_utf16(&units).map_err(|_| Error::Bounds)?)
+        };
         check(self.0.is_empty())?;
         Ok(Row {
             cells,
+            text,
             len,
             wrapped: flags & 1 != 0,
             padded: flags & 2 != 0,

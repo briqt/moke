@@ -46,6 +46,8 @@ pub(crate) mod input;
 pub use input::*;
 mod overlay;
 mod paint;
+mod shadow;
+pub use shadow::{Shadow, ShadowCell};
 mod symbols;
 mod wire;
 use crate::native::RowStamp;
@@ -65,7 +67,7 @@ struct FrameRow {
     marks: Vec<Mark>,
     payload: Arc<[u8]>,
     source: Option<i32>,
-    /// Row content as drawn, see `anchor::Digest`.
+    /// The terminal's own content of the row, see `anchor::Digest`.
     digest: u64,
 }
 struct Snapshot {
@@ -139,6 +141,7 @@ pub(super) struct Frames {
     full_required: bool,
     overlays: Overlays,
     selections: anchor::Selections,
+    shadow: Option<Shadow>,
 }
 impl Frames {
     pub(super) fn invalidate_dirty_baseline(&mut self) {
@@ -150,6 +153,7 @@ impl Frames {
         }
         if self.epoch != epoch {
             self.overlays.invalidate_coordinates();
+            self.shadow = None;
             self.layout_epoch += 1;
         } else {
             self.overlays.shift(shift.saturating_sub(self.shift), depth);
@@ -166,6 +170,14 @@ impl Frames {
             return Err(Error::Stale);
         }
         Ok(())
+    }
+    /// Replace what is shown over the screen. Its text stays the same.
+    fn cast(&mut self, shadow: Option<Shadow>) {
+        let shadow = shadow.filter(Shadow::bounded);
+        if self.shadow != shadow {
+            self.shadow = shadow;
+            self.redraw();
+        }
     }
     pub(crate) fn redraw(&mut self) {
         self.view_revision += 1;
@@ -271,6 +283,15 @@ impl Terminal {
         if cursor.row >= rows || cursor.col >= i32::from(cols) {
             return Err(Error::Native);
         }
+        let cursor = match f.shadow.as_ref().and_then(|s| s.cursor) {
+            None => cursor,
+            Some(p) if (0..rows).contains(&p.row) && p.col < cols => Cursor {
+                row: p.row,
+                col: p.col.into(),
+                ..cursor
+            },
+            Some(_) => return Err(Error::Native),
+        };
         // Bit 4 requires explicit cluster symbol flags. Blink stays off.
         let flags = view.visible
             | (view.modes[9] << 2)
@@ -337,6 +358,7 @@ impl Terminal {
                 f.overlays.marks(y)
             };
             let active = snapshot.row_cursor(y);
+            let shadow = f.shadow.as_ref().map_or_else(Vec::new, |s| s.row(y));
             let previous = base.and_then(|p| {
                 let source = snapshot.stamp.source_row(&p.stamp, i as i32)?;
                 let old_y = p.stamp.first_row + source;
@@ -344,14 +366,17 @@ impl Terminal {
                 if p.row_cursor(old_y) != active || row.marks != marks {
                     return None;
                 }
-                let verified = p.stamp.text_version == f.text_version
-                    || (f.dirty_valid
-                        && old_y >= 0
-                        && y >= 0
-                        && stamp.dirty == 0
-                        && stamp.id == row.stamp.id
-                        && stamp.wrapped == row.stamp.wrapped
-                        && stamp.padded == row.stamp.padded);
+                // Nothing in the terminal tells that cells over a row changed.
+                let verified = row.payload[0] & wire::SHADOWED == 0
+                    && shadow.is_empty()
+                    && (p.stamp.text_version == f.text_version
+                        || (f.dirty_valid
+                            && old_y >= 0
+                            && y >= 0
+                            && stamp.dirty == 0
+                            && stamp.id == row.stamp.id
+                            && stamp.wrapped == row.stamp.wrapped
+                            && stamp.padded == row.stamp.padded));
                 Some((source, row, verified))
             });
             let (payload, source, digest) = if let Some((source, row, true)) = previous {
@@ -362,13 +387,8 @@ impl Terminal {
                     reverse: flags & 4 != 0,
                     cursor: active,
                 };
-                let (bytes, digest) = writer.row(
-                    native,
-                    (raw as i64 + i64::from(y)) as u32,
-                    cols,
-                    &brush,
-                    &marks,
-                )?;
+                let at = (raw as i64 + i64::from(y)) as u32;
+                let (bytes, digest) = writer.row(native, at, cols, &brush, &marks, &shadow)?;
                 // History has no reliable RenderState ID. Compare the complete
                 // row including its own link table before reusing any bytes.
                 if let Some((source, row, _)) = previous
@@ -402,6 +422,18 @@ impl Terminal {
             request: request.clone(),
             version: self.version,
         })
+    }
+
+    /// The style that the peer writes with now.
+    pub fn pen(&self) -> Result<crate::Style> {
+        self.engine()?.pen()
+    }
+
+    /// A frame that cannot be made with a shadow has to be made without it,
+    /// as a whole: its cursor and its other rows show the same expectation.
+    /// Such a frame fails with `Native` or `Limit`.
+    pub fn shadowed(&self) -> bool {
+        self.frames.shadow.is_some()
     }
 
     pub fn frame_part(&mut self, request: VtFrameRequest) -> Result<Vec<u8>> {

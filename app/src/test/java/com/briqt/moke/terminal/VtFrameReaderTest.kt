@@ -133,6 +133,36 @@ class VtFrameReaderTest {
         }
     }
 
+    @Test(timeout = 60_000) fun aRowMayBeDrawnWithCellsItsTextDoesNotHave() = frames("ab", 8, 2) {
+        until { LocalFrames.text(it, 0).isNotEmpty() }.close()
+        val request = request()
+        val part = handle.framePart(request)
+        val at = FRAME_HEADER + request.sessionId.length
+        val size = part.i32(at)
+        fun le(n: Int) = ByteArray(4) { (n shr (8 * it)).toByte() }
+        fun frame(flags: Int, tail: ByteArray): ByteArray {
+            val row = part.copyOfRange(at + 4, at + 4 + size) + tail
+            row[0] = (row[0].toInt() or flags).toByte()
+            val bytes = part.copyOf(at) + le(row.size) + row + part.copyOfRange(at + 4 + size, part.size)
+            return bytes.also { le(it.size).copyInto(it, 4) }
+        }
+        val frame = reader.read(request, null) { frame(4, "a".toByteArray(Charsets.UTF_16LE)) }
+        assertEquals("ab", LocalFrames.text(frame, 0).trimEnd())
+        assertEquals(listOf("a", ""), frame.lines.map { it.text() })
+        frame.close()
+        val empty = reader.read(request, null) { frame(4, ByteArray(0)) }
+        assertEquals("", empty.lines[0].text())
+        empty.close()
+        val pair = reader.read(request, null) { frame(4, byteArrayOf(0x3d, 0xd8.toByte(), 0, 0xde.toByte())) }
+        assertEquals("\uD83D\uDE00", pair.lines[0].text())
+        pair.close()
+        val high = byteArrayOf(0, 0xd8.toByte())
+        val low = byteArrayOf(0, 0xdc.toByte())
+        for ((flags, tail) in listOf(0 to ByteArray(2), 4 to ByteArray(1), 8 to ByteArray(0), 4 to high, 4 to low, 4 to high + high + low)) {
+            assertThrows(IllegalArgumentException::class.java) { reader.read(request, null) { frame(flags, tail) } }
+        }
+    }
+
     @Test(timeout = 60_000) fun preclusteredFlagsStaySingleClusters() = frames("\u001b[?2027h🇨🇳🇯🇵", 12, 3) {
         run {
             val frame = until { LocalFrames.text(it, 0).isNotEmpty() }
