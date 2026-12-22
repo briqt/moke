@@ -97,6 +97,18 @@ class TerminalHintsTest {
         }
     }
 
+    @Test fun aSendFailureJoinsTheWaitInOneHint() {
+        val offline = waiting.copy(sendFailure = MoshSendFailure.NO_NETWORK)
+        for ((health, hint) in listOf(
+            offline.copy(status = MoshStatus.ONLINE, ageSeconds = 0u) to "Network unavailable. Will resume automatically.",
+            offline.copy(sendFailure = MoshSendFailure.HOST_UNREACHABLE) to
+                "Host unreachable · Waiting for server response · 12 s",
+            offline.copy(status = MoshStatus.CLOSING) to null,
+        )) {
+            withHints(health = health) { _, root, _ -> assertEquals(listOfNotNull(hint), root.texts()) }
+        }
+    }
+
     @Test fun touchesStartingOnTheHintReachTheTerminal() = withHints { view, root, transport ->
         var taps = 0
         var holds = 0
@@ -167,6 +179,12 @@ class TerminalHintsTest {
                 }
             }
         }
+    }
+
+    private fun RootForTest.texts(): List<String> {
+        fun all(node: SemanticsNode): List<String> =
+            node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } + node.children.flatMap(::all)
+        return all(semanticsOwner.unmergedRootSemanticsNode)
     }
 
     private fun RootForTest.text(value: String): SemanticsNode? {

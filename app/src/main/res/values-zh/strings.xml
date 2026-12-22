@@ -358,6 +358,9 @@
     <string name="mosh_waiting_first">等待服务器首次响应…</string>
     <string name="mosh_waiting_server">等待服务器响应 · %1$d 秒</string>
     <string name="mosh_waiting_ack">等待输入确认 · %1$d 秒</string>
+    <string name="mosh_no_network">网络不可用</string>
+    <string name="mosh_host_unreachable">主机不可达</string>
+    <string name="mosh_send_resumes">%1$s，恢复后自动继续</string>
     <string name="mosh_no_answer">没有收到 mosh 服务器的 UDP 响应。请确认目标主机的 UDP 端口（默认 60000–61000）可以访问。</string>
     <string name="mosh_interrupted">mosh 连接已中断。</string>
     <string name="mosh_client_starting">[moke] 端口 %1$d</string>

@@ -364,6 +364,9 @@
     <string name="mosh_waiting_first">Waiting for the server\'s first response…</string>
     <string name="mosh_waiting_server">Waiting for server response · %1$d s</string>
     <string name="mosh_waiting_ack">Waiting for input confirmation · %1$d s</string>
+    <string name="mosh_no_network">Network unavailable</string>
+    <string name="mosh_host_unreachable">Host unreachable</string>
+    <string name="mosh_send_resumes">%1$s. Will resume automatically.</string>
     <string name="mosh_no_answer">No UDP response from the mosh server. Check that its UDP ports (60000–61000 by default) are reachable.</string>
     <string name="mosh_interrupted">The mosh connection was interrupted.</string>
     <string name="mosh_client_starting">[moke] Port %1$d</string>

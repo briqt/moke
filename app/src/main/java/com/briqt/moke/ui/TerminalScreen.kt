@@ -9,6 +9,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.ui.text.style.TextOverflow
 import com.briqt.moke.core.uniffi.MoshHealth
+import com.briqt.moke.core.uniffi.MoshSendFailure
 import com.briqt.moke.core.uniffi.MoshStatus
 import com.briqt.moke.core.uniffi.TextAction
 import com.briqt.moke.core.uniffi.TextEntity
@@ -1633,11 +1634,21 @@ internal fun BoxScope.TerminalHints(
     onJump: () -> Unit,
     onAutomatic: () -> Unit,
 ) {
-    val message = when (health?.status) {
+    val waiting = when (health?.status) {
         MoshStatus.WAITING -> stringResource(R.string.mosh_waiting_first)
         MoshStatus.NO_CONTACT -> stringResource(R.string.mosh_waiting_server, health.ageSeconds.toLong())
         MoshStatus.NO_REPLY -> stringResource(R.string.mosh_waiting_ack, health.ageSeconds.toLong())
         MoshStatus.CONNECTING, MoshStatus.ONLINE, MoshStatus.CLOSING, null -> null
+    }
+    val failure = when (health?.sendFailure?.takeIf { health.status != MoshStatus.CLOSING }) {
+        MoshSendFailure.NO_NETWORK -> stringResource(R.string.mosh_no_network)
+        MoshSendFailure.HOST_UNREACHABLE -> stringResource(R.string.mosh_host_unreachable)
+        null -> null
+    }
+    val message = when {
+        failure == null -> waiting
+        waiting == null -> stringResource(R.string.mosh_send_resumes, failure)
+        else -> "$failure · $waiting"
     }
     // Reserve the corner until the jump button has finished fading out.
     val button = remember { MutableTransitionState(jump) }
