@@ -56,7 +56,7 @@ class SftpSaveIntegrationTest {
                     suspend fun replace(body: String) {
                         val expected = checkNotNull(other.inspectSnapshot(path).evidence)
                         val result = other.saveTextFile(path, expected, body, TextCodec.decodeText(byteArrayOf()), false)
-                        assertTrue(result is SaveResult.Committed)
+                        assertTrue(result.result is SaveResult.Committed)
                     }
                     suspend fun settled() = withTimeout(15_000) { files.viewerState.first { !it.saving } }
                     try {
@@ -80,6 +80,14 @@ class SftpSaveIntegrationTest {
                         assertEquals(6L, files.state.value.entries.single { it.path == path }.size)
                         val loaded = other.inspectAndRead(path)
                         assertEquals("draft\n", (loaded as RemoteFileContent.Text).decoded.text)
+                        // A check reads what the file holds, asks in any case and writes nothing.
+                        val evidence = checkNotNull(loaded.snapshot.evidence)
+                        for ((text, same) in listOf("draft\n" to true, "other\n" to false)) {
+                            val check = other.saveTextFile(path, evidence, text, loaded.decoded, reviewOnly = true)
+                            assertTrue(check.result is SaveResult.Conflict)
+                            assertEquals(same, checkNotNull(check.file).contentEquals(check.draft))
+                        }
+                        assertEquals(evidence, other.inspectSnapshot(path).evidence)
                     } finally {
                         other.deleteEntry(path, isDir = false, isLink = false)
                     }

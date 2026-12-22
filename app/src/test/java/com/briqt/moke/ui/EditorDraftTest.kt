@@ -19,6 +19,7 @@ import com.briqt.moke.terminal.sftp.FileEvidence
 import com.briqt.moke.terminal.sftp.KernelFiles
 import com.briqt.moke.terminal.sftp.LineEnding
 import com.briqt.moke.terminal.sftp.RemoteFileContent
+import com.briqt.moke.terminal.sftp.SaveReply
 import com.briqt.moke.terminal.sftp.TextCharset
 import com.briqt.moke.terminal.sftp.ViewerFormat
 import com.briqt.moke.terminal.sftp.freeze
@@ -63,12 +64,12 @@ internal class HeldSave {
     @Implementation
     suspend fun saveTextFile(
         path: String, expected: FileEvidence, content: String, decodedMeta: DecodedText, reviewOnly: Boolean,
-    ): SaveResult {
+    ): SaveReply {
         val asked = Asked(content, reviewOnly)
         saves.send(asked)
         val end = runCatching { asked.end.await() }
         asked.left.complete(end.exceptionOrNull())
-        return end.getOrThrow()
+        return SaveReply(end.getOrThrow())
     }
 }
 

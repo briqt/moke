@@ -186,7 +186,11 @@ pub enum PageChanged {
     Created { snapshot: PageSnapshot },
     Exists,
     Invalid,
-    Saved { result: SaveResult },
+    Saved {
+        result: SaveResult,
+        /// The SHA-256 of the file a check found, if it could be read.
+        content: Option<Vec<u8>>,
+    },
 }
 
 fn copied(result: &SaveResult) -> SaveResult {
@@ -234,8 +238,9 @@ fn kept(kept: &kernel_page::Kept) -> Result<PageChanged, FileError> {
         }),
         Ok(C::Exists) => Ok(PageChanged::Exists),
         Ok(C::Invalid) => Ok(PageChanged::Invalid),
-        Ok(C::Saved(result)) => Ok(PageChanged::Saved {
+        Ok(C::Saved { result, content }) => Ok(PageChanged::Saved {
             result: copied(result),
+            content: content.map(|digest| digest.to_vec()),
         }),
         Err(error) => Err(error.clone().into()),
     }

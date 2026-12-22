@@ -35,6 +35,7 @@ import com.briqt.moke.terminal.TmuxRemote
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.cancellation.CancellationException
@@ -194,14 +195,19 @@ internal class KernelFiles(
         content: String,
         decodedMeta: DecodedText,
         reviewOnly: Boolean,
-    ): SaveResult {
-        val request = expected.request(path, content, decodedMeta, reviewOnly)
+    ): SaveReply {
+        require(decodedMeta.canEdit)
+        val bytes = TextCodec.encodeText(content, decodedMeta.charset, decodedMeta.hasBom, decodedMeta.lineEnding)
+        val draft = MessageDigest.getInstance("SHA-256").digest(bytes)
         return try {
-            (change(PageChange.Save(request)) as PageChanged.Saved).result
+            val saved = change(PageChange.Save(expected.request(path, bytes, reviewOnly))) as PageChanged.Saved
+            SaveReply(saved.result, draft, saved.content)
         } catch (_: InternalException) {
             // The answer itself was lost. A check cannot have written anything.
-            if (reviewOnly) SaveResult.NotWritten(SaveStage.VERIFY, SaveReason.Failed, false)
-            else SaveResult.Unknown(SaveStage.WRITE, false)
+            SaveReply(
+                if (reviewOnly) SaveResult.NotWritten(SaveStage.VERIFY, SaveReason.Failed, false)
+                else SaveResult.Unknown(SaveStage.WRITE, false), draft,
+            )
         }
     }
 

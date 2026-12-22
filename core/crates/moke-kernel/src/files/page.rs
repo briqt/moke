@@ -15,8 +15,9 @@ use super::{
 };
 use crate::executor::{Owner, Phase, Pools, Rejection, Work};
 use moke_domain::{
-    EntryKind, PreviewFormat, PreviewRead, entry_kind, join_remote_path, permissions_text,
-    plan_preview, remote_name, remote_parent, safe_entry_name, trim_entry_name, valid_entry_name,
+    EntryKind, PreviewFormat, PreviewRead, TransferDigest, entry_kind, join_remote_path,
+    permissions_text, plan_preview, remote_name, remote_parent, safe_entry_name, trim_entry_name,
+    valid_entry_name,
 };
 use moke_ssh::{
     SftpAttrs, SshError,
@@ -37,6 +38,8 @@ const CREAT: u32 = 8;
 const EXCL: u32 = 32;
 /// A short cooperative interval for small reads.
 const BUFFER: u32 = 32 * 1024;
+/// One pipelined read of a file that is only compared.
+const CHECK_BATCH: u64 = 512 * 1024;
 pub const MAX_DELETE_DEPTH: usize = 64;
 const NO_SUCH_FILE: u32 = 2;
 const FAILURE: u32 = 4;
@@ -166,7 +169,12 @@ pub enum Changed {
     Exists,
     /// A typed name failed validation before any request.
     Invalid,
-    Saved(SaveResult),
+    Saved {
+        result: SaveResult,
+        /// The digest of the file a check found, for the question that
+        /// follows. A save that writes never reads the file.
+        content: Option<[u8; 32]>,
+    },
 }
 
 pub type Kept = Arc<Result<Changed, FileError>>;
@@ -779,7 +787,17 @@ impl<C: Connector, L: Local> Actor<C, L> {
                         let path = path.clone();
                         async move { lstat_or_none(&*r, &path).await.map(|_| ()) }
                     },
-                    |r, _| async move { Ok(Changed::Saved(r.save_text(request).await)) },
+                    |r, _| async move {
+                        let review = request.review_only;
+                        let result = r.save_text(request).await;
+                        let content = match &result {
+                            SaveResult::Conflict { observed, .. } if review => {
+                                content_digest(&*r, observed).await
+                            }
+                            _ => None,
+                        };
+                        Ok(Changed::Saved { result, content })
+                    },
                 )
                 .await
             }
@@ -1033,6 +1051,38 @@ where
     let value = result?;
     closed.map_err(operation)?;
     Ok(value)
+}
+
+/// The digest of an observed file, or `None` when it is missing, larger than
+/// text the editor opens, no longer as long as observed, or cannot be read.
+/// It authorizes nothing: a write still depends on the observed attributes
+/// alone.
+async fn content_digest<R: Remote>(remote: &R, observed: &SaveEvidence) -> Option<[u8; 32]> {
+    let name = remote_name(&observed.path);
+    let limit = plan_preview(&name, 0, false, None).editable_text_bytes as u64;
+    let size = observed
+        .attrs
+        .as_ref()?
+        .size
+        .filter(|size| *size <= limit)?;
+    with_file(remote, &observed.path, |file| async move {
+        let mut digest = TransferDigest::default();
+        let mut position = 0;
+        while position < size {
+            let length = (size - position).min(CHECK_BATCH) as u32;
+            let chunk = file.read_at(position, length).await.map_err(operation)?;
+            if chunk.is_empty() {
+                return Ok(None);
+            }
+            position += chunk.len() as u64;
+            digest.update(&chunk);
+        }
+        let end = file.read_at(size, 1).await.map_err(operation)?.is_empty();
+        Ok(end.then(|| digest.finish()))
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// Reads the text probe and, for editable text, the rest into memory.
@@ -1701,7 +1751,7 @@ mod tests {
                 .expect("the save ends once its connection is aborted")
                 .unwrap()
                 .unwrap();
-            let Ok(Changed::Saved(result)) = &*kept else {
+            let Ok(Changed::Saved { result, .. }) = &*kept else {
                 panic!("{index}: {kept:?}")
             };
             assert_eq!(format!("{result:?}"), expected);
@@ -1715,6 +1765,74 @@ mod tests {
             assert_eq!((fs.calls("save"), fs.calls("mkdir")), (1, 0));
             assert!(!fs.log().iter().any(|l| l.starts_with("save")));
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_check_reads_the_file_it_found() {
+        crate::files::fake::bounded(check_found_content()).await;
+    }
+
+    async fn check_found_content() {
+        let Harness { fs, page, .. } = harness();
+        let path = "/home/u/t.txt";
+        let limit = plan_preview("t.txt", 0, false, None).editable_text_bytes as u64;
+        let serial = AtomicU64::new(0);
+        let save = async |review_only, size: Option<u64>| {
+            let evidence = SaveEvidence {
+                path: path.into(),
+                attrs: size.map(|size| SftpAttrs {
+                    size: Some(size),
+                    mtime: Some(1),
+                    uid: None,
+                    gid: None,
+                    mode: Some(0o100600),
+                }),
+                link: None,
+                recreate_mask: None,
+            };
+            fs.save_result(SaveResult::Conflict {
+                observed: evidence.clone(),
+                temporary_left: false,
+            });
+            let request = SaveRequest {
+                path: path.into(),
+                expected: evidence,
+                bytes: Vec::new(),
+                review_only,
+            };
+            let serial = serial.fetch_add(1, Ordering::AcqRel) + 1;
+            let kept = page.change(serial, Change::Save { request }).await.unwrap();
+            let Ok(Changed::Saved {
+                result: SaveResult::Conflict { .. },
+                content,
+            }) = &*kept
+            else {
+                panic!("{kept:?}")
+            };
+            *content
+        };
+        // Several batches, the last one short.
+        let bytes: Vec<u8> = (0..1_200_000u32).map(|i| i as u8).collect();
+        fs.file(path, &bytes);
+        let mut whole = TransferDigest::default();
+        whole.update(&bytes);
+        let size = Some(bytes.len() as u64);
+        assert_eq!(save(true, size).await, Some(whole.finish()));
+        let reads = fs.calls("read");
+        assert_eq!(save(false, size).await, None);
+        assert_eq!(save(true, Some(limit + 1)).await, None);
+        assert_eq!(save(true, None).await, None);
+        assert_eq!(fs.calls("read"), reads);
+        // The question is asked even when nothing can be said about the file.
+        fs.fail("read", reset());
+        assert_eq!(save(true, size).await, None);
+        // Another length than the one the question shows: it says nothing.
+        assert_eq!(save(true, size.map(|n| n + 1)).await, None);
+        assert_eq!(save(true, size.map(|n| n - 1)).await, None);
+        fs.file(path, b"");
+        assert_eq!(save(true, size).await, None);
+        let (opened, closed) = fs.handles();
+        assert_eq!(opened, closed);
     }
 
     #[tokio::test(start_paused = true)]

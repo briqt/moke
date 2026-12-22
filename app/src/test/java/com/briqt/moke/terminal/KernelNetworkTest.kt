@@ -350,7 +350,7 @@ class KernelNetworkTest {
                 active = true, path = "/a", name = "a", docMode = DocViewMode.EDIT, dirty = true, canUndo = true,
                 content = RemoteFileContent.Text(RemoteFileSnapshot("/a", "a", 1, 1, false, false, null, ""), PreviewFormat.CODE_OR_TEXT,
                     DecodedText("a", TextCharset.UTF_8, false, LineEnding.LF)),
-                editRevision = 4, documentRevision = 2, unsettled = UnsettledSave(written = false, FileEvidence("/a", null, null, null, null)),
+                editRevision = 4, documentRevision = 2, unsettled = UnsettledSave(written = false, null, FileEvidence("/a", null, null, null, null)),
             )
             old.hidden<MutableStateFlow<FileViewerUiState>>("_viewerState").value = draft
             val untouched = listOf(other, newer).map { it.state.value }

@@ -354,7 +354,7 @@ fn page_lists_previews_renames_and_deletes() {
             .unwrap();
         assert!(matches!(
             done(&kept),
-            Changed::Saved(SaveResult::Committed { .. })
+            Changed::Saved { result: SaveResult::Committed { .. }, .. }
         ));
         assert_eq!(
             remote(page, format!("sha256sum {path} | cut -c1-12"))
@@ -471,12 +471,12 @@ fn a_conflicting_save_is_not_written() {
         let first = save(2, b"first").await.unwrap();
         assert!(matches!(
             done(&first),
-            Changed::Saved(SaveResult::Committed { .. })
+            Changed::Saved { result: SaveResult::Committed { .. }, .. }
         ));
         let second = save(3, b"second version").await.unwrap();
         assert!(matches!(
             done(&second),
-            Changed::Saved(SaveResult::Conflict { .. })
+            Changed::Saved { result: SaveResult::Conflict { .. }, .. }
         ));
         assert_eq!(remote(page, format!("cat {path}")).await, "first");
         let kept = page

@@ -44,6 +44,7 @@ import com.briqt.moke.terminal.sftp.RemoteEntry
 import com.briqt.moke.terminal.sftp.RemoteFileContent
 import com.briqt.moke.terminal.sftp.RemotePath
 import com.briqt.moke.terminal.sftp.RenameValidation
+import com.briqt.moke.terminal.sftp.SaveReply
 import com.briqt.moke.terminal.sftp.KernelFiles
 import com.briqt.moke.terminal.sftp.TextCharset
 import com.briqt.moke.terminal.sftp.UploadDestination
@@ -797,7 +798,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         viewerJob = scope.launch {
             val self = kotlin.coroutines.coroutineContext[Job]
             try {
-                val result = try {
+                val reply = try {
                     withContext(Dispatchers.IO) {
                         work.execute(ticket) { s ->
                             s.saveTextFile(request.path, evidence, body, text.decoded, request.reviewOnly)
@@ -806,10 +807,11 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
                 } catch (_: Exception) {
                     // Nothing was written. A cancelled job means the document is gone, not that the page ended.
                     currentCoroutineContext().ensureActive()
-                    SaveResult.NotWritten(SaveStage.VERIFY, SaveReason.Failed, false)
+                    SaveReply(SaveResult.NotWritten(SaveStage.VERIFY, SaveReason.Failed, false))
                 }
+                val result = reply.result
                 fun FileViewerUiState.finish(attached: Boolean) = finishSave(
-                    request, result, appContext.saveMessage(result), attached,
+                    request, reply, appContext.saveMessage(result), attached,
                     appContext.localized(R.string.sftp_save_again), appContext.localized(R.string.sftp_save_ahead),
                 )
                 var refresh = false

@@ -40,7 +40,7 @@ class SftpSaveMessagesTest {
             assertEquals("", context.saveMessage(SaveResult.Committed(evidence)))
             for ((result, word) in listOf(
                 SaveResult.CommittedNeedsRefresh(SaveReason.Failed) to if (zh) "已保存" else "Saved",
-                SaveResult.Unknown(SaveStage.RENAME, true) to if (zh) "未知" else "unknown",
+                SaveResult.Unknown(SaveStage.RENAME, true) to if (zh) "没有收到" else "No reply",
                 SaveResult.PossiblyPartial(SaveStage.WRITE) to if (zh) "不完整" else "incomplete",
                 SaveResult.Conflict(evidence, true) to if (zh) "临时文件" else "temporary file",
                 SaveResult.NotWritten(SaveStage.PERMISSIONS, SaveReason.Failed, false) to

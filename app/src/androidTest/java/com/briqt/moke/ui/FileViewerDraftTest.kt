@@ -11,6 +11,7 @@ import com.briqt.moke.core.uniffi.SftpAttrs
 import com.briqt.moke.terminal.sftp.DecodedText
 import com.briqt.moke.terminal.sftp.LineEnding
 import com.briqt.moke.terminal.sftp.RemoteFileContent
+import com.briqt.moke.terminal.sftp.SaveReply
 import com.briqt.moke.terminal.sftp.TextCharset
 import com.briqt.moke.terminal.sftp.ViewerFormat
 import com.briqt.moke.terminal.sftp.freeze
@@ -71,7 +72,7 @@ class FileViewerDraftTest {
     }
 
     private fun MokeActivityFixture.written(request: EditorSave) =
-        onActivity { viewer.value = viewer.value.finishSave(request, SaveResult.Committed(evidence), "") }
+        onActivity { viewer.value = viewer.value.finishSave(request, SaveReply(SaveResult.Committed(evidence)), "") }
 
     /** Undone to the opened text during the save. The answer overtakes the news that nothing differs from it. */
     @Test

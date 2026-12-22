@@ -3,6 +3,7 @@ package com.briqt.moke.ui
 import com.briqt.moke.core.uniffi.SaveResult
 import com.briqt.moke.terminal.sftp.FileEvidence
 import com.briqt.moke.terminal.sftp.RemoteFileContent
+import com.briqt.moke.terminal.sftp.SaveReply
 import com.briqt.moke.terminal.sftp.freeze
 
 /** The operation ID belongs to a single FilesWork page and is never reused. */
@@ -14,6 +15,8 @@ class EditorSave internal constructor(
     internal val body: String,
     internal val expected: FileEvidence,
     internal val reviewOnly: Boolean,
+    /** On a question that follows a check: what the check says about the save before it. */
+    internal val checked: CheckedSave? = null,
 )
 
 /**
@@ -23,9 +26,23 @@ class EditorSave internal constructor(
 class UnsettledSave internal constructor(
     /** The write itself was confirmed. Only what it left could not be read back. */
     val written: Boolean,
+    /** Digest of what was sent. */
+    internal val sent: ByteArray?,
     /** What a check starts from. It need not belong to the text shown and never lets a save write. */
     internal val expected: FileEvidence,
 )
+
+/** Whose text a check found in the file. */
+enum class CheckedFile { DRAFT, SENT, OTHER, UNREAD }
+
+class CheckedSave(val written: Boolean, val file: CheckedFile)
+
+private fun UnsettledSave.checked(reply: SaveReply) = CheckedSave(written, when {
+    reply.file == null -> CheckedFile.UNREAD
+    reply.file.contentEquals(reply.draft) -> CheckedFile.DRAFT
+    reply.file.contentEquals(sent) -> CheckedFile.SENT
+    else -> CheckedFile.OTHER
+})
 
 /** [count] is the save the editor compared its text with. That nothing differs from an earlier one says nothing about the file as it is now. */
 internal fun FileViewerUiState.editorChanged(count: Int, dirty: Boolean, undo: Boolean, redo: Boolean) =
@@ -47,24 +64,25 @@ internal fun FileViewerUiState.confirmation(id: Long, operation: Long?): EditorS
  * [again] asks to save once more to be asked, [ahead] says that only an earlier version was saved.
  */
 internal fun FileViewerUiState.finishSave(
-    request: EditorSave, result: SaveResult, message: String, attached: Boolean = true, again: String = "", ahead: String = "",
+    request: EditorSave, reply: SaveReply, message: String, attached: Boolean = true, again: String = "", ahead: String = "",
 ): FileViewerUiState {
     val text = content as? RemoteFileContent.Text ?: return this
     if (!active || savingId != request.id || path != request.path || documentRevision != request.documentRevision) return this
     val editing = docMode == DocViewMode.EDIT
     val moved = editRevision != request.editRevision
     val finished = copy(savingId = null, pendingSave = null, saveError = message)
-    return when (result) {
+    return when (val result = reply.result) {
         is SaveResult.Conflict -> if (!editing || moved || !attached) finished.copy(
             saveError = if (editing) "$again $message".trim() else message,
         ) else finished.copy(
             pendingSave = EditorSave(
                 request.id, path, documentRevision, editRevision, request.body, result.observed.freeze(), request.reviewOnly,
+                unsettled?.checked(reply),
             ),
         )
         is SaveResult.NotWritten -> finished
         is SaveResult.PossiblyPartial, is SaveResult.Unknown ->
-            finished.copy(unsettled = UnsettledSave(written = false, request.expected))
+            finished.copy(unsettled = UnsettledSave(written = false, reply.draft, request.expected))
         is SaveResult.Committed, is SaveResult.CommittedNeedsRefresh -> {
             val unread = result is SaveResult.CommittedNeedsRefresh
             val updated = if (result is SaveResult.Committed) result.snapshot.freeze().snapshot()
@@ -72,7 +90,7 @@ internal fun FileViewerUiState.finishSave(
             finished.copy(
                 content = text.copy(snapshot = updated, decoded = text.decoded.copy(text = request.body)),
                 dirty = editing || moved,
-                unsettled = if (unread && (editing || moved)) UnsettledSave(written = true, request.expected) else null,
+                unsettled = if (unread && (editing || moved)) UnsettledSave(written = true, reply.draft, request.expected) else null,
                 saveError = if (unread && (editing || moved)) ahead else message,
                 savedCount = savedCount + 1,
             )

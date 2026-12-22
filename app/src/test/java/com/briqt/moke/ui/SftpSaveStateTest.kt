@@ -9,7 +9,9 @@ import com.briqt.moke.core.uniffi.SftpAttrs
 import com.briqt.moke.terminal.sftp.DecodedText
 import com.briqt.moke.terminal.sftp.LineEnding
 import com.briqt.moke.terminal.sftp.RemoteFileContent
+import com.briqt.moke.terminal.sftp.SaveReply
 import com.briqt.moke.terminal.sftp.TextCharset
+import com.briqt.moke.terminal.sftp.TextCodec
 import com.briqt.moke.terminal.sftp.ViewerFormat
 import com.briqt.moke.terminal.sftp.freeze
 import java.io.Closeable
@@ -36,17 +38,18 @@ class SftpSaveStateTest {
             val input = wire.copy(attrs = attrs)
             val frozen = input.freeze()
             val snapshot = frozen.snapshot().copy(size = 90)
-            val submit = checkNotNull(snapshot.evidence).request(snapshot.path, request.body, meta, false)
+            val draft = TextCodec.encodeText(request.body, meta.charset, meta.hasBom, meta.lineEnding)
+            val submit = checkNotNull(snapshot.evidence).request(snapshot.path, draft, false)
             assertEquals(input, submit.expected)
             assertArrayEquals(byteArrayOf(-1, -2, 97, 0, 13, 0, 10, 0), submit.bytes)
-            val check = frozen.request(snapshot.path, request.body, meta, true)
+            val check = frozen.request(snapshot.path, draft, true)
             assertTrue(check.reviewOnly && check.bytes.isEmpty())
         }
     }
 
     @Test fun dialogsBelongToOneOperationAndOneDraft() {
         val conflict = SaveResult.Conflict(wire, false)
-        val shown = current.finishSave(request, conflict, "")
+        val shown = current.finishSave(request, SaveReply(conflict), "")
         wire.attrs?.mtime = 9u
         wire.link?.raw = "other"
         val pending = checkNotNull(shown.confirmation(7, 7))
@@ -61,19 +64,19 @@ class SftpSaveStateTest {
         assertNull(shown.copy(path = "/other").confirmation(7, 7))
         assertNull(shown.copy(documentRevision = 3).confirmation(7, 7))
         assertNull(shown.editorChanged(0, true, true, false).confirmation(7, 7))
-        val edited = current.editorChanged(0, true, true, false).finishSave(request, conflict, "", again = "changed")
+        val edited = current.editorChanged(0, true, true, false).finishSave(request, SaveReply(conflict), "", again = "changed")
         assertNull(edited.pendingSave)
         assertEquals("changed", edited.saveError)
     }
 
     @Test fun onlyTheEditorSaysThatNothingWasTypedSinceTheSave() {
         for (result in listOf(SaveResult.Committed(wire), SaveResult.CommittedNeedsRefresh(SaveReason.Failed))) {
-            val written = current.finishSave(request, result, "message", ahead = "ahead")
+            val written = current.finishSave(request, SaveReply(result), "message", ahead = "ahead")
             assertEquals(1, written.savedCount)
             val text = written.content as RemoteFileContent.Text
             assertEquals(request.body, text.decoded.text)
             assertEquals(result is SaveResult.Committed, text.snapshot.evidence != null)
-            assertSame(written, written.finishSave(request, result, ""))
+            assertSame(written, written.finishSave(request, SaveReply(result), ""))
             // Until then more may have been typed than was reported.
             assertEquals(DocViewMode.EDIT, written.docMode)
             assertTrue(written.unsaved && written.canSave)
@@ -86,7 +89,7 @@ class SftpSaveStateTest {
             val again = written.copy(savingId = 8)
             assertSame(again, again.savedShown(1, ""))
             val second = EditorSave(8, "/doc", 2, 1, request.body, wire.freeze(), false)
-            val doubt = again.finishSave(second, SaveResult.PossiblyPartial(SaveStage.WRITE), "in doubt")
+            val doubt = again.finishSave(second, SaveReply(SaveResult.PossiblyPartial(SaveStage.WRITE)), "in doubt")
             assertSame(doubt, doubt.savedShown(1, ""))
 
             val shown = written.savedShown(1, "refresh")
@@ -100,7 +103,7 @@ class SftpSaveStateTest {
         val lost = current.editorLost()
         assertEquals(DocViewMode.PREVIEW, lost.docMode)
         assertTrue(lost.saving && lost.unsaved)
-        fun FileViewerUiState.ends(result: SaveResult) = finishSave(request, result, "message", again = "save again")
+        fun FileViewerUiState.ends(result: SaveResult) = finishSave(request, SaveReply(result), "message", again = "save again")
         for (result in listOf(
             SaveResult.Unknown(SaveStage.RENAME, true), SaveResult.PossiblyPartial(SaveStage.WRITE),
             SaveResult.NotWritten(SaveStage.OPEN, SaveReason.Denied, false), SaveResult.Conflict(wire, false),
@@ -123,12 +126,35 @@ class SftpSaveStateTest {
             SaveResult.Unknown(SaveStage.RENAME, true),
             SaveResult.PossiblyPartial(SaveStage.CLOSE),
         )) {
-            val failed = current.finishSave(request, result, "message")
+            val failed = current.finishSave(request, SaveReply(result), "message")
             assertEquals(0, failed.savedCount)
             assertTrue(failed.dirty && !failed.saving)
             assertSame(current.content, failed.content)
             assertEquals(result !is SaveResult.NotWritten, failed.unsettled != null)
         }
+    }
+
+    @Test fun aCheckSaysWhoseTextTheFileHolds() {
+        val (sent, draft, other) = List(3) { byteArrayOf(it.toByte()) }
+        val doubt = current.finishSave(request, SaveReply(SaveResult.Unknown(SaveStage.RENAME, true), sent), "")
+        val check = EditorSave(8, request.path, 2, 1, "b\n", request.expected, true)
+        fun FileViewerUiState.asked(file: ByteArray?, now: ByteArray = draft) =
+            copy(savingId = check.id).finishSave(check, SaveReply(SaveResult.Conflict(wire, false), now, file), "").pendingSave?.checked
+        for ((file, expected) in listOf(
+            draft to CheckedFile.DRAFT, sent to CheckedFile.SENT, other to CheckedFile.OTHER, null to CheckedFile.UNREAD,
+        )) assertEquals(expected, doubt.asked(file)?.file)
+        // Unchanged since it was sent, the draft is what the file holds.
+        assertEquals(CheckedFile.DRAFT, doubt.asked(sent, now = sent)?.file)
+        // Of two saves in doubt the later one counts.
+        val again = doubt.copy(savingId = request.id).finishSave(request, SaveReply(SaveResult.PossiblyPartial(SaveStage.WRITE), other), "")
+        assertEquals(CheckedFile.SENT, again.asked(other)?.file)
+        assertFalse(checkNotNull(again.asked(other)).written)
+        // The file changed once more after the answer. It was not read this time, and the first save is still in doubt.
+        val confirmed = EditorSave(9, request.path, 2, 1, "b\n", request.expected, false)
+        val asked = doubt.copy(savingId = 9).finishSave(confirmed, SaveReply(SaveResult.Conflict(wire, false), draft), "").pendingSave?.checked
+        assertEquals(CheckedFile.UNREAD, asked?.file)
+        // An ordinary conflict has no save before it to speak of.
+        assertNull(checkNotNull(current.finishSave(request, SaveReply(SaveResult.Conflict(wire, false), draft, sent), "").pendingSave).checked)
     }
 
     @Test fun retiredPagesCannotPublishOrConsumeEvenAtTheSamePath() {
@@ -137,9 +163,9 @@ class SftpSaveStateTest {
         work.detach()
         val next = work.attach(Closeable {})
         assertFalse(work.commit(old) { error("stale publication") })
-        val shown = current.finishSave(request, SaveResult.Conflict(wire, false), "")
+        val shown = current.finishSave(request, SaveReply(SaveResult.Conflict(wire, false)), "")
         assertNull(shown.confirmation(request.id, next.operation))
         val other = current.copy(savingId = next.operation)
-        assertSame(other, other.finishSave(request, SaveResult.Committed(wire), ""))
+        assertSame(other, other.finishSave(request, SaveReply(SaveResult.Committed(wire)), ""))
     }
 }

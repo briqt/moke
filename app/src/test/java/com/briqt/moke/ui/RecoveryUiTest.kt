@@ -50,6 +50,7 @@ import com.briqt.moke.terminal.sftp.DecodedText
 import com.briqt.moke.terminal.sftp.FileEvidence
 import com.briqt.moke.terminal.sftp.LineEnding
 import com.briqt.moke.terminal.sftp.RemoteFileContent
+import com.briqt.moke.terminal.sftp.SaveReply
 import com.briqt.moke.terminal.sftp.SftpAttributes
 import com.briqt.moke.terminal.sftp.TextCharset
 import com.briqt.moke.terminal.sftp.ViewerFormat
@@ -161,7 +162,7 @@ class RecoveryUiTest {
                     override fun rendererPriorityAtExit() = 0
                 })
                 rendered()
-                state = state.finishSave(request, result, if (result is SaveResult.Committed) "" else "in doubt")
+                state = state.finishSave(request, SaveReply(result), if (result is SaveResult.Committed) "" else "in doubt")
                 val lost = result !is SaveResult.Committed || moved
                 val texts = rendered().mapNotNull { it.text() }
                 assertEquals(lost, app.getString(R.string.viewer_editor_gone_message) in texts)

@@ -307,11 +307,7 @@ fun FileViewerScreen(
                             enabled = state.canSave,
                             modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
                         ) {
-                            Text(stringResource(when {
-                                state.saving -> R.string.action_saving
-                                state.unsettled != null -> R.string.sftp_save_check
-                                else -> R.string.action_save
-                            }))
+                            Text(stringResource(if (state.saving) R.string.action_saving else R.string.action_save))
                         }
                     } else {
                         if (hasPreviewToggle && !rendererGone) {
@@ -733,30 +729,47 @@ fun FileViewerScreen(
         )
     }
 
-    state.pendingSave?.let { pending ->
-        val attrs = pending.expected.attributes
-        val missing = attrs == null
-        val question = stringResource(when {
-            missing -> R.string.sftp_save_missing_prompt
-            pending.expected.rawLink != null -> R.string.sftp_save_link
-            pending.reviewOnly -> R.string.sftp_save_review
-            else -> R.string.viewer_conflict_message
-        })
-        val details = if (attrs?.size != null && attrs.mtime != null) {
-            val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", LocalLocale.current.platformLocale)
-                .format(Date(attrs.mtime * 1000))
-            "${RemotePath.formatSize(attrs.size)} · $time"
-        } else null
-        ConfirmDialog(
-            title = stringResource(if (pending.reviewOnly) R.string.sftp_save_check else R.string.viewer_conflict_title),
-            message = listOfNotNull(details, question, state.saveError.takeIf { it.isNotBlank() }).joinToString("\n"),
-            confirmLabel = stringResource(if (missing) R.string.sftp_save_recreate else R.string.files_overwrite_confirm),
-            dismissLabel = stringResource(R.string.action_cancel),
-            destructive = true,
-            onConfirm = { onConfirmConflictOverwrite(pending.id) },
-            onDismiss = { onDismissConflict(pending.id) },
-        )
-    }
+    state.pendingSave?.let { SaveQuestion(it, state.saveError, onConfirmConflictOverwrite, onDismissConflict) }
+}
+
+/** Asks before a save replaces, or creates anew, a file that is not what the document was read from. */
+@Composable
+internal fun SaveQuestion(pending: EditorSave, note: String, onConfirm: (Long) -> Unit, onDismiss: (Long) -> Unit) {
+    val attrs = pending.expected.attributes
+    val missing = attrs == null
+    val checked = pending.checked
+    val question = stringResource(when {
+        missing -> R.string.sftp_save_missing_prompt
+        pending.expected.rawLink != null -> R.string.sftp_save_link
+        else -> when (checked?.file) {
+            null -> R.string.viewer_conflict_message
+            CheckedFile.DRAFT -> R.string.sftp_save_matches_draft
+            CheckedFile.SENT -> R.string.sftp_save_matches_sent
+            CheckedFile.OTHER -> R.string.sftp_save_matches_neither
+            CheckedFile.UNREAD -> R.string.sftp_save_not_compared
+        }
+    })
+    val before = checked?.let { stringResource(if (it.written) R.string.sftp_save_unread else R.string.sftp_save_unanswered) }
+    // Neither this check nor the next save can stop a request the server has not handled yet.
+    val late = checked?.takeIf { !it.written }?.let { stringResource(R.string.sftp_save_late) }
+    val details = if (attrs?.size != null && attrs.mtime != null) {
+        val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", LocalLocale.current.platformLocale)
+            .format(Date(attrs.mtime * 1000))
+        "${RemotePath.formatSize(attrs.size)} · $time"
+    } else null
+    ConfirmDialog(
+        title = stringResource(if (checked != null) R.string.sftp_save_check else R.string.viewer_conflict_title),
+        message = listOfNotNull(details, before, question, late, note.takeIf { it.isNotBlank() }).joinToString("\n"),
+        confirmLabel = stringResource(when {
+            missing -> R.string.sftp_save_recreate
+            checked?.file == CheckedFile.DRAFT && pending.expected.rawLink == null -> R.string.sftp_save_rewrite
+            else -> R.string.files_overwrite_confirm
+        }),
+        dismissLabel = stringResource(R.string.action_cancel),
+        destructive = true,
+        onConfirm = { onConfirm(pending.id) },
+        onDismiss = { onDismiss(pending.id) },
+    )
 }
 
 private fun jsModeOf(content: RemoteFileContent.Text, mode: DocViewMode) = when {

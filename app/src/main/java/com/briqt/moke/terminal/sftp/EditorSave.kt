@@ -3,6 +3,13 @@ package com.briqt.moke.terminal.sftp
 import com.briqt.moke.core.uniffi.SaveEvidence
 import com.briqt.moke.core.uniffi.SaveLink
 import com.briqt.moke.core.uniffi.SaveRequest
+import com.briqt.moke.core.uniffi.SaveResult
+
+/**
+ * How a save ended, with the SHA-256 of the text it was given and, after a check, of the file it found. The digests
+ * only word a question and never decide whether to write.
+ */
+internal class SaveReply(val result: SaveResult, val draft: ByteArray? = null, val file: ByteArray? = null)
 
 /** Keep mutable binding records out of the viewer and its confirmation state. */
 @ConsistentCopyVisibility
@@ -13,14 +20,13 @@ data class FileEvidence internal constructor(
     val resolvedLink: String?,
     val recreateMask: UInt?,
 ) {
-    internal fun request(path: String, content: String, meta: DecodedText, reviewOnly: Boolean): SaveRequest {
-        require(meta.canEdit && this.path == path)
+    /** [draft] is the encoded text; a check never hands it on. */
+    internal fun request(path: String, draft: ByteArray, reviewOnly: Boolean): SaveRequest {
+        require(this.path == path)
         val attrs = attributes?.wire()
         val link = rawLink?.let { SaveLink(it, requireNotNull(resolvedLink)) }
         return SaveRequest(
-            path, SaveEvidence(this.path, attrs, link, recreateMask),
-            if (reviewOnly) byteArrayOf() else TextCodec.encodeText(content, meta.charset, meta.hasBom, meta.lineEnding),
-            reviewOnly,
+            path, SaveEvidence(this.path, attrs, link, recreateMask), if (reviewOnly) byteArrayOf() else draft, reviewOnly,
         )
     }
 
