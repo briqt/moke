@@ -641,6 +641,72 @@ async fn a_failed_silent_refresh_blocks_resume_until_the_next_success() {
     .await;
 }
 
+/// The backend that a failed refresh left in place may turn out to work. Then
+/// nothing has to replace it. A reply that was only late does not say so once
+/// the path has changed.
+#[tokio::test(start_paused = true)]
+async fn a_reply_forgives_a_failed_refresh_unless_the_path_changed() {
+    for changed in [false, true] {
+        bounded(async {
+            let (tx, mut rx) = mpsc::channel(1);
+            let (pools, socket, driver, client, _) = setup(Some(tx)).await;
+            let trace = Arc::new(Trace::default());
+            let driver = driver.observed(trace.clone());
+            let received = &trace.received;
+            let mut health = client.control.health();
+            // Each acknowledges what was sent before it.
+            let mut reply = async |number: usize, addr, counts: bool| {
+                let state = unhex(QUIET[number]);
+                socket.send_to(&state, addr).await.unwrap();
+                while received.load(std::sync::atomic::Ordering::Relaxed) <= number {
+                    tokio::task::yield_now().await;
+                }
+                if counts {
+                    let online = |s: &MoshHealth| s.status == MoshStatus::Online;
+                    health.wait_for(online).await.unwrap();
+                }
+            };
+            let scenario = async {
+                let addr = relayed(&socket, 0).await;
+                reply(0, addr, true).await;
+                advance(Duration::from_secs(10)).await;
+                assert_eq!(relayed(&socket, 1).await, addr);
+                let probe = rx.recv().await.unwrap();
+                assert!(!probe.request.needed);
+                if changed {
+                    client.control.path_changed();
+                }
+                probe.finish(false);
+                reply(1, addr, !changed).await;
+                advance(Duration::from_secs(1)).await;
+                client.control.suspend();
+                advance(Duration::from_secs(1)).await;
+                client.control.resume();
+                let mut sent = 2;
+                if !changed {
+                    assert_eq!(relayed(&socket, sent).await, addr);
+                    sent += 1;
+                }
+                // Asked for again ten seconds after the reply, or after the
+                // request before it where the reply does not count.
+                let wait = if changed { 7_999 } else { 7_998 };
+                advance(Duration::from_millis(wait)).await;
+                assert!(rx.try_recv().is_err());
+                advance(Duration::from_millis(2)).await;
+                let next = rx.recv().await.unwrap();
+                assert_eq!(next.request.needed, changed);
+                next.finish(true);
+                assert_eq!(relayed(&socket, sent).await, addr);
+                client.control.close();
+                client.control.revoke();
+            };
+            let (result, ()) = tokio::join!(biased; driver.run(&pools), scenario);
+            assert_eq!(result, Err(Error::Closed));
+        })
+        .await;
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn stopping_releases_the_lease_key_while_a_final_receipt_is_held() {
     bounded(async {
@@ -1052,14 +1118,27 @@ fn one_refresh_per_interval_only_the_current_result_can_probe() {
     assert!(r.start(30001, 2, 20000, false).is_none());
     let third = r.start(30002, 2, 20000, false).unwrap();
     assert!(r.finish(third, 2, true));
-    assert_eq!(r.due(2, 39900), Some(49900));
+    assert_eq!(r.due(2, 39900, false), Some(49900));
     let fourth = r.start(49900, 2, 39900, false).unwrap();
+    // Nothing came back before the answer, nor since: it is asked for again.
     assert!(!r.finish(fourth, 2, false));
-    assert!(r.blocks_resume(51000, 2, 50000));
-    assert_eq!(r.due(2, 50000), Some(59900));
-    let fifth = r.start(59900, 2, 50000, false).unwrap();
-    assert!(r.finish(fifth, 2, true));
-    assert!(!r.blocks_resume(59901, 2, 50000));
+    assert!(r.blocks_resume(51000, 2, 39900));
+    assert_eq!(r.due(2, 39900, false), Some(59900));
+    // A reply over the backend that stayed lets it go on, but does not send
+    // while a refresh has to come first, nor on another path.
+    assert!(!r.blocks_resume(51000, 2, 50000));
+    assert_eq!(r.due(2, 50000, false), Some(60000));
+    assert_eq!(r.due(2, 50000, true), Some(59900));
+    assert_eq!(r.due(3, 50000, false), Some(59900));
+    // The silence after that counts from the reply.
+    assert!(r.blocks_resume(60000, 2, 50000));
+    let fifth = r.start(60000, 2, 50000, false).unwrap();
+    // One that came while the refresh was out counts just the same.
+    assert!(!r.finish(fifth, 2, false));
+    assert!(!r.blocks_resume(60001, 2, 60000));
+    let sixth = r.start(70000, 2, 60000, false).unwrap();
+    assert!(r.finish(sixth, 2, true));
+    assert!(!r.blocks_resume(70001, 2, 60002));
 }
 
 // Synthetic server packets with a zero test key. Group one draws "first",

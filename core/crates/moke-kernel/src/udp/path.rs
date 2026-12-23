@@ -24,14 +24,19 @@ pub struct Request {
 pub(super) struct Refresh {
     serial: u64,
     handled: u64,
-    failed: bool,
+    /// The latest reply when the refresh that failed last was asked for.
+    failed: Option<u64>,
     next: u64,
-    pending: Option<Request>,
+    pending: Option<(Request, u64)>,
 }
 
 impl Refresh {
-    fn needed_at(&self, path: u64, replied: u64) -> u64 {
-        if self.handled != path || self.failed {
+    /// A refresh that failed left the backend in place. A reply since then
+    /// shows that it carries datagrams after all, so the wait starts over. It
+    /// shows nothing while sending is `blocked`: then only a refresh helps.
+    fn needed_at(&self, path: u64, replied: u64, blocked: bool) -> u64 {
+        let silent = self.failed.is_some_and(|before| replied <= before);
+        if blocked || self.handled != path || silent {
             0
         } else {
             replied.saturating_add(INTERVAL)
@@ -39,17 +44,17 @@ impl Refresh {
     }
 
     pub fn blocks_resume(&self, now: u64, path: u64, replied: u64) -> bool {
-        self.pending.is_some() || now >= self.needed_at(path, replied)
+        self.pending.is_some() || now >= self.needed_at(path, replied, false)
     }
 
-    pub fn due(&self, path: u64, replied: u64) -> Option<u64> {
+    pub fn due(&self, path: u64, replied: u64, blocked: bool) -> Option<u64> {
         self.pending
             .is_none()
-            .then(|| self.next.max(self.needed_at(path, replied)))
+            .then(|| self.next.max(self.needed_at(path, replied, blocked)))
     }
 
     pub fn start(&mut self, now: u64, path: u64, replied: u64, needed: bool) -> Option<Request> {
-        if now < self.due(path, replied)? {
+        if now < self.due(path, replied, needed)? {
             return None;
         }
         self.serial += 1;
@@ -59,20 +64,20 @@ impl Refresh {
             needed,
         };
         self.next = now.saturating_add(INTERVAL);
-        self.pending = Some(request);
+        self.pending = Some((request, replied));
         Some(request)
     }
 
     pub fn finish(&mut self, request: Request, path: u64, success: bool) -> bool {
-        if self.pending != Some(request) {
+        let Some((_, replied)) = self.pending.take_if(|(asked, _)| *asked == request) else {
             return false;
-        }
-        self.pending = None;
-        self.failed = !success || path != request.path;
-        if !self.failed {
+        };
+        if success && path == request.path {
+            self.failed = None;
             self.handled = path;
             return true;
         }
+        self.failed = Some(replied);
         false
     }
 }
