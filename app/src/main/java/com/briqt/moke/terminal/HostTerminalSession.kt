@@ -3,6 +3,9 @@ package com.briqt.moke.terminal
 import android.util.Log
 import com.briqt.moke.core.uniffi.VtSize
 import com.termux.view.TerminalSession
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * What a view shows of [terminal]: its screen, from the first size until the disposal, and whether it still runs.
@@ -18,6 +21,11 @@ internal class HostTerminalSession(
     @Volatile private var ended: Int? = null
     private var broken = false
     private var disposed = false
+    private val starting = MutableStateFlow(false)
+    /** Whether the first size made [terminal] start. Before that nothing connects, and nothing ends either. */
+    val started: StateFlow<Boolean> = starting.asStateFlow()
+    /** Runs once, just before [terminal] starts. */
+    var onStart: (() -> Unit)? = null
 
     override fun getEmulator(): KernelScreen? = screen
     override fun isRunning() = ended == null
@@ -46,6 +54,8 @@ internal class HostTerminalSession(
         screen = created
         created.observeVisibility()
         try {
+            starting.value = true
+            onStart?.invoke()
             terminal.start(this)
         } catch (failure: Exception) {
             fail("Not started", failure)

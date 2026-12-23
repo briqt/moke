@@ -160,6 +160,12 @@ class TermSession internal constructor(
         metadata.update(tmuxState.value, alive.value)
         metadata.onDirectory(rawUri)
     }
+    /**
+     * Whether this session needs the application kept alive. Until its page first opens it has no connection, only a
+     * place in the list, which is worth a service while the user is here to open it and not after they left.
+     */
+    internal fun needsKeepAlive(appVisible: Boolean): Boolean =
+        keepAliveEligible && alive.value && (session.started.value || appVisible)
     internal fun endMetadata() { metadata.end() }
     internal fun refreshAutomaticTitle() {
         val tmux = tmuxState.value
@@ -309,6 +315,7 @@ class SessionManager internal constructor(
         controller.onActivity = { ts.lastActivityAt = System.currentTimeMillis() }
         // An observation-only connection is handed off separately before its first measurement.
         if (temporaryObserver) return ts
+        session.onStart = { MokeSessionService.ensureRunning(appContext) }
         tmux.beforePublish(ts)
         _sessions.update { it + ts }
         tmux.registered(ts)

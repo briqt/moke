@@ -30,15 +30,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.onStart
 
 /**
- * 前台服务：只要还有需要后台保活的活动会话（`keepAliveEligible && alive`）就常驻，借前台服务优先级
+ * 前台服务：只要还有需要后台保活的会话（[TermSession.needsKeepAlive]）就常驻，借前台服务优先级
  * 让退后台/关屏时进程不被冻结或回收。唤醒锁（及 Android 11–13 的高性能 Wi-Fi 锁）受「后台保持唤醒」开关控制，
  * 且仅在应用退到后台后按需持有、回到前台即释放；Android 14+ 不持有后台无效的低延迟 Wi-Fi 锁。
  */
@@ -60,32 +60,18 @@ class MokeSessionService : Service() {
         super.onCreate()
         ensureChannel(this)
         initLocks()
-        val sessions = (application as MokeApplication).sessions
-        sessions.sessions
-            .flatMapLatest { list ->
-                val eligible = list.filter { it.keepAliveEligible }
-                if (eligible.isEmpty()) {
-                    flowOf(false)
-                } else {
-                    combine(eligible.map { it.alive }) { aliveFlags ->
-                        aliveFlags.any { it }
-                    }
-                }
-            }
-            .distinctUntilChanged()
-            .onEach { hasLive ->
-                currentHasLive = hasLive
-                if (!hasLive) {
-                    releaseLocks()
-                }
-                when (fgsState.onWorkChanged(hasLive, ::stopSelfResult)) {
-                    FgsUpdateAction.NOTIFY -> syncLocks()
-                    FgsUpdateAction.STOP_FOREGROUND -> {
-                        releaseLocks()
-                        clearForegroundRunning()
-                        stopForegroundCompat()
-                    }
-                    FgsUpdateAction.NONE -> syncLocks()
+        val sessions = (application as MokeApplication).sessions.sessions
+        // 这些变化只说明该重看一次；结论总由 hasLiveSessions 按当下状态得出，与启动时同一个条件。
+        val changes = sessions.flatMapLatest { list ->
+            list.flatMap { listOf(it.alive, it.session.started) }.merge().onStart { emit(true) }
+        }
+        merge(changes, TerminalAlerts.appVisibleFlow)
+            .onEach {
+                currentHasLive = hasLiveSessions(this)
+                syncLocks()
+                if (fgsState.onWorkChanged(currentHasLive, ::stopSelfResult) == FgsUpdateAction.STOP_FOREGROUND) {
+                    clearForegroundRunning()
+                    stopForegroundCompat()
                 }
             }
             .launchIn(scope)
@@ -97,10 +83,6 @@ class MokeSessionService : Service() {
                 currentWakeLockEnabled = enabled
                 syncLocks()
             }
-            .launchIn(scope)
-
-        TerminalAlerts.appVisibleFlow
-            .onEach { syncLocks() }
             .launchIn(scope)
     }
 
@@ -281,7 +263,7 @@ class MokeSessionService : Service() {
                 ?.sessions
                 ?.sessions
                 ?.value
-                ?.any { it.keepAliveEligible && it.alive.value } == true
+                ?.any { it.needsKeepAlive(TerminalAlerts.appVisible) } == true
 
         internal fun syncOngoingNotificationIfRunning() {
             val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
