@@ -25,6 +25,8 @@ fingerprint() {
       core/Cargo.lock \
       core/rust-toolchain.toml \
       scripts/build-rust-core.sh \
+      scripts/fixtures/licenses/MPL-2.0.txt \
+      scripts/notices.py \
       scripts/verify-rust-core.sh
     find core/crates scripts/vt \( -type f -o -type l \) ! -name '*.pyc' -print0
   ) | LC_ALL=C sort -z | while IFS= read -r -d '' path; do
@@ -44,10 +46,11 @@ output_tree_hash() {
   [ -s "$dir/native/host/libghostty-vt.a" ] || return 1
   [ -s "$dir/native/android/libghostty-vt.a" ] || return 1
   [ -s "$dir/native/NOTICES.txt" ] || return 1
+  [ -s "$dir/assets/notices/rust.txt" ] || return 1
   [ -s "$dir/kotlin/com/briqt/moke/core/uniffi/moke_core.kt" ] || return 1
   (
     cd "$dir"
-    find jniLibs host kotlin native \( -type f -o -type l \) -print0
+    find assets jniLibs host kotlin native \( -type f -o -type l \) -print0
   ) | LC_ALL=C sort -z | while IFS= read -r -d '' rel; do
     [ ! -L "$dir/$rel" ] || exit 1
     hash="$(file_hash "$dir/$rel")" || exit 1

@@ -1,6 +1,6 @@
 # 第三方组件与许可
 
-以下组件保留各自的版权与许可。本文是组件说明，不替代各项目的完整许可文本。
+以下组件保留各自的版权与许可。本文是组件说明，不替代各项目的完整许可文本。许可文本随 APK 提供，位于 `assets/` 下的 `build/NOTICES.txt`、`notices/` 与 `viewer/NOTICES.txt`。
 
 ## 内置终端源码
 
@@ -10,7 +10,7 @@
 
 ## 原生终端引擎
 
-`libmoke_core.so` 静态链接 [libghostty-vt](https://github.com/ghostty-org/ghostty) 1.1.0（MIT，Mitchell Hashimoto 与 Ghostty 贡献者）。对应上游提交为 `58deb5fb92503433c9da25047f9e7932b0ef1a2c`。本项目修改了区域指示符宽度、超限链接与八位控制序列处理，并增加了终端动作观察和输入状态读取接口。补丁和校验值见 [scripts/vt](scripts/vt/inputs.lock.json)。随包许可文本位于 APK 的 `assets/build/NOTICES.txt`。
+`libmoke_core.so` 静态链接 [libghostty-vt](https://github.com/ghostty-org/ghostty) 1.1.0（MIT，Mitchell Hashimoto 与 Ghostty 贡献者）。对应上游提交为 `58deb5fb92503433c9da25047f9e7932b0ef1a2c`。本项目修改了区域指示符宽度、超限链接与八位控制序列处理，并增加了终端动作观察和输入状态读取接口。补丁和校验值见 [scripts/vt](scripts/vt/inputs.lock.json)。许可文本位于 APK 的 `assets/build/NOTICES.txt`。
 
 | 组件 | 许可与用途 |
 |---|---|

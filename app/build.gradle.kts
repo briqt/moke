@@ -1,3 +1,5 @@
+import java.security.MessageDigest
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -105,6 +107,7 @@ android {
         getByName("main") {
             jniLibs.directories.add("libs/rust-core/jniLibs")
             kotlin.directories.add("libs/rust-core/kotlin")
+            assets.directories.add("libs/rust-core/assets")
         }
     }
 
@@ -223,6 +226,18 @@ tasks.matching { it.name == "preBuild" }.configureEach {
             val output = process.inputStream.bufferedReader().use { it.readText() }.trim()
             check(process.waitFor() == 0) { output }
             logger.lifecycle(output)
+        }
+        // The builders collect the notices of their own dependencies. Android libraries are listed by hand.
+        val notices = file("src/main/assets/notices/app.txt").readBytes()
+        val lines = notices.decodeToString().lines()
+        val unlisted = configurations["releaseRuntimeClasspath"].incoming.resolutionResult.allComponents
+            .mapNotNull { (it.id as? org.gradle.api.artifacts.component.ModuleComponentIdentifier)?.group }
+            .map { if (it.startsWith("androidx.")) "androidx.*" else it }.toSortedSet()
+            .filter { group -> lines.none { it.startsWith("$group ") } }
+        check(unlisted.isEmpty()) { "Add the licenses of $unlisted to app/src/main/assets/notices/app.txt" }
+        val digest = MessageDigest.getInstance("SHA-256").digest(notices).toHexString()
+        check(rootProject.file("scripts/app-notices.sha256").readText().startsWith("$digest ")) {
+            "Review app/src/main/assets/notices/app.txt against the upstream licenses, then update scripts/app-notices.sha256"
         }
     }
 }

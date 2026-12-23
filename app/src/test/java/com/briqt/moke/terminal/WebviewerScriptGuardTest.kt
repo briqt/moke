@@ -18,7 +18,7 @@ class WebviewerScriptGuardTest {
     private fun copyRepoWebviewerFixture(): File {
         val src = repoRoot()
         val dst = temporary.newFolder()
-        listOf("scripts/build-webviewer.sh", "scripts/verify-webviewer.sh", "webviewer/package.json", "webviewer/package-lock.json", "webviewer/build.mjs")
+        listOf("scripts/build-webviewer.sh", "scripts/notices.py", "scripts/verify-webviewer.sh", "webviewer/.npmrc", "webviewer/package.json", "webviewer/package-lock.json", "webviewer/build.mjs")
             .forEach { rel ->
                 val target = File(dst, rel)
                 target.parentFile?.mkdirs()
@@ -46,7 +46,7 @@ class WebviewerScriptGuardTest {
         val viewerDir = File(root, "app/src/main/assets/viewer")
         val files = viewerDir.listFiles().orEmpty()
         assertEquals(
-            setOf("viewer.css", "viewer.html", "viewer.js", "viewer.fingerprint"),
+            setOf("NOTICES.txt", "viewer.css", "viewer.html", "viewer.js", "viewer.fingerprint"),
             files.map { it.name }.toSet(),
         )
         files.forEach { f ->
@@ -57,6 +57,9 @@ class WebviewerScriptGuardTest {
 
     @Test
     fun `stale source or tampered bundle or unexpected file is rejected`() {
+        // Without an accepted copy to start from, the rejections below would prove nothing.
+        assertEquals(0, runVerify(copyRepoWebviewerFixture(), "check"))
+
         val staleSource = copyRepoWebviewerFixture()
         File(staleSource, "webviewer/src/viewer.css").appendText("\n/* modified */\n")
         assertEquals(1, runVerify(staleSource, "check"))

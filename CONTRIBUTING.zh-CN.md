@@ -145,6 +145,7 @@ Android 仪器测试工作流每周在模拟器上运行一次，也可手动启
 - 协议、连接规则、传输与存储数据放在 `core/`。`app/` 负责界面与 Android 系统能力，并实现 `terminal-view/` 的 `TerminalSession` 与 `TerminalEngine` 接口。
 - 尽量减少对内置 Apache-2.0 模块 `terminal-view/` 的修改，必要改动在模块 README 中说明。
 - 构建时会拒绝 `core/` 与 `netbridge/` 引入 GPL、AGPL 或 LGPL 依赖，可选用宽松许可的 Rust crate 除外。依赖变化时更新 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- 随 APK 提供的许可文本由构建脚本从 Rust、Go 与文件查看器依赖的锁定源码中收集。Android 库、字体与 `terminal-view/` 的文本在 `app/src/main/assets/notices/app.txt` 中维护，修改后须对照上游许可核对，并更新 `scripts/app-notices.sha256`。以下情况构建会失败：缺少许可文本；组件没有版权行且未在 `scripts/notices.py` 中注明；其中登记的版权行不见了；没有列出某个 Android 库的组名。这些检查不能发现上游的全部署名，也看不出已列出的组中新增组件的许可是否不同，新增和升级依赖时须人工核对源码。
 - 提交标题用一句简短的英文祈使句说明改动，正文写原因。发版与文档可用 `chore:`、`docs:` 前缀。
 - Kotlin 遵循官方代码风格（`kotlin.code.style=official`）。
 

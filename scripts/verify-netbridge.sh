@@ -23,7 +23,7 @@ file_hash() {
 fingerprint() {
   (
     cd "$REPO_ROOT"
-    printf '%s\0' netbridge/go.mod netbridge/go.sum scripts/build-netbridge.sh scripts/verify-netbridge.sh
+    printf '%s\0' netbridge/go.mod netbridge/go.sum scripts/build-netbridge.sh scripts/notices.py scripts/verify-netbridge.sh
     find netbridge -type f -name '*.go' ! -name '*_test.go' -print0
   ) | LC_ALL=C sort -z | while IFS= read -r -d '' path; do
     hash="$(file_hash "$REPO_ROOT/$path")" || exit 1

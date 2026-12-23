@@ -6,7 +6,7 @@ REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_DIR="$REPO_ROOT/app/src/main/assets/viewer"
 STAMP="$OUT_DIR/viewer.fingerprint"
 FORMAT="moke-webviewer-v1"
-EXPECTED_OUTPUTS=(viewer.css viewer.html viewer.js)
+EXPECTED_OUTPUTS=(NOTICES.txt viewer.css viewer.html viewer.js)
 
 fail() {
   printf 'webviewer: %s\nRebuild with: bash scripts/build-webviewer.sh\n' "$*" >&2
@@ -28,6 +28,7 @@ inputs_fingerprint() {
       webviewer/package-lock.json \
       webviewer/build.mjs \
       scripts/build-webviewer.sh \
+      scripts/notices.py \
       scripts/verify-webviewer.sh
     find webviewer/src -type f -print0
   ) | LC_ALL=C sort -z | while IFS= read -r -d '' path; do
@@ -53,13 +54,13 @@ verify_inventory() {
   shopt -s nullglob dotglob
   local files=("$target_dir"/*)
   shopt -u nullglob dotglob
-  [ "${#files[@]}" -eq 4 ] || fail 'unexpected viewer asset inventory.'
+  [ "${#files[@]}" -eq 5 ] || fail 'unexpected viewer asset inventory.'
   local f base
   for f in "${files[@]}"; do
     [ -f "$f" ] || fail "unexpected directory in viewer assets: ${f##*/}"
     base="${f##*/}"
     case "$base" in
-      viewer.css|viewer.html|viewer.js|viewer.fingerprint) ;;
+      NOTICES.txt|viewer.css|viewer.html|viewer.js|viewer.fingerprint) ;;
       *) fail "unexpected viewer asset: $base" ;;
     esac
   done

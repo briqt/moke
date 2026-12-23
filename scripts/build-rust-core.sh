@@ -75,11 +75,12 @@ STRIP="$TC/bin/llvm-strip"
 
 echo "==> 校验 core 第三方依赖许可证（禁止仅传染性 GPL / AGPL / LGPL 依赖）"
 META_JSON="$(mktemp "${TMPDIR:-/tmp}/moke-cargo-meta.XXXXXX")"
+TREE="$META_JSON.tree"
 STAGE=""
 LINK_DIR=""
 complete=false
 cleanup() {
-  rm -f -- "$META_JSON"
+  rm -f -- "$META_JSON" "$TREE"
   if [ "$complete" = false ] && [ -n "$STAGE" ]; then rm -rf -- "$STAGE"; fi
   if [ -n "$LINK_DIR" ]; then rm -rf -- "$LINK_DIR"; fi
 }
@@ -207,7 +208,69 @@ else
   mkdir "$STAGE/host"
   set -- build "$STAGE/native" "$@"
 fi
-mkdir -p "$STAGE/jniLibs/arm64-v8a" "$STAGE/kotlin"
+mkdir -p "$STAGE/jniLibs/arm64-v8a" "$STAGE/kotlin" "$STAGE/assets/notices"
+
+echo "==> 收集编入 Android 库的 crate 与标准库的许可声明"
+(cd "$CORE_DIR" && cargo tree -p moke-ffi --target aarch64-linux-android -e normal,no-proc-macro \
+  --prefix none --format '{p}' --locked) > "$TREE"
+python3 -B - "$REPO_ROOT/scripts" "$META_JSON" "$TREE" "$target_libdir" "$STAGE/assets/notices/rust.txt" <<'PY'
+import html, json, re, sys
+from pathlib import Path
+
+scripts, meta, tree, libdir = map(Path, sys.argv[1:5])
+sys.path.insert(0, str(scripts))
+from notices import collect, write
+
+crates = {(p["name"], "v" + p["version"]): p for p in json.loads(meta.read_text())["packages"]}
+
+def root(crate):
+    return Path(crate["manifest_path"]).parent
+
+# These crates are published without a license file.
+terms = {
+    "Apache-2.0": root(next(c for (name, _), c in crates.items() if name == "russh-sftp")) / "LICENSE",
+    "MPL-2.0": scripts / "fixtures/licenses/MPL-2.0.txt",
+}
+absent = {
+    **dict.fromkeys(["russh", "russh-cryptovec", "russh-util"], "Apache-2.0"),
+    **dict.fromkeys(["uniffi", "uniffi_core", "uniffi_pipeline"], "MPL-2.0"),
+}
+entries = []
+for name, version in sorted({tuple(line.split()[:2]) for line in tree.read_text().splitlines()}):
+    crate = crates[name, version]
+    if crate["source"] is None:
+        continue
+    fallback = []
+    if absent.get(name) == crate["license"]:
+        fallback = [terms[crate["license"]].read_text(encoding="utf-8")]
+        if crate["license"] == "MPL-2.0":
+            fallback = [f"The source code is available from {crate['repository']}\n\n{fallback[0]}"]
+    # A crate can carry the sources of another project below its own root.
+    folders = [root(crate), *sorted(p for p in root(crate).rglob("*") if p.is_dir())]
+    entries += collect(f"{name} {version[1:]}", folders, fallback)
+
+# The toolchain documents the standard library, its own sources first.
+docs = libdir.parents[3] / "share/doc/rust"
+library, everything = ((docs / name).read_text(encoding="utf-8") for name in ("COPYRIGHT-library.html", "COPYRIGHT.html"))
+plain = lambda part: html.unescape(re.sub(r"<[^>]+>", "", part))
+own = plain(library[library.index('<h2 id="in-tree-files"'):library.index('<h2 id="out-of-tree-dependencies"')])
+own = "\n".join(line.strip() for line in own.splitlines() if line.strip())
+own = "\n\n".join([own, *((docs / f"licenses/{name}.txt").read_text(encoding="utf-8")
+                          for name in ("Apache-2.0", "LLVM-exception", "Unicode-3.0"))])
+entries.append(("Rust standard library", own))
+# Members of the library itself, then what only its test and macro support use.
+members = set("alloc compiler_builtins core panic_abort panic_unwind proc_macro profiler_builtins rustc_std_workspace_alloc "
+              "rustc_std_workspace_core rustc_std_workspace_std std std_detect sysroot test unwind "
+              "getopts rustc_literal_escaper".split())
+for name in sorted({p.name[3:].rsplit("-", 1)[0] for p in libdir.glob("lib*.rlib")} - members):
+    heading = rf"<h3>📦 {name.replace('_', '[-_]')}-\d[^<]*</h3>(.*?)(?=<h3>|\Z)"
+    found = next(filter(None, (re.findall(heading, page, re.S) for page in (library, everything))), [])
+    found = [html.unescape(text) for part in found for text in re.findall(r"<pre>(.*?)</pre>", part, re.S)]
+    if not found:
+        sys.exit(f"No license text for {name} in the Rust standard library")
+    entries += [(f"{name} (Rust standard library)", text) for text in found]
+write(sys.argv[5], entries)
+PY
 
 export MOKE_VT_NATIVE="$STAGE/native"
 python3 "$REPO_ROOT/scripts/vt/native.py" "$@"

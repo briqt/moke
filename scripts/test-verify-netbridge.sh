@@ -9,6 +9,8 @@ trap 'rm -rf -- "$FIXTURE"' EXIT
 mkdir -p "$FIXTURE"/{scripts,netbridge,app/libs,tools,ndk}
 cp "$BUILDER" "$FIXTURE/scripts/build-netbridge.sh"
 cp "$SOURCE_ROOT/scripts/verify-netbridge.sh" "$FIXTURE/scripts/verify-netbridge.sh"
+cp "$SOURCE_ROOT/scripts/notices.py" "$FIXTURE/scripts/notices.py"
+printf 'Copyright 2009 The Go Authors.\n' > "$FIXTURE/tools/LICENSE"
 printf 'module fixture\n\ngo 1.27.0\ntoolchain go1.27.2\n' > "$FIXTURE/netbridge/go.mod"
 printf 'fixture module sum\n' > "$FIXTURE/netbridge/go.sum"
 printf 'package fixture\n// production one\n' > "$FIXTURE/netbridge/bridge.go"
@@ -20,8 +22,9 @@ mkdir -p "$ndk_bin" "$FIXTURE/module-cache/dep" "$FIXTURE/module-cache/tool"
 touch "$ndk_bin/aarch64-linux-android30-clang"
 chmod +x "$ndk_bin/aarch64-linux-android30-clang"
 export TEST_MODULE="$FIXTURE/module-cache/dep"
-printf 'Permission is hereby granted, free of charge. Not licensed under the GNU General Public License.\n' > "$TEST_MODULE/LICENSE"
+printf 'Copyright 2026 A Holder\nPermission is hereby granted, free of charge. Not licensed under the GNU General Public License.\n' > "$TEST_MODULE/LICENSE"
 cp "$TEST_MODULE/LICENSE" "$TEST_MODULE/../tool/COPYING"
+mkdir "$TEST_MODULE/sub"
 cat > "$FIXTURE/tools/go" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -30,13 +33,14 @@ if [ "$*" = 'env GOVERSION' ]; then printf 'go1.27.2\n'; exit 0; fi
 [ "$GOPROXY $GONOPROXY $GOSUMDB $GOVCS" = 'off none off *:off' ] || { echo "go $1 may reach the network" >&2; exit 98; }
 [[ " $GOFLAGS " = *' -mod=readonly '* ]] || { echo "go $1 may use other modules" >&2; exit 98; }
 if [ "$*" = 'env GOMODCACHE' ]; then dirname "$TEST_MODULE"; exit 0; fi
+if [ "$*" = 'env GOROOT' ]; then printf '%s\n' "$TEST_TOOLS"; exit 0; fi
 if [ "$1" = list ]; then
   if [ "${TEST_COLD_LIST:-}" = "${!#}" ]; then exit 37; fi
   if [ "${!#}" = . ]; then
     [ "$GOOS" = android ] && [ "$GOARCH" = arm64 ] && [ "$CGO_ENABLED" = 1 ] && [ -x "$CC" ] || exit 98
-    printf 'example.org/dep\tv1.0.0\t%s\n' "$TEST_MODULE"
+    printf 'example.org/dep\tv1.0.0\t%s\t%s\n' "$TEST_MODULE" "$TEST_MODULE/sub"
   else
-    printf 'example.org/tool\tv1.0.0\t%s\n' "$(dirname "$TEST_MODULE")/tool"
+    printf 'example.org/tool\tv1.0.0\t%s\t%s\n' "$(dirname "$TEST_MODULE")/tool" "$(dirname "$TEST_MODULE")/tool"
   fi
   exit 0
 fi
@@ -68,7 +72,7 @@ work="$(mktemp -d "$TEST_TIDY/XXXXXXXX")"
 printf 'module gobind\n' > "$work/go.mod"
 (cd "$work" && go mod tidy)
 [ -e "$work/edited" ] || { echo 'the temporary module was not given the locked files' >&2; exit 96; }
-printf 'fixture AAR bytes\n' > "$out"
+python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1], "w").close()' "$out"
 case "${TEST_BIND_MODE:-success}" in
   fail) printf 'partial build\n' > "$out"; exit 17 ;;
   interrupt)
@@ -126,7 +130,7 @@ cp "$FIXTURE/previous.aar" "$AAR"
 current
 
 # Fingerprints follow contents, not timestamps, for every non-Go build input too.
-for path in netbridge/go.mod netbridge/go.sum scripts/build-netbridge.sh scripts/verify-netbridge.sh; do
+for path in netbridge/go.mod netbridge/go.sum scripts/build-netbridge.sh scripts/notices.py scripts/verify-netbridge.sh; do
   cp -p "$FIXTURE/$path" "$FIXTURE/input.saved"
   printf '\n# changed\n' >> "$FIXTURE/$path"
   touch -r "$FIXTURE/input.saved" "$FIXTURE/$path"
@@ -153,7 +157,6 @@ license_failure 'unknown license' 'Missing or unrecognized root license'
 printf 'GNU GENERAL PUBLIC LICENSE\nVersion 3\n' > "$TEST_MODULE/LICENSE"
 license_failure 'GPL dependency' 'Disallowed license'
 mv "$FIXTURE/approved-license" "$TEST_MODULE/LICENSE"
-mkdir "$TEST_MODULE/sub"
 printf 'SPDX-License-Identifier: LGPL-2.1-only\n' > "$TEST_MODULE/sub/cOpYiNg.txt"
 license_failure 'nested copyleft license' 'Disallowed license'
 rm "$TEST_MODULE/sub/cOpYiNg.txt"
@@ -177,6 +180,8 @@ printf 'PASS: rejected a repository path that would split PATH\n'
 # A full MPL grant permits its standard definition, but not a separate copyleft grant.
 mv "$TEST_MODULE/LICENSE" "$FIXTURE/approved-license"
 cp "$SOURCE_ROOT/scripts/fixtures/licenses/MPL-2.0.txt" "$TEST_MODULE/LICENCE"
+license_failure 'terms without any copyright line' 'No copyright line: example.org/dep v1.0.0'
+printf 'Copyright 2026 A Part\n' > "$TEST_MODULE/sub/LICENSE"
 printf '\nAlso licensed under the GNU General Public License.\n' >> "$TEST_MODULE/LICENCE"
 license_failure 'MPL with an additional GPL grant' 'Disallowed license'
 cp "$SOURCE_ROOT/scripts/fixtures/licenses/MPL-2.0.txt" "$TEST_MODULE/LICENCE"
@@ -216,6 +221,38 @@ printf 'PASS: source change during bind prevents publication\n'
 bash "$BUILD"
 [ -L "$AAR" ] || fail 'new generation was not atomically linked'
 current
+unzip -p "$AAR" assets/notices/go.txt > "$FIXTURE/go.txt"
+for text in 'The Go Authors' 'A Part' 'Mozilla Public License' '== example.org/dep v1.0.0 =='; do
+  grep -q "$text" "$FIXTURE/go.txt" || fail "bundled notices lack: $text"
+done
+! grep -q 'example.org/tool' "$FIXTURE/go.txt" || fail 'bundled notices name a build tool'
+printf 'PASS: the AAR bundles the notices of linked packages\n'
+
+# A copyright line found only in a source file is quoted before the terms. The name alone does not replace it.
+python3 -B - "$SOURCE_ROOT/scripts" "$FIXTURE/quoted" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from notices import collect
+root = Path(sys.argv[2])
+(root / "tun").mkdir(parents=True)
+(root / "LICENSE").write_text("Permission is hereby granted\n")
+source = root / "tun/tun.go"
+line = " * Copyright (C) 2026 WireGuard LLC.\n"
+header = f"/* Author: WireGuard LLC\n{line} * (c) Tailscale Inc & contributors\n * PROVIDED BY WireGuard LLC\n */\n\npackage tun\n"
+source.write_text(header)
+read = lambda: [text for _, text in collect("github.com/tailscale/wireguard-go v1", [root])]
+assert read() == ["Author: WireGuard LLC\nCopyright (C) 2026 WireGuard LLC.\n(c) Tailscale Inc & contributors\n"
+                  "PROVIDED BY WireGuard LLC", "Permission is hereby granted\n"]
+source.write_text(header.replace(line, ""))
+try:
+    read()
+except SystemExit as error:
+    assert "no copyright line of WireGuard LLC in tun/tun.go" in str(error)
+else:
+    raise SystemExit("a lost copyright line was accepted")
+PY
+printf 'PASS: copyright lines are taken from the sources that carry them\n'
 before="$(wc -l < "$TEST_BIND_LOG")"
 TEST_BIND_MODE=fail bash "$BUILD"
 [ "$(wc -l < "$TEST_BIND_LOG")" = "$before" ] || fail 'verified generation was rebuilt'

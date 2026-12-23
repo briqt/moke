@@ -64,19 +64,21 @@ cc="$NDK/toolchains/llvm/prebuilt/$host_tag/bin/aarch64-linux-android30-clang"
 [ -x "$cc" ] || { echo "Missing Android arm64 compiler: $cc" >&2; exit 1; }
 (
   cd "$MODULE"
-  format='{{with .Module}}{{if not .Main}}{{.Path}}{{"\t"}}{{.Version}}{{"\t"}}{{.Dir}}{{end}}{{end}}'
+  format='{{with .Module}}{{if not .Main}}{{.Path}}{{"\t"}}{{.Version}}{{"\t"}}{{.Dir}}{{"\t"}}{{$.Dir}}{{end}}{{end}}'
   list_deps() {
     go list -deps -f "$format" "$@" || {
       echo 'Offline dependency enumeration failed. Populate the cache with: (cd netbridge && go mod download)' >&2
       return 1
     }
   }
-  GOOS=android GOARCH=arm64 CC="$cc" list_deps .
-  list_deps golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind
-) > "$STAGE/modules.tsv"
+  # The generated entry point also links the binding support.
+  GOOS=android GOARCH=arm64 CC="$cc" list_deps golang.org/x/mobile/bind/java . > "$STAGE/linked.tsv"
+  list_deps golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind > "$STAGE/tools.tsv"
+)
 
 cache_dir="$(cd "$MODULE" && go env GOMODCACHE)"
-python3 - "$STAGE/modules.tsv" "$cache_dir" <<'PY_LICENSE'
+goroot="$(go env GOROOT)"
+python3 -B - "$STAGE" "$cache_dir" "$REPO_ROOT/scripts" "$goroot" "$want" <<'PY_LICENSE'
 from pathlib import Path
 import os
 import re
@@ -101,10 +103,11 @@ negative_reference = re.compile(r"\b(?:not (?:licensed|distributed) under|unlike
 def walk_error(error):
     raise error
 
-cache = Path(sys.argv[2]).resolve()
-modules = sorted(set(Path(sys.argv[1]).read_text().splitlines()) - {""})
-for row in modules:
-    module, version, directory = row.split("\t")
+stage, cache = Path(sys.argv[1]), Path(sys.argv[2]).resolve()
+linked, tools = ({tuple(row.split("\t")) for row in (stage / name).read_text().splitlines() if row}
+                 for name in ("linked.tsv", "tools.tsv"))
+modules = sorted({row[:3] for row in linked | tools})
+for module, version, directory in modules:
     root = Path(directory)
     if not version or not root.is_absolute() or not root.is_dir() or not root.resolve().is_relative_to(cache):
         sys.exit(f"Missing cached dependency: {module}@{version}")
@@ -130,8 +133,32 @@ for row in modules:
     if not approved:
         sys.exit(f"Missing or unrecognized root license: {module}@{version}")
 print(f"License check passed for {len(modules)} Go modules")
+
+# Bundle the notices of the linked packages, from each package up to the root of its module.
+sys.path.insert(0, sys.argv[3])
+from notices import collect, license_files, write
+
+# Some distributions keep the license next to the toolchain instead of in it.
+goroot = Path(sys.argv[4])
+toolchain = next((text for p in (goroot / "LICENSE", goroot.parent / "LICENSE") if p.is_file()
+                  for text in [p.read_text(encoding="utf-8")] if "The Go Authors" in text), None)
+if toolchain is None:
+    sys.exit(f"No license file for Go in {goroot}")
+entries = [("Go " + sys.argv[5].removeprefix("go"), toolchain)]
+folders = {}
+for module, version, directory, package in sorted(linked):
+    root, folder = Path(directory), Path(package)
+    known = folders.setdefault((module, version), [root])
+    while folder != root and folder not in known:
+        known.append(folder)
+        folder = folder.parent
+for (module, version), known in folders.items():
+    if not license_files(known[0]):
+        known += [d for d in sorted(known[0].iterdir()) if d.name.lower() in ("licenses", "licences")]
+    entries += collect(f"{module} {version}", known)
+write(stage / "go.txt", entries)
 PY_LICENSE
-rm "$STAGE/modules.tsv"
+rm "$STAGE/linked.tsv" "$STAGE/tools.tsv"
 
 (cd "$MODULE" && GOBIN="$WORK/bin" go install golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind)
 
@@ -159,6 +186,14 @@ candidate="$STAGE/netbridge.aar"
   -ldflags="-s -w -buildid=" -o "$candidate" .)
 rm -f "${candidate%.aar}-sources.jar" "$STAGE/bin/go"
 rmdir "$STAGE/bin"
+python3 - "$candidate" "$STAGE/go.txt" <<'PY_ASSET'
+import sys, zipfile
+from pathlib import Path
+
+with zipfile.ZipFile(sys.argv[1], "a") as aar:
+    aar.writestr(zipfile.ZipInfo("assets/notices/go.txt"), Path(sys.argv[2]).read_bytes(), zipfile.ZIP_DEFLATED)
+PY_ASSET
+rm "$STAGE/go.txt"
 bash "$VERIFY" record "$candidate" "$inputs"
 
 # A single rename publishes the immutable AAR and its adjacent fingerprint as

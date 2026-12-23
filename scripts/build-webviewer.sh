@@ -15,13 +15,10 @@ fi
 command -v node >/dev/null 2>&1 || { echo "node is required to build webviewer" >&2; exit 1; }
 command -v npm >/dev/null 2>&1 || { echo "npm is required to build webviewer" >&2; exit 1; }
 
-if [ ! -f "$MODULE/package-lock.json" ]; then
-  (cd "$MODULE" && npm install --ignore-scripts --no-audit --no-fund)
-elif [ ! -d "$MODULE/node_modules" ]; then
-  (cd "$MODULE" && npm ci --ignore-scripts --no-audit --no-fund)
-fi
-
+# Code, versions and notices all come from the installed packages, so install exactly what is locked.
+[ -f "$MODULE/package-lock.json" ] || { echo "webviewer/package-lock.json is missing" >&2; exit 1; }
 inputs="$(bash "$VERIFY" fingerprint)"
+(cd "$MODULE" && npm ci --ignore-scripts --no-audit --no-fund)
 
 mkdir -p "$REPO_ROOT/build/webviewer"
 STAGE="$(mktemp -d "$REPO_ROOT/build/webviewer/stage.XXXXXXXX")"
@@ -30,10 +27,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-node "$MODULE/build.mjs" "$STAGE"
+node "$MODULE/build.mjs" "$STAGE" | python3 "$REPO_ROOT/scripts/notices.py" "$STAGE/NOTICES.txt"
 bash "$VERIFY" record "$STAGE" "$inputs"
 
 mkdir -p "$OUT_DIR"
 rm -f -- "$OUT_DIR"/*
-cp -f -- "$STAGE/viewer.html" "$STAGE/viewer.css" "$STAGE/viewer.js" "$STAGE/viewer.fingerprint" "$OUT_DIR/"
+cp -f -- "$STAGE"/* "$OUT_DIR/"
 bash "$VERIFY" check
