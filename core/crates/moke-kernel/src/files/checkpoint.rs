@@ -89,6 +89,13 @@ fn quoted_number(value: &Value) -> Option<f64> {
     number.is_finite().then_some(number)
 }
 
+/// Lengths and times that decide what may be written. A number in quotes is
+/// taken only if nothing of it is lost.
+fn integer(value: &Value) -> Option<i64> {
+    let quoted = || value.as_str()?.trim_matches(|ch| ch <= ' ').parse().ok();
+    value.as_i64().or_else(quoted)
+}
+
 fn row(o: &Object, downloads: &str) -> Option<Row> {
     let required = |k| {
         o.get(k)?
@@ -97,7 +104,7 @@ fn row(o: &Object, downloads: &str) -> Option<Row> {
             .map(str::to_owned)
     };
     let text = |k| o.get(k).map_or(Some(""), Value::as_str).map(str::to_owned);
-    let length = |k| match o.get(k).map_or(Some(-1), Value::as_i64)? {
+    let length = |k| match o.get(k).map_or(Some(-1), integer)? {
         -1 => Some(None),
         n if n >= 0 => Some(Some(n)),
         _ => None,
@@ -107,10 +114,7 @@ fn row(o: &Object, downloads: &str) -> Option<Row> {
         Some(Value::String(v)) => Some(Some(v.parse::<u32>().ok()?)),
         Some(v) => Some(Some(v.as_u64()?.try_into().ok()?)),
     };
-    let done = o
-        .get("done")
-        .map_or(Some(0), Value::as_i64)
-        .filter(|v| *v >= 0)?;
+    let done = o.get("done").map_or(Some(0), integer).filter(|v| *v >= 0)?;
     let uri = text("localUri")?;
     let tree = text("treeUri")?;
     let actual_tree = match o.get("actualTreeUri") {
@@ -609,20 +613,28 @@ mod tests {
 
     #[test]
     fn strict_receipt_fields_never_coerce_strings() {
-        for field in [
-            "done",
-            "total",
-            "remoteSize",
-            "remoteMtime",
-            "sourceVerified",
-            "appendSupported",
-        ] {
+        for field in ["sourceVerified", "appendSupported"] {
             let mut item = parse(CURRENT.as_bytes()).unwrap()[0].take();
             item[field] = json!(item[field].to_string());
             assert!(
                 row(item.as_object().unwrap(), DOWNLOADS).is_none(),
                 "{field}"
             );
+        }
+    }
+    #[test]
+    fn a_quoted_length_or_time_is_taken_only_if_it_is_exact() {
+        for field in ["done", "total", "remoteSize", "remoteMtime"] {
+            let mut item = parse(CURRENT.as_bytes()).unwrap()[0].take();
+            for number in [0, 35, i64::MAX] {
+                item[field] = json!(number.to_string());
+                assert_eq!(rewrite(item.clone())[field], number, "{field}");
+            }
+            for inexact in ["", "3.5", "1e3", "9223372036854775808", "-2", "12 "] {
+                item[field] = json!(inexact);
+                let read = row(item.as_object().unwrap(), DOWNLOADS);
+                assert_eq!(read.is_some(), inexact == "12 ", "{field} {inexact}");
+            }
         }
     }
 

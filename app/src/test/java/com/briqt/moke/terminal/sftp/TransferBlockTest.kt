@@ -208,8 +208,12 @@ class TransferBlockTest {
             val previous = host.storeRequests
             host.storeRequests = app.transferFixture(data, file)
             val recovery = file.parentFile!!.resolve("transfer-recovery/moke_transfers.corrupt")
-            suspend fun restore(raw: String, discarded: Int?, rewritten: String? = null): String {
+            suspend fun put(raw: String) {
+                recovery.delete()
                 data.edit { it[key] = raw }
+            }
+            suspend fun restore(raw: String, discarded: Int?, rewritten: String? = null): String {
+                put(raw)
                 val queue = KernelTransfers(app, {})
                 try {
                     val ready = queue.storage.first {
@@ -221,13 +225,10 @@ class TransferBlockTest {
                     } else {
                         assertEquals(discarded, checkNotNull(ready.recovery).discarded)
                     }
-                    if (discarded == null) {
-                        assertArrayEquals(raw.encodeToByteArray(), recovery.readBytes())
-                        assertTrue(queue.tasks.value.isEmpty())
-                    } else {
-                        assertEquals(1, queue.tasks.value.size)
-                        assertFalse(recovery.exists())
-                    }
+                    // Whatever is not taken over is kept, be it one row or all of them.
+                    if (discarded == 0) assertFalse(recovery.exists())
+                    else assertArrayEquals(raw.encodeToByteArray(), recovery.readBytes())
+                    assertEquals(if (discarded == null) 0 else 1, queue.tasks.value.size)
                     val stored = checkNotNull(data.data.first()[key])
                     if (rewritten != null) assertEquals(rewritten, stored)
                     return stored
@@ -253,10 +254,23 @@ class TransferBlockTest {
                     getJSONObject("destination").put("port", "22")
                 }
                 restore("[$quoted,null]", 1, current.replace("\"createdAt\":0", "\"createdAt\":17"))
+                // One field in quotes does not cost the task its file any more.
+                val lengths = org.json.JSONObject(row).apply { for (field in listOf("done", "total", "remoteSize", "remoteMtime")) put(field, getString(field)) }
+                restore("[$lengths]", 0, "[$lengths]")
+                restore("[$lengths,null]", 1, current)
                 val invalid = org.json.JSONObject(row)
                 invalid.getJSONObject("destination").put("jumpPort", 22).put("proxyPort", "bad")
                 restore("[$invalid,$row]", 1, current)
                 for (bad in listOf("[", "[] garbage", "\uFEFF[$row,] garbage")) restore(bad, null, "[]")
+                // Nothing is written while the original cannot be kept.
+                host.storeRequests = app.transferFixture(data, null)
+                put("[$row,null]")
+                val queue = KernelTransfers(app, {})
+                try {
+                    queue.storage.first { it is TransferStorage.ReadFailed }
+                    assertTrue(queue.tasks.value.isEmpty())
+                    assertEquals("[$row,null]", data.data.first()[key])
+                } finally { withContext(NonCancellable) { withTimeout(5000) { queue.stop() } } }
             } finally { host.storeRequests = previous }
         }
     }

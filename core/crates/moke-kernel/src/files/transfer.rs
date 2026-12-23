@@ -240,21 +240,23 @@ impl Transfers {
                     })
                     .await
                     .ok_or(())?;
-                if let Some(loaded) = loaded {
-                    return Ok(loaded);
-                }
                 // The original must have a durable backup before the queue can
-                // produce its first cleaned snapshot.
+                // produce a snapshot without what was not taken over.
+                let loaded = match loaded {
+                    Some(loaded) if loaded.discarded.is_none() => return Ok(loaded),
+                    Some(loaded) => loaded,
+                    None => checkpoint::Loaded {
+                        reset: true,
+                        ..Default::default()
+                    },
+                };
                 let backup = TransferBlock::Backup { version };
                 if !matches!(self.blocks.request(self.run, backup).await,
                     Ok(StoreReply::Durable { version: saved }) if version == saved)
                 {
                     return Err(());
                 }
-                Ok(checkpoint::Loaded {
-                    reset: true,
-                    ..Default::default()
-                })
+                Ok(loaded)
             }
             StoreReply::TransferReset => Ok(checkpoint::Loaded {
                 reset: true,
