@@ -296,6 +296,9 @@ pub enum Channel {
     /// `CancelDial` and `CloseRelay`, which never wait behind normal calls.
     Release,
     File,
+    /// `RefreshLocalRelay`, which waits for a proxy that may not answer for
+    /// long. Nothing else waits behind it.
+    Refresh,
 }
 
 impl Channel {
@@ -304,6 +307,8 @@ impl Channel {
             Self::Normal => 8,
             Self::Release => 4,
             Self::File => 2,
+            // One for each relay that the bridge can hold.
+            Self::Refresh => 64,
         }
     }
 }
@@ -313,7 +318,7 @@ impl Channel {
 /// until its receipt arrives.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Quota {
-    used: [u8; 3],
+    used: [u8; 4],
 }
 
 impl Quota {

@@ -107,7 +107,7 @@ struct Waiting {
 
 pub(crate) struct Table {
     quota: Quota,
-    queue: [VecDeque<Waiting>; 3],
+    queue: [VecDeque<Waiting>; 4],
     granted: HashMap<u64, Channel>,
     /// Channels of submissions not yet admitted or refused, per record, in
     /// submission order.
@@ -135,7 +135,12 @@ impl Default for Table {
 impl Table {
     #[cfg(test)]
     pub(super) fn audit(&self) {
-        for ch in [Channel::Normal, Channel::Release, Channel::File] {
+        for ch in [
+            Channel::Normal,
+            Channel::Release,
+            Channel::File,
+            Channel::Refresh,
+        ] {
             let count = self
                 .admitting
                 .values()

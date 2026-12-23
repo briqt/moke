@@ -907,7 +907,12 @@ impl Actor {
                 .count()
                 <= MAILBOX
         );
-        for channel in [Channel::Normal, Channel::Release, Channel::File] {
+        for channel in [
+            Channel::Normal,
+            Channel::Release,
+            Channel::File,
+            Channel::Refresh,
+        ] {
             assert!(
                 self.pending
                     .values()
@@ -1664,19 +1669,23 @@ impl Actor {
             return call.end(Ok(RelayResult::NotSent));
         }
         if self.slot.is_none() {
+            let channel = match action {
+                LocalControl::Refresh { .. } => Channel::Refresh,
+                _ => Channel::Normal,
+            };
             let id = self.rt.next_due();
             if !self
                 .rt
                 .table
                 .lock()
                 .unwrap()
-                .request(Channel::Normal, id, &self.to_self)
+                .request(channel, id, &self.to_self)
             {
                 self.pending
                     .insert(id, Intent::Borrow(Box::new(Op::LocalRelay(call, action))));
                 return;
             }
-            self.slot = Some(Channel::Normal);
+            self.slot = Some(channel);
         }
         let Resource::Relay { id, .. } = &self.records[&source].resource else {
             unreachable!()
