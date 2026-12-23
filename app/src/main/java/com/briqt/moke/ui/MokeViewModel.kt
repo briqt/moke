@@ -1186,7 +1186,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val added = transfers.enqueueUpload(
-            route.host, uris, target.directory, names = inspection.names, destination = target.destination, server = target.server,
+            route.host, uris, target.place, names = inspection.names, destination = target.destination, server = target.origin.server,
             confirmed = if (confirmed) inspection.confirmedTargets else emptyMap(),
             current = { filesController.isUploadTargetCurrent(target) },
         )
@@ -1376,7 +1376,9 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         }
         transfers.uploadCompletions.onEach { (hostId, dir) ->
             val state = filesState.value
-            if ((hostId.isEmpty() || state.host?.id == hostId && state.path == dir) && filesController.canAutoRefresh &&
+            // The files went to the listed directory itself, which may be shown by a path through a link.
+            val shown = state.path == dir || state.origin?.directory?.own == dir
+            if ((hostId.isEmpty() || state.host?.id == hostId && shown) && filesController.canAutoRefresh &&
                 pendingUploadTarget == null && _uploadConflict.value == null) refreshFiles(auto = true)
         }.launchIn(viewModelScope)
         sessions.sessions.onEach { current ->

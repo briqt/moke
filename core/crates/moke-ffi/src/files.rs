@@ -50,6 +50,9 @@ pub enum FileError {
     /// What was listed is no longer what it was, or that cannot be told.
     /// Nothing was changed.
     Stale,
+    /// A directory changed while it was being deleted. Some of what it held
+    /// may be gone.
+    PartlyDeleted,
 }
 impl std::fmt::Display for FileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -76,6 +79,7 @@ impl From<files::FileError> for FileError {
             E::OtherConnection => Self::OtherConnection,
             E::Cancelled => Self::Cancelled,
             E::Stale => Self::Stale,
+            E::PartlyDeleted => Self::PartlyDeleted,
         }
     }
 }
@@ -93,9 +97,31 @@ pub struct PageEntry {
     pub mode: Option<u32>,
 }
 
+/// A directory as it was listed. A change in it names it again, and is made
+/// only while `path` still leads there.
+#[derive(uniffi::Record)]
+pub struct PageDirectory {
+    /// The path it was asked for by, which it is shown with.
+    pub path: String,
+    /// The path what it holds is changed below, free of links if possible.
+    pub own: String,
+    /// Where its server says that `path` leads, if it does.
+    pub leads: Option<String>,
+}
+impl From<PageDirectory> for kernel_page::Directory {
+    fn from(d: PageDirectory) -> Self {
+        Self {
+            path: d.path,
+            own: d.own,
+            leads: d.leads,
+        }
+    }
+}
+
 /// What a directory holds and who said so.
 #[derive(uniffi::Record)]
 pub struct PageListing {
+    pub directory: PageDirectory,
     pub entries: Vec<PageEntry>,
     pub server: HostKeys,
 }
@@ -181,19 +207,21 @@ pub struct PageProgress {
 #[derive(uniffi::Enum)]
 pub enum PageChange {
     Mkdir {
-        path: String,
+        dir: PageDirectory,
+        name: String,
     },
     Create {
-        dir: String,
+        dir: PageDirectory,
         name: String,
     },
     Rename {
-        parent: String,
+        dir: PageDirectory,
         current: String,
         name: String,
     },
     Delete {
-        path: String,
+        dir: PageDirectory,
+        name: String,
         /// What it was listed with.
         mode: Option<u32>,
     },
@@ -357,6 +385,11 @@ impl FilePage {
             })
             .collect();
         Ok(PageListing {
+            directory: PageDirectory {
+                path: listing.directory.path,
+                own: listing.directory.own,
+                leads: listing.directory.leads,
+            },
             entries,
             server: listing.server,
         })
@@ -368,14 +401,15 @@ impl FilePage {
             is_dir: s.is_dir,
         }))
     }
-    /// The entry itself, not a link's target, or none when missing. Only
-    /// `server` is asked, where a file is about to be put.
+    /// The entry `name` of `dir` itself, not a link's target, or none when
+    /// missing. Only `server` is asked, where a file is about to be put.
     pub async fn inspect(
         &self,
-        path: String,
+        dir: PageDirectory,
+        name: String,
         server: HostKeys,
     ) -> Result<Option<SftpAttrs>, FileError> {
-        Ok(self.0.inspect(path, server).await?)
+        Ok(self.0.inspect(dir.into(), name, server).await?)
     }
     pub async fn snapshot(&self, path: String) -> Result<PageSnapshot, FileError> {
         Ok(self.0.snapshot(path).await?.into())
@@ -472,18 +506,24 @@ impl FilePage {
     ) -> Result<PageChanged, FileError> {
         use kernel_page::Change as C;
         let change = match change {
-            PageChange::Mkdir { path } => C::Mkdir { path },
-            PageChange::Create { dir, name } => C::Create { dir, name },
-            PageChange::Rename {
-                parent,
-                current,
+            PageChange::Mkdir { dir, name } => C::Mkdir {
+                dir: dir.into(),
                 name,
-            } => C::Rename {
-                parent,
+            },
+            PageChange::Create { dir, name } => C::Create {
+                dir: dir.into(),
+                name,
+            },
+            PageChange::Rename { dir, current, name } => C::Rename {
+                dir: dir.into(),
                 current,
                 name,
             },
-            PageChange::Delete { path, mode } => C::Delete { path, mode },
+            PageChange::Delete { dir, name, mode } => C::Delete {
+                dir: dir.into(),
+                name,
+                mode,
+            },
             PageChange::Save { request, answers } => C::Save { request, answers },
         };
         kept(&self.0.change(serial, server, change).await?)

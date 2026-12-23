@@ -62,7 +62,7 @@ class HostSecretFlowTest : PreferencesStoreFixture() {
             TransferTask::class.java)
         val forbidden = setOf(Host::class.java, KeyEntry::class.java, NetworkEntry::class.java)
         for (type in types) assertFalse(type.simpleName, type.declaredFields.any { it.type in forbidden })
-        assertEquals(setOf("hostId", "directory", "destination", "operation", "server"),
+        assertEquals(setOf("hostId", "destination", "operation", "origin"),
             com.briqt.moke.ui.UploadTarget::class.java.declaredFields.filterNot { it.isSynthetic || java.lang.reflect.Modifier.isStatic(it.modifiers) }.map { it.name }.toSet())
     }
 

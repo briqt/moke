@@ -2,6 +2,7 @@ package com.briqt.moke.terminal.sftp
 
 import com.briqt.moke.core.uniffi.EffectiveTarget
 import com.briqt.moke.core.uniffi.HostKeys
+import com.briqt.moke.core.uniffi.PageDirectory
 import com.briqt.moke.core.uniffi.SaveEvidence
 import com.briqt.moke.core.uniffi.SaveLink
 import com.briqt.moke.core.uniffi.SaveRequest
@@ -15,9 +16,14 @@ internal class SaveReply(
     val result: SaveResult, val draft: ByteArray? = null, val file: ByteArray? = null, val connection: ULong? = null,
 )
 
-/** Where something was read: the connection as it was configured then, and the host keys it was made with. */
+/**
+ * Where something was read: the connection as it was configured then, and the host keys it was made with. What was
+ * listed also names its [directory], and is changed only while the path of that still leads to it.
+ */
 @ConsistentCopyVisibility
-data class FileOrigin internal constructor(internal val target: EffectiveTarget, internal val server: HostKeys) {
+data class FileOrigin internal constructor(
+    internal val target: EffectiveTarget, internal val server: HostKeys, internal val directory: PageDirectory? = null,
+) {
     /** Not known to come from any server. As no server is that one, nothing can be changed by it. */
     internal constructor(target: EffectiveTarget) : this(target, HostKeys("", null))
 }

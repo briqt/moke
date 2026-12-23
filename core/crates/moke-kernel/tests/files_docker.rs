@@ -9,8 +9,9 @@ use moke_kernel::{
     Kernel,
     control::*,
     files::{
+        FileError,
         local::{CreateKind, HostFd, HostFiles, Local},
-        page::{Change, Changed, Kept, Page, Preview},
+        page::{Change, Changed, Directory, Kept, Page, Preview},
         registry::Kind,
         transfer::{TransferCall,Transfers},
         queue::{Row,Command},
@@ -19,7 +20,10 @@ use moke_kernel::{
     platform::{HostAnswer, HostRequest},
     store::{StoreCall, StoreReply, TransferBlock},
 };
-use moke_ssh::save::{SaveRequest, SaveResult};
+use moke_ssh::{
+    HostKeys,
+    save::{SaveRequest, SaveResult},
+};
 use std::{
     collections::HashMap,
     env,
@@ -304,6 +308,19 @@ fn done(kept: &Kept) -> &Changed {
     kept.as_ref().as_ref().expect("the change succeeds")
 }
 
+/// Names one path as its listing does.
+async fn place(page: &Page, path: &str) -> (Directory, String, Option<u32>) {
+    let (parent, name) = path.rsplit_once('/').unwrap();
+    let listing = page.list(parent.into()).await.unwrap();
+    let entry = listing.entries.iter().find(|e| e.name == name).unwrap();
+    (listing.directory, name.into(), entry.mode)
+}
+
+async fn delete(page: &Page, path: &str) -> Change {
+    let (dir, name, mode) = place(page, path).await;
+    Change::Delete { dir, name, mode }
+}
+
 async fn remote(page: &Page, command: String) -> String {
     page.probe(command)
         .await
@@ -319,18 +336,21 @@ fn page_lists_previews_renames_and_deletes() {
     fixture.run(async {
         let home = page.home().await.unwrap();
         let dir = format!("{home}/files-{}", fixture.root.instance);
-        let server = page.list(home).await.unwrap().server;
-        let kept = page
-            .change(1, server.clone(), Change::Mkdir { path: dir.clone() })
-            .await
-            .unwrap();
+        let home = page.list(home).await.unwrap();
+        let server = home.server;
+        let name = dir.rsplit('/').next().unwrap().into();
+        let make = Change::Mkdir {
+            dir: home.directory,
+            name,
+        };
+        let kept = page.change(1, server.clone(), make).await.unwrap();
         assert!(matches!(done(&kept), Changed::Done));
         let kept = page
             .change(
                 2,
                 server.clone(),
                 Change::Create {
-                    dir: dir.clone(),
+                    dir: page.list(dir.clone()).await.unwrap().directory,
                     name: "a.txt".into(),
                 },
             )
@@ -404,7 +424,7 @@ fn page_lists_previews_renames_and_deletes() {
                 4,
                 server.clone(),
                 Change::Rename {
-                    parent: dir.clone(),
+                    dir: page.list(dir.clone()).await.unwrap().directory,
                     current: "a.txt".into(),
                     name: "c.txt".into(),
                 },
@@ -433,21 +453,43 @@ fn page_lists_previews_renames_and_deletes() {
             let copy = fixture.copies.lock().unwrap()[&token].clone();
             assert_eq!(std::fs::read(copy).unwrap(), b"hello\n");
         }
-        let kept = page
-            .change(
-                5,
-                server.clone(),
-                Change::Delete {
-                    path: dir.clone(),
-                    mode: Some(0o040755),
-                },
-            )
-            .await
-            .unwrap();
+        changes_stay_where_they_were_listed(page, &dir, &server).await;
+        let whole = delete(page, &dir).await;
+        let kept = page.change(5, server.clone(), whole).await.unwrap();
         assert!(matches!(done(&kept), Changed::Done));
         assert_eq!(page.stat(dir).await.unwrap(), None);
     });
     fixture.close();
+}
+
+/// What is listed is replaced before the user's answer arrives.
+async fn changes_stay_where_they_were_listed(page: &Page, dir: &str, server: &HostKeys) {
+    let shown = format!("{dir}/current");
+    let make = "mkdir -p a/cache b/cache && touch a/cache/1 b/cache/2 && ln -s a current";
+    remote(page, format!("cd {dir} && {make} && echo ok")).await;
+    let files = || remote(page, format!("cd {dir} && ls -d ?/cache/*"));
+
+    let old = delete(page, &format!("{shown}/cache")).await;
+    let Change::Delete { dir: listed, .. } = &old else {
+        unreachable!()
+    };
+    assert_eq!(listed.path, shown);
+    assert_eq!(listed.own, format!("{dir}/a"));
+    remote(page, format!("ln -sfn b {shown} && echo ok")).await;
+    let kept = page.change(20, server.clone(), old).await.unwrap();
+    assert!(matches!(*kept, Err(FileError::Stale)), "{kept:?}");
+    assert_eq!(files().await, "a/cache/1\nb/cache/2\n");
+    let new = delete(page, &format!("{shown}/cache")).await;
+    let kept = page.change(21, server.clone(), new).await.unwrap();
+    assert!(matches!(done(&kept), Changed::Done));
+    assert_eq!(files().await, "a/cache/1\n");
+
+    let link = delete(page, &shown).await;
+    let replace = format!("rm {shown} && echo kept > {shown} && echo ok");
+    remote(page, replace).await;
+    let kept = page.change(22, server.clone(), link).await.unwrap();
+    assert!(matches!(*kept, Err(FileError::Stale)), "{kept:?}");
+    assert_eq!(remote(page, format!("cat {shown}")).await, "kept\n");
 }
 
 #[test]
@@ -457,13 +499,14 @@ fn a_conflicting_save_is_not_written() {
     let page = &fixture.page;
     fixture.run(async {
         let home = page.home().await.unwrap();
-        let server = page.list(home.clone()).await.unwrap().server;
+        let home = page.list(home).await.unwrap();
+        let server = home.server;
         let kept = page
             .change(
                 1,
                 server.clone(),
                 Change::Create {
-                    dir: home,
+                    dir: home.directory,
                     name: format!("conflict-{}.txt", fixture.root.instance),
                 },
             )
@@ -501,17 +544,8 @@ fn a_conflicting_save_is_not_written() {
             Changed::Saved { result: SaveResult::Conflict { .. }, .. }
         ));
         assert_eq!(remote(page, format!("cat {path}")).await, "first");
-        let kept = page
-            .change(
-                4,
-                server.clone(),
-                Change::Delete {
-                    path,
-                    mode: Some(0o100644),
-                },
-            )
-            .await
-            .unwrap();
+        let left = delete(page, &path).await;
+        let kept = page.change(4, server.clone(), left).await.unwrap();
         assert!(matches!(done(&kept), Changed::Done));
     });
     fixture.close();
