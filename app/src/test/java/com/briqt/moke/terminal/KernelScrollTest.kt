@@ -343,14 +343,19 @@ class KernelScrollTest {
         var confirm = CompletableDeferred(Unit)
         val asked = mutableListOf<VtFrameRequest>()
         var refuse: (VtFrameRequest) -> Boolean = { false }
+        /** The thread that draws made a call for a frame itself. */
+        @Volatile var onMain = false
+        private fun note() { if (Looper.getMainLooper().isCurrentThread) onMain = true }
         override suspend fun framePart(q: VtFrameRequest): ByteArray {
             val stop = part
+            note()
             withContext(Dispatchers.Main) { asked += q }
             stop.await()
             if (refuse(q)) throw VtException.Limit()
             return real.framePart(q)
         }
         override suspend fun confirm(stamp: VtFrameStamp) {
+            note()
             confirm.await()
             real.confirm(stamp)
         }
@@ -523,6 +528,7 @@ class KernelScrollTest {
                 assertTrue(view.isDirty)
                 view.draw(canvas)
                 assertTrue(checkNotNull(screen.drawn).stamp.frameId > before.stamp.frameId)
+                assertFalse(gate.onMain)
             }
         }
     }
