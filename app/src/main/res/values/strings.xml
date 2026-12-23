@@ -512,8 +512,8 @@
     <string name="fwd_connecting">Remote %1$s · connecting…</string>
     <string name="fwd_row_remote">Remote %1$s</string>
     <string name="fwd_failed">Forward unavailable</string>
-    <!-- Also shown for tmux: both need a new connection to the server, while the terminal itself goes on. -->
-    <string name="session_other_server">The server\'s host key is not the one it had when this session connected, so it may be another machine. Nothing was done there. This terminal keeps working. Reopen the session to use tmux and port forwarding.</string>
+    <!-- Also shown for tmux, and in a terminal opened from another one. -->
+    <string name="session_other_server">The host key is not the one this session started with. The operation was stopped. Verify the server, then reconnect.</string>
     <string name="fwd_copy_address">Copy address</string>
     <string name="fwd_stop">Stop</string>
     <string name="fwd_remote_port">Remote port</string>

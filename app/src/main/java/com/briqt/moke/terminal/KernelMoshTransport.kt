@@ -30,6 +30,8 @@ internal class KernelMoshTransport(
     expectedEpoch: Long? = null,
     /** Validated remote ports the kernel forwards once the terminal is ready. */
     private val autoForward: List<Int> = emptyList(),
+    /** The only server to connect to, for a terminal opened on behalf of another one. */
+    private val server: HostKeys? = null,
 ) : KernelTransport(host, context, jumpHost, network, onRecovery, access, expectedEpoch), TmuxConnection, KernelForwardSource {
     @Volatile override var tmuxNonce: String? = null
         private set
@@ -60,7 +62,7 @@ internal class KernelMoshTransport(
         }
         return kernel.openMosh(op, guard, MoshOpen(seed.id, target, epoch, startupCommand, observerNonce,
             suppressLogin, moshText(), seed.text, seed.size, seed.cursor, seed.colors,
-            autoForward.map { it.toUShort() }))
+            autoForward.map { it.toUShort() }, server))
     }
 
     private fun template(id: Int, placeholder: String): String =
@@ -88,6 +90,7 @@ internal class KernelMoshTransport(
             "Cancelled" to R.string.tailscale_ssh_auth_cancelled,
             "TimedOut" to R.string.tailscale_ssh_auth_timed_out,
             "Rejected" to R.string.tailscale_ssh_auth_rejected,
+            "OtherServer" to R.string.session_other_server,
             UNANSWERED to R.string.mosh_no_answer,
         ).mapValues { TerminalStatusText.connectFailed(app, app.localized(it.value)) }
         return TerminalText("", TerminalStatusText.connectFailed(app, app.localized(R.string.session_connect_failed)), errors,

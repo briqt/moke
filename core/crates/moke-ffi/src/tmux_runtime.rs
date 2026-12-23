@@ -7,6 +7,7 @@ use moke_kernel::{
     control::{Admission, OperationId},
     tmux::*,
 };
+use moke_ssh::HostKeys;
 #[uniffi::remote(Record)]
 pub struct TmuxClaimRoute {
     pub target: TmuxRoute,
@@ -14,7 +15,10 @@ pub struct TmuxClaimRoute {
 }
 #[uniffi::remote(Enum)]
 pub enum TmuxClaim {
-    Claimed { execution: u64 },
+    Claimed {
+        execution: u64,
+        server: Option<HostKeys>,
+    },
     Rejected,
     Stale,
 }

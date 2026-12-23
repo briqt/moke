@@ -5,7 +5,7 @@
 use super::*;
 use moke_domain::{TmuxCapability, tmux_capability, tmux_machine::TmuxReady, tmux_plan};
 use moke_ssh::{
-    ChannelRead, ConnectOptions, ExecOutcome, ShellChannel, SshConnect, Target,
+    ChannelRead, ConnectOptions, ExecOutcome, ShellChannel, SshConnect, Target, hooks::Expecting,
     runtime::SshExecutor,
 };
 
@@ -23,6 +23,7 @@ pub struct Start {
     pub cursor: u8,
     pub palette: Option<moke_vt::Palette>,
     pub forwards: Vec<u16>,
+    pub server: Option<HostKeys>,
 }
 
 /// How a secure shell terminal starts, besides its seed.
@@ -31,6 +32,9 @@ pub struct SshOptions {
     pub observer: Option<String>,
     pub observe_default: bool,
     pub suppress_login: bool,
+    /// The only server to connect to, for a terminal opened on behalf of
+    /// another one that is there. `None` for any that the host trusts.
+    pub server: Option<HostKeys>,
 }
 impl SshOptions {
     /// The multiplexer role and the link of a secure shell terminal.
@@ -61,6 +65,7 @@ impl Start {
                 observer: self.observer,
                 observe_default: self.observe_default,
                 suppress_login: self.suppress_login,
+                server: self.server,
             },
         )
     }
@@ -163,7 +168,7 @@ async fn connect_shell(
             keepalive: true,
             trust_wait,
         },
-        platform.clone(),
+        Expecting::over(options.server.clone(), platform.clone()),
     );
     let route = Arc::new(attempt.connect(executor).await?);
     platform.ask(platform.authenticated()).await?;

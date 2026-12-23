@@ -242,7 +242,18 @@ impl Port {
             {
                 return TmuxClaim::Rejected;
             }
-            t.claim(id, route, &lineage)
+            // A connection opened on behalf of another one goes where that one
+            // is. Without a proof of where, there is nothing to open.
+            let server = match pending.task.effect {
+                E::OpenTemp { .. } | E::OpenSession { .. } => {
+                    let Some(server) = t.server(&pending.step.scope) else {
+                        return TmuxClaim::Rejected;
+                    };
+                    Some(server)
+                }
+                _ => None,
+            };
+            t.claim(id, route, &lineage, server)
         })
         .await
     }

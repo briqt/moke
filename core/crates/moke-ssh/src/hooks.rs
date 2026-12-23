@@ -68,6 +68,16 @@ pub struct Expecting {
     pub server: HostKeys,
     pub hooks: Arc<dyn AsyncHooks>,
 }
+impl Expecting {
+    /// `hooks` for a route to `server`, or as they are for one to any server
+    /// the host trusts.
+    pub fn over(server: Option<HostKeys>, hooks: Arc<dyn AsyncHooks>) -> Arc<dyn AsyncHooks> {
+        match server {
+            Some(server) => Arc::new(Self { server, hooks }),
+            None => hooks,
+        }
+    }
+}
 impl AsyncHooks for Expecting {
     fn verify_host_key(&self, hop: Hop, key: HostKeyInfo) -> Hook<HostKeyVerdict> {
         if !self.server.shown_by(hop, &key.fingerprint()) {

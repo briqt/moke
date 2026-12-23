@@ -211,10 +211,10 @@ internal class KernelTmuxBackend(
                         val refused = (context.applicationContext as MokeApplication)
                             .connectCheck(route.host.id, route).failure(route.host.id)
                         storeMutex.withLock {
-                            when (claim(saved)) {
+                            val server = when (val claimed = claim(saved)) {
                                 TmuxClaim.Stale -> return@withLock true
                                 TmuxClaim.Rejected -> return@withLock false
-                                is TmuxClaim.Claimed -> Unit
+                                is TmuxClaim.Claimed -> checkNotNull(claimed.server)
                             }
                             if (effect is TmuxEffect.OpenTemp) {
                                 refused?.let { throw it }
@@ -224,7 +224,7 @@ internal class KernelTmuxBackend(
                                     jumpHost = route.jump, network = route.network, observeTmux = true,
                                     sshInsteadOfMosh = effect.sshFallback, ephemeral = true, suppressLogin = true,
                                     startupCommand = "sh -c 'while IFS= read -r moke_unused; do :; done'",
-                                    temporaryObserver = true,
+                                    temporaryObserver = true, server = server,
                                 )
                                 val link = temporary.tmux
                                 links[link.key] = link
@@ -239,7 +239,7 @@ internal class KernelTmuxBackend(
                                     host = route.host, jumpHost = route.jump, network = route.network,
                                     tmuxIntent = TmuxIntent.Open(effect.target.ref(), effect.takeOver),
                                     rememberEpoch = effect.ticket.toLong(), sshInsteadOfMosh = effect.sshFallback,
-                                    refusal = refused?.connectFailureText(context),
+                                    refusal = refused?.connectFailureText(context), server = server,
                                 )
                                 destination.recovery.value = refused?.networkRecovery()
                                 finish(TmuxAnswer.Opened(destination.id))

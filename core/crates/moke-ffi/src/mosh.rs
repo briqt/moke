@@ -9,6 +9,7 @@ use moke_kernel::{
     control::{Admission, OperationId},
     session::{MoshOptions, MoshText, Text as TerminalText},
 };
+use moke_ssh::HostKeys;
 
 #[uniffi::remote(Record)]
 pub struct MoshText {
@@ -37,6 +38,9 @@ pub struct MoshOpen {
     pub colors: Vec<i32>,
     /// Remote ports forwarded as `localhost:port` once the terminal is ready.
     pub forwards: Vec<u16>,
+    /// The only server to connect to, for a terminal opened on behalf of
+    /// another one. The claim of the step that opens it says which.
+    pub server: Option<HostKeys>,
 }
 
 #[uniffi::export]
@@ -67,6 +71,7 @@ impl Kernel {
             observer: spec.observer,
             suppress_login: spec.suppress_login,
             text: spec.mosh_text,
+            server: spec.server,
         };
         let kernel = crate::runtime::kernel();
         let (executor, pools) = (kernel.ssh.clone(), kernel.pools.clone());

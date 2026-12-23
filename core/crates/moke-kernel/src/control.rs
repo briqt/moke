@@ -482,7 +482,7 @@ impl Ledger {
         if self.sessions.contains_key(&op)
             && let Some(t) = &mut self.tmux
         {
-            t.lifecycle(op, None);
+            t.lifecycle(op, crate::tmux::Lifecycle::Ended);
         }
         let Some(e) = self.entries.get_mut(&op) else {
             return;

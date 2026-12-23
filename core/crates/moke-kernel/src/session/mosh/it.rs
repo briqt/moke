@@ -69,6 +69,7 @@ fn options() -> MoshOptions {
         startup: None,
         observer: None,
         suppress_login: true,
+        server: None,
         text: MoshText {
             failed: "failed: {reason}".into(),
             server_missing: "missing".into(),
@@ -674,13 +675,14 @@ fn a_lost_control_connection_is_dialed_again_while_the_terminal_stays_up() {
             let host = Host::start(&port);
             let launcher = direct(&kernel);
             let (name, leads) = watch::channel(env("MOKE_SSH_IT"));
-            let mut seed = seed("named");
-            seed.target.host.endpoint.address = "127.0.0.1".into();
-            seed.target.host.endpoint.port = front(leads).await.into();
+            let mut named = seed("named");
+            named.target.host.endpoint.address = "127.0.0.1".into();
+            named.target.host.endpoint.port = front(leads).await.into();
+            let target = named.target.clone();
             let (op, guard) = ids(&port, 1);
-            host.route([op, guard], &seed.target);
+            host.route([op, guard], &target);
             let (op, guard, hooks) =
-                open_seeded(&kernel, 1, seed, launcher.clone(), Hooks::default()).await;
+                open_seeded(&kernel, 1, named, launcher.clone(), Hooks::default()).await;
             let opened = ready(&kernel, op, &hooks).await;
             assert_eq!(opened.slot.run("printf one".into()).await.as_deref(), Ok("one"));
             assert_eq!(host.authentications(op), 1);
@@ -703,7 +705,7 @@ fn a_lost_control_connection_is_dialed_again_while_the_terminal_stays_up() {
             // The name leads to another server now, which the host trusts as
             // well. The terminal is not there: no command and no forward goes
             // to it, not even a login.
-            let (op2, guard2, hooks2) = open(&kernel, 3, launcher, Hooks::default()).await;
+            let (op2, guard2, hooks2) = open(&kernel, 3, launcher.clone(), Hooks::default()).await;
             let beside = ready(&kernel, op2, &hooks2).await;
             assert!(beside.slot.run(OTHER_SERVER.into()).await.is_ok());
             let other = forward(&beside.session, 1, 2222).await.unwrap();
@@ -717,6 +719,31 @@ fn a_lost_control_connection_is_dialed_again_while_the_terminal_stays_up() {
             let refused = forward(&opened.session, 1, 22).await;
             assert_eq!(refused, Err(crate::forward::State::OtherServer));
             assert_eq!(host.authentications(op), 2);
+            // Nor does a terminal that is opened on behalf of this one.
+            let (op3, guard3) = ids(&port, 5);
+            host.route([op3, guard3], &target);
+            let mut derived = seed("derived");
+            derived.target = target;
+            let mut options = options();
+            options.server = opened.session.server();
+            assert!(options.server.is_some());
+            let hooks3 = Arc::new(Hooks::default());
+            let ssh = kernel.ssh.clone();
+            let admission = port
+                .open_mosh_with(op3, guard3, ssh, derived, options, launcher, hooks3.clone())
+                .await;
+            assert_eq!(admission.unwrap(), Admission::Accepted);
+            assert_eq!((host.ended(op3).await, host.ended(guard3).await), (1, 1));
+            let derived = port.session(op3).await.unwrap().unwrap();
+            let snapshot = derived.next(0).await.unwrap();
+            assert_eq!(snapshot.stage, Stage::Rejected);
+            assert_eq!(snapshot.failure_key, "OtherServer");
+            assert_eq!(host.authentications(op3) + host.authentications(guard3), 0);
+            assert_eq!(hooks3.commits.load(Ordering::Acquire), 0);
+            derived.stop();
+            for op in [op3, guard3] {
+                assert!(port.dispose(op).await.unwrap());
+            }
             type_line(&opened.session, "printf 'R%sK\\n' O").await;
             screen_shows(&opened.session, "ROK").await;
             // Back at the first server, a forward finds it at once, and the
