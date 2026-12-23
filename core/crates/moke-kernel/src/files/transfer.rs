@@ -9,7 +9,9 @@ use super::{
     checkpoint,
     fault::{network_lost, refused},
     local::{CreateKind, HostFiles, OpenMode, Opened},
-    queue::{Discard, Discarded, Extent, Failure, Job, Removal, Row, Storage, Ticket, extent},
+    queue::{
+        Discard, Discarded, Extent, Failure, Job, Removal, Row, Sent, Storage, Ticket, extent,
+    },
     registry::Stamp,
     remote::{Connector, Dialer, Remote, RemoteFile, SshHandshake, Stop, connect_expecting},
     targets::{Evidence, Key, Operation, Outcome, Purpose, Refused},
@@ -956,6 +958,12 @@ fn position(opened: &Opened, length: i64, plan: &TransferPlan) -> ResultOf<Vec<u
     Ok(sample)
 }
 
+/// Whether it can only be read from its start, and its provider tells
+/// afterwards whether that was all of it.
+fn streams(opened: &Opened) -> bool {
+    !opened.seekable && opened.adapted
+}
+
 /// The next bytes, at most `limit`. None are left at the end.
 fn read_next(opened: &Opened, limit: i64) -> std::io::Result<Vec<u8>> {
     let mut bytes = vec![0; limit.min(UPLOAD_BATCH_BYTES) as usize];
@@ -1251,6 +1259,7 @@ impl Attempt<'_> {
             // writes. A new write must bind its own source before the first batch.
             if purpose != Purpose::Resume {
                 e.saved = Some(source.clone());
+                e.sent = Sent::default();
             }
         })?;
         let input = self
@@ -1259,6 +1268,13 @@ impl Attempt<'_> {
                 mode: OpenMode::Read,
             })
             .await?;
+        let mut sent = if purpose == Purpose::Resume {
+            self.job.sent.clone()
+        } else {
+            Sent::default()
+        };
+        sent.streamed |= streams(&input);
+        self.update(|e| e.sent.streamed = sent.streamed)?;
         let (input, sample) = if purpose == Purpose::Resume {
             self.reach(input, plan, &batches).await?
         } else {
@@ -1280,9 +1296,8 @@ impl Attempt<'_> {
                 Some(original) => file.adopt_owner(original).await?.permissions(original),
                 None => None,
             };
-            let mut digest = TransferDigest::default();
             let pos = self
-                .send(&file, input, &plan, purpose, &[], Some(&mut digest))
+                .send(&file, input, &plan, purpose, &[], &mut sent)
                 .await?;
             let attrs = file.stat().await.ok();
             file.close()
@@ -1295,7 +1310,7 @@ impl Attempt<'_> {
                 *staged = Some(Temporary {
                     path: tmp.clone(),
                     before_close,
-                    digest: digest.finish(),
+                    digest: sent.digest(),
                     chmod: None,
                 });
             }
@@ -1356,7 +1371,7 @@ impl Attempt<'_> {
             }
         };
         let pos = self
-            .send(&file, input, &plan, purpose, &batches, None)
+            .send(&file, input, &plan, purpose, &batches, &mut sent)
             .await?;
         let size = bounded_size(file.stat().await?.size)?;
         file.close()
@@ -1377,8 +1392,10 @@ impl Attempt<'_> {
     /// server's to be compared with. The batches in between are sent again
     /// from memory.
     ///
-    /// A stream can only be opened anew and read up to there. That shows
-    /// whether it still holds the bytes of those batches as well.
+    /// A stream can only be opened anew and read up to there. Its provider may
+    /// not tell when it changed, and may hand over a file the next time. So
+    /// once anything came from a stream, all of what was sent has to be there
+    /// still, or two versions would be joined.
     async fn reach(
         &self,
         mut input: Opened,
@@ -1387,32 +1404,46 @@ impl Attempt<'_> {
     ) -> ResultOf<(Opened, Vec<u8>)> {
         let length = plan.total.ok_or_else(confirm)?;
         let unconfirmed: i64 = batches.iter().map(|(_, bytes)| bytes.len() as i64).sum();
-        // Only its provider's receipt tells a stream that ended from one that
-        // broke off.
-        if input.seekable || !input.adapted {
-            return self
+        let end = plan.offset + unconfirmed;
+        let known = &self.job.sent;
+        if !streams(&input) {
+            let again = known.streamed;
+            let (back, sample) = self
                 .blocking(move || {
                     let sample = position(&input, length, &plan)?;
+                    let next = if again { 0 } else { end as u64 };
                     let mut fd = input.descriptor.file();
-                    fd.seek(SeekFrom::Current(unconfirmed))
-                        .map_err(|_| confirm())?;
+                    if fd.seek(SeekFrom::Start(next)).map_err(|_| confirm())? != next {
+                        return Err(confirm());
+                    }
                     Ok((input, sample))
                 })
-                .await;
+                .await?;
+            if !again {
+                return Ok((back, sample));
+            }
+            input = back;
         }
         let sampled = plan.offset - i64::from(plan.sample_size);
-        let end = plan.offset + unconfirmed;
+        let mut seen = Sent::default();
         let mut pos = 0;
         let mut kept = Vec::new();
         while pos < end {
-            let (back, bytes) = self
+            let confirmed = pos < plan.offset;
+            let limit = if confirmed { plan.offset } else { end } - pos;
+            let (back, bytes, now) = self
                 .blocking(move || {
-                    let bytes = read_next(&input, end - pos).map_err(|_| unreadable())?;
-                    Ok((input, bytes))
+                    let bytes = read_next(&input, limit).map_err(|_| unreadable())?;
+                    if confirmed {
+                        seen.push(&bytes);
+                    }
+                    Ok((input, bytes, seen))
                 })
                 .await?;
-            input = back;
+            (input, seen) = (back, now);
             if bytes.is_empty() {
+                // Only the receipt tells a stream that ended from one that
+                // broke off.
                 self.close(input, false, plan.offset).await?;
                 return Err(confirm());
             }
@@ -1421,11 +1452,8 @@ impl Attempt<'_> {
             pos += bytes.len() as i64;
         }
         let again = kept.split_off(plan.sample_size as usize);
-        if !batches
-            .iter()
-            .flat_map(|(_, bytes)| bytes.iter())
-            .eq(&again)
-        {
+        let resent = batches.iter().flat_map(|(_, bytes)| bytes.iter());
+        if !seen.same(known) || !resent.eq(&again) {
             return Err(confirm());
         }
         Ok((input, kept))
@@ -1496,27 +1524,31 @@ impl Attempt<'_> {
         plan: &TransferPlan,
         purpose: Purpose,
         batches: &[(u64, Arc<[u8]>)],
-        mut digest: Option<&mut TransferDigest>,
+        sent: &mut Sent,
     ) -> ResultOf<i64> {
         let mut pos = plan.offset;
         for (offset, bytes) in batches {
             if *offset != pos as u64 {
                 return Err(confirm());
             }
-            self.write_batch(file, purpose, pos, bytes.clone(), true)
+            sent.push(bytes);
+            self.write_batch(file, purpose, pos, bytes.clone(), true, sent)
                 .await?;
             pos += bytes.len() as i64;
         }
         loop {
-            let (back, bytes) = self
+            let mut after = sent.clone();
+            let (back, bytes, after) = self
                 .blocking(move || {
                     let bytes = read_next(&input, UPLOAD_BATCH_BYTES).map_err(|_| {
                         failed(TransferStage::Read, pos, TransferEffect::PossiblyPartial)
                     })?;
-                    Ok((input, bytes))
+                    after.push(&bytes);
+                    Ok((input, bytes, after))
                 })
                 .await?;
             input = back;
+            *sent = after;
             if bytes.is_empty() {
                 break;
             }
@@ -1529,10 +1561,7 @@ impl Attempt<'_> {
                     actual: next,
                 })));
             }
-            if let Some(digest) = &mut digest {
-                digest.update(&bytes);
-            }
-            self.write_batch(file, purpose, pos, bytes.into(), false)
+            self.write_batch(file, purpose, pos, bytes.into(), false, sent)
                 .await?;
             pos = next;
         }
@@ -1546,6 +1575,7 @@ impl Attempt<'_> {
         pos: i64,
         bytes: Arc<[u8]>,
         replay: bool,
+        sent: &Sent,
     ) -> ResultOf<()> {
         self.destination().await?;
         let t = self.ticket();
@@ -1566,7 +1596,6 @@ impl Attempt<'_> {
             file.upload_batch(&proof, &self.job.row.path, pos as u64)
                 .await
         };
-        let next = pos + bytes.len() as i64;
         let mut b = self.files.book.lock().unwrap();
         if p != Purpose::Replace {
             let e = b.targets.held(t)?;
@@ -1579,7 +1608,7 @@ impl Attempt<'_> {
             });
         }
         result.map_err(|_| failed(TransferStage::Write, pos, TransferEffect::Unknown))?;
-        if p != Purpose::Replace && b.queue.progress(t, next, self.started.elapsed()) {
+        if p != Purpose::Replace && b.queue.confirm(t, sent.clone(), self.started.elapsed()) {
             self.files.notify()
         }
         Ok(())

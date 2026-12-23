@@ -5,7 +5,8 @@
 use super::{registry::Stamp, targets::Key};
 use crate::control::OperationId;
 use moke_domain::{
-    CheckpointState as State, TransferDestination, TransferResult, TransferSource, remote_parent,
+    CheckpointState as State, TransferDestination, TransferDigest, TransferResult, TransferSource,
+    remote_parent,
 };
 use moke_ssh::{HostKeys, SftpAttrs};
 use std::{
@@ -194,12 +195,35 @@ pub struct Ticket {
     pub attempt: u64,
 }
 
+/// What the server confirmed of an upload, from its start. The size and time
+/// of a source that its provider streams do not show that it still holds that.
+#[derive(Clone, Default)]
+pub struct Sent {
+    len: i64,
+    digest: TransferDigest,
+    /// Some of it, or of what was not confirmed yet, came from a stream.
+    pub streamed: bool,
+}
+impl Sent {
+    pub fn push(&mut self, bytes: &[u8]) {
+        self.digest.update(bytes);
+        self.len += bytes.len() as i64;
+    }
+    pub fn same(&self, other: &Self) -> bool {
+        self.len == other.len && self.digest.clone().finish() == other.digest.clone().finish()
+    }
+    pub fn digest(self) -> [u8; 32] {
+        self.digest.finish()
+    }
+}
+
 #[derive(Clone)]
 pub struct Job {
     pub ticket: Ticket,
     pub stamp: Option<Stamp>,
     pub row: Row,
     pub saved: Option<TransferSource>,
+    pub sent: Sent,
     pub replace: Option<SftpAttrs>,
     pub restart: bool,
 }
@@ -210,6 +234,7 @@ pub struct Entry {
     pub ticket: Option<Ticket>,
     pub root: Option<OperationId>,
     pub saved: Option<TransferSource>,
+    pub sent: Sent,
     approval: Option<SftpAttrs>,
     restart: bool,
     confirmed: i64,
@@ -229,6 +254,7 @@ impl Entry {
             ticket: None,
             root: None,
             saved: None,
+            sent: Sent::default(),
             restart: false,
             last: None,
             discarding: false,
@@ -386,6 +412,7 @@ impl Queue {
             row: e.row.clone(),
             stamp: e.stamp.clone(),
             saved: e.saved.clone(),
+            sent: e.sent.clone(),
             replace: e.approval.take(),
             restart: e.restart,
         })
@@ -406,6 +433,13 @@ impl Queue {
         true
     }
     pub fn progress(&mut self, t: &Ticket, done: i64, now: Duration) -> bool {
+        self.advance(t, done, None, now)
+    }
+    /// The server confirmed all of `sent`, and nothing else is known of it.
+    pub fn confirm(&mut self, t: &Ticket, sent: Sent, now: Duration) -> bool {
+        self.advance(t, sent.len, Some(sent), now)
+    }
+    fn advance(&mut self, t: &Ticket, done: i64, sent: Option<Sent>, now: Duration) -> bool {
         let Some(e) = self
             .entries
             .iter_mut()
@@ -417,6 +451,9 @@ impl Queue {
             return false;
         }
         e.confirmed = done;
+        if let Some(sent) = sent {
+            e.sent = sent;
+        }
         if e.last
             .is_some_and(|at| now.saturating_sub(at) < Duration::from_millis(250))
             && done - e.row.done < 1_000_000

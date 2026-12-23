@@ -38,8 +38,8 @@ pub fn transfer_authorized(
 pub const UPLOAD_BATCH_BYTES: i64 = 512 * 1024;
 pub const TRANSFER_SAMPLE: i64 = 64 * 1024;
 
-/// Incremental evidence for a temporary upload, independent of batch boundaries.
-#[derive(Default)]
+/// Incremental evidence for what was uploaded, independent of batch boundaries.
+#[derive(Clone, Default)]
 pub struct TransferDigest(Sha256);
 
 impl TransferDigest {

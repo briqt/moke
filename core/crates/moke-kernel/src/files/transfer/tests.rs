@@ -60,6 +60,8 @@ struct Fixture {
     broken_after: std::cell::Cell<u32>,
     /// What happens on the server while the next file is opened here.
     meanwhile: std::cell::Cell<Option<fn(&Fs)>>,
+    /// How much a stream in trouble sends.
+    sent: std::cell::Cell<usize>,
 }
 #[derive(PartialEq, Eq, Copy, Clone, Debug)]
 enum Trouble {
@@ -70,6 +72,11 @@ enum Trouble {
     Reading,
     /// What is opened is shorter than what was asked about.
     Shorter,
+}
+impl Change {
+    fn streams(self) -> bool {
+        matches!(self, Self::Stream | Self::Blocks)
+    }
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -85,6 +92,8 @@ enum Change {
     Unseekable,
     /// A provider sends it through a pipe, from its start each time.
     Stream,
+    /// As [Self::Stream], but it always comes in whole blocks.
+    Blocks,
     CloseError,
     Fallback,
     NewSource,
@@ -129,6 +138,7 @@ impl Fixture {
             late: Default::default(),
             broken_after: Default::default(),
             meanwhile: Default::default(),
+            sent: std::cell::Cell::new(100),
         }
     }
     fn task(&self, upload: bool) -> Row {
@@ -311,17 +321,24 @@ impl Fixture {
                         {
                             refused(LocalRefusal::Unreadable)
                         }
-                        HostRequest::FileOpen { .. } if change == Change::Stream => {
+                        HostRequest::FileOpen { .. } if change.streams() => {
                             self.opened.set(self.opened.get() + 1);
                             let mut bytes = fs::read(&self.path).unwrap();
                             if self.trouble.get().is_some() {
-                                bytes.truncate(100);
+                                bytes.truncate(self.sent.get());
                             }
-                            let (fd, mut end) = std::io::pipe().unwrap();
-                            std::thread::spawn(move || end.write_all(&bytes));
+                            let fd = if change == Change::Stream {
+                                let (fd, mut end) = std::io::pipe().unwrap();
+                                std::thread::spawn(move || end.write_all(&bytes));
+                                OwnedFd::from(fd)
+                            } else {
+                                let copy = self.path.with_extension("stream");
+                                fs::write(&copy, &bytes).unwrap();
+                                OwnedFd::from(fs::File::open(copy).unwrap())
+                            };
                             Answer::File {
                                 resource: id.owner.serial,
-                                fd: HostFd::from(OwnedFd::from(fd)),
+                                fd: HostFd::from(fd),
                                 uri,
                                 token: 0,
                                 seekable: false,
@@ -333,7 +350,7 @@ impl Fixture {
                             }
                         }
                         // Only the provider knows whether all of it was sent.
-                        HostRequest::FileFinish { ack, .. } if change == Change::Stream => {
+                        HostRequest::FileFinish { ack, .. } if change.streams() => {
                             if !ack && self.trouble.get() == Some(Trouble::Reading) {
                                 refused(LocalRefusal::Unreadable)
                             } else {
@@ -1179,6 +1196,110 @@ async fn an_upload_from_a_stream_goes_on_where_it_was_cut_off() {
                 }
                 assert_eq!(sent, bytes.len(), "{case}");
             }
+        }
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_versions_of_a_streamed_source_are_never_joined() {
+    bounded(async {
+        const LEN: usize = 1_700_000;
+        let bytes: Vec<u8> = (0..LEN).map(|n| (n % 251) as u8).collect();
+        // Its provider may stream it once and hand over a file the next time.
+        for (first, then) in [
+            (Change::Blocks, Change::Blocks),
+            (Change::Blocks, Change::None),
+            (Change::None, Change::Blocks),
+        ] {
+            // The third batch was lost, or the first one already.
+            for (broken_after, done) in [(4, 2 * UPLOAD_BATCH_BYTES), (2, 0)] {
+                // Nothing changed, or the very first byte, far from the place
+                // where it goes on, or one that was never sent.
+                for altered in [None, Some(0), Some(LEN - 1)] {
+                    let case = format!(
+                        "{} {} {done} {altered:?}",
+                        first.streams(),
+                        then.streams()
+                    );
+                    let f = Fixture::new();
+                    fs::write(&f.path, &bytes).unwrap();
+                    f.files
+                        .enqueue(1, vec![(f.task(true), None)], None)
+                        .unwrap();
+                    f.broken_after.set(broken_after);
+                    let cut = f.upload_once(first).await;
+                    assert_eq!((cut.done, cut.restart), (done, None), "{case}");
+                    let (left, log) = (f.fs.node("/item"), f.fs.log());
+                    let mut now = bytes.clone();
+                    if let Some(at) = altered {
+                        now[at] ^= 1;
+                        fs::write(&f.path, &now).unwrap();
+                    }
+                    f.files.retry(1, "id", None, None);
+                    let row = f.upload_once(then).await;
+                    if altered == Some(0) {
+                        assert_eq!(row.state, moke_domain::CheckpointState::Failed, "{case}");
+                        assert!(row.restart.is_some(), "{case}");
+                        assert_eq!((f.fs.node("/item"), f.fs.log()), (left, log), "{case}");
+                    } else {
+                        assert_eq!(row.state, moke_domain::CheckpointState::Done, "{case}");
+                        assert!(
+                            matches!(f.fs.node("/item"), Some(Node::File { bytes, .. }) if bytes == now),
+                            "{case}"
+                        );
+                    }
+                }
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_was_sent_of_a_streamed_source_is_known_across_attempts() {
+    bounded(async {
+        const LEN: usize = 1_700_000;
+        // With a write whose answer was lost, or a source that was replaced.
+        for lost in [true, false] {
+            let mut bytes: Vec<u8> = (0..LEN).map(|n| (n % 251) as u8).collect();
+            let f = Fixture::new();
+            fs::write(&f.path, &bytes).unwrap();
+            f.files
+                .enqueue(1, vec![(f.task(true), None)], None)
+                .unwrap();
+            // The provider breaks off again and again, each time a bit later.
+            let cut_at = async |at: usize| {
+                f.trouble.set(Some(Trouble::Reading));
+                f.sent.set(at);
+                let row = f.upload_once(Change::Blocks).await;
+                f.trouble.set(None);
+                assert_eq!((row.done, row.restart), (at as i64, None), "{lost}");
+                f.files.retry(1, "id", None, None);
+            };
+            cut_at(600_000).await;
+            if lost {
+                // It is sent again, but counts once.
+                f.broken_after.set(f.asked.get() + 2);
+                let row = f.upload_once(Change::Blocks).await;
+                assert_eq!((row.done, row.restart), (600_000, None));
+                f.files.retry(1, "id", None, None);
+                cut_at(1_200_000).await;
+            } else {
+                bytes[0] ^= 1;
+                fs::write(&f.path, &bytes).unwrap();
+                let changed = f.upload_once(Change::Blocks).await;
+                assert_eq!(changed.done, 600_000);
+                f.files.retry(1, "id", Some(changed.restart.unwrap()), None);
+                cut_at(700_000).await;
+            }
+            cut_at(1_300_000).await;
+            let row = f.upload_once(Change::Blocks).await;
+            assert_eq!(row.state, moke_domain::CheckpointState::Done, "{lost}");
+            assert!(
+                matches!(f.fs.node("/item"), Some(Node::File { bytes: now, .. }) if now == bytes),
+                "{lost}"
+            );
         }
     })
     .await;
