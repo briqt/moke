@@ -127,7 +127,7 @@ impl<'a> Reader<'a> {
                 && (0..stamp.terminal_rows).contains(&meta.cursor.0)
                 && (0..stamp.columns).contains(&meta.cursor.1)
                 && meta.cursor.2 <= 2
-                && (16..64).contains(&meta.flags),
+                && meta.flags & 0xd0 == 16,
         )?;
         // After the history depth is known to be in range.
         let (id, revision, kind, [top, left, bottom, right]) = meta.selection;

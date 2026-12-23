@@ -268,6 +268,7 @@ impl Terminal {
         }
         self.recheck_selection();
         self.recheck_boundaries()?;
+        let blank_first = self.drops_blank_rows();
         let f = &mut self.frames;
         if f.session
             .as_ref()
@@ -310,7 +311,7 @@ impl Terminal {
             | (view.modes[9] << 2)
             | (u8::from(input::mouse(native.input_state()) != 0) << 3)
             | (1 << 4)
-            | (u8::from(self.height.console.is_some()) << 5);
+            | (u8::from(blank_first) << 5);
         let new_binding = request.binding != f.binding;
         let id = f.next_id.checked_add(1).ok_or(Error::Limit)?;
         let stamp = VtFrameStamp {

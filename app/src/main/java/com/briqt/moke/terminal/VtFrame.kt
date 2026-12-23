@@ -232,7 +232,7 @@ internal class VtFrameReader {
             request.extraRows <= (-stamp.firstRow).toUInt() &&
             stamp.rowCount == stamp.terminalRows + request.extraRows.toInt() &&
             stamp.columns.toLong() * stamp.rowCount <= 1_048_576 &&
-            y in 0 until stamp.terminalRows && x in 0 until stamp.columns && shape <= 2 && flags in 16..63)
+            y in 0 until stamp.terminalRows && x in 0 until stamp.columns && shape <= 2 && flags and 0xd0 == 16)
         val cells = selection.cells
         val rows = -history until stamp.terminalRows
         val columns = 0 until stamp.columns

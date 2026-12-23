@@ -351,6 +351,7 @@ mod tests {
         let mut t = open(size(8, 6), 100, &Budget::default());
         (0..20).for_each(|n| drop(draw(&mut t, &format!("{n}\r\n"))));
         draw(&mut t, "> \r\nstatus\x1b[A");
+        assert!(t.drops_blank_rows());
         let before = t.history().unwrap();
         for rows in [4, 3, 5, 6] {
             resize(&mut t, size(8, rows), None).unwrap();

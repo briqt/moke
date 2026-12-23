@@ -146,6 +146,11 @@ class VtFrameReaderTest {
                 assertEquals(first, frame.firstRow())
                 frame.close()
             }
+            // Bit 4 is always there, and the last two are not in use.
+            for (value in listOf(32, 16 or 64, 16 or 128)) {
+                val bytes = part.clone().also { it[flags] = value.toByte() }
+                assertThrows(IllegalArgumentException::class.java) { reader.read(request, null) { bytes } }
+            }
         }
 
     @Test(timeout = 60_000) fun aRowMayBeDrawnWithCellsItsTextDoesNotHave() = frames("ab", 8, 2) {
