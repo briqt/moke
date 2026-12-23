@@ -74,6 +74,11 @@ class CrashActivity : Activity() {
         val primaryBtnFg = bgColor
         val secondaryBtnBg = if (dark) Color.parseColor("#2A2B2F") else Color.parseColor("#E6E4DD")
 
+        // Large text or a low window leaves no room for a scrolling report between the text and the buttons:
+        // then the whole page scrolls, with the report last.
+        val largeText = resources.configuration.fontScale > 1.3f
+        val scrollsWhole = largeText || resources.configuration.screenHeightDp < 480
+
         window.decorView.setBackgroundColor(bgColor)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
             @Suppress("DEPRECATION")
@@ -191,26 +196,25 @@ class CrashActivity : Activity() {
             isFillViewport = true
             addView(codeText)
         }
-        val vScroll = ScrollView(this).apply {
-            background = GradientDrawable().apply {
-                setColor(surfaceColor)
-                cornerRadius = dp(12).toFloat()
-                setStroke(dp(1), hairlineColor)
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f,
-            ).apply {
-                topMargin = dp(12)
-                bottomMargin = dp(12)
-            }
-            addView(hScroll)
+        val reportView = if (scrollsWhole) hScroll else ScrollView(this).apply { addView(hScroll) }
+        reportView.background = GradientDrawable().apply {
+            setColor(surfaceColor)
+            cornerRadius = dp(12).toFloat()
+            setStroke(dp(1), hairlineColor)
         }
-        root.addView(vScroll)
+        reportView.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            if (scrollsWhole) LinearLayout.LayoutParams.WRAP_CONTENT else 0,
+            if (scrollsWhole) 0f else 1f,
+        ).apply {
+            topMargin = dp(12)
+            bottomMargin = dp(12)
+        }
+        if (!scrollsWhole) root.addView(reportView)
 
         // 主操作：仅当官方构建配置了远端端点时显示「发送崩溃报告」
-        if (report != null && uploaderConfigured) {
+        val sends = report != null && uploaderConfigured
+        if (sends) {
             val sendBtn = makeButton(
                 label = if (report.uploaded) getString(R.string.diag_sent) else getString(R.string.diag_send_report),
                 bgColor = primaryBtnBg,
@@ -220,8 +224,11 @@ class CrashActivity : Activity() {
                 alpha = if (isEnabled) 1f else 0.48f
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
-                    dp(46),
-                ).apply { bottomMargin = dp(8) }
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    if (scrollsWhole) topMargin = dp(12)
+                    bottomMargin = dp(8)
+                }
                 setOnClickListener {
                     val activeReport = currentReport ?: report
                     if (!uploading.compareAndSet(false, true)) return@setOnClickListener
@@ -285,14 +292,20 @@ class CrashActivity : Activity() {
 
         // 次级操作行：复制 / GitHub 反馈 / 重启应用
         val actionRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+            orientation = if (largeText) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-            )
+            ).apply { if (scrollsWhole && !sends) topMargin = dp(12) }
+        }
+        fun share(last: Boolean = false) = if (largeText) {
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { if (!last) bottomMargin = dp(8) }
+        } else {
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { if (!last) marginEnd = dp(8) }
         }
         val copyBtn = makeButton(getString(R.string.diag_copy), secondaryBtnBg, textColor).apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(8) }
+            layoutParams = share()
             setOnClickListener {
                 try {
                     val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -303,7 +316,7 @@ class CrashActivity : Activity() {
             }
         }
         val githubBtn = makeButton(getString(R.string.diag_github_issue), secondaryBtnBg, textColor).apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(8) }
+            layoutParams = share()
             setOnClickListener {
                 val url = currentReport?.toGitHubIssueUrl() ?: "https://github.com/briqt/moke/issues/new/choose"
                 try {
@@ -313,7 +326,7 @@ class CrashActivity : Activity() {
             }
         }
         val restartBtn = makeButton(getString(R.string.diag_restart), secondaryBtnBg, textColor).apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f)
+            layoutParams = share(last = true)
             setOnClickListener { restartMainApp() }
         }
         actionRow.addView(copyBtn)
@@ -321,7 +334,12 @@ class CrashActivity : Activity() {
         actionRow.addView(restartBtn)
         root.addView(actionRow)
 
-        setContentView(root)
+        if (scrollsWhole) {
+            root.addView(reportView)
+            setContentView(ScrollView(this).apply { addView(root) })
+        } else {
+            setContentView(root)
+        }
     }
 
     private fun restartMainApp() {
@@ -350,7 +368,9 @@ class CrashActivity : Activity() {
         setTextColor(fgColor)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
         gravity = Gravity.CENTER
-        setPadding(dp(8), 0, dp(8), 0)
+        setPadding(dp(8), dp(4), dp(8), dp(4))
+        minHeight = dp(48)
+        minimumHeight = dp(48)
         background = GradientDrawable().apply {
             setColor(bgColor)
             cornerRadius = dp(12).toFloat()

@@ -62,6 +62,8 @@ import androidx.compose.foundation.background
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.draw.clip
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -132,12 +134,16 @@ fun AboutScreen(
             }
 
             // 版本 + 检查更新：固定最小行高（=按钮触控高度），避免"检查更新→进度→结果"三态控件高度不同导致整行重排、文字跳动。
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.heightIn(min = 48.dp),
+            // 大字号下按钮放不进同一行时换到下一行。
+            FlowRow(
+                horizontalArrangement = Arrangement.SpaceBetween,
+                itemVerticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) {
-                InfoLabel(stringResource(R.string.label_version))
-                Text("v$version", fontFamily = MokeMono, modifier = Modifier.weight(1f))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    InfoLabel(stringResource(R.string.label_version))
+                    Text("v$version", fontFamily = MokeMono)
+                }
                 when (val u = update) {
                     UpdateStatus.Idle -> TextButton(onClick = {
                         update = UpdateStatus.Checking
@@ -249,14 +255,16 @@ private fun PitchCard(onFeedback: () -> Unit, onShare: () -> Unit, modifier: Mod
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Row(
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
             ) {
-                FilledTonalButton(onClick = onFeedback, modifier = Modifier.weight(1f)) {
+                val share = if (largeText()) Modifier.fillMaxWidth() else Modifier.weight(1f)
+                FilledTonalButton(onClick = onFeedback, modifier = share) {
                     ButtonLabel(Icons.Filled.RateReview, stringResource(R.string.about_feedback))
                 }
-                FilledTonalButton(onClick = onShare, modifier = Modifier.weight(1f)) {
+                FilledTonalButton(onClick = onShare, modifier = share) {
                     ButtonLabel(Icons.Filled.Share, stringResource(R.string.about_share))
                 }
             }
@@ -280,7 +288,7 @@ private fun InfoLabel(text: String) {
         text,
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.width(72.dp),
+        modifier = Modifier.widthIn(min = 72.dp).padding(end = 8.dp),
     )
 }
 

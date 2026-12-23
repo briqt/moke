@@ -10,6 +10,9 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -24,6 +27,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.dp
 import androidx.core.view.allViews
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.R
@@ -65,6 +69,7 @@ import com.briqt.moke.terminal.sftp.TransferStorage
 import com.briqt.moke.terminal.sftp.ViewerFormat
 import com.briqt.moke.terminal.TerminalController
 import com.briqt.moke.terminal.sftp.FileOrigin
+import com.briqt.moke.ui.theme.fitting
 import com.termux.view.TerminalView
 import java.time.Duration
 import kotlinx.coroutines.CompletableDeferred
@@ -143,6 +148,26 @@ class RecoveryUiTest {
         fun text(code: String) = NetworkException(code, NetworkEntry(id = "n", name = "Home").summary(), "").describe(app)
         assertEquals("“Home” is temporarily unavailable. Try again shortly.", text("BUSY"))
         assertEquals("Too many networks are in use at once. Try again shortly or close some sessions.", text("LIMIT"))
+    }
+
+    /** The system enlarges small text more than large text, so a bar cannot be sized by its lines' nominal height. */
+    @Test fun aBarKeepsItsUsualHeightAndHoldsItsLinesAtTheLargestSize() {
+        for (scale in listOf(1f, 2f)) {
+            RuntimeEnvironment.setFontScale(scale)
+            var bar = 0.dp
+            screen({
+                val type = MaterialTheme.typography
+                bar = 44.dp.fitting(type.titleSmall, type.labelSmall, around = 0.dp)
+                Column {
+                    Text("name", style = type.titleSmall)
+                    Text("details", style = type.labelSmall)
+                }
+            }) { all ->
+                val lines = all.filter { it.text() in setOf("name", "details") }.sumOf { it.size.height } / app.resources.displayMetrics.density
+                assertTrue("$scale: $lines dp in $bar", lines <= bar.value + 1)
+                if (scale == 1f) assertEquals(44.dp, bar)
+            }
+        }
     }
 
     /** The longest question there is, on a small screen with large text. */

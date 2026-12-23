@@ -129,27 +129,31 @@ internal fun TailnetDevicePicker(
                     IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, contentDescription = stringResource(R.string.tailnet_devices_clear_search)) }
                 } } else null,
             )
-            when {
-                failure != null -> Column {
-                    Text((failure as? NetworkException)?.describe(context) ?: stringResource(R.string.tailnet_devices_error),
-                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-                    if (!devices.isNullOrEmpty()) Text(stringResource(R.string.tailnet_devices_stale), style = MaterialTheme.typography.bodySmall)
-                    TextButton(onClick = { if (canOpenNetwork) onOpenNetwork() else revision++ }) {
-                        Text(stringResource(if (canOpenNetwork) recoveryActionLabel(recovery!!.kind) else R.string.action_retry))
+            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                item("state") {
+                    Box(Modifier.padding(bottom = 12.dp)) {
+                        when {
+                            failure != null -> Column {
+                                Text((failure as? NetworkException)?.describe(context) ?: stringResource(R.string.tailnet_devices_error),
+                                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                                if (!devices.isNullOrEmpty()) Text(stringResource(R.string.tailnet_devices_stale), style = MaterialTheme.typography.bodySmall)
+                                TextButton(onClick = { if (canOpenNetwork) onOpenNetwork() else revision++ }) {
+                                    Text(stringResource(if (canOpenNetwork) recoveryActionLabel(recovery!!.kind) else R.string.action_retry))
+                                }
+                            }
+                            loading -> Text(stringResource(R.string.tailnet_devices_loading), style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            else -> Text(stringResource(R.string.tailnet_devices_scope), style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
-                loading -> Text(stringResource(R.string.tailnet_devices_loading), style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                else -> Text(stringResource(R.string.tailnet_devices_scope), style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (!loading && failure == null && filtered.isEmpty()) {
-                Box(Modifier.fillMaxWidth().padding(vertical = 20.dp)) {
-                    Text(stringResource(if (devices.isNullOrEmpty()) R.string.tailnet_devices_empty else R.string.tailnet_devices_no_matches),
-                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (!loading && failure == null && filtered.isEmpty()) item("empty") {
+                    Box(Modifier.fillMaxWidth().padding(vertical = 20.dp)) {
+                        Text(stringResource(if (devices.isNullOrEmpty()) R.string.tailnet_devices_empty else R.string.tailnet_devices_no_matches),
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
-            }
-            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                 items(filtered, key = { it.id }) { device ->
                     ListItem(
                         headlineContent = { Text(device.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },

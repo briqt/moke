@@ -8,8 +8,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.input.ImeAction
 import kotlinx.coroutines.CancellationException
 import androidx.compose.material.icons.Icons
@@ -222,7 +224,7 @@ private fun AddForwardDialog(onConfirm: suspend (Int, Int?) -> Boolean, elsewher
         onDismissRequest = { if (!submitting) onDismiss() },
         title = { Text(stringResource(R.string.fwd_add_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 FormTextField(remote, { remote = it; failed = false }, stringResource(R.string.fwd_remote_port),
                     error = if (remotePort == null) stringResource(R.string.form_port_invalid) else null, submitted = submitted,
                     enabled = !submitting, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),

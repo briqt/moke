@@ -702,6 +702,7 @@ fun KeyEditScreen(
                         stringResource(R.string.key_replace_private),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
                     )
                     TextButton(
                         onClick = {

@@ -198,6 +198,7 @@ internal fun OptionRow(opt: DropdownOption, selected: Boolean = false) {
                     opt.title,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                     color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 opt.tags.forEach { MokeBadge(it.text, it.color) }
             }

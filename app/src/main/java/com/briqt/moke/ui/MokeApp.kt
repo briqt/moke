@@ -1156,7 +1156,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
             AlertDialog(
                 onDismissRequest = { vm.dismissExitPrompt() },
                 title = { Text(stringResource(R.string.diag_exit_prompt_title)) },
-                text = { Text(stringResource(R.string.diag_exit_prompt_body)) },
+                text = { Text(stringResource(R.string.diag_exit_prompt_body), Modifier.verticalScroll(rememberScrollState())) },
                 confirmButton = {
                     TextButton(
                         onClick = {
@@ -1213,7 +1213,7 @@ private fun HostKeyConfirmDialog(
         onDismissRequest = onCancel,
         title = { Text(stringResource(R.string.hostkey_confirm_title)) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(
                     targetLabel.address,
                     style = MaterialTheme.typography.bodyMedium,
@@ -1256,7 +1256,7 @@ private fun HostKeyChangedDialog(
         onDismissRequest = onCancel,
         title = { Text(stringResource(R.string.hostkey_changed_title)) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(
                     stringResource(R.string.hostkey_changed_rejected),
                     style = MaterialTheme.typography.bodyMedium,

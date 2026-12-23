@@ -41,6 +41,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.DraftAuth
@@ -302,11 +303,12 @@ fun HostEditScreen(
             }
             FormSectionHeader(stringResource(R.string.host_section_target))
             // 名称与分组都短，并排放一行（同类表单的通行做法），省出一整行。
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FormTextField(label, { label = it }, stringResource(R.string.field_name), enabled = !submitting, modifier = Modifier.weight(1f))
+            FieldPair({
+                FormTextField(label, { label = it }, stringResource(R.string.field_name), enabled = !submitting, modifier = it)
+            }) {
                 EditableDropdownField(
                     label = stringResource(R.string.field_group), value = group, onValueChange = { if (!submitting) group = it },
-                    options = loadedHosts.mapNotNull { it.group.trim().ifEmpty { null } }.distinct().sorted(), modifier = Modifier.weight(1f),
+                    options = loadedHosts.mapNotNull { it.group.trim().ifEmpty { null } }.distinct().sorted(), modifier = it,
                 )
             }
             MokeSegmentedChoices(
@@ -371,11 +373,12 @@ fun HostEditScreen(
                 InfoNote(stringResource(R.string.network_via_jump, jumpHost.displayName, via))
             }
             // 地址与端口并排：端口只有几位数，独占一行是浪费。
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FieldPair({
                 FormTextField(host, { host = it }, stringResource(R.string.field_host), error = hostError, submitted = submitted,
-                    enabled = !submitting, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next), modifier = Modifier.weight(1f).editorTarget(targets[0]))
+                    enabled = !submitting, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next), modifier = it.editorTarget(targets[0]))
+            }, secondWidth = 96.dp) {
                 FormTextField(port, { port = it }, stringResource(R.string.field_port), error = portError, submitted = submitted,
-                    enabled = !submitting, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next), modifier = Modifier.width(96.dp).editorTarget(targets[1]))
+                    enabled = !submitting, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next), modifier = it.editorTarget(targets[1]))
             }
             if (!isTelnet) {
                 FormSectionHeader(stringResource(R.string.host_section_auth))
@@ -575,6 +578,18 @@ fun HostEditScreen(
                 }
             }
         }
+    }
+}
+
+/** Two short fields share a line, evenly unless [secondWidth] is given; with large text each has its own. */
+@Composable
+private fun FieldPair(first: @Composable (Modifier) -> Unit, secondWidth: Dp? = null, second: @Composable (Modifier) -> Unit) {
+    if (largeText()) {
+        first(Modifier)
+        second(Modifier)
+    } else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        first(Modifier.weight(1f))
+        second(if (secondWidth != null) Modifier.width(secondWidth) else Modifier.weight(1f))
     }
 }
 

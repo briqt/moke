@@ -17,6 +17,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import com.briqt.moke.ui.theme.MokeMono
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -86,12 +87,16 @@ import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.extra
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -464,9 +469,15 @@ fun MokeSegmentedChoices(
     enabled: Boolean = true,
 ) {
     val baseShape = RoundedCornerShape(12.dp)
-    SingleChoiceSegmentedButtonRow(modifier = modifier.fillMaxWidth()) {
+    // 有一段折成两行时，其余各段跟着等高；都是一行时不动，否则会被最小触控高度撑高。
+    var wrapped by remember(options, LocalWindowInfo.current.containerSize.width) { mutableStateOf(false) }
+    // 三段以上每段只有约 80dp，字再大就会从词中间断开。
+    val density = LocalDensity.current
+    val labelDensity = if (options.size > 2) Density(density.density, density.fontScale.coerceAtMost(1.3f)) else density
+    SingleChoiceSegmentedButtonRow(modifier = modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
         options.forEachIndexed { index, text ->
             SegmentedButton(
+                modifier = if (wrapped) Modifier.fillMaxHeight() else Modifier,
                 selected = selectedIndex == index,
                 onClick = { onSelect(index) },
                 enabled = enabled,
@@ -486,7 +497,10 @@ fun MokeSegmentedChoices(
                     disabledInactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
                 ),
             ) {
-                Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                CompositionLocalProvider(LocalDensity provides labelDensity) {
+                    Text(text, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        onTextLayout = { if (it.lineCount > 1) wrapped = true })
+                }
             }
         }
     }
@@ -714,12 +728,14 @@ fun DropdownSettingRow(
     var open by remember { mutableStateOf(false) }
     val selected = options.firstOrNull { it.id == selectedId }
     val valueMaxWidth = if (rememberWindowAdaptiveSpec().constrainReadableWidth) 280.dp else 168.dp
+    // 大字号下名称和当前值并排会互相挤碎：当前值改放名称下面。
+    val valueBelow = largeText()
     SettingsRowShell(onClick = { open = true }) {
         Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        SettingsRowText(title, "")
+        SettingsRowText(title, if (valueBelow) selected?.title ?: missingTitle else "")
         Box {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
+                if (!valueBelow) Text(
                     selected?.title ?: missingTitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -766,15 +782,21 @@ fun SliderSettingRow(
     onMinus: () -> Unit,
     onPlus: () -> Unit,
 ) {
-    SettingsRowShell(onClick = null) {
-        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    val name: @Composable (Modifier) -> Unit = {
+        Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface, modifier = it)
+    }
+    val number: @Composable () -> Unit = {
         Text(
-            title,
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(start = RowIconTextGap, end = 4.dp).widthIn(min = 52.dp, max = 120.dp),
+            valueText,
+            fontFamily = com.briqt.moke.ui.theme.MokeMono,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = androidx.compose.ui.text.style.TextAlign.End,
+            modifier = Modifier.widthIn(min = 36.dp),
         )
-        androidx.compose.material3.IconButton(onClick = onMinus, modifier = Modifier.size(32.dp)) {
+    }
+    val controls: @Composable RowScope.(Modifier) -> Unit = { button ->
+        androidx.compose.material3.IconButton(onClick = onMinus, modifier = button) {
             Icon(Icons.Filled.Remove, contentDescription = stringResource(R.string.decrease), modifier = Modifier.size(18.dp))
         }
         CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
@@ -794,17 +816,23 @@ fun SliderSettingRow(
                 modifier = Modifier.weight(1f).height(32.dp).semantics { contentDescription = title; stateDescription = valueText },
             )
         }
-        androidx.compose.material3.IconButton(onClick = onPlus, modifier = Modifier.size(32.dp)) {
+        androidx.compose.material3.IconButton(onClick = onPlus, modifier = button) {
             Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.increase), modifier = Modifier.size(18.dp))
         }
-        Text(
-            valueText,
-            fontFamily = com.briqt.moke.ui.theme.MokeMono,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = androidx.compose.ui.text.style.TextAlign.End,
-            modifier = Modifier.widthIn(min = 36.dp),
-        )
+    }
+    SettingsRowShell(onClick = null) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (largeText()) {
+            // 大字号下名称和数值会把滑块挤没：滑块另起一行。
+            Column(Modifier.weight(1f).padding(start = RowIconTextGap)) {
+                Row(verticalAlignment = Alignment.CenterVertically) { name(Modifier.weight(1f)); number() }
+                Row(verticalAlignment = Alignment.CenterVertically) { controls(Modifier) }
+            }
+        } else {
+            name(Modifier.padding(start = RowIconTextGap, end = 4.dp).widthIn(min = 52.dp, max = 120.dp))
+            controls(Modifier.size(32.dp))
+            number()
+        }
     }
 }
 
