@@ -456,8 +456,13 @@ impl Display {
                     predictor.part();
                 }
             }
-            Source::User
-            | Source::Submit
+            Source::User => {
+                let end = self.handed;
+                self.predict(self.size.rows, |p, now, screen| {
+                    p.pasted(bytes, end, now, screen);
+                });
+            }
+            Source::Submit
             | Source::Login
             | Source::Reply
             | Source::Attachment(_) => self.forget_predictions(),

@@ -1969,10 +1969,10 @@ async fn only_keys_show_early_and_all_input_counts_once_as_it_leaves() {
             // What is shown stays. What follows has to prove itself again.
             (User(mouse), "ab", "ab", "ab", 9),
             (Scroll(physical("DPAD_UP")), "ab", "ab", "ab", 3),
+            (User(paste), "ab", "ab", "abxy", 2),
+            (User(extra(macros())), "ab", "ab", "abxy", 2),
+            (User(combo(macros())), "ab", "ab", "abgxy", 3),
             // Not typed: all is dropped.
-            (User(paste), "a", "a", "abxy", 2),
-            (User(extra(macros())), "a", "a", "abxy", 2),
-            (User(combo(macros())), "a", "a", "abgxy", 3),
             (Submit, "a", "a", "abls", 3),
             (Attach { withdrawn: false }, "a", "a", "abfile", 4),
             // One that is withdrawn at the last moment never left.

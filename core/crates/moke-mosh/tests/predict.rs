@@ -153,6 +153,12 @@ impl Desk {
             .typed(bytes.as_ref(), self.typed, ms(self.now), &self.page);
     }
 
+    fn paste(&mut self, text: &str) {
+        self.typed += text.len() as u64;
+        self.predictor
+            .pasted(text.as_bytes(), self.typed, ms(self.now), &self.page);
+    }
+
     /// One write for each character.
     fn each(&mut self, text: &str) {
         for char in text.chars() {
@@ -355,6 +361,148 @@ fn a_part_hides_the_next_keys_and_a_clear_all() {
     d.shown(d.typed);
     d.keys("e");
     assert_eq!(d.line(0), "$ ade|");
+}
+
+/// The bytes that say where a paste begins and ends, for a program that asks.
+fn marked(text: &str) -> String {
+    format!("\x1b[200~{text}\x1b[201~")
+}
+
+#[test]
+fn what_is_typed_after_a_short_paste_goes_on_from_its_end() {
+    let long = "x".repeat(101);
+    for (text, bytes, short) in [
+        ("pq r", "pq r".into(), true),
+        ("pq r", marked("pq r"), true),
+        (&long[1..], long[1..].into(), true),
+        (&long, long.clone(), false),
+        (&long[13..], marked(&long[13..]), true),
+        (&long[12..], marked(&long[12..]), false),
+        // On to the next row.
+        (&long[60..], long[60..].into(), true),
+    ] {
+        let mut d = Desk::trusted(if text.len() == 41 { 24 } else { 200 }, 4);
+        // The first key is under way when the paste comes, and stays.
+        d.keys("b");
+        d.paste(&bytes);
+        let before = if short { "$ ab|" } else { "$ a|" };
+        assert_eq!(d.line(0), before, "{bytes:?}");
+        // The next one leaves before the paste shows, as each one does here.
+        d.keys("c");
+        let pasted = d.typed - 1;
+        assert_eq!(d.line(0), before, "{bytes:?}");
+        d.page.print("b");
+        d.page.print(text);
+        d.shown(pasted);
+        d.keys("d");
+        assert_eq!(d.shadow().cells, [], "it says nothing of keys");
+        // One letter that comes true is enough.
+        d.page.print("c");
+        d.shown(pasted + 1);
+        let row = d.page.cursor.row;
+        assert_eq!(d.line(row).ends_with("cd|"), short, "{bytes:?}");
+    }
+}
+
+#[test]
+fn no_sequence_goes_on_from_keys_into_a_paste_or_out_of_it() {
+    let long = "x".repeat(101);
+    for (key, paste, shows, letter) in [
+        // One that ends within a sequence, before a letter that would go on
+        // with it.
+        ("", "\x1b\r", "", "P"),
+        ("", "a\x1b]", "a", "b"),
+        // The key was there before, and stands alone.
+        ("\x1b", "Path", "Path", "a"),
+        ("\x1b", &long, &long, "P"),
+    ] {
+        let mut d = Desk::trusted(200, 3);
+        if !key.is_empty() {
+            d.keys(key);
+        }
+        d.paste(paste);
+        d.page.print(shows);
+        d.shown(d.typed);
+        d.echo(letter);
+        d.keys("c");
+        let after = format!("{shows}{letter}c|");
+        assert!(d.line(0).ends_with(&after), "{key:?} {paste:?}");
+    }
+}
+
+#[test]
+fn what_was_pasted_never_shows_early_nor_vouches_for_keys() {
+    let quiet = |d: &Desk, why: &str| assert_eq!(d.shadow().cells, [], "{why}");
+    for asks in [true, false] {
+        let wrap = |text| {
+            if asks {
+                marked(text)
+            } else {
+                String::from(text)
+            }
+        };
+        // At a prompt that hides what is typed, after a return and without one.
+        for returns in [true, false] {
+            let mut d = Desk::trusted(40, 4);
+            if returns {
+                d.keys("\r");
+                d.page.cursor = at(1, 0);
+            }
+            d.page.print("Password: ");
+            d.shown(d.typed);
+            d.paste(&wrap("hunter2"));
+            for key in ["x", "y", "\x7f", "z", "hunter2"] {
+                quiet(&d, key);
+                let told = d.typed;
+                d.keys(key);
+                quiet(&d, key);
+                d.shown(told);
+            }
+            d.shown(d.typed);
+            quiet(&d, "all is covered");
+        }
+        // In two parts, of which one is there.
+        let mut d = Desk::trusted(40, 4);
+        d.paste(&wrap("pq"));
+        let first = d.typed;
+        d.paste(&wrap("rs"));
+        d.keys("c");
+        for (more, told) in [
+            ("p", first - 1),
+            ("q", first),
+            ("r", first),
+            ("s", d.typed - 1),
+        ] {
+            d.page.print(more);
+            d.shown(told);
+            quiet(&d, more);
+        }
+        // Echo is off from the second line on.
+        let mut d = Desk::trusted(40, 4);
+        d.paste(&wrap("su\rhunter2"));
+        d.keys("x");
+        d.page.print("su");
+        d.page.cursor = at(1, 0);
+        d.page.print("Password: ");
+        for told in [1, d.typed - 1, d.typed] {
+            d.shown(told);
+            d.keys("y");
+            quiet(&d, "the line before it was echoed");
+        }
+        // It is not known where characters of two columns end. Once nothing is
+        // under way it does not matter.
+        let mut d = Desk::trusted(40, 4);
+        d.paste(&wrap("\u{4e2d}\u{6587}"));
+        d.keys("c");
+        d.page.print(&WIDE.to_string().repeat(4));
+        d.shown(d.typed - 1);
+        quiet(&d, "wide");
+        d.page.print("c");
+        d.shown(d.typed);
+        d.echo("d");
+        d.keys("e");
+        assert!(d.line(0).ends_with("cde|"));
+    }
 }
 
 #[test]
@@ -1302,12 +1450,13 @@ struct Editor {
     secret: bool,
     /// How many letters the user has.
     letters: u8,
+    pastes: bool,
 }
 
 impl Editor {
     const HOME: &str = "\x01";
 
-    fn new(program: Program, letters: u8) -> Self {
+    fn new(program: Program, letters: u8, pastes: bool) -> Self {
         let mut page = Page::new(24, 16);
         if program == Program::Split {
             for row in 0..16 {
@@ -1329,10 +1478,15 @@ impl Editor {
             program,
             secret: false,
             letters,
+            pastes,
         }
     }
 
     fn press(&mut self, key: &str) {
+        if key.starts_with('#') && key.len() > 1 {
+            let shows = key.trim_end_matches("\x1bP").chars();
+            return shows.for_each(|char| self.press(&char.to_string()));
+        }
         if key == "\r" && self.program == Program::Split {
             let (row, col) = (self.page.cursor.row, self.page.cursor.col);
             let next = self.page.index(at(row + 1, 0));
@@ -1428,6 +1582,12 @@ impl Editor {
             40..50 if pairs => "(".into(),
             50..60 if pairs => ")".into(),
             60..72 if pairs => "\"".into(),
+            // Text that is pasted, of characters that no key has. It may end
+            // within a sequence.
+            95.. if self.pastes && !full && self.end.col < 14 => {
+                let text = &"#% &#%"[..2 + chance.below(5) as usize];
+                format!("{text}{}", ["", "\x1bP"][chance.below(2) as usize])
+            }
             _ => {
                 // With all of them none comes back soon to match by chance.
                 let few = few && chance.below(2) == 0;
@@ -1464,6 +1624,10 @@ struct Press {
 }
 
 impl Press {
+    fn pasted(&self) -> bool {
+        self.key.starts_with('#')
+    }
+
     fn letter(&self) -> bool {
         matches!(self.key.as_bytes()[0], b'a'..=b'z' | b'(' | b')' | b'"')
     }
@@ -1471,8 +1635,9 @@ impl Press {
 
 /// Runs one session. Returns how many keys had to show at once, since one of
 /// their run did, how many of them did not, how many frames were looked at as
-/// a whole, and in how many the keys were over the text.
-fn session(program: Program, letters: u8, seed: u64) -> [usize; 4] {
+/// a whole, in how many the keys were over the text, and how many keys after a
+/// paste and a pause had to show since the one before them came true.
+fn session(program: Program, letters: u8, pastes: bool, seed: u64) -> [usize; 5] {
     const KEYS: usize = 120;
     let mut chance = Chance(seed);
     let delay = [5, 25, 60, 150, 400][chance.below(5) as usize];
@@ -1483,26 +1648,34 @@ fn session(program: Program, letters: u8, seed: u64) -> [usize; 4] {
     let astray = letters < 26 || program == Program::Pair;
     let mut trace = Trace(
         format!(
-            "{program:?} with {letters} letters, seed {seed}: {delay} ms each way, {loss}% lost"
+            "{program:?} with {letters} letters, pastes {pastes}, seed {seed}: \
+             {delay} ms each way, {loss}% lost"
         ),
         Vec::new(),
     );
 
     // What the user presses, and the screen after each key.
-    let mut editor = Editor::new(program, letters);
+    let mut editor = Editor::new(program, letters, pastes);
     let mut ideal = vec![editor.page.clone()];
     let mut keys = Vec::new();
     let (mut now, mut letter, mut run, mut end) = (0, 0, 0, 0);
-    let (mut taken, mut done) = (0, 0);
+    let (mut taken, mut done, mut pauses) = (0, 0, 0);
     for _ in 0..KEYS {
         now += match chance.below(20) {
+            _ if pauses > 0 => 3_000,
             0 => 1_500,
             1..6 => chance.below(10),
             _ => 40 + chance.below(200),
         };
         let key = editor.choose(&mut chance, &mut letter);
         let wraps = editor.page.cursor.col == 23 && key.as_bytes()[0].is_ascii_alphabetic();
-        let ends = wraps || key == "\r" || key == Editor::HOME;
+        let pasted = key.starts_with('#');
+        pauses = if pasted {
+            2 * chance.below(2)
+        } else {
+            u64::saturating_sub(pauses, 1)
+        };
+        let ends = wraps || pasted || key == "\r" || key == Editor::HOME;
         run += u64::from(ends);
         let mut arrival = now + delay;
         while chance.below(100) < loss {
@@ -1526,7 +1699,7 @@ fn session(program: Program, letters: u8, seed: u64) -> [usize; 4] {
             taken,
             done,
         });
-        run += u64::from(wraps);
+        run += u64::from(wraps || pasted);
         ideal.push(editor.page.clone());
     }
 
@@ -1541,12 +1714,15 @@ fn session(program: Program, letters: u8, seed: u64) -> [usize; 4] {
     let mut proven = None;
     // Whether a key of the present run has shown before its answer.
     let mut trusted = false;
-    let mut counts = [0; 4];
+    let mut counts = [0; 5];
+    // The last key was typed with nothing under way, at the end of the line.
+    let mut alone = false;
     predictor.shown(0, interval, ms(0), &ideal[0]);
     plain.shown(0, interval, ms(0), &Apart(&ideal[0]));
     for now in 0..done + 5_000 {
         let mut frame = false;
         let mut pressed = false;
+        let mut again = false;
         if now % interval == 0 {
             let shows = keys.partition_point(|key| key.done <= now);
             let report = keys.partition_point(|key| key.taken + 50 <= now);
@@ -1569,13 +1745,20 @@ fn session(program: Program, letters: u8, seed: u64) -> [usize; 4] {
             frame = true;
         }
         while let Some(press) = keys.get(typed).filter(|press| press.at == now) {
-            predictor.typed(press.key.as_bytes(), press.end, ms(now), &ideal[seen]);
-            plain.typed(
-                press.key.as_bytes(),
-                press.end,
-                ms(now),
-                &Apart(&ideal[seen]),
-            );
+            let (key, end, page) = (press.key.as_bytes(), press.end, &ideal[seen]);
+            if press.pasted() {
+                predictor.pasted(key, end, ms(now), page);
+                plain.pasted(key, end, ms(now), &Apart(page));
+            } else {
+                predictor.typed(key, end, ms(now), page);
+                plain.typed(key, end, ms(now), &Apart(page));
+            }
+            // One that came true at rest is enough for the next to show.
+            let (rests, before) = (told == typed, &ideal[typed]);
+            let plain = press.key.as_bytes()[0].is_ascii_lowercase();
+            let letter = plain && !press.ends && before.text != ideal[typed + 1].text;
+            again = rests && letter && alone;
+            alone = rests && letter && before.line(before.cursor.row).ends_with('|');
             typed += 1;
             trusted &= !press.ends;
             trace.1.push(format!("{now}: key {typed} {:?}", press.key));
@@ -1636,12 +1819,21 @@ fn session(program: Program, letters: u8, seed: u64) -> [usize; 4] {
         let secret =
             |cell: &ShadowCell<u8>| cell.text.is_some_and(|char| char.is_ascii_uppercase());
         assert!(!shadow.cells.iter().any(secret), "{now}: {shadow:?}");
+        // Nothing that was pasted is there before the peer has it.
+        let (here, there) = (display.tally(), ideal[seen].tally());
+        let early = |char: char| here[char as usize] > there[char as usize];
+        assert!(!"#%&".contains(early), "{now}: {shadow:?}");
         if program == Program::Silent {
             assert_eq!((shadow.cursor, shadow.cells.len()), (None, 0), "{now}");
         }
         if pressed && trusted && interval > 30 {
             counts[0] += 1;
             counts[1] += usize::from(display.text != ideal[typed].text);
+        }
+        if again && interval > 30 && program != Program::Slow {
+            counts[4] += usize::from(keys[..typed].iter().any(Press::pasted));
+            let row = ideal[typed].cursor.row;
+            assert_eq!(display.line(row), ideal[typed].line(row), "{now}");
         }
         trusted |= !shadow.cells.is_empty() && !keys[told..typed].iter().any(|key| key.ends);
     }
@@ -1661,22 +1853,28 @@ fn a_session_shows_the_screen_or_what_a_proven_run_makes_of_it() {
         Program::Pair,
         Program::Split,
     ] {
-        let mut counts = [0; 4];
-        for seed in 0..64 {
-            for (sum, count) in counts.iter_mut().zip(session(program, 26, seed)) {
-                *sum += count;
+        for pastes in [false, true] {
+            let mut counts = [0; 5];
+            for seed in 0..64 {
+                for (sum, count) in counts.iter_mut().zip(session(program, 26, pastes, seed)) {
+                    *sum += count;
+                }
+                session(program, 2, pastes, seed);
             }
-            session(program, 2, seed);
+            println!("{program:?} {pastes}: {counts:?}");
+            let [expected, late, frames, over, again] = counts;
+            assert_eq!(expected == 0, program == Program::Silent);
+            let often = pastes && matches!(program, Program::Echo | Program::Password);
+            assert!(again > 10 || !often);
+            // Arrows and erased letters soon after a return leave a row unknown,
+            // and so does a paste. Keys within it are over its text until a pause.
+            let (late, over) = match (program, pastes) {
+                (Program::Slow | Program::Pair, _) => continue,
+                (Program::Split, _) => (late * 7, over * 25),
+                (_, true) => (late * 15, over * 50),
+                (_, false) => (late * 25, over * 50),
+            };
+            assert!(late <= expected && over <= frames);
         }
-        println!("{program:?}: {counts:?}");
-        let [expected, late, frames, over] = counts;
-        assert_eq!(expected == 0, program == Program::Silent);
-        // Arrows and erased letters soon after a return leave a row unknown.
-        let (late, over) = match program {
-            Program::Slow | Program::Pair => continue,
-            Program::Split => (late * 7, over * 25),
-            _ => (late * 25, over * 50),
-        };
-        assert!(late <= expected && over <= frames);
     }
 }

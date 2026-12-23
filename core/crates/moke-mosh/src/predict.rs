@@ -22,6 +22,8 @@ use zeroize::{Zeroize, Zeroizing};
 
 /// Guesses waiting for an answer. More of them drop all.
 const LIMIT: usize = 256;
+/// Bytes that a paste may have for its end to be guessed.
+const SHORT: usize = 100;
 /// Earlier contents remembered for a cell. One more stands for anything.
 const EARLIER: usize = 4;
 /// An answer that takes this long is late.
@@ -88,6 +90,8 @@ struct Guess<S> {
     /// length is fixed, so that nothing stays behind when a guess is moved.
     chars: Zeroizing<Vec<char>>,
     style: S,
+    /// Only the cursor goes on. It never shows, whatever its run proves.
+    pasted: bool,
     run: u64,
     /// A screen that covers this position decides.
     end: u64,
@@ -170,6 +174,7 @@ pub struct Predictor<S> {
     /// The return that began this run, if only letters came after it.
     onward: u64,
     sequence: Sequence,
+    pasting: bool,
     run: u64,
     /// Guesses up to this run show.
     proven: u64,
@@ -197,6 +202,7 @@ impl<S> Default for Predictor<S> {
             echoed: 0,
             onward: u64::MAX,
             sequence: Sequence::Outside,
+            pasting: false,
             run: 1,
             proven: 0,
             slow: false,
@@ -280,6 +286,29 @@ impl<S: Copy + PartialEq> Predictor<S> {
                 _ => self.part(),
             }
         }
+    }
+
+    /// Text that is not from keys is leaving, a password for all we know. None
+    /// of it shows, and it proves nothing for the keys before and after it. If
+    /// it is short, those after it go on from its end.
+    pub fn pasted(
+        &mut self,
+        bytes: &[u8],
+        end: u64,
+        now: Duration,
+        screen: &impl Screen<Style = S>,
+    ) {
+        // No sequence goes on from keys into it, or out of it.
+        self.sequence = Sequence::Outside;
+        if bytes.len() > SHORT {
+            return self.clear();
+        }
+        self.part();
+        self.pasting = true;
+        self.typed(bytes, end, now, screen);
+        self.pasting = false;
+        self.sequence = Sequence::Outside;
+        self.part();
     }
 
     /// Something happened after which the program may treat keys in another
@@ -422,7 +451,8 @@ impl<S: Copy + PartialEq> Predictor<S> {
             }
         };
         let draft = self.current(screen);
-        for guess in self.cells.iter().filter(|g| g.run <= self.proven) {
+        let shown = |guess: &&Guess<S>| guess.run <= self.proven && !guess.pasted;
+        for guess in self.cells.iter().filter(shown) {
             let (at, glyph) = (guess.at, glyph(guess.chars[0]));
             // Where text has moved to, the guess is out of date.
             if at.row != self.drafted.0
@@ -514,6 +544,9 @@ impl<S: Copy + PartialEq> Predictor<S> {
         end: u64,
         screen: &impl Screen<Style = S>,
     ) {
+        if self.pasting {
+            return;
+        }
         // The row is at rest, but for arrows.
         if self.cells.is_empty() && self.unseen <= self.echoed {
             self.read(true, screen);
@@ -664,6 +697,7 @@ impl<S: Copy + PartialEq> Predictor<S> {
             at,
             chars,
             style,
+            pasted: self.pasting,
             run: self.run,
             end,
             made: now,
@@ -884,5 +918,20 @@ mod tests {
         screen.cursor.row = screen.grid.rows;
         p.shown(1, 60, Duration::ZERO, &screen);
         assert_eq!((p.cells.len(), p.drafts.len()), (1, 0));
+    }
+
+    #[test]
+    fn pasted_text_does_not_show_though_its_run_were_proven() {
+        let mut p = Predictor::default();
+        let screen = blank(80);
+        p.shown(0, 90, Duration::ZERO, &screen);
+        p.pasted(b"secret", 6, Duration::ZERO, &screen);
+        p.typed(b"a", 7, Duration::ZERO, &screen);
+        p.proven = u64::MAX;
+        let shown = p.shadow(&screen).cells;
+        assert_eq!(
+            (p.cells.len(), shown.len(), shown[0].text),
+            (7, 1, Some('a'))
+        );
     }
 }
