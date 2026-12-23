@@ -484,6 +484,46 @@ async fn changes_stay_where_they_were_listed(page: &Page, dir: &str, server: &Ho
     assert!(matches!(done(&kept), Changed::Done));
     assert_eq!(files().await, "a/cache/1\n");
 
+    // A draft of a new file, while the other directory has one just like it.
+    let made = Change::Create {
+        dir: page.list(shown.clone()).await.unwrap().directory,
+        name: "new.txt".into(),
+    };
+    let kept = page.change(23, server.clone(), made).await.unwrap();
+    let Changed::Created(made) = done(&kept) else {
+        panic!("not created")
+    };
+    assert_eq!(made.path, format!("{shown}/new.txt"));
+    let turn = "touch -r b/new.txt a/new.txt && ln -sfn a current && echo ok";
+    remote(page, format!("cd {dir} && {turn}")).await;
+    let mut expected = made.evidence.clone().unwrap();
+    for (serial, asked) in [(24, true), (25, false)] {
+        let save = Change::Save {
+            request: SaveRequest {
+                path: made.path.clone(),
+                expected: expected.clone(),
+                bytes: b"draft".to_vec(),
+                review_only: false,
+            },
+            answers: None,
+        };
+        let kept = page.change(serial, server.clone(), save).await.unwrap();
+        let Changed::Saved { result, .. } = done(&kept) else {
+            panic!("not saved")
+        };
+        match result {
+            SaveResult::Conflict { observed, .. } if asked => {
+                assert_eq!(observed.attrs, expected.attrs);
+                assert_eq!(observed.folder, Some(format!("{dir}/a")));
+                expected = observed.clone();
+            }
+            SaveResult::Committed { .. } if !asked => {}
+            _ => panic!("{result:?}"),
+        }
+        let sizes = remote(page, format!("cd {dir} && stat -c %s a/new.txt b/new.txt")).await;
+        assert_eq!(sizes, if asked { "0\n0\n" } else { "5\n0\n" });
+    }
+
     let link = delete(page, &shown).await;
     let replace = format!("rm {shown} && echo kept > {shown} && echo ok");
     remote(page, replace).await;

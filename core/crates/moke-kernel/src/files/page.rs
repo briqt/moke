@@ -1566,7 +1566,8 @@ async fn snapshot<R: Remote>(remote: Arc<R>, path: String) -> Result<Snapshot, F
 }
 
 /// Creates an empty file exclusively, failing on any existing entry. It is
-/// known by the path it is `shown` with from then on.
+/// known by the path it is `shown` with from then on. Its evidence still names
+/// the directory it is in, so a draft of it is saved nowhere else unasked.
 async fn create<R: Remote>(
     remote: Arc<R>,
     path: String,
@@ -2048,6 +2049,7 @@ mod tests {
                     attrs: None,
                     link: None,
                     recreate_mask: None,
+                    folder: None,
                 },
                 bytes: b"new".to_vec(),
                 review_only: false,
@@ -2094,6 +2096,7 @@ mod tests {
                 attrs: None,
                 link: None,
                 recreate_mask: None,
+                folder: None,
             },
             bytes: b"draft".to_vec(),
             review_only: false,
@@ -2418,6 +2421,7 @@ mod tests {
                 }),
                 link: None,
                 recreate_mask: None,
+                folder: None,
             };
             fs.save_result(SaveResult::Conflict {
                 observed: evidence.clone(),
@@ -2766,6 +2770,8 @@ mod tests {
                         (&*new.path, &*evidence.path),
                         ("/srv/current/new", &*new.path)
                     );
+                    // A draft of it stays with the directory it is in.
+                    assert_eq!(evidence.folder.as_deref(), Some("/srv/b"));
                 }
                 _ => panic!("{kept:?}"),
             }

@@ -31,6 +31,9 @@ pub struct SaveEvidence {
     pub link: Option<SaveLink>,
     /// Only a conflict with a missing entry can authorize recreation.
     pub recreate_mask: Option<u32>,
+    /// Where the server says that the directory of `path` leads, if it does.
+    #[uniffi(default = None)]
+    pub folder: Option<String>,
 }
 
 #[uniffi::remote(Record)]

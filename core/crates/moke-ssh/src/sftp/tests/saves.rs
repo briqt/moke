@@ -64,6 +64,7 @@ fn original() -> SaveEvidence {
         link: None,
         attrs: Some(attrs(3, 0o100640)),
         recreate_mask: None,
+        folder: Some("/real".into()),
     }
 }
 
@@ -196,6 +197,27 @@ async fn run(case: &str, mut expected: SaveEvidence, bytes: &[u8]) -> (save::Sav
                     },
                 )
                 .await;
+                continue;
+            }
+            // Asked right before the entry, `checks` of which were looked at.
+            Packet::RealPath(p) if p.path.as_bytes() == b"/dir" => {
+                let turned = match case {
+                    "turned" | "missing-turned" => true,
+                    "turned-while-writing" | "direct-turned" => checks == 2,
+                    "turned-after" => committed,
+                    _ => false,
+                };
+                let refusal = match case {
+                    "unresolved" => Some(8),
+                    "missing-unresolved" => Some(2),
+                    "unresolved-while-writing" | "direct-unresolved" if checks == 2 => Some(3),
+                    _ => None,
+                };
+                if let Some(code) = refusal {
+                    status(&mut peer, id, code).await;
+                } else {
+                    name(&mut peer, id, if turned { "/other" } else { "/real" }).await;
+                }
                 continue;
             }
             Packet::RealPath(_) => {
@@ -477,6 +499,86 @@ fn evidence_is_bound_to_each_confirmation() {
                 temporary_left: false
             }
         );
+    });
+}
+
+/// The same path, name and attributes, in another directory.
+#[test]
+fn a_draft_stays_with_the_directory_it_came_from() {
+    block_on(async {
+        // Before anything is written, right before the new file takes its
+        // place, and before the old one is emptied.
+        for case in ["turned", "turned-while-writing", "direct-turned"] {
+            let (result, t) = run(case, original(), b"new").await;
+            let Conflict {
+                observed,
+                temporary_left: false,
+            } = result
+            else {
+                panic!("{case}: {result:?}")
+            };
+            assert_eq!(observed.folder.as_deref(), Some("/other"), "{case}");
+            assert_eq!(observed.attrs, original().attrs, "{case}");
+            assert_eq!((t.renames, t.truncations), (0, 0), "{case}");
+            assert!(t.temp.is_none(), "{case}");
+            assert_eq!(t.live, b"old", "{case}");
+            // The answer to the question that follows names the other one.
+            if case == "turned" {
+                let (result, t) = run(case, observed, b"new").await;
+                assert!(matches!(result, Committed { .. }), "{result:?}");
+                assert_eq!(t.live, b"new");
+            }
+        }
+        // What is there now cannot serve as the next baseline.
+        let (result, _) = run("turned-after", original(), b"new").await;
+        assert!(matches!(result, CommittedNeedsRefresh { .. }), "{result:?}");
+        // Where the folder cannot be told for now, nothing is written, and
+        // nothing is asked either: a yes would count for any folder.
+        for case in [
+            "unresolved",
+            "missing-unresolved",
+            "unresolved-while-writing",
+            "direct-unresolved",
+        ] {
+            let (result, t) = run(case, original(), b"new").await;
+            let refusal = NotWritten {
+                stage: Verify,
+                reason: SaveReason::Failed,
+                temporary_left: false,
+            };
+            assert_eq!(result, refusal, "{case}");
+            assert_eq!((t.renames, t.truncations), (0, 0), "{case}");
+            assert!(t.temp.is_none(), "{case}");
+            assert_eq!(t.live, b"old", "{case}");
+        }
+        // The next save is checked against the same, and by then finds another
+        // folder, with a file like this one or without.
+        for (case, there) in [("turned", true), ("missing-turned", false)] {
+            let (result, t) = run(case, original(), b"new").await;
+            let Conflict { observed, .. } = result else {
+                panic!("{case}: {result:?}")
+            };
+            assert_eq!(observed.folder.as_deref(), Some("/other"), "{case}");
+            assert_eq!((observed.attrs.is_some(), t.opens), (there, 0), "{case}");
+        }
+        // A server that never told is used as before.
+        let untold = SaveEvidence {
+            folder: None,
+            ..original()
+        };
+        for case in ["unresolved", "normal"] {
+            let (result, t) = run(case, untold.clone(), b"new").await;
+            assert!(matches!(result, Committed { .. }), "{case}: {result:?}");
+            assert_eq!(t.live, b"new", "{case}");
+        }
+        for (path, parent) in [
+            ("/a", "/"),
+            ("a", "."),
+            ("/a/../b", "/a/.."),
+            ("/a/b", "/a"),
+        ] {
+            assert_eq!(save::folder(path), parent);
+        }
     });
 }
 

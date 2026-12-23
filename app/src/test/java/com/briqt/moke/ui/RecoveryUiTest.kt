@@ -178,14 +178,20 @@ class RecoveryUiTest {
     /** The longest question there is, on a small screen with large text. */
     @Test @Config(qualifiers = "w320dp-h480dp") fun aLongSaveQuestionScrollsAndKeepsItsButtons() {
         RuntimeEnvironment.setFontScale(2f)
-        val evidence = FileEvidence("/a", SftpAttributes(1, 1, null, 0x8180u, null), null, null, null)
-        val pending = EditorSave(7, "/a", 1, 1, "a", evidence, true, CheckedSave(written = false, CheckedFile.OTHER))
         val answers = mutableListOf<String>()
-        screen({
+        for ((elsewhere, link, question) in listOf(
+            Triple(false, null, R.string.sftp_save_matches_neither), Triple(true, null, R.string.sftp_save_elsewhere),
+            Triple(false, "b", R.string.sftp_save_link), Triple(true, "b", R.string.sftp_save_elsewhere_link),
+        )) screen({
+            val evidence = FileEvidence("/a", SftpAttributes(1, 1, null, 0x8180u, null), link, link, null)
+            val pending = EditorSave(
+                7, "/a", 1, 1, "a", evidence, true, CheckedSave(written = false, CheckedFile.OTHER), elsewhere = elsewhere,
+            )
             SaveQuestion(pending, app.getString(R.string.sftp_save_residue), { answers += "write $it" }, { answers += "leave $it" })
         }) { all ->
+            answers.clear()
             val text = all.single { it.text()?.contains(app.getString(R.string.sftp_save_late)) == true }
-            assertTrue(app.getString(R.string.sftp_save_matches_neither) in text.text()!!)
+            assertTrue(app.getString(question) in text.text()!!)
             val scroll = generateSequence(text) { it.parent }.mapNotNull { it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) }
             assertTrue("the rest can be scrolled to", scroll.first().maxValue() > 0f)
             for (label in listOf(R.string.files_overwrite_confirm, R.string.action_cancel)) {
