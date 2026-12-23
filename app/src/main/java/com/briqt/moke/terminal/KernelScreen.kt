@@ -254,12 +254,10 @@ internal class KernelScreen(
                         old?.stamp?.frameId ?: 0L, 0L, 0u)
                     try {
                         val image = withContext(Dispatchers.Default) {
-                            reader.read(q, old) { native.framePart(it) }
+                            reader.read(q, old) { native.framePart(it) }.also { native.confirm(it.stamp) }
                         }
                         if (owner != binding || dead) continue
-                        native.confirm(image.stamp)
                         paced()
-                        if (owner != binding || dead) continue
                         retryMillis = 16L
                         oversized = false
                         base = image
