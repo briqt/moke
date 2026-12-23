@@ -765,7 +765,11 @@ async fn cpu_timeout_preserves_the_offer_and_requires_a_final_receipt() {
             driver.receive(Ok((state.len(), remote)), state, true, sample(&*driver.clock), facts);
             assert!(driver.assembly.is_some());
             let scenario = async {
-                advance(Duration::from_millis(9999)).await;
+                // Not at once, which would be a process that stood still.
+                for _ in 0..99 {
+                    advance(Duration::from_millis(101)).await;
+                    tokio::task::yield_now().await;
+                }
                 assert!(matches!(
                     client.reader.draining.try_recv(),
                     Err(oneshot::error::TryRecvError::Empty)
@@ -816,6 +820,36 @@ async fn cpu_timeout_preserves_the_offer_and_requires_a_final_receipt() {
         })
         .await;
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_screen_still_gets_a_worker_after_the_process_stood_still() {
+    bounded(async {
+        let (pools, socket, driver, mut client, _) = setup(None).await;
+        let holder = Owner::default();
+        let permit = pools.acquire(Work::Cpu, &holder).await.unwrap();
+        let scenario = async {
+            let first = packet(&socket, 0).await;
+            for bytes in [P1_0, P1_1] {
+                socket.send_to(bytes, first).await.unwrap();
+            }
+            for _ in 0..50 {
+                tokio::task::yield_now().await;
+            }
+            advance(Duration::from_secs(12)).await;
+            for _ in 0..50 {
+                tokio::task::yield_now().await;
+            }
+            drop(permit);
+            assert!(matches!(client.reader.next().await, Event::Paint(_)));
+            client.control.revoke();
+            assert!(matches!(client.reader.next().await, Event::Draining));
+            client.control.close();
+        };
+        let (_, result) = tokio::join!(scenario, driver.run(&pools));
+        assert!(result.is_err());
+    })
+    .await;
 }
 
 /// Pauses the link when the time is asked for the `left`th time from now.
@@ -1195,7 +1229,8 @@ fn only_a_missing_way_to_the_server_names_a_send_failure() {
         (HostUnreachable.into(), host),
         (io::Error::from_raw_os_error(down), host),
         (ConnectionRefused.into(), None),
-        (PermissionDenied.into(), None),
+        // How a system refuses an application that may not use the network now.
+        (PermissionDenied.into(), network),
         (Other.into(), None),
     ] {
         assert_eq!(unreachable(&error), reason, "{error}");
@@ -1212,18 +1247,18 @@ async fn a_lasting_send_failure_is_told_once_and_ends_with_the_first_send() {
         let (pools, socket, driver, mut client, _) = setup(None).await;
         let driver = driver.observed(trace.clone());
         let mut health = client.control.health();
-        let refuse = |kind| *trace.refuse.lock().unwrap() = kind;
+        let refuse = |kind| *trace.send.kind.lock().unwrap() = kind;
         // Lets the driver work through `ms` in steps shorter than any retry.
         // Returns how many sends failed meanwhile.
         let pass = async |ms: u64| {
-            let before = trace.refused.load(Relaxed);
+            let before = trace.send.count.load(Relaxed);
             for _ in 0..ms / 10 {
                 advance(Duration::from_millis(10)).await;
                 for _ in 0..4 {
                     tokio::task::yield_now().await;
                 }
             }
-            trace.refused.load(Relaxed) - before
+            trace.send.count.load(Relaxed) - before
         };
         let scenario = async {
             let first = packet(&socket, 0).await;
@@ -1278,6 +1313,215 @@ async fn a_lasting_send_failure_is_told_once_and_ends_with_the_first_send() {
         };
         let (_, result) = tokio::join!(scenario, driver.run(&pools));
         assert!(result.is_err());
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_socket_error_ends_a_session_and_it_goes_on_right_after() {
+    use io::ErrorKind::{InvalidInput, PermissionDenied, Unsupported};
+    use std::sync::atomic::Ordering::Relaxed;
+    // Which calls fail: to send, to receive, to take a new port.
+    for (kind, calls, told) in [
+        (PermissionDenied, [true, false, false]),
+        (InvalidInput, [true, false, false]),
+        (Unsupported, [true, false, false]),
+        (PermissionDenied, [false, true, false]),
+        (PermissionDenied, [false, false, true]),
+        (PermissionDenied, [true; 3]),
+    ]
+    .into_iter()
+    .flat_map(|(kind, calls)| [true, false].map(|told| (kind, calls, told)))
+    {
+        bounded(async {
+            let trace = Arc::new(Trace::default());
+            let (pools, socket, driver, mut client, _) = setup(None).await;
+            let driver = driver.observed(trace.clone());
+            let health = client.control.health();
+            let points = [&trace.send, &trace.receive, &trace.bind];
+            let refuse = |kind: Option<io::ErrorKind>| {
+                for (point, fails) in points.iter().zip(calls) {
+                    *point.kind.lock().unwrap() = kind.filter(|_| fails);
+                }
+            };
+            let counts = || points.map(|point| point.count.load(Relaxed));
+            let pass = async |ms: u64| {
+                for _ in 0..ms / 10 {
+                    advance(Duration::from_millis(10)).await;
+                    for _ in 0..4 {
+                        tokio::task::yield_now().await;
+                    }
+                }
+            };
+            let settle = async || while socket.try_recv_from(&mut [0; 2049]).is_ok() {};
+            let scenario = async {
+                let first = packet(&socket, 0).await;
+                for bytes in [P1_0, P1_1] {
+                    socket.send_to(bytes, first).await.unwrap();
+                }
+                let Event::Paint(_held) = client.reader.next().await else {
+                    panic!("missing screen")
+                };
+                refuse(Some(kind));
+                let key = Write::Keys(Zeroizing::new(vec![b'a']));
+                client.writer.send(key).await.unwrap();
+                // Something to read, which stays there as long as reading fails.
+                socket.send_to(P1_0, first).await.unwrap();
+                pass(20_000).await;
+                let early = counts();
+                assert!(
+                    calls.iter().zip(early).all(|(fails, n)| !fails || n > 0),
+                    "{early:?}"
+                );
+                // Far less than once per turn: sends as often as input is
+                // repeated, then as heartbeats.
+                assert!(early[0] < 60 && early[1] < 100 && early[2] < 4, "{early:?}");
+
+                // The process stands still for long, and then for a day less.
+                advance(Duration::from_secs(30 * 60)).await;
+                pass(100).await;
+                // The application may say that it is back, or nothing.
+                if told {
+                    client.control.suspend();
+                    pass(100).await;
+                    client.control.resume();
+                }
+                // The way opens only some time after that.
+                pass(900).await;
+                let late = counts();
+                assert!(
+                    late.iter()
+                        .zip(early)
+                        .all(|(late, early)| late - early < 20),
+                    "{late:?}"
+                );
+                settle().await;
+                let open = Instant::now();
+                refuse(None);
+                let mut buf = [0; 2049];
+                while calls[0] && socket.try_recv_from(&mut buf).is_err() {
+                    assert!(open.elapsed() < Duration::from_millis(300), "{calls:?} {told}");
+                    pass(10).await;
+                }
+                assert_ne!(health.borrow().status, MoshStatus::Closing);
+                assert!(client.reader.draining.try_recv().is_err());
+                pass(11_000).await;
+                // Every port that could not be had is replaced by now.
+                let mut from = first;
+                while let Ok((_, port)) = socket.try_recv_from(&mut buf) {
+                    from = port;
+                }
+                assert_ne!(from, first);
+
+                client.control.revoke();
+                assert!(matches!(client.reader.next().await, Event::Draining));
+                client.control.close();
+            };
+            let (_, result) = tokio::join!(scenario, driver.run(&pools));
+            assert!(result.is_err());
+        })
+        .await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_read_does_not_hold_up_the_port_that_replaces_it() {
+    // When a read from a port fails, when that port is replaced and when
+    // the first screen comes, in milliseconds. It has 15 seconds. The last port
+    // is replaced for want of a reply, the others because the path changed.
+    for (fails, moves, screen) in [
+        (14_800, 14_810, 14_900),
+        (14_850, 14_810, 14_900),
+        (9_950, 10_010, 10_050),
+    ] {
+        bounded(async {
+            let trace = Arc::new(Trace::default());
+            let (pools, socket, driver, mut client, _) = setup(None).await;
+            let driver = driver.observed(trace.clone());
+            let begun = Instant::now();
+            let until = async |ms: u64| {
+                while begun.elapsed() < Duration::from_millis(ms) {
+                    advance(Duration::from_millis(10)).await;
+                    for _ in 0..4 {
+                        tokio::task::yield_now().await;
+                    }
+                }
+            };
+            let scenario = async {
+                let mut buf = [0; 2049];
+                let mut from = packet(&socket, 0).await;
+                let fail = async |port| {
+                    until(fails).await;
+                    *trace.receive.kind.lock().unwrap() = Some(io::ErrorKind::PermissionDenied);
+                    socket.send_to(&[0; 40], port).await.unwrap();
+                    while trace.receive.count.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+                        tokio::task::yield_now().await;
+                    }
+                    *trace.receive.kind.lock().unwrap() = None;
+                };
+                until(fails.min(moves)).await;
+                while let Ok((_, port)) = socket.try_recv_from(&mut buf) {
+                    from = port;
+                }
+                if fails < moves {
+                    fail(from).await;
+                }
+                until(moves).await;
+                if moves != 10_010 {
+                    client.control.path_changed();
+                }
+                let next = loop {
+                    let (_, port) = socket.recv_from(&mut buf).await.unwrap();
+                    if port != from {
+                        break port;
+                    }
+                };
+                if fails > moves {
+                    fail(from).await;
+                }
+                until(screen).await;
+                for bytes in [P1_0, P1_1] {
+                    socket.send_to(bytes, next).await.unwrap();
+                }
+                until(screen + 50).await;
+                // No time passes any more, so it has to be there.
+                assert!(matches!(client.reader.next().await, Event::Paint(_)));
+                client.control.revoke();
+                assert!(matches!(client.reader.next().await, Event::Draining));
+                client.control.close();
+            };
+            let (_, result) = tokio::join!(scenario, driver.run(&pools));
+            assert!(result.is_err());
+        })
+        .await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_socket_error_before_the_first_screen_waits_for_the_deadline() {
+    bounded(async {
+        let trace = Arc::new(Trace::default());
+        let (pools, _socket, driver, mut client, _) = setup(None).await;
+        *trace.send.kind.lock().unwrap() = Some(io::ErrorKind::PermissionDenied);
+        let driver = driver.observed(trace.clone());
+        let begun = Instant::now();
+        let scenario = async {
+            assert!(matches!(client.reader.next().await, Event::Draining));
+            assert!(matches!(
+                client.reader.next().await,
+                Event::Ended(Err(Error::NoAnswer))
+            ));
+            assert_eq!(begun.elapsed().as_secs(), 15);
+        };
+        let ticks = async {
+            loop {
+                advance(Duration::from_millis(10)).await;
+                tokio::task::yield_now().await;
+            }
+        };
+        let run = async { tokio::join!(driver.run(&pools), scenario).0 };
+        let result = tokio::select! { result = run => result, _ = ticks => unreachable!() };
+        assert_eq!(result, Err(Error::NoAnswer));
     })
     .await;
 }

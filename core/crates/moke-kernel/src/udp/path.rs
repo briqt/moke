@@ -82,6 +82,8 @@ pub(super) struct Sockets {
     local: IpAddr,
     pub changed: u64,
     pub generation: u64,
+    #[cfg(test)]
+    pub trace: Option<std::sync::Arc<super::Trace>>,
 }
 
 impl Sockets {
@@ -117,18 +119,27 @@ impl Sockets {
             local,
             changed: now,
             generation: 0,
+            #[cfg(test)]
+            trace: None,
         })
     }
 
-    pub fn switch(&mut self, now: u64) -> io::Result<()> {
-        self.old = None;
-        let (next, port) = bind(self.local)?;
-        self.port = port;
-        let old = std::mem::replace(&mut self.current, next);
-        self.old = Some((old, now.saturating_add(INTERVAL)));
+    /// Without a new port the one in use stays until the next try.
+    pub fn switch(&mut self, now: u64) {
         self.changed = now;
         self.generation += 1;
-        Ok(())
+        self.old = None;
+        let next = bind(self.local);
+        #[cfg(test)]
+        let next = match self.trace.as_ref().and_then(|t| t.bind.next()) {
+            Some(error) => Err(error),
+            None => next,
+        };
+        if let Ok((next, port)) = next {
+            self.port = port;
+            let old = std::mem::replace(&mut self.current, next);
+            self.old = Some((old, now.saturating_add(INTERVAL)));
+        }
     }
 
     pub fn expire(&mut self, now: u64) {

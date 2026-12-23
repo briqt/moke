@@ -37,6 +37,9 @@ pub enum MoshSendFailure {
 /// moment. Only a failure that lasts longer, in milliseconds, is worth telling.
 const TELL_FAILURE: u64 = 2500;
 
+/// Pause after a failed read, in milliseconds. The socket may stay readable.
+const READ_AGAIN: u64 = 250;
+
 use crate::{
     clock::Clock,
     executor::{Owner, Pools},
@@ -112,18 +115,27 @@ pub(crate) struct Trace {
     pub sent: std::sync::atomic::AtomicUsize,
     pub received: std::sync::atomic::AtomicUsize,
     pub group: std::sync::Mutex<Option<(u64, Vec<u64>)>>,
-    /// Every send fails like this instead of leaving, and is counted.
-    pub refuse: std::sync::Mutex<Option<io::ErrorKind>>,
-    pub refused: std::sync::atomic::AtomicUsize,
+    pub send: Refusal,
+    pub receive: Refusal,
+    pub bind: Refusal,
     /// The steps that came to their end in each turn of the driver.
     pub steps: std::sync::Mutex<Vec<Vec<&'static str>>>,
 }
 
+/// While set, a socket call fails like this instead of happening.
 #[cfg(test)]
-impl Trace {
-    fn refusal(&self) -> Option<io::Error> {
-        let kind = (*self.refuse.lock().unwrap())?;
-        self.refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+#[derive(Default)]
+pub(crate) struct Refusal {
+    pub kind: std::sync::Mutex<Option<io::ErrorKind>>,
+    pub count: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(test)]
+impl Refusal {
+    fn next(&self) -> Option<io::Error> {
+        let kind = (*self.kind.lock().unwrap())?;
+        self.count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Some(kind.into())
     }
 }
@@ -143,6 +155,8 @@ pub struct Driver {
     batch: Option<Batch>,
     /// Why the latest send failed, and since when sends have.
     failing: Option<(MoshSendFailure, u64)>,
+    /// Nothing is read before these times: from the current port, from the old.
+    deaf: [u64; 2],
     assembly: Option<(Assembly, u64)>,
     path: u64,
     resume: u64,
@@ -154,6 +168,7 @@ pub struct Driver {
 impl Driver {
     #[cfg(test)]
     pub(crate) fn observed(mut self, trace: Arc<Trace>) -> Self {
+        self.sockets.as_mut().unwrap().trace = Some(trace.clone());
         self.trace = Some(trace);
         self
     }
@@ -213,6 +228,7 @@ impl Driver {
                 },
                 batch: None,
                 failing: None,
+                deaf: [0; 2],
                 write: None,
                 assembly: None,
                 path: 0,
@@ -254,6 +270,10 @@ impl Driver {
         let resumed = self.resume != facts.resume;
         self.resume = facts.resume;
         self.path = facts.path;
+        if changed || resumed {
+            self.peer.woken(now);
+            self.deaf = [0; 2];
+        }
         let sockets = self.sockets.as_mut().unwrap();
         sockets.expire(now.elapsed);
         if let Some((_, until)) = sockets.old.as_ref() {
@@ -300,7 +320,8 @@ impl Driver {
         } else {
             let at = reply.max(sockets.changed).saturating_add(INTERVAL);
             if changed || now.elapsed >= at {
-                sockets.switch(now.elapsed).map_err(|_| Error::Closed)?;
+                sockets.switch(now.elapsed);
+                self.deaf = [0; 2];
                 self.probe(now);
                 delay = delay.min(INTERVAL);
             } else {
@@ -418,7 +439,7 @@ impl Driver {
                 None => bytes,
             };
             #[cfg(test)]
-            let refused = self.trace.as_ref().and_then(|t| t.refusal());
+            let refused = self.trace.as_ref().and_then(|t| t.send.next());
             #[cfg(not(test))]
             let refused = None;
             let sent = match refused {
@@ -444,7 +465,7 @@ impl Driver {
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
                 Err(e) if too_large(&e) => SendResult::TooLarge,
-                Err(e) if permanent(&e) => return Err(Error::Closed),
+                // Whatever the reason, it may be gone the next time.
                 _ => SendResult::Lost,
             };
             self.peer.sent(now, result);
@@ -594,7 +615,15 @@ impl Driver {
                 }
                 old
             };
-            (socket.try_recv_from(&mut buf), now, *facts)
+            #[cfg(test)]
+            let refused = self.trace.as_ref().and_then(|t| t.receive.next());
+            #[cfg(not(test))]
+            let refused = None;
+            let data = match refused {
+                Some(error) => Err(error),
+                None => socket.try_recv_from(&mut buf),
+            };
+            (data, now, *facts)
         };
         self.receive(data, &buf, current, now, facts);
     }
@@ -607,11 +636,15 @@ impl Driver {
         now: Time,
         facts: Facts,
     ) {
-        let Ok((len, source)) = data else {
-            if data.as_ref().is_err_and(permanent) {
-                self.peer.interrupt(Error::Closed);
+        let (len, source) = match data {
+            Ok(read) => read,
+            Err(error) => {
+                if error.kind() != io::ErrorKind::WouldBlock {
+                    let port = usize::from(!current);
+                    self.deaf[port] = now.runnable.saturating_add(READ_AGAIN);
+                }
+                return;
             }
-            return;
         };
         let sockets = self.sockets.as_ref().unwrap();
         if source != sockets.target || len > 2048 {
@@ -640,6 +673,7 @@ impl Driver {
         let mut decode = None;
         let mut restore = None;
         let mut deadline: Option<u64> = None;
+        let mut due = u64::MAX;
         let mut completed = None;
         let authority = self.ports.facts.clone();
         let mut turns = 0;
@@ -682,6 +716,11 @@ impl Driver {
                 }
                 self.peer.close(now);
             }
+            // The process or the device stood still, and may not be told so.
+            let late = now.elapsed > due.saturating_add(1000);
+            if late {
+                self.peer.woken(now);
+            }
             self.peer.tick(now);
             if facts.paused && !matches!(self.peer.phase(), Phase::Interrupted | Phase::Finished) {
                 waiting = None;
@@ -700,7 +739,12 @@ impl Driver {
                 continue;
             }
             if deadline.is_some_and(|until| now.runnable >= until) {
-                self.peer.interrupt(Error::Limit);
+                // A process that stood still had no chance to get a worker.
+                if late {
+                    deadline = None;
+                } else {
+                    self.peer.interrupt(Error::Limit);
+                }
             }
             if completed.is_some() {
                 let live = authority.borrow();
@@ -865,8 +909,13 @@ impl Driver {
             }
             let sockets = self.sockets.as_ref();
             let read = sockets.is_some() && self.assembly.is_none();
+            let left = self.deaf.map(|until| until.saturating_sub(now.runnable));
+            for left in left.into_iter().filter(|left| read && *left > 0) {
+                delay = delay.min(left);
+            }
             let refreshing = self.backend.as_ref().is_some_and(|b| b.pending.is_some());
             let can_confirm = self.view.surface.is_some() && self.view.receipt.is_some();
+            due = now.elapsed.saturating_add(delay);
             tokio::select! {
                 changed = self.ports.facts.changed(), if controls_open => controls_open = changed.is_ok(),
                 _ = self.ports.paint.closed(), if !ended => (),
@@ -874,9 +923,9 @@ impl Driver {
                     && !self.ports.writes.is_closed() => self.write = entry,
                 _ = async { self.write.as_mut().unwrap().reply.closed().await }, if self.write.is_some() => self.write = None,
                 _ = async { sockets.unwrap().current.writable().await }, if self.batch.is_some() => (),
-                _ = async { sockets.unwrap().current.readable().await }, if read => self.read(true),
+                _ = async { sockets.unwrap().current.readable().await }, if read && left[0] == 0 => self.read(true),
                 _ = async { sockets.unwrap().old.as_ref().unwrap().0.readable().await },
-                    if read && sockets.is_some_and(|s| s.old.is_some()) => self.read(false),
+                    if read && left[1] == 0 && sockets.is_some_and(|s| s.old.is_some()) => self.read(false),
                 result = async { waiting.as_mut().unwrap().await }, if waiting.is_some() => {
                     waiting = None;
                     let permit = match result {
@@ -931,13 +980,6 @@ async fn wait(delay: u64) {
     tokio::time::sleep(Duration::from_millis(delay)).await
 }
 
-fn permanent(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::InvalidInput | io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
-    )
-}
-
 /// What a failed send says about the way to the server, if anything.
 fn unreachable(error: &io::Error) -> Option<MoshSendFailure> {
     use io::ErrorKind::*;
@@ -950,7 +992,10 @@ fn unreachable(error: &io::Error) -> Option<MoshSendFailure> {
         112
     };
     match error.kind() {
-        NetworkUnreachable | NetworkDown | AddrNotAvailable => Some(MoshSendFailure::NoNetwork),
+        // The last is how a system keeps an application off the network.
+        NetworkUnreachable | NetworkDown | AddrNotAvailable | PermissionDenied => {
+            Some(MoshSendFailure::NoNetwork)
+        }
         HostUnreachable => Some(MoshSendFailure::HostUnreachable),
         _ => (error.raw_os_error() == Some(down)).then_some(MoshSendFailure::HostUnreachable),
     }

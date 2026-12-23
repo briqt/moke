@@ -72,6 +72,11 @@ async fn refresh_resumes_once_the_stored_route_can_be_read_again() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_route_question_that_ran_out_of_time_does_not_end_the_link() {
+    exercise(Scenario::Expired).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_changed_route_still_revokes_after_progress_has_ended() {
     exercise(Scenario::ReadFailure("ROUTE_CHANGED")).await;
 }
@@ -133,6 +138,8 @@ enum Scenario {
     Failure(&'static str),
     ReadFailure(&'static str),
     Unreadable,
+    /// The host leaves a question of a refresh unanswered.
+    Expired,
     Fence,
     Invalid,
     Abandon,
@@ -312,6 +319,12 @@ async fn exercise(case: Scenario) {
                                     checks.set(checks.get() + 1);
                                     tokio::spawn(answer_from_store(port.clone(), store.clone(), id, target.clone()));
                                     continue;
+                                }
+                                if case == Scenario::Expired && refreshes(&bridge).len() == 1 {
+                                    checks.set(checks.get() + 1);
+                                    if checks.get() == 1 {
+                                        continue;
+                                    }
                                 }
                                 if let Scenario::ReadFailure(code) = case
                                     && refreshes(&bridge).len() == 1
@@ -582,7 +595,7 @@ async fn exercise(case: Scenario) {
             let join = async {
                 let call = async |count: usize| {
                     let calls = bridge
-                        .wait(count, Duration::from_secs(4), |c| {
+                        .wait(count, Duration::from_secs(40), |c| {
                             matches!(c, NetCall::RefreshLocalRelay { .. })
                         })
                         .await
@@ -618,7 +631,10 @@ async fn exercise(case: Scenario) {
                 }
                 if matches!(
                     case,
-                    Scenario::Fence | Scenario::ReadFailure(_) | Scenario::Unreadable
+                    Scenario::Fence
+                        | Scenario::ReadFailure(_)
+                        | Scenario::Unreadable
+                        | Scenario::Expired
                 ) {
                     assert_eq!(checks.get(), 2);
                     assert!(before.elapsed() >= Duration::from_millis(1000));

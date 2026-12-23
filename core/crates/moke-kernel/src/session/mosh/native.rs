@@ -320,7 +320,10 @@ fn refresh_action(
         Err(code) | Ok(RelayResult::Failed(code)) => match code {
             Busy | Internal if from_gate => RetryAdmission,
             Cancelled if from_gate && stopped => Stop,
-            Cancelled | RouteChanged if from_gate => Revoke,
+            // Who withdraws the link tells the driver. This may be a question
+            // to the host that ran out of time while the process stood still.
+            Cancelled if from_gate => RetryAdmission,
+            RouteChanged if from_gate => Revoke,
             InvalidArgument => Revoke,
             Busy | Timeout | Cancelled | RouteChanged | NotInitialized | NotStarted
             | AlreadyStarted | Limit | NeedsLogin | NeedsMachineAuth | LoginExpired | NotReady

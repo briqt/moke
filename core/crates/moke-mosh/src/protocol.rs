@@ -227,6 +227,8 @@ pub struct Peer {
     replied: u64,
     first_on_path: u64,
     probe: Option<Probe>,
+    /// When the way to the peer may have opened again.
+    woken: u64,
     last_send: Option<u64>,
     dirty: Option<u64>,
     ack_due: Option<u64>,
@@ -260,6 +262,7 @@ impl Peer {
             replied: now.elapsed,
             first_on_path: 1,
             probe: None,
+            woken: now.elapsed,
             last_send: None,
             dirty: None,
             ack_due: None,
@@ -349,6 +352,12 @@ impl Peer {
             self.probe = Some(Probe::Ready);
             self.first_on_path = FIN;
         }
+    }
+
+    /// The network or the application has just come back. For a while a send
+    /// that fails is repeated soon, however long there was no reply.
+    pub fn woken(&mut self, now: Time) {
+        self.woken = now.elapsed;
     }
 
     pub fn close(&mut self, now: Time) {
@@ -685,7 +694,8 @@ impl Peer {
                 };
                 let stalled = now.elapsed.saturating_sub(self.replied) >= BUDGET;
                 if let Some(at) = failed_at {
-                    let backoff = if stalled {
+                    let quiet = now.elapsed.saturating_sub(self.woken) >= BUDGET;
+                    let backoff = if stalled && quiet {
                         HEARTBEAT
                     } else {
                         self.transport.interval_ms()
@@ -1121,6 +1131,55 @@ mod tests {
         let frame = p.transport.inspect(&batch);
         p.sent(at(ms), result);
         frame
+    }
+
+    #[test]
+    fn input_held_back_by_failed_sends_leaves_once_and_soon_after_a_wake() {
+        let mut p = peer();
+        emit(&mut p, 0, SendResult::Sent);
+        advance(&mut p, 10, 1, 1);
+        p.input(at(100), Input::Keys(b"on")).unwrap();
+        // Nothing leaves for a long time, in which the process also stands still.
+        let mut tries = Vec::new();
+        for ms in (100..20_000).chain(1_800_000..1_803_001) {
+            if p.delay_ms(at(ms)) == Some(0) {
+                emit(&mut p, ms, SendResult::Lost);
+                tries.push(ms);
+            }
+        }
+        assert!(tries.len() < 500, "{}", tries.len());
+        assert!(tries.last() > Some(&1_800_000));
+        p.input(at(1_803_100), Input::Keys(b"ce")).unwrap();
+        // The wake is known before the way is open.
+        let wake = 1_803_200;
+        p.path_changed(at(wake));
+        p.woken(at(wake));
+        emit(&mut p, wake, SendResult::Lost);
+        let again = wake + p.delay_ms(at(wake)).unwrap();
+        assert!(again <= wake + 250, "{again}");
+        // The first one that leaves only asks for a reply. The keys follow.
+        let probe = emit(&mut p, again, SendResult::Sent);
+        assert!(probe.diff.is_empty());
+        let next = again + p.delay_ms(at(again)).unwrap();
+        assert!(next <= again + 250, "{next}");
+        let sent = emit(&mut p, next, SendResult::Sent);
+        assert_eq!(sent.old, probe.old);
+        assert_eq!(
+            sent.diff,
+            b"\x0a\x06\x12\x04\x22\x02on\x0a\x06\x12\x04\x22\x02ce"
+        );
+        advance(&mut p, next + 50, 2, sent.new);
+        assert!(!p.input.pending());
+        // Without a reply the usual pace is back some time after the wake.
+        p.input(at(next + 60), Input::Keys(b"x")).unwrap();
+        let mut last = 0;
+        for ms in next + 60..next + 30_000 {
+            if p.delay_ms(at(ms)) == Some(0) {
+                emit(&mut p, ms, SendResult::Lost);
+                last = ms;
+            }
+        }
+        assert!(p.delay_ms(at(last)).unwrap() > 1_000);
     }
 
     fn advance(p: &mut Peer, ms: u64, n: u64, ack: u64) {
