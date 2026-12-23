@@ -47,11 +47,20 @@ void vt_set_cursor_shape(Vt *v, uint8_t shape) {
     moke_vt_set_cursor_shape(v->term, shape);
 }
 
+// Where input goes, as far as a scroll can tell: modes 1000, 1002 and 1003
+// report the wheel alike. Programs set all three again, one after the other,
+// and a scroll under way has to outlive that.
+static uint32_t scroll_state(uint32_t now) {
+    const uint32_t mouse = (now >> 12) & 7; // 1 is mode 9, without a wheel.
+    return mouse > 2 ? (now & ~(7u << 12)) | (2u << 12) : now;
+}
+
 static void frame_change(void *data, uint8_t operation, uint16_t id, uint32_t value) {
     Vt *v = data;
     if (v->local_reset) return;
     uint32_t now = moke_vt_input_snapshot(v->term);
     uint32_t changed = now ^ v->observed;
+    uint32_t moved = scroll_state(now) ^ scroll_state(v->observed);
     v->observed = now;
     bool reset = operation == 3 || operation == 7 || operation == 8;
     // Restore at the execution point. A later DECSCUSR in this same
@@ -59,7 +68,7 @@ static void frame_change(void *data, uint8_t operation, uint16_t id, uint32_t va
     if (reset) moke_vt_set_cursor_shape(v->term, v->preferred_cursor);
     // Application cursor/keypad, focus, alternate scroll, screen and mouse enums.
     const uint32_t routing = 0x7708f;
-    if (reset || (changed & routing)) v->input_revision++;
+    if (reset || (moved & routing)) v->input_revision++;
     if (reset || (changed & (routing | (1u << 4)))) v->encoding_revision++;
     if (reset || (changed & (1u << 7))) v->layout_revision++;
     if (!v->sink) return;

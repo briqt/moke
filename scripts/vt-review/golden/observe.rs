@@ -139,7 +139,8 @@ fn expected(name: &str, java: &str) -> String {
     let (before, after) = match name {
         "mouse" => (
             "5\tmode:1000:1,mode:1002:1,mode:1002:0,",
-            "6\tmode:1000:1,mode:1002:1,mode:1003:1,mode:1003:0,",
+            // Going from one that reports the wheel to another is no change.
+            "4\tmode:1000:1,mode:1002:1,mode:1003:1,mode:1003:0,",
         ),
         "mosh" => (
             "mode:1002:1,mode:1:0,mode:1002:0",

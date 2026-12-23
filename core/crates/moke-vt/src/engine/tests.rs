@@ -1154,6 +1154,36 @@ fn scroll_route_checks_gesture_identity_across_repaints() {
 }
 
 #[test]
+fn a_scroll_outlives_mouse_modes_that_report_the_wheel_alike() {
+    let mut t = terminal(12, 4);
+    let start = feed_event(&mut t, b"\x1b[?1049h\x1b[?1000;1002;1003;1006h", false, 0);
+    let frame = draw(&mut t, None);
+    let route = |t: &Terminal, generation| {
+        t.scroll_route(&frame.stamp, generation, VtScrollMode::Smart, false, true)
+    };
+    let gesture = start.input_generation;
+    // A program sets its modes again at the first input after a pause. Output
+    // may end between any two of them.
+    for part in ["\x1b[?1000h", "\x1b[?1002h", "\x1b[?1003h", "\x1b[?1006h"] {
+        let u = feed_event(&mut t, part.as_bytes(), false, 0);
+        assert_eq!(u.input_generation, gesture, "{part:?}");
+        assert_eq!(route(&t, gesture), Ok(VtScrollRoute::Wheel), "{part:?}");
+    }
+    // What else is reported does depend on the mode.
+    let same = feed_event(&mut t, b"", false, 0).encoding_revision;
+    let narrower = feed_event(&mut t, b"\x1b[?1000h", false, 0);
+    assert_ne!(narrower.encoding_revision, same);
+    // Another encoding, no wheel or no mouse at all end the scroll.
+    let mut last = gesture;
+    for part in ["\x1b[?1015h", "\x1b[?9h", "\x1b[?1003h", "\x1b[?1003l"] {
+        let u = feed_event(&mut t, part.as_bytes(), false, 0);
+        assert!(u.input_generation > last, "{part:?}");
+        last = u.input_generation;
+    }
+    assert_eq!(route(&t, last), Ok(VtScrollRoute::Arrows));
+}
+
+#[test]
 fn osc8_closes_with_parameters_and_obeys_byte_limit() {
     let mut t = terminal(20, 4);
     for params in ["", "foo=bar", "id=", "id=x"] {

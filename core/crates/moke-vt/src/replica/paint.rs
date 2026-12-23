@@ -516,6 +516,9 @@ mod tests {
             let r = t.native.as_mut().unwrap().frame_revisions();
             [r[0], r[1]]
         };
+        // The mouse goes off before a drawn screen changes it, and a scroll with
+        // it. Directly, one that reports the wheel may follow another.
+        let alike = "\x1b[?1003h";
         for (bytes, input, encoding) in [
             // Neither the cursor nor the colors have to do with input.
             ("\x1b[?25l", 0, 0),
@@ -528,6 +531,8 @@ mod tests {
             // Input goes elsewhere.
             ("\x1b[?1004l", 1, 1),
             ("\x1b[?1004h", 1, 1),
+            ("\x1b[?1006l", 1, 1),
+            ("\x1b[?1006h", 1, 1),
             ("\x1b[?1003h", 1, 1),
             ("\x1b[?1002;1015h", 1, 1),
             ("\x1b[?1002;1015l", 1, 1),
@@ -544,7 +549,8 @@ mod tests {
             let got = grown(revisions(&mut dst), before).map(|n| n.min(1));
             let same = grown(revisions(&mut direct), other).map(|n| n.min(1));
             assert_eq!(got, [input, encoding], "{bytes:?}");
-            assert_eq!(got, same, "{bytes:?}");
+            let input = input - u64::from(bytes == alike);
+            assert_eq!(same, [input, encoding], "{bytes:?}");
             prev = next;
         }
     }
