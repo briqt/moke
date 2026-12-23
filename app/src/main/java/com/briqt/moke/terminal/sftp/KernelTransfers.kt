@@ -6,10 +6,13 @@ import com.briqt.moke.core.uniffi.*
 import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.Route
 import com.briqt.moke.terminal.FileRequests
+import com.briqt.moke.terminal.MokeTransferService
 import com.briqt.moke.terminal.attach.Attachments
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ClosedSendChannelException
+import kotlinx.coroutines.channels.onFailure
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -19,6 +22,7 @@ import kotlinx.coroutines.sync.withLock
  * command starts in order, then lets later ones pass while it waits. */
 internal class TransferCommands(
     private val strings: TransferStrings,
+    private val onStarting: () -> Unit = {},
 ) {
     private class Message(
         val call: suspend (TransferQueueInterface) -> Unit, val done: CompletableDeferred<Unit>?, val detached: Boolean = false,
@@ -34,6 +38,8 @@ internal class TransferCommands(
     val networks = routes.asStateFlow()
     private val store = MutableStateFlow<TransferStorage>(TransferStorage.Loading)
     val storage = store.asStateFlow()
+    private val pending = MutableStateFlow(0)
+    val starting = pending.asStateFlow()
     // One replay slot bridges the interval between sampling the sequence
     // and subscribing. Each collector detects losses at its own consumption rate.
     private val events = MutableSharedFlow<TransferCompletion>(
@@ -49,9 +55,16 @@ internal class TransferCommands(
         }
     }
 
-    suspend fun call(detached: Boolean = false, command: suspend (TransferQueueInterface) -> Unit) {
+    /** One that [starts] tasks counts as [starting] until it is answered, whether or not the caller still waits. */
+    suspend fun call(detached: Boolean = false, starts: Boolean = false, command: suspend (TransferQueueInterface) -> Unit) {
         val answer = CompletableDeferred<Unit>()
-        messages.send(Message(command, answer, detached))
+        if (starts) {
+            pending.update { it + 1 }
+            answer.invokeOnCompletion { pending.update { it - 1 } }
+        }
+        messages.trySend(Message(command, answer, detached))
+            .onFailure { answer.completeExceptionally(it ?: ClosedSendChannelException("Transfers ended")) }
+        if (starts) onStarting()
         answer.await()
     }
 
@@ -107,8 +120,9 @@ internal class TransferCommands(
             message.call(queue)
             publish(checkNotNull(queue.snapshot()))
             message.done?.complete(Unit)
-        } catch (failure: Exception) {
+        } catch (failure: Throwable) {
             message.done?.completeExceptionally(failure)
+            if (failure !is Exception) throw failure
             currentCoroutineContext().ensureActive()
         }
     }
@@ -129,8 +143,9 @@ internal class KernelTransfers(
 ) : Transfers {
     private val strings = TransferMessages(app)
     private val documents = TransferDocuments(app.contentResolver, strings, onTreeUnusable)
-    private val commands = TransferCommands(strings)
+    private val commands = TransferCommands(strings, ::ensureService)
     override val tasks = commands.tasks
+    override val starting = commands.starting
     override val networks = commands.networks
     override val storage = commands.storage
     override val uploadCompletions = commands.completions
@@ -173,7 +188,7 @@ internal class KernelTransfers(
         host: HostSummary, destination: UploadDestination, items: List<TransferItem>, current: () -> Boolean,
     ): EnqueueResult {
         var result: EnqueueResult = EnqueueResult.TargetChanged
-        commands.call { queue ->
+        commands.call(starts = true) { queue ->
             val saved = app.fileRoute(host.id)
             val route = saved.route
             if (route !is Route.Ok) {
@@ -225,7 +240,7 @@ internal class KernelTransfers(
         return enqueue(host, destination, listOf(TransferItem(task.row(destination, checkNotNull(entry.origin).server), null))) { true }
     }
 
-    override suspend fun retry(id: String, restartId: Long?) = commands.call { queue ->
+    override suspend fun retry(id: String, restartId: Long?) = commands.call(starts = true) { queue ->
         val task = queue.snapshot()?.rows?.firstOrNull { it.id == id } ?: return@call
         val saved = app.fileRoute(task.host)
         queue.retry(id, restartId?.toULong(), saved.stamp)
@@ -243,4 +258,5 @@ internal class KernelTransfers(
     override fun remove(id: String) = commands.post(TransferCommand.Remove(id))
     override fun clearFinished() = commands.post(TransferCommand.Clear)
     override fun retryStorage() = commands.post(TransferCommand.RetryStorage)
+    override fun ensureService() { if (busy) MokeTransferService.start(app) }
 }

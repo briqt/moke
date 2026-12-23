@@ -4,8 +4,6 @@ import com.briqt.moke.core.uniffi.EffectiveTarget
 import com.briqt.moke.core.uniffi.Prepared
 import com.briqt.moke.core.uniffi.TransferDiscard
 import android.app.Application
-import android.content.Intent
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.briqt.moke.MokeApplication
@@ -25,7 +23,6 @@ import com.briqt.moke.data.Host
 import com.briqt.moke.terminal.HostKeyChangePrompt
 import com.briqt.moke.terminal.HostKeyPrompt
 import com.briqt.moke.terminal.KnownHosts
-import com.briqt.moke.terminal.MokeTransferService
 import com.briqt.moke.terminal.TermSession
 import com.briqt.moke.terminal.TmuxIntent
 import com.briqt.moke.terminal.TmuxLaunchPolicy
@@ -1185,7 +1182,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun handleEnqueue(hostId: String, result: EnqueueResult) {
         when (result) {
-            EnqueueResult.Added -> ensureTransferService()
+            EnqueueResult.Added -> Unit
             EnqueueResult.InvalidNames -> _networkNotice.value = str(R.string.files_upload_name_invalid)
             EnqueueResult.TargetChanged -> _networkNotice.value = str(R.string.files_upload_location_changed)
             is EnqueueResult.Refused -> {
@@ -1233,10 +1230,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun resumeTransfer(id: String, restartId: Long?) {
-        viewModelScope.launch {
-            transfers.retry(id, restartId)
-            ensureTransferService()
-        }
+        viewModelScope.launch { transfers.retry(id, restartId) }
     }
 
     fun cancelTransfer(id: String) = transfers.cancel(id)
@@ -1258,13 +1252,6 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         val ts = sessions.get(sessionId) ?: return
         if (!ts.alive.value || !ts.dataReady.value || ts.tmuxState.value.targetChanged) return
         ts.session.write(text)
-    }
-
-    private fun ensureTransferService() {
-        val ctx = getApplication<Application>()
-        runCatching {
-            ContextCompat.startForegroundService(ctx, Intent(ctx, MokeTransferService::class.java))
-        }
     }
 
     fun setColorScheme(id: String) = viewModelScope.launch { settings.setColorScheme(id) }

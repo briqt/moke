@@ -4,11 +4,14 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import com.briqt.moke.MainActivity
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
@@ -16,11 +19,13 @@ import com.briqt.moke.localized
 import com.briqt.moke.terminal.sftp.RemotePath
 import com.briqt.moke.terminal.sftp.TransferState
 import com.briqt.moke.terminal.sftp.TransferTask
+import com.briqt.moke.terminal.sftp.busy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onEach
 
 /**
@@ -34,17 +39,16 @@ class MokeTransferService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val fgsState = ForegroundServiceState()
+    private val transfers get() = (application as MokeApplication).transfers
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         ensureChannel()
-        val transfers = (application as MokeApplication).transfers
-        transfers.tasks.onEach { list ->
-            val active = list.filter { it.active }
-            when (fgsState.onWorkChanged(active.isNotEmpty(), ::stopSelfResult)) {
-                FgsUpdateAction.NOTIFY -> notificationManager().notify(NOTIF_ID, build(active))
+        merge(transfers.tasks, transfers.starting).onEach {
+            when (fgsState.onWorkChanged(transfers.busy, ::stopSelfResult)) {
+                FgsUpdateAction.NOTIFY -> notificationManager().notify(NOTIF_ID, build(active()))
                 FgsUpdateAction.STOP_FOREGROUND -> stopForegroundCompat()
                 FgsUpdateAction.NONE -> Unit
             }
@@ -52,14 +56,18 @@ class MokeTransferService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val active = (application as MokeApplication).transfers.tasks.value.filter { it.active }
-        ServiceCompat.startForeground(
-            this,
-            NOTIF_ID,
-            build(active),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-        )
-        if (fgsState.onStartCommand(startId, active.isNotEmpty(), ::stopSelfResult)) {
+        try {
+            ServiceCompat.startForeground(this, NOTIF_ID, build(active()), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } catch (e: IllegalStateException) {
+            // 系统可以在启动之后才拒绝：不许从后台转前台，或 dataSync 当天的时限已用完。传输照常进行，只是没有
+            // 服务护着；回到应用时会再申请一次。
+            Log.w(TAG, "Not allowed in the foreground", e)
+            if (!fgsState.started) {
+                stopSelfResult(startId)
+                return START_NOT_STICKY
+            }
+        }
+        if (fgsState.onStartCommand(startId, transfers.busy, ::stopSelfResult)) {
             stopForegroundCompat()
         }
         // 传输无法凭空恢复（凭据与 SAF 授权都要 app 进程在），被杀后由用户在应用内「继续」。
@@ -67,9 +75,9 @@ class MokeTransferService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
+        // 超时与新的启动可能交错：那时 stopSelf 停不掉本实例，它还要接着跟随队列，所以这里不取消订阅。
         fgsState.onStop()
-        scope.cancel()
-        (application as? MokeApplication)?.transfers?.interruptActive()
+        transfers.interruptActive()
         stopForegroundCompat()
         stopSelf(startId)
     }
@@ -79,6 +87,9 @@ class MokeTransferService : Service() {
         scope.cancel()
         super.onDestroy()
     }
+
+    /** Empty while the first command is still on its way. */
+    private fun active() = transfers.tasks.value.filter { it.active }
 
     private fun build(active: List<TransferTask>): android.app.Notification {
         val running = active.firstOrNull { it.state == TransferState.RUNNING }
@@ -131,7 +142,17 @@ class MokeTransferService : Service() {
     }
 
     companion object {
+        private const val TAG = "MokeTransferService"
         private const val CHANNEL_ID = "moke_transfers"
         private const val NOTIF_ID = 1002
+
+        /** Called again when the user comes back, in case the system refuses it from the background. */
+        fun start(context: Context) {
+            try {
+                ContextCompat.startForegroundService(context, Intent(context, MokeTransferService::class.java))
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to start foreground service", e)
+            }
+        }
     }
 }
