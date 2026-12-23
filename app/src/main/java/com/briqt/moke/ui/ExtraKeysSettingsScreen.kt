@@ -99,6 +99,7 @@ import com.briqt.moke.terminal.Modifiers
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
+import com.briqt.moke.ui.theme.fitting
 import com.briqt.moke.ui.theme.mokeTextFieldColors
 import kotlin.math.hypot
 
@@ -419,7 +420,7 @@ private fun ExtraKeysBarEditor(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(36.dp)
+                        .height(36.dp.fitting(MaterialTheme.typography.labelMedium, around = 12.dp))
                         .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -935,7 +936,7 @@ private fun SlotEditorSheet(
                     }
 
                     // 动作来源类型切换
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -1098,9 +1099,8 @@ private fun ComboKeyBuilder(
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 ChoiceChipButton(
@@ -1208,7 +1208,7 @@ private fun ComboKeyBuilder(
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             ChoiceChipButton(
                 text = "Ctrl",
                 mono = true,
@@ -1302,6 +1302,7 @@ private fun ComboKeyBuilder(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DisplayOverrideSection(
     identityKey: Any,
@@ -1329,7 +1330,7 @@ private fun DisplayOverrideSection(
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             ChoiceChipButton(
                 text = stringResource(R.string.extra_keys_display_default),
                 selected = mode == DisplayOverrideMode.DEFAULT,

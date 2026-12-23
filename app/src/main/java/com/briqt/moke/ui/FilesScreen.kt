@@ -13,6 +13,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -122,6 +123,7 @@ import com.briqt.moke.terminal.sftp.TransferTask
 import com.briqt.moke.terminal.sftp.isValidEntryName
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeMono
+import com.briqt.moke.ui.theme.fitting
 import java.text.SimpleDateFormat
 import java.util.Date
 import kotlinx.coroutines.CancellationException
@@ -129,6 +131,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.briqt.moke.ui.theme.mokeTextFieldColors
 import androidx.compose.material3.FloatingActionButtonDefaults
+import androidx.compose.material3.TopAppBarDefaults
 
 /**
  * 远端文件页：面包屑 + 按需本地筛选 + 列表 + 传输回执条。
@@ -281,6 +284,7 @@ fun FilesScreen(
                                 fontFamily = MokeMono,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
+                                overflow = TextOverflow.MiddleEllipsis,
                             )
                         }
                     }
@@ -384,6 +388,8 @@ fun FilesScreen(
                         }
                     }
                 },
+                expandedHeight = TopAppBarDefaults.TopAppBarExpandedHeight.fitting(
+                    MaterialTheme.typography.titleSmall, MaterialTheme.typography.bodySmall, around = 4.dp),
                 colors = mokeTopBarColors(),
             )
         },
@@ -967,6 +973,7 @@ private fun EntryRow(
                 title,
                 style = MaterialTheme.typography.bodyMedium,
                 maxLines = 1,
+                overflow = TextOverflow.MiddleEllipsis,
                 // Replace only the spoken title; the row still merges its metadata and click actions.
                 modifier = Modifier.clearAndSetSemantics { text = AnnotatedString(titleDescription) },
             )
@@ -976,6 +983,7 @@ private fun EntryRow(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -1164,14 +1172,7 @@ private fun TransferQueueSheet(
             LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f, fill = false)) {
                 items(tasks, key = { it.id }) { t ->
                     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                t.name,
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
+                        val actions: @Composable () -> Unit = {
                             when {
                                 t.active -> TextButton(onClick = { onCancel(t.id) }) {
                                     Text(stringResource(R.string.files_transfer_cancel))
@@ -1189,6 +1190,18 @@ private fun TransferQueueSheet(
                                     }
                                 }
                             }
+                        }
+                        // Beside large buttons nothing would be left of the name.
+                        val below = largeText()
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                t.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = if (below) 2 else 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (!below) actions()
                         }
                         Text(
                             buildString {
@@ -1212,6 +1225,7 @@ private fun TransferQueueSheet(
                                 color = MaterialTheme.colorScheme.error,
                             )
                         }
+                        if (below) FlowRow(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) { actions() }
                     }
                     HorizontalDivider()
                 }

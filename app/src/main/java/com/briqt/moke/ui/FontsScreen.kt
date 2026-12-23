@@ -3,6 +3,7 @@ package com.briqt.moke.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -194,20 +195,10 @@ private fun FontCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    // 中文界面显示中文名，英文界面显示字体本名（英文）。
-                    Text(if (zh) spec.nameZh else spec.name, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        spec.name + "  ·  " + spec.license,
-                        fontFamily = MokeMono,
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                // 能力标签（比「中/英」二分更有信息量）：含中文可作回退；连字/内置各表其义。
-                // 走共享 fontCapabilityBadges + MokeBadge，与外观页下拉里的同批标签保持一致。
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            // 能力标签（比「中/英」二分更有信息量）：含中文可作回退；连字/内置各表其义。
+            // 走共享 fontCapabilityBadges + MokeBadge，与外观页下拉里的同批标签保持一致。
+            val badges: @Composable () -> Unit = {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     fontCapabilityBadges(
                         spec,
                         stringResource(R.string.tag_bundled),
@@ -220,6 +211,21 @@ private fun FontCard(
                     ).forEach { MokeBadge(it.text, it.color) }
                 }
             }
+            val badgesBelow = largeText()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    // 中文界面显示中文名，英文界面显示字体本名（英文）。
+                    Text(if (zh) spec.nameZh else spec.name, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        spec.name + "  ·  " + spec.license,
+                        fontFamily = MokeMono,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (!badgesBelow) badges()
+            }
+            if (badgesBelow) badges()
 
             // 字体说明走资源，两种语言都看得到（此前只有中文目录内联，英文界面整段消失——
             // Maple Mono 那句「整包大，建议 WiFi」尤其要紧，155MB 的下载不能没有提示）。
@@ -254,7 +260,7 @@ private fun FontCard(
                 }
                 FontInstallState.Installed -> {
                     // 角色选择 + 删除
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(itemVerticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = isPrimary,
                             onClick = onSetPrimary,

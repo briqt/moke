@@ -92,6 +92,7 @@ import com.briqt.moke.terminal.sftp.webLabel
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
+import com.briqt.moke.ui.theme.fitting
 import com.briqt.moke.ui.theme.mokeTextFieldColors
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -397,7 +398,8 @@ fun FileViewerScreen(
                         }
                     }
                 },
-                expandedHeight = MokeDimens.topBarHeight,
+                expandedHeight = MokeDimens.terminalTopBarHeight.fitting(
+                    MaterialTheme.typography.titleSmall, MaterialTheme.typography.labelSmall, around = 4.dp),
                 colors = mokeTopBarColors(),
             )
         },

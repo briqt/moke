@@ -287,7 +287,7 @@ fun HomeScreen(
                     onClick = { switchTab(spec.tab) },
                     icon = { NavIcon(spec) },
                     modifier = Modifier.describeNews(spec),
-                    label = { Text(spec.label, maxLines = 1) },
+                    label = { Text(spec.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     railExpanded = railExpanded,
                     iconPosition = WideNavigationRailItemDefaults.iconPositionFor(railExpanded),
                 )
@@ -347,7 +347,7 @@ fun HomeScreen(
                         onClick = { switchTab(spec.tab) },
                         icon = { NavIcon(spec) },
                         modifier = Modifier.describeNews(spec),
-                        label = { Text(spec.label, maxLines = 1) },
+                        label = { Text(spec.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     )
                 }
             }
@@ -1197,7 +1197,7 @@ private fun EmptyState(
     onRetry: (() -> Unit)? = null,
 ) {
     Box(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 32.dp), contentAlignment = Alignment.Center) {
-        Column(modifier = Modifier.widthIn(max = 420.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier = Modifier.widthIn(max = 420.dp).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(
                 icon,
                 contentDescription = null,

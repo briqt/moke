@@ -68,6 +68,10 @@ fun rememberWindowAdaptiveSpec(): WindowAdaptiveSpec {
     return remember(widthDp, heightDp) { windowAdaptiveSpec(widthDp, heightDp) }
 }
 
+/** Text so large that what fits side by side at the usual sizes goes one below the other. */
+@Composable
+internal fun largeText(): Boolean = LocalDensity.current.fontScale > 1.3f
+
 /**
  * Full-width wrapper keeping list item touch alignment anchored across the viewport while
  * constraining visible content to [maxWidth] centered horizontally.

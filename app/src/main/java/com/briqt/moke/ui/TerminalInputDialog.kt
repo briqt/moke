@@ -120,7 +120,7 @@ internal fun TelnetCharsetDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.field_telnet_charset), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 TelnetCharset.entries.forEach { c ->
                     Row(
                         modifier = Modifier
@@ -155,7 +155,7 @@ internal fun TelnetBackspaceDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.field_telnet_backspace), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 TelnetBackspace.entries.forEach { b ->
                     Row(
                         modifier = Modifier

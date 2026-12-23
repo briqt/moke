@@ -116,6 +116,7 @@ import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.extra
+import com.briqt.moke.ui.theme.fitting
 
 /** 上滑副动作：可发送按键序列或触发界面动作（更多面板 / 文本输入条）。 */
 sealed interface ExtraKeySecondary {
@@ -1050,7 +1051,7 @@ fun TextBlockComposer(
                     )
                     TextButton(
                         onClick = { onValueChange("") },
-                        modifier = Modifier.height(36.dp),
+                        modifier = Modifier.height(36.dp.fitting(MaterialTheme.typography.labelLarge, around = 12.dp)),
                         contentPadding = PaddingValues(horizontal = 8.dp),
                     ) { Text(stringResource(R.string.composer_clear)) }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
@@ -1084,12 +1085,12 @@ fun TextBlockComposer(
                     Spacer(Modifier.weight(1f))
                     FilledTonalButton(
                         onClick = { onSend(value, false) },
-                        modifier = Modifier.height(36.dp),
+                        modifier = Modifier.height(36.dp.fitting(MaterialTheme.typography.labelLarge, around = 12.dp)),
                         contentPadding = PaddingValues(horizontal = 12.dp),
                     ) { Text(stringResource(R.string.composer_send)) }
                     Button(
                         onClick = { onSend(value, true) },
-                        modifier = Modifier.height(36.dp),
+                        modifier = Modifier.height(36.dp.fitting(MaterialTheme.typography.labelLarge, around = 12.dp)),
                         contentPadding = PaddingValues(horizontal = 12.dp),
                     ) { Text(stringResource(R.string.composer_send_enter)) }
                 }
