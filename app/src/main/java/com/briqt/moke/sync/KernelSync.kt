@@ -86,6 +86,9 @@ private fun StoreResult.error(): SyncError {
     return if (failure == null) SyncError.Storage else SyncError.WebDav(failure, info?.optInt("status") ?: 0)
 }
 
+/** What a backup holds. The tag of [file] is that of [bytes]. */
+class Downloaded(val file: RemoteFile, val bytes: ByteArray)
+
 class KernelSync internal constructor(
     private val app: MokeApplication,
     private val retryRelease: suspend () -> Unit = { delay(100) },
@@ -97,12 +100,16 @@ class KernelSync internal constructor(
     fun retryConfig() = app.syncConfigStore.refresh()
 
     private suspend fun <T> request(
-        command: BackupCommand, root: OperationId? = null, read: (ByteArray?) -> T,
+        command: BackupCommand, root: OperationId? = null,
+        /** For a command on one version of a file, when the name may belong to another now. */
+        replaced: ((ByteArray?) -> T)? = null,
+        read: (ByteArray?) -> T,
     ): SyncOutcome<T> = try {
         withContext(Dispatchers.Default) {
             val result = stores.backup(command, root ?: host.storeBinding().second)
             when (result.status) {
                 StoreStatus.SAVED, StoreStatus.UNCHANGED -> SyncOutcome.Ok(read(result.value))
+                StoreStatus.CONFLICT if replaced != null -> SyncOutcome.Ok(replaced(result.value))
                 else -> SyncOutcome.Failed(result.error())
             }
         }
@@ -129,14 +136,18 @@ class KernelSync internal constructor(
     }
 
     suspend fun upload(): SyncOutcome<String> = request(BackupCommand.Upload) { checkNotNull(it).json().getString("name") }
-    suspend fun download(name: String): SyncOutcome<ByteArray> = request(BackupCommand.Download(name)) { checkNotNull(it) }
+
+    /** Reads what [file] holds now. Without proof that it is the version that was listed, the tag is dropped, and a deletion goes by name. */
+    suspend fun download(file: RemoteFile): SyncOutcome<Downloaded> =
+        request(BackupCommand.Download(file.name, file.etag),
+            replaced = { Downloaded(file.copy(etag = null), checkNotNull(it)) }) { Downloaded(file, checkNotNull(it)) }
 
     /**
      * Null once [file] is gone. Otherwise nothing was deleted, and the result is what has its name now: another version,
      * or the same one without its tag if the server would not go by that.
      */
     suspend fun delete(file: RemoteFile): SyncOutcome<RemoteBackup?> =
-        request(BackupCommand.Delete(file.name, file.etag)) { it?.json()?.optJSONObject("current")?.backup() }
+        request(BackupCommand.Delete(file.name, file.etag), replaced = { checkNotNull(it).json().getJSONObject("current").backup() }) { null }
 
     suspend fun open(blob: ByteArray, password: String?): OpenOutcome {
         val root = try {

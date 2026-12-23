@@ -612,87 +612,113 @@ async fn settings_that_did_not_open_are_read_again_or_entered_anew() {
     .unwrap()
 }
 #[tokio::test(start_paused = true)]
-async fn a_deletion_spares_the_version_that_was_not_shown() {
+async fn whatever_a_download_brings_is_shown_and_only_the_named_version_is_deleted() {
     tokio::time::timeout(Duration::from_secs(10), async {
-        let refused = |failure: &str| SyncReply::DavFailed {
+        let refused = |failure: &str, status| SyncReply::DavFailed {
             failure: failure.into(),
-            status: 412,
+            status,
         };
-        let listed = |rows: Value| SyncReply::Listed { files: bytes(rows) };
-        let row = |etag: &str| json!({"name":"n","size":1,"etag":etag});
-        // The tag shown, the answers of the server, and the result.
-        type Case<'a> = (Option<&'a str>, Vec<SyncReply>, StoreStatus, Value);
-        let cases: Vec<Case> = vec![
+        let changed = || refused("CHANGED", 412);
+        let row = |name, etag: Value| json!({"name":name,"size":1,"etag":etag});
+        let list = |name, etag: &str| {
+            Some(SyncReply::Listed {
+                files: bytes(json!([row(name, json!(etag))])),
+            })
+        };
+        let body = |etag: Option<&str>| SyncReply::Body {
+            bytes: bytes(json!("text")),
+            etag: etag.map(str::to_owned),
+        };
+        let failed = |error, status| (StoreStatus::Io, json!({"error":error,"status":status}));
+        let now = |etag| (StoreStatus::Conflict, json!({"current":row("n", etag)}));
+        let shown = |status| (status, json!("text"));
+        let (same, unsure) = (shown(StoreStatus::Saved), shown(StoreStatus::Conflict));
+        let kept = || failed("CHANGED", 412);
+        // The tag named, the answers of the server, and the result.
+        for (delete, tag, first, second, expected) in [
+            (false, Some("1"), body(Some("1")), None, same.clone()),
+            (false, None, body(None), None, same),
+            (false, Some("1"), body(Some("2")), None, unsure.clone()),
+            (false, Some("1"), body(None), None, unsure),
             (
+                false,
                 Some("1"),
-                vec![SyncReply::Done],
-                StoreStatus::Saved,
-                Value::Null,
+                refused("SERVER", 503),
+                None,
+                failed("SERVER", 503),
             ),
-            (None, vec![SyncReply::Done], StoreStatus::Saved, Value::Null),
+            (
+                true,
+                Some("1"),
+                SyncReply::Done,
+                None,
+                (StoreStatus::Saved, Value::Null),
+            ),
+            (
+                true,
+                None,
+                SyncReply::Done,
+                None,
+                (StoreStatus::Saved, Value::Null),
+            ),
+            (
+                true,
+                Some("1"),
+                refused("FORBIDDEN", 403),
+                None,
+                failed("FORBIDDEN", 403),
+            ),
             // Another version now has the name.
-            (
-                Some("1"),
-                vec![refused("CHANGED"), listed(json!([{"name":"m"}, row("2")]))],
-                StoreStatus::Saved,
-                json!({"current":row("2")}),
-            ),
+            (true, Some("1"), changed(), list("n", "2"), now(json!("2"))),
             // The same version, so the condition itself is what the server refuses.
+            (true, Some("1"), changed(), list("n", "1"), now(Value::Null)),
+            // None of these says that the file is gone.
+            (true, Some("1"), changed(), list("other", "1"), kept()),
             (
+                true,
                 Some("1"),
-                vec![refused("CHANGED"), listed(json!([row("1")]))],
-                StoreStatus::Saved,
-                json!({"current":{"name":"n","size":1,"etag":null}}),
+                changed(),
+                Some(refused("NOT_FOUND", 404)),
+                kept(),
             ),
             (
+                true,
                 Some("1"),
-                vec![refused("CHANGED"), listed(json!([]))],
-                StoreStatus::Saved,
-                Value::Null,
+                changed(),
+                Some(refused("SERVER", 503)),
+                kept(),
             ),
-            // Nothing is known about it now, but it was not deleted.
-            (
-                Some("1"),
-                vec![refused("CHANGED"), refused("NETWORK")],
-                StoreStatus::Io,
-                json!({"error":"CHANGED","status":412}),
-            ),
-            (
-                Some("1"),
-                vec![refused("FORBIDDEN")],
-                StoreStatus::Io,
-                json!({"error":"FORBIDDEN","status":412}),
-            ),
-        ];
-        for (tag, replies, status, value) in cases {
+        ] {
             let settings = json!({"url":"https://example.invalid"});
             let mut f = Fixture::new([(Block::Sync, settings)], json!({}));
-            let delete = BackupCommand::Delete {
-                name: "n".into(),
-                etag: tag.map(str::to_owned),
+            let (name, etag) = ("n".to_owned(), tag.map(str::to_owned));
+            let command = if delete {
+                BackupCommand::Delete { name, etag }
+            } else {
+                BackupCommand::Download { name, etag }
             };
             let (result, ()) = tokio::join!(
-                f.flow.backup(delete, &mut f.session, Serial::default()),
+                f.flow.backup(command, &mut f.session, Serial::default()),
                 async {
-                    for (i, reply) in replies.into_iter().enumerate() {
+                    for (i, reply) in [Some(first), second].into_iter().flatten().enumerate() {
                         let (SyncCall::Dav { op, .. }, tx) = f.calls.recv().await.unwrap() else {
                             panic!()
                         };
                         match op {
-                            DavOp::Delete { name, etag } if i == 0 => {
+                            DavOp::Delete { name, etag } if i == 0 && delete => {
                                 assert_eq!((name.as_str(), etag.as_deref()), ("n", tag))
                             }
+                            DavOp::Get { name } if i == 0 && !delete => assert_eq!(name, "n"),
                             DavOp::List if i == 1 => {}
-                            _ => panic!("a deletion is sent once"),
+                            _ => panic!("sent once, then only looked at"),
                         }
                         assert!(tx.send(reply).is_ok());
                     }
                 }
             );
             let result = result.unwrap();
-            assert_eq!(result.status, status);
-            let shown = result.value.map(|v| json_value(&v).unwrap());
-            assert_eq!(shown.unwrap_or_default(), value);
+            let value = result.value.map(|v| json_value(&v).unwrap());
+            assert_eq!((result.status, value.unwrap_or_default()), expected);
             assert!(f.calls.try_recv().is_err());
             f.finish().await;
         }
