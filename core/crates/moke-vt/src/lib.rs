@@ -113,11 +113,35 @@ pub struct Cell {
     /// Index into the owning frame link table.
     pub link_index: Option<usize>,
 }
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Row {
     pub wrapped: bool,
+    /// `replica::row_bytes` when the row was read. Shared rows never change,
+    /// and they are counted far more often than they are read.
+    bytes: u32,
     pub cells: Vec<Cell>,
 }
+// The size has room beside the flag, so that every row takes what it did.
+const _: () = assert!(size_of::<Row>() == size_of::<(bool, Vec<Cell>)>());
+
+impl Row {
+    fn new(wrapped: bool, cells: Vec<Cell>) -> Self {
+        let mut row = Self {
+            wrapped,
+            bytes: 0,
+            cells,
+        };
+        row.bytes = replica::row_bytes(&row) as u32;
+        row
+    }
+}
+
+impl PartialEq for Row {
+    fn eq(&self, other: &Self) -> bool {
+        (self.wrapped, &self.cells) == (other.wrapped, &other.cells)
+    }
+}
+impl Eq for Row {}
 #[derive(Debug)]
 pub struct Modes {
     pub cursor_keys: bool,

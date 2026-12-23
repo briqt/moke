@@ -336,7 +336,7 @@ impl Replica {
             if !wrapped && cells[cols - 1].width == crate::Width::Padding {
                 return Err(Error::Unavailable);
             }
-            let row = Row { wrapped, cells };
+            let row = Row::new(wrapped, cells);
             let shared = base
                 .and_then(|old| old.rows.get(y))
                 .filter(|r| r.as_ref() == &row);

@@ -437,7 +437,7 @@ impl Native {
                 Ok(())
             },
         )?;
-        Ok(Row { wrapped, cells })
+        Ok(Row::new(wrapped, cells))
     }
 
     pub fn visit_row(

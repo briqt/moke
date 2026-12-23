@@ -5,7 +5,7 @@
 //! the last accepted drawing have separate lifetimes. A slow reader never
 //! prevents a newer screen from replacing the one waiting to be drawn.
 
-use super::{Checkpoint, Replica, Scroll, WORK_LIMIT, row_bytes};
+use super::{Checkpoint, Replica, Scroll, WORK_LIMIT};
 use crate::{Error, MAX_CLIPBOARD, Result};
 use base64ct::{Base64, Encoding};
 use std::{
@@ -877,7 +877,9 @@ fn retained(
         sum += COUNTERS + grid.private_bytes();
         for row in grid.rows() {
             if rows.insert(Arc::as_ptr(row)) {
-                sum += COUNTERS + row_bytes(row);
+                #[cfg(test)]
+                assert_eq!(row.bytes as usize, super::row_bytes(row));
+                sum += COUNTERS + row.bytes as usize;
             }
         }
         if sum > SESSION_LIMIT {
