@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
@@ -819,7 +820,11 @@ func (b *bridge) openUDPRelay(configJSON string) (relay.Info, error) {
 	network.ListenContext = func(ctx context.Context, network, address string) (net.PacketConn, error) {
 		conn, err := listen(ctx, network, address)
 		if err != nil {
-			return nil, codes.Boundary("", err, codes.Internal, secrets...)
+			reason := codes.Boundary("", err, codes.Internal, secrets...)
+			if n.proxy != nil && proxynet.Denied(err) {
+				reason = fmt.Errorf("%w: %w", relay.ErrDenied, reason)
+			}
+			return nil, reason
 		}
 		return conn, nil
 	}
@@ -846,11 +851,11 @@ func (b *bridge) startLocalUDPRelay(id string, port int, key []byte) error {
 // refreshLocalUDPRelay replaces the network side of a relay started for the
 // in-process client; see relay.Manager.Refresh. 0 without an error: still in
 // progress.
-func (b *bridge) refreshLocalUDPRelay(id string, backend, request int64) (int64, error) {
+func (b *bridge) refreshLocalUDPRelay(id string, backend, request int64, needed bool) (int64, error) {
 	if backend < 1 || request < 1 {
 		return 0, codes.New(codes.InvalidArgument, "refresh needs positive backend and request numbers")
 	}
-	current, err := b.relays.Refresh(id, uint64(backend), uint64(request))
+	current, err := b.relays.Refresh(id, uint64(backend), uint64(request), needed)
 	if err != nil {
 		fallback := codes.Internal
 		if errors.Is(err, relay.ErrRefused) {

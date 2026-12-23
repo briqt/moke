@@ -76,6 +76,7 @@ pub(crate) enum LocalControl {
     Refresh {
         backend: u64,
         request: u64,
+        needed: bool,
     },
     // Only the receipt goes through admission again. Never repeat a completed start.
     Claim(RelayResult),
@@ -125,11 +126,16 @@ impl RelayLease {
         &self,
         backend: u64,
         request: u64,
+        needed: bool,
         session: RelaySession,
         route: &mut dyn super::Review,
     ) -> Result<RelayResult, NetCode> {
-        self.local(LocalControl::Refresh { backend, request }, session, route)
-            .await
+        let refresh = LocalControl::Refresh {
+            backend,
+            request,
+            needed,
+        };
+        self.local(refresh, session, route).await
     }
 
     async fn local(
@@ -1678,10 +1684,15 @@ impl Actor {
         let relay = id.clone();
         let request = match action {
             LocalControl::Start { port, auth } => NetCall::StartLocalRelay { relay, port, auth },
-            LocalControl::Refresh { backend, request } => NetCall::RefreshLocalRelay {
+            LocalControl::Refresh {
+                backend,
+                request,
+                needed,
+            } => NetCall::RefreshLocalRelay {
                 relay,
                 backend,
                 request,
+                needed,
             },
             LocalControl::Claim(_) => unreachable!(),
         };

@@ -2182,7 +2182,7 @@ async fn local_relay_control_stays_with_the_live_lease() {
     assert!(!format!("{auth:?}").contains('7'));
     let issue = || async {
         lease
-            .refresh_local(1, 9, session.clone(), &mut rig.route("p"))
+            .refresh_local(1, 9, true, session.clone(), &mut rig.route("p"))
             .await
     };
     let (expired, serial) = tokio::join!(within(issue()), async {
@@ -2203,6 +2203,7 @@ async fn local_relay_control_stays_with_the_live_lease() {
                 Some(NetCall::RefreshLocalRelay {
                     backend: 1,
                     request: 9,
+                    needed: true,
                     ..
                 })
             ));
@@ -2213,7 +2214,7 @@ async fn local_relay_control_stays_with_the_live_lease() {
     }
     let mut route = rig.route("p");
     let (result, ()) = tokio::join!(
-        within(lease.refresh_local(3, 10, session.clone(), &mut route)),
+        within(lease.refresh_local(3, 10, true, session.clone(), &mut route)),
         async {
             let call = rig.next(is("RefreshLocalRelay")).await;
             rig.lineage.fetch_add(1, Ordering::SeqCst);
@@ -2223,7 +2224,7 @@ async fn local_relay_control_stays_with_the_live_lease() {
     assert_eq!(result, Ok(RelayResult::Backend(4)));
     assert_eq!(route.reviews.load(Ordering::SeqCst), 2);
     let (changed, ()) = tokio::join!(
-        within(lease.refresh_local(4, 11, session.clone(), &mut route)),
+        within(lease.refresh_local(4, 11, true, session.clone(), &mut route)),
         async {
             let call = rig.next(is("RefreshLocalRelay")).await;
             rig.changed.store(true, Ordering::SeqCst);
@@ -2246,13 +2247,13 @@ async fn local_relay_control_stays_with_the_live_lease() {
     });
     let sent = rig.count(is("RefreshLocalRelay"));
     assert_eq!(
-        within(lease.refresh_local(4, 12, session.clone(), &mut stale)).await,
+        within(lease.refresh_local(4, 12, true, session.clone(), &mut stale)).await,
         Err(NetCode::Busy)
     );
     assert_eq!(stale.reviews.load(Ordering::SeqCst), 3);
     assert_eq!(rig.count(is("RefreshLocalRelay")), sent);
     let call = {
-        let refresh = lease.refresh_local(4, 12, session.clone(), &mut route);
+        let refresh = lease.refresh_local(4, 12, true, session.clone(), &mut route);
         tokio::pin!(refresh);
         tokio::select! {
             _=&mut refresh=>panic!("answered without receipt"),
@@ -2308,7 +2309,7 @@ async fn relay_checks_resume_before_submission_after_quota_and_at_claim() {
     let dials: Vec<_> = (0..8).map(|i| rig.spawn_dial("p", 300 + i)).collect();
     rig.seen(8, is("OpenDial")).await;
     let mut route = rig.route("p");
-    let refresh = lease.refresh_local(1, 9, session.clone(), &mut route);
+    let refresh = lease.refresh_local(1, 9, true, session.clone(), &mut route);
     tokio::pin!(refresh);
     races::pending(refresh.as_mut());
     rig.settle().await;
@@ -2337,7 +2338,7 @@ async fn relay_checks_resume_before_submission_after_quota_and_at_claim() {
     // A second request is withdrawn on denial even if the physical answer
     // is still missing. The record owns the last occupied slot until then.
     let mut last_route = rig.route("p");
-    let last = lease.refresh_local(2, 10, session, &mut last_route);
+    let last = lease.refresh_local(2, 10, true, session, &mut last_route);
     tokio::pin!(last);
     let serial = tokio::select! {
         _=&mut last=>panic!("no answer yet"),

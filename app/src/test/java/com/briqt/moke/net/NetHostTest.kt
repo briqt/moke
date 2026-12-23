@@ -142,8 +142,8 @@ class NetHostTest {
             check(auth.size == 32 && auth.all { it == 7.toByte() })
             calls["local"] = "$relay/$port"
         }
-        override fun refreshLocalRelay(relay: String, backend: Long, request: Long): Long {
-            calls["refresh"] = "$relay/$backend/$request"
+        override fun refreshLocalRelay(relay: String, backend: Long, request: Long, needed: Boolean): Long {
+            calls["refresh"] = "$relay/$backend/$request/$needed"
             return if (request == 3L) 0 else backend + 1
         }
         override fun closeRelay(relay: String) { calls["close"] = relay }
@@ -353,9 +353,9 @@ class NetHostTest {
         assertEquals(NetReply.Done, ask(startLocal))
         assertTrue(auth.all { it == 0.toByte() })
         assertEquals("r/60123", bridge.calls["local"])
-        assertEquals(NetReply.Backend(0u), ask(NetCall.RefreshLocalRelay("r", 1u, 3u)))
-        assertEquals("r/1/3", bridge.calls["refresh"])
-        assertEquals(NetReply.Backend(2u), ask(NetCall.RefreshLocalRelay("r", 1u, 4u)))
+        assertEquals(NetReply.Backend(0u), ask(NetCall.RefreshLocalRelay("r", 1u, 3u, true)))
+        assertEquals("r/1/3/true", bridge.calls["refresh"])
+        assertEquals(NetReply.Backend(2u), ask(NetCall.RefreshLocalRelay("r", 1u, 4u, false)))
         assertEquals(NetReply.Done, ask(NetCall.CloseRelay("r")))
         assertEquals("r", bridge.calls["close"])
         assertEquals(NetReply.Done, ask(NetCall.Logout("node")))

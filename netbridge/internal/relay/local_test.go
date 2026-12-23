@@ -190,7 +190,7 @@ func TestStartLocalIsOneWayAndWipesItsOwnKeyCopy(t *testing.T) {
 	if err := m.StartLocal("missing", 60000, key); err == nil {
 		t.Fatal("started a relay that is not open")
 	}
-	if _, err := m.Refresh("s", 1, 1); !errors.Is(err, ErrRefused) {
+	if _, err := m.Refresh("s", 1, 1, false); !errors.Is(err, ErrRefused) {
 		t.Fatalf("refreshed a relay that was not started: %v", err)
 	}
 	given := bytes.Clone(key)
@@ -204,7 +204,7 @@ func TestStartLocalIsOneWayAndWipesItsOwnKeyCopy(t *testing.T) {
 	if m.StartLocal("s", 60000, key) == nil {
 		t.Fatal("a started relay accepted another start")
 	}
-	if _, err := m.Refresh("s", 1, 1); !errors.Is(err, ErrRefused) {
+	if _, err := m.Refresh("s", 1, 1, false); !errors.Is(err, ErrRefused) {
 		t.Fatalf("refreshed a relay on a network that cannot reopen: %v", err)
 	}
 	m.mu.Lock()
@@ -243,7 +243,7 @@ type refreshed struct {
 func refreshAsync(m *Manager, backend, request uint64) <-chan refreshed {
 	done := make(chan refreshed, 1)
 	go func() {
-		b, err := m.Refresh("l", backend, request)
+		b, err := m.Refresh("l", backend, request, false)
 		done <- refreshed{b, err}
 	}()
 	return done
@@ -325,16 +325,16 @@ func TestRefreshAndAFailedReadReplaceTheBackendOnce(t *testing.T) {
 
 		// The same or a later request for a replaced backend opens nothing.
 		for _, request := range []uint64{1, 2} {
-			if b, err := m.Refresh("l", 1, request); err != nil || b != 2 {
+			if b, err := m.Refresh("l", 1, request, false); err != nil || b != 2 {
 				t.Fatalf("request %d: %d, %v", request, b, err)
 			}
 		}
 		for _, stale := range []struct{ backend, request uint64 }{{2, 1}, {3, 3}, {0, 3}, {2, 0}} {
-			if _, err := m.Refresh("l", stale.backend, stale.request); !errors.Is(err, ErrRefused) {
+			if _, err := m.Refresh("l", stale.backend, stale.request, false); !errors.Is(err, ErrRefused) {
 				t.Fatalf("backend %d request %d: %v", stale.backend, stale.request, err)
 			}
 		}
-		if _, err := m.Refresh("other", 1, 9); !errors.Is(err, ErrRefused) {
+		if _, err := m.Refresh("other", 1, 9, false); !errors.Is(err, ErrRefused) {
 			t.Fatalf("unknown relay: %v", err)
 		}
 		synctest.Wait() // Counters move after each send returns.
@@ -343,7 +343,7 @@ func TestRefreshAndAFailedReadReplaceTheBackendOnce(t *testing.T) {
 		}
 		// Installing a refreshed backend closes the one it replaces; the
 		// read that fails on it opens nothing more.
-		if b, err := m.Refresh("l", 2, 4); err != nil || b != 3 {
+		if b, err := m.Refresh("l", 2, 4, false); err != nil || b != 3 {
 			t.Fatalf("second refresh = %d, %v", b, err)
 		}
 		<-time.After(2 * reopenMin) // Virtual time: past any read-failure backoff.
@@ -378,7 +378,7 @@ func TestAReplacedBackendCannotDeliverItsLateRead(t *testing.T) {
 		d1 := clientDatagram(1, false)
 		sendFrame(local, key, 40000, d1)
 		receivePacket(t, first.fakePacketConn, d1, "100.64.0.2:60000")
-		if b, err := m.Refresh("l", 1, 1); err != nil || b != 2 || first.closeCount.Load() != 1 {
+		if b, err := m.Refresh("l", 1, 1, false); err != nil || b != 2 || first.closeCount.Load() != 1 {
 			t.Fatalf("refresh = %d, %v; old closes = %d", b, err, first.closeCount.Load())
 		}
 		close(first.gate)
@@ -480,7 +480,7 @@ func TestARefreshIsSettledPerRequestAndARecheckNeverReopens(t *testing.T) {
 		}))
 		expectFailure := func(request uint64, reason string) {
 			t.Helper()
-			if b, err := m.Refresh("l", 1, request); b != 0 || err == nil || errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), reason) {
+			if b, err := m.Refresh("l", 1, request, false); b != 0 || err == nil || errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), reason) {
 				t.Fatalf("request %d = %d, %v; want %q", request, b, err, reason)
 			}
 		}
@@ -502,7 +502,7 @@ func TestARefreshIsSettledPerRequestAndARecheckNeverReopens(t *testing.T) {
 
 		// At its deadline the next request is still in progress: 0, no error.
 		start = time.Now()
-		if b, err := m.Refresh("l", 1, 2); b != 0 || err != nil || time.Since(start) != refreshWait {
+		if b, err := m.Refresh("l", 1, 2, false); b != 0 || err != nil || time.Since(start) != refreshWait {
 			t.Fatalf("pending refresh = %d, %v after %v", b, err, time.Since(start))
 		}
 		// Its replacement fails later; checking again reports that failure
@@ -514,7 +514,7 @@ func TestARefreshIsSettledPerRequestAndARecheckNeverReopens(t *testing.T) {
 		}
 		expectFailure(2, "association timed out")
 		for _, refused := range []struct{ backend, request uint64 }{{2, 2}, {1, 1}} {
-			if _, err := m.Refresh("l", refused.backend, refused.request); !errors.Is(err, ErrRefused) {
+			if _, err := m.Refresh("l", refused.backend, refused.request, false); !errors.Is(err, ErrRefused) {
 				t.Fatalf("backend %d request %d: %v", refused.backend, refused.request, err)
 			}
 		}
@@ -525,11 +525,11 @@ func TestARefreshIsSettledPerRequestAndARecheckNeverReopens(t *testing.T) {
 		// Only a newer request starts another replacement.
 		script <- func() (net.PacketConn, error) { return second, nil }
 		for range 2 {
-			if b, err := m.Refresh("l", 1, 3); b != 2 || err != nil {
+			if b, err := m.Refresh("l", 1, 3, false); b != 2 || err != nil {
 				t.Fatalf("request 3 = %d, %v", b, err)
 			}
 		}
-		if _, err := m.Refresh("l", 2, 3); !errors.Is(err, ErrRefused) || opens.Load() != 2*refreshAttempts+1 {
+		if _, err := m.Refresh("l", 2, 3, false); !errors.Is(err, ErrRefused) || opens.Load() != 2*refreshAttempts+1 {
 			t.Fatalf("request 3 with another backend: %v; opens = %d", err, opens.Load())
 		}
 	})
@@ -581,7 +581,7 @@ func TestARefreshThatFindsItsTimeSpentOpensNothing(t *testing.T) {
 		// The call is held up for its whole wait before it reaches the relay.
 		m.hook = func(string) { <-time.After(refreshWait) }
 		for range 2 {
-			if b, err := m.Refresh("l", 1, 1); b != 0 || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrRefused) {
+			if b, err := m.Refresh("l", 1, 1, false); b != 0 || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrRefused) {
 				t.Fatalf("late refresh = %d, %v", b, err)
 			}
 		}
@@ -589,7 +589,7 @@ func TestARefreshThatFindsItsTimeSpentOpensNothing(t *testing.T) {
 		if opens.Load() != 0 {
 			t.Fatalf("a late refresh opened %d sockets", opens.Load())
 		}
-		if b, err := m.Refresh("l", 1, 2); b != 2 || err != nil || opens.Load() != 1 {
+		if b, err := m.Refresh("l", 1, 2, false); b != 2 || err != nil || opens.Load() != 1 {
 			t.Fatalf("next refresh = %d, %v; opens = %d", b, err, opens.Load())
 		}
 	})
@@ -623,13 +623,13 @@ func TestARefreshWaitsWhileTheCurrentBackendIsDetached(t *testing.T) {
 
 		// A new request for backend 1 must not be told 2 is usable.
 		start := time.Now()
-		if b, err := m.Refresh("l", 1, 1); b != 0 || err != nil || time.Since(start) != refreshWait {
+		if b, err := m.Refresh("l", 1, 1, false); b != 0 || err != nil || time.Since(start) != refreshWait {
 			t.Fatalf("refresh while detached = %d, %v after %v", b, err, time.Since(start))
 		}
 		<-entered
 		unblock()
 		synctest.Wait()
-		if b, err := m.Refresh("l", 1, 1); b != 3 || err != nil {
+		if b, err := m.Refresh("l", 1, 1, false); b != 3 || err != nil {
 			t.Fatalf("same request after the replacement = %d, %v", b, err)
 		}
 		if opens.Load() != 2 || m.Reopens() != 2 {
@@ -679,6 +679,76 @@ func TestAFailedReadReleasesItsBackendBeforeTheBackoff(t *testing.T) {
 		if second.closeCount.Load() != 0 || first.closeCount.Load() != 1 || first.wrote.Load() != 1 || m.Reopens() != 1 {
 			t.Fatalf("closes = %d/%d, writes to the failed backend = %d, reopens = %d",
 				first.closeCount.Load(), second.closeCount.Load(), first.wrote.Load(), m.Reopens())
+		}
+	})
+}
+
+func TestANeededRefreshGivesUpTheBackendThatTheNetworkAllowsNoOtherBeside(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		first, second := fakeConn("100.64.0.1:33000"), fakeConn("100.64.0.1:33001")
+		var opens, returned atomic.Int32
+		var reachable atomic.Bool
+		// One backend at a time, as an account may have one association.
+		network := reopenable(first, func(context.Context) (net.PacketConn, error) {
+			opens.Add(1)
+			switch {
+			case !reachable.Load():
+				return nil, errors.New("no route")
+			case first.closeCount.Load() == 0 || opens.Load() > 8:
+				return nil, fmt.Errorf("%w: limit reached", ErrDenied)
+			}
+			return second, nil
+		})
+		network.Closed = func() { returned.Add(1) }
+		m, local, key := openLocal(t, network)
+		carries := func(seq uint64, remote *fakePacketConn) {
+			t.Helper()
+			d := clientDatagram(seq, false)
+			sendFrame(local, key, 40000, d)
+			receivePacket(t, remote, d, "100.64.0.2:60000")
+			sendPacket(remote, []byte("reply"), "100.64.0.2:60000")
+			receivePacket(t, local, []byte("reply"), "127.0.0.1:40000")
+		}
+		carries(1, first)
+
+		// A network that cannot be reached denies nothing. Without need for it,
+		// neither does a denial cost the backend that still carries datagrams.
+		if _, err := m.Refresh("l", 1, 1, true); err == nil || errors.Is(err, ErrDenied) {
+			t.Fatalf("unreachable: %v", err)
+		}
+		reachable.Store(true)
+		if _, err := m.Refresh("l", 1, 2, false); !errors.Is(err, ErrDenied) {
+			t.Fatalf("not needed: %v", err)
+		}
+		if opens.Load() != 2*refreshAttempts || first.closeCount.Load() != 0 {
+			t.Fatalf("opens = %d, closes = %d", opens.Load(), first.closeCount.Load())
+		}
+		carries(2, first)
+
+		// Needed, the denied one gets the place of the current one, once.
+		start := time.Now()
+		if b, err := m.Refresh("l", 1, 3, true); b != 2 || err != nil || time.Since(start) != reopenMin {
+			t.Fatalf("needed: %d, %v after %v", b, err, time.Since(start))
+		}
+		synctest.Wait()
+		if opens.Load() != 2*refreshAttempts+2 || m.Reopens() != 1 || first.closeCount.Load() != 1 || second.closeCount.Load() != 0 {
+			t.Fatalf("opens = %d, reopens = %d, closes = %d/%d", opens.Load(), m.Reopens(), first.closeCount.Load(), second.closeCount.Load())
+		}
+		carries(3, second)
+
+		// Denied without end, it goes on like after a failed read: the caller is
+		// told so, and closing the relay ends it at once.
+		if b, err := m.Refresh("l", 2, 4, true); b != 0 || err != nil {
+			t.Fatalf("still denied: %d, %v", b, err)
+		}
+		start = time.Now()
+		before := opens.Load()
+		if err := m.Close("l"); err != nil || time.Since(start) != 0 {
+			t.Fatalf("close: %v after %v", err, time.Since(start))
+		}
+		<-time.After(2 * reopenMax)
+		if opens.Load() != before || second.closeCount.Load() != 1 || returned.Load() != 1 {
+			t.Fatalf("opens = %d, closes = %d, lease returns = %d", opens.Load()-before, second.closeCount.Load(), returned.Load())
 		}
 	})
 }

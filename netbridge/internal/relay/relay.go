@@ -53,8 +53,9 @@ const (
 	localWindow = 64
 
 	// A backend replacement asked for by Refresh tries this often before it
-	// gives up and keeps the backend it would have replaced. One started by a
-	// failed read retries until it succeeds or the relay closes.
+	// gives up and keeps the backend it would have replaced. One whose backend
+	// is gone, after a failed read or given up for it (see ErrDenied), retries
+	// until it succeeds or the relay closes.
 	refreshAttempts = 3
 	// Refresh waits for its replacement until this long after it was called,
 	// then answers that it is still in progress; asking again with the same
@@ -69,6 +70,12 @@ var localLabel = []byte("moke-relay-v1")
 // started or closing, or the request or backend is stale or unknown. Nothing
 // was opened.
 var ErrRefused = errors.New("UDP relay refresh refused")
+
+// ErrDenied marks an error of ListenContext with which the network itself
+// turned another backend down, rather than one that failed to reach it. A
+// network that allows one backend at a time does so while the current one is
+// open; see Refresh.
+var ErrDenied = errors.New("network denied another UDP backend")
 
 // Config opens one session. The mosh port is given later to StartLocal.
 type Config struct {
@@ -102,7 +109,8 @@ type Network struct {
 	// of ending the session, and Refresh may replace one that went silent.
 	Reopen bool
 	// ListenContext, if set, opens those replacements instead of ListenPacket;
-	// closing the relay cancels ctx, so an open in progress ends early.
+	// closing the relay cancels ctx, so an open in progress ends early. Its
+	// errors may be marked with ErrDenied.
 	ListenContext func(ctx context.Context, network, address string) (net.PacketConn, error)
 	// Closed returns the owner's lease once, after an explicitly removed session
 	// has shut down. It runs outside the registry lock, for both single and bulk
@@ -353,6 +361,12 @@ func (m *Manager) StartLocal(id string, port int, key []byte) error {
 // 0 with no error while its replacement is still in progress, or why it
 // failed; ErrRefused means it no longer applies and nothing was opened.
 //
+// The new backend opens beside the current one, which keeps carrying datagrams
+// until then and stays if the refresh fails. needed says that the caller sends
+// nothing before the replacement, so the current backend is of no use to it: if
+// the network denies another one beside it, it is closed, and the replacement
+// goes on as after a failed read.
+//
 // request numbers the caller's refreshes of this relay. The relay keeps the
 // newest request, its backend and outcome until a larger number supersedes
 // it: asking again with the same number and backend only waits for or repeats
@@ -364,7 +378,7 @@ func (m *Manager) StartLocal(id string, port int, key []byte) error {
 // attached; while it is being replaced after a failed read, the request waits
 // for the replacement. A request that finds its time already spent starts
 // nothing. Only started relays can be refreshed.
-func (m *Manager) Refresh(id string, backend, request uint64) (uint64, error) {
+func (m *Manager) Refresh(id string, backend, request uint64, needed bool) (uint64, error) {
 	deadline := time.Now().Add(refreshWait)
 	if m.hook != nil {
 		m.hook("refresh")
@@ -413,6 +427,7 @@ func (m *Manager) Refresh(id string, backend, request uint64) (uint64, error) {
 			// replacement of the current one. The call keeps its own backend
 			// for checking a repeated request.
 			call.r = s.beginReplace(s.backend, false)
+			call.r.needed = call.r.needed || needed
 		}
 		s.last = call
 	}
@@ -871,7 +886,8 @@ func (s *session) fromLocal() {
 // failed read and Refresh requests join it instead of opening another.
 type replacement struct {
 	from      uint64        // The backend it replaces.
-	must      bool          // That backend ended: retry until success or close.
+	must      bool          // That backend is gone: retry until success or close.
+	needed    bool          // Nobody sends over that backend any more; see Refresh.
 	done      chan struct{} // Closed when it settles; installed or err is set before.
 	installed uint64
 	err       error
@@ -919,7 +935,9 @@ func (s *session) current(r *replacement) bool {
 // while r is current, and the result is installed only if r is still current;
 // otherwise a socket that opened anyway is closed. Installing takes the old
 // backend, if one is still attached, and closes it, which ends its reader's
-// wait. Closing the session interrupts the backoff and the open.
+// wait. If the network denies a backend beside one that nobody sends over, that
+// one goes first, exactly as if its read had failed. Closing the session
+// interrupts the backoff and the open.
 func (s *session) replace(r *replacement) {
 	defer s.wg.Done()
 	s.remoteMu.Lock()
@@ -977,6 +995,14 @@ func (s *session) replace(r *replacement) {
 			s.reopens.Add(1)
 			close(r.done)
 			return
+		}
+		if !r.must && r.needed && errors.Is(err, ErrDenied) {
+			denied := s.remote
+			s.remote, r.must = nil, true
+			s.remoteMu.Unlock()
+			denied.Close()
+			delay = reopenMin
+			continue
 		}
 		if !r.must && attempt >= refreshAttempts {
 			settle(err)

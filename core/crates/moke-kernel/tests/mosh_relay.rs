@@ -192,7 +192,12 @@ async fn rust_client_round_trips_through_go_relay() {
         assert_eq!(relay.exchange(2), 2);
         client.control.path_changed();
         let refresh = requests.recv().await.unwrap();
-        assert_eq!((refresh.request.id, refresh.request.path), (1, 1));
+        let asked = moke_kernel::udp::Request {
+            id: 1,
+            path: 1,
+            needed: true,
+        };
+        assert_eq!(refresh.request, asked);
         let backend = relay.exchange(refresh.request.id);
         assert_eq!(backend, 2);
         refresh.finish(true);

@@ -352,14 +352,14 @@ async fn wake_waits_for_the_current_refresh_and_probes_once() {
             advance(Duration::from_secs(11)).await;
             client.control.resume();
             let first = rx.recv().await.unwrap();
-            assert_eq!(first.request.path, 0);
+            assert_eq!((first.request.path, first.request.needed), (0, true));
             client.control.path_changed();
             first.finish(true);
             // The first response belongs to the previous path. No probe
             // or accumulated timer traffic can escape on the old backend.
             advance(Duration::from_secs(10)).await;
             let current = rx.recv().await.unwrap();
-            assert_eq!(current.request.path, 1);
+            assert_eq!((current.request.path, current.request.needed), (1, true));
             assert_eq!(
                 socket.try_recv(&mut [0; 2049]).unwrap_err().kind(),
                 io::ErrorKind::WouldBlock
@@ -595,6 +595,8 @@ async fn a_failed_silent_refresh_blocks_resume_until_the_next_success() {
             };
             advance(Duration::from_secs(10)).await;
             let first = rx.recv().await.unwrap();
+            // Datagrams still go out while the silence is looked into.
+            assert!(!first.request.needed);
             assert_eq!(relayed(&socket, 1).await, addr);
             first.finish(false);
             advance(Duration::from_secs(1)).await;
@@ -611,7 +613,14 @@ async fn a_failed_silent_refresh_blocks_resume_until_the_next_success() {
             assert!(rx.try_recv().is_err());
             advance(Duration::from_millis(1)).await;
             let second = rx.recv().await.unwrap();
-            assert_eq!(second.request, Request { id: 2, path: 0 });
+            assert_eq!(
+                second.request,
+                Request {
+                    id: 2,
+                    path: 0,
+                    needed: true
+                }
+            );
             assert_eq!(
                 socket.try_recv(&mut [0; 2049]).unwrap_err().kind(),
                 io::ErrorKind::WouldBlock
@@ -1033,22 +1042,22 @@ fn lease_keys_are_drawn_per_lease_and_never_printed() {
 #[test]
 fn one_refresh_per_interval_only_the_current_result_can_probe() {
     let mut r = path::Refresh::default();
-    assert!(r.start(9999, 0, 0).is_none());
-    let first = r.start(10000, 0, 0).unwrap();
-    assert!(r.start(20001, 1, 0).is_none());
+    assert!(r.start(9999, 0, 0, false).is_none());
+    let first = r.start(10000, 0, 0, false).unwrap();
+    assert!(r.start(20001, 1, 0, false).is_none());
     assert!(!r.finish(first, 1, true));
-    let second = r.start(20002, 1, 20000).unwrap();
+    let second = r.start(20002, 1, 20000, false).unwrap();
     assert!(!r.finish(first, 1, true));
     assert!(r.finish(second, 1, true));
-    assert!(r.start(30001, 2, 20000).is_none());
-    let third = r.start(30002, 2, 20000).unwrap();
+    assert!(r.start(30001, 2, 20000, false).is_none());
+    let third = r.start(30002, 2, 20000, false).unwrap();
     assert!(r.finish(third, 2, true));
     assert_eq!(r.due(2, 39900), Some(49900));
-    let fourth = r.start(49900, 2, 39900).unwrap();
+    let fourth = r.start(49900, 2, 39900, false).unwrap();
     assert!(!r.finish(fourth, 2, false));
     assert!(r.blocks_resume(51000, 2, 50000));
     assert_eq!(r.due(2, 50000), Some(59900));
-    let fifth = r.start(59900, 2, 50000).unwrap();
+    let fifth = r.start(59900, 2, 50000, false).unwrap();
     assert!(r.finish(fifth, 2, true));
     assert!(!r.blocks_resume(59901, 2, 50000));
 }

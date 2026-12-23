@@ -76,16 +76,27 @@ func main() {
 	const id = "test"
 	manager := relay.NewManager()
 	sockets := make(chan *backend, 2)
-	var released atomic.Int32
+	var released, denied atomic.Int32
+	var last *backend
 	network := relay.Network{
 		ID: id, AnySource: true, Reopen: true,
 		Closed: func() { released.Add(1) },
+		// One backend at a time, as an account may have one association.
 		ListenPacket: func(_, _ string) (net.PacketConn, error) {
+			if last != nil {
+				select {
+				case <-last.closed:
+				default:
+					denied.Add(1)
+					return nil, relay.ErrDenied
+				}
+			}
 			c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 			if err != nil {
 				return nil, err
 			}
 			b := &backend{PacketConn: c, blocked: make(chan struct{}), closed: make(chan struct{})}
+			last = b
 			sockets <- b
 			return b, nil
 		},
@@ -111,8 +122,8 @@ func main() {
 	check(old.writes.Load() > written && manager.Reopens() == 0)
 	send(2)
 	request := read()
-	next, err := manager.Refresh(id, 1, request)
-	check(err == nil && next == 2 && manager.Reopens() == 1)
+	next, err := manager.Refresh(id, 1, request, true)
+	check(err == nil && next == 2 && manager.Reopens() == 1 && denied.Load() == 1)
 	<-old.closed
 	fresh := <-sockets
 	check(old.LocalAddr().String() != fresh.LocalAddr().String())

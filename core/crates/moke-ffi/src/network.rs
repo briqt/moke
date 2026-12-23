@@ -124,6 +124,7 @@ pub enum NetCall {
         relay: String,
         backend: u64,
         request: u64,
+        needed: bool,
     },
 }
 
