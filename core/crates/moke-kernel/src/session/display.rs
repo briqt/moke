@@ -704,8 +704,8 @@ impl Display {
         self.queue.admit(self.stage, bytes, source)
     }
     pub fn detach(&mut self, binding: i64) {
+        let _ = self.terminal.detach_view(binding);
         if self.binding == binding {
-            let _ = self.terminal.detach_view(binding);
             self.base = None;
             self.pending = None;
             self.binding = 0;
@@ -898,6 +898,40 @@ mod tests {
             let bytes = show(&mut d, first_row, 1).unwrap();
             assert!(bytes > AROUND_BYTES, "{bytes}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_first_frame_that_comes_after_its_view_is_gone_holds_nothing() {
+        let mut d = Display::new(
+            &super::fake::seed(),
+            super::fake::port(),
+            watch::channel(0).0,
+        )
+        .unwrap();
+        let root = d.root.clone();
+        let request = |binding| VtFrameRequest {
+            session_id: root.clone(),
+            binding,
+            window_id: binding,
+            first_row: 0,
+            shift: None,
+            extra_rows: 0,
+            base_id: 0,
+            pending_id: 0,
+            part: 0,
+        };
+        let free = |d: &Display| d.port.frame_budget.available_permits();
+        // The view left before the request it had sent was served.
+        d.detach(1);
+        assert_eq!(d.frame(request(1)).err(), Some(moke_vt::Error::Stale));
+        assert_eq!(free(&d), FRAME_BUDGET);
+        // The next one is served, and nothing late ends it.
+        let frame = d.frame(request(2)).unwrap();
+        d.detach(1);
+        d.confirm(frame.stamp().clone()).unwrap();
+        assert!(free(&d) < FRAME_BUDGET);
+        d.detach(2);
+        assert_eq!(free(&d), FRAME_BUDGET);
     }
 
     #[tokio::test]
