@@ -188,6 +188,8 @@ fun HomeScreen(
     onOpenKeys: () -> Unit = {},
     onOpenSync: () -> Unit = {},
     syncSubtitle: String = "",
+    settingsStartedOver: Boolean = false,
+    onConfirmStartedOver: () -> Unit = {},
     /** 点主机连接前的本地检查（已删除的网络/跳板机、从没登录的 tailnet），见 [MokeViewModel.preflight]；第二个参数是「重试」。 */
     preflight: suspend (HostSummary, Boolean) -> MokeViewModel.Preflight = { _, _ -> MokeViewModel.Preflight.Ok },
     onLoginNetwork: (NetworkSummary) -> Unit = {},
@@ -374,6 +376,7 @@ fun HomeScreen(
                 HomeTab.Settings -> SettingsMenuContent(
                     padding, keyboardMode, updateInfo, onOpenAppearance, onOpenTerminalSettings, onOpenAbout,
                     networks, networkLive, onOpenNetworks, networkState, keys, keyState, onOpenKeys, onOpenSync, syncSubtitle,
+                    settingsStartedOver, onConfirmStartedOver,
                 )
             }
         }
@@ -1057,6 +1060,8 @@ private fun SettingsMenuContent(
     onOpenKeys: () -> Unit,
     onOpenSync: () -> Unit,
     syncSubtitle: String,
+    startedOver: Boolean,
+    onConfirmStartedOver: () -> Unit,
 ) {
     val context = LocalContext.current
     var langDialog by remember { mutableStateOf(false) }
@@ -1085,6 +1090,12 @@ private fun SettingsMenuContent(
         else -> stringResource(R.string.lang_system)
     }
     CenteredScrollColumn(contentPadding = padding, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (startedOver) {
+            Column(horizontalAlignment = Alignment.End) {
+                InfoNote(stringResource(R.string.settings_started_over), Modifier.fillMaxWidth(), error = true)
+                TextButton(onClick = onConfirmStartedOver) { Text(stringResource(R.string.action_ok)) }
+            }
+        }
         SectionHeader(stringResource(R.string.section_preferences))
         SettingsGroup {
             NavRow(

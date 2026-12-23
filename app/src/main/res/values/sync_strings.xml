@@ -4,6 +4,10 @@
     <string name="menu_sync_last_backup">%1$s · Last backup %2$s</string>
     <string name="sync_empty_title">Back up and restore your configuration</string>
     <string name="sync_empty_hint">Save an encrypted backup of your hosts, keys, networks, fingerprints, and preferences to your WebDAV server. Choose a backup and select what to restore.</string>
+    <string name="sync_config_unreadable">Couldn\'t read the backup settings</string>
+    <string name="sync_config_damaged_hint">The file with your WebDAV setup was damaged. The original has been kept. Connect again with your previous backup password; with a new one, earlier backups will ask for the old one. Your backups on WebDAV are not affected.</string>
+    <string name="sync_config_unreadable_hint">Your saved WebDAV setup can\'t be read right now. Try again. If it keeps failing, connect again with your previous backup password. Your backups on WebDAV are not affected.</string>
+    <string name="settings_started_over">The settings file was damaged. Settings are back to their defaults, and the original file has been kept. Hosts, keys, and networks are not affected.</string>
     <string name="sync_setup_webdav">Connect to WebDAV</string>
     <string name="sync_upload">Upload this device\'s setup</string>
     <string name="sync_uploading">Encrypting and uploading…</string>

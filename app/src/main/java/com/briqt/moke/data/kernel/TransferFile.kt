@@ -5,9 +5,9 @@ import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.*
 import com.briqt.moke.core.uniffi.StoreReply
 import com.briqt.moke.core.uniffi.TransferBlock
+import com.briqt.moke.data.replaceDurably
 import java.io.File
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -16,20 +16,9 @@ import kotlinx.coroutines.flow.first
 private val tasksKey = stringPreferencesKey("tasks_json")
 private val resetKey = booleanPreferencesKey("recovered_corruption")
 
-/** Replace the previous backup only after the entire new copy is durable. */
 private fun backup(file: File, bytes: ByteArray) {
     val directory = Files.createDirectories(file.toPath().resolveSibling("transfer-recovery"))
-    val backup = directory.resolve("moke_transfers.corrupt")
-    val temp = Files.createTempFile(directory, "transfers-", ".tmp")
-    try {
-        temp.toFile().outputStream().use {
-            it.write(bytes)
-            it.fd.sync()
-        }
-        Files.move(temp, backup, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-    } finally {
-        Files.deleteIfExists(temp)
-    }
+    replaceDurably(directory.resolve("moke_transfers.corrupt"), bytes)
 }
 
 internal fun transferPreferences(
