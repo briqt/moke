@@ -6,6 +6,9 @@ import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.semantics.SemanticsActions
@@ -32,12 +35,16 @@ import com.briqt.moke.net.NetHost
 import com.briqt.moke.net.NetHostTest
 import com.briqt.moke.net.NetworkException
 import com.briqt.moke.net.connectCheck
+import com.briqt.moke.sync.ApplyResult
 import com.briqt.moke.sync.BackupFile
 import com.briqt.moke.sync.BackupPreview
 import com.briqt.moke.sync.OpenOutcome
 import com.briqt.moke.sync.RemoteBackup
 import com.briqt.moke.sync.RemoteFile
 import com.briqt.moke.sync.RestoreCategory
+import com.briqt.moke.sync.StepOutcome
+import com.briqt.moke.sync.StepReason
+import com.briqt.moke.sync.SyncError
 import com.briqt.moke.sync.SyncOutcome
 import com.briqt.moke.terminal.sftp.fileRoute
 import com.briqt.moke.ui.theme.MokeTheme
@@ -374,6 +381,29 @@ class NetworkConfirmationTest {
         }) {
             until { nodes -> nodes.show(app.localized(R.string.sync_preview_hosts_skipped, "Router")) }
             assertEquals(categories != all, shown().show(app.localized(R.string.sync_preview_hosts_skipped_select)))
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun aRestoreThatLostItsNetworkListNamesWhatWasClearedAndCanBePreviewedAgain(): Unit = runBlocking {
+        val file = BackupFile(OperationId(1uL, 1uL), 1uL, 0, 0, 0, 0, 0)
+        val result = ApplyResult(mapOf(RestoreCategory.NETWORKS to StepOutcome.Partial(StepReason.CLEANUP)), emptyList(), false,
+            clearedNames = listOf("Home"), clearedIdentities = listOf("home"), networkListCommitConfirmed = false)
+        var run by mutableStateOf<MokeViewModel.RestoreRun?>(MokeViewModel.RestoreRun("visit", result))
+        page({
+            BackupScreen(
+                backup = RemoteBackup(RemoteFile("backup", 1, null), null),
+                onDownload = { SyncOutcome.Ok(ByteArray(0)) }, onDecrypt = { _, _ -> OpenOutcome.Ready(file) }, onRelease = {},
+                onPlan = { _, _, _ -> SyncOutcome.Failed(SyncError.Storage) },
+                liveSessionsUsing = { 0 }, fileNetworks = emptySet(),
+                run = run, busy = null, onStartRestore = { false }, onClearRun = { run = null }, onDelete = { null },
+                networkLive = MokeViewModel.NetworkLive(), loginFlows = emptyMap(), onWatchNetworks = {}, onLogin = {},
+                onDone = {}, onBack = {},
+            )
+        }) {
+            until { it.show("Home") }
+            tap(app.localized(R.string.sync_result_repreview))
+            until { run == null && !it.show("Home") }
         }
     }
 }
