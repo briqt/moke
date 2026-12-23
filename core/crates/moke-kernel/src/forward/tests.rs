@@ -8,6 +8,7 @@ use super::lease::Tunnel;
 use super::registry::{CONNECTIONS, Grant, Registry};
 use super::{Conclusion, State, Target};
 use crate::control::Admission;
+use crate::session::Unreached;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -458,6 +459,25 @@ async fn binding_checks_the_borrowed_connection_and_the_grant_once_more() {
         tokio::task::yield_now().await;
         assert_eq!(b.binder.binds.load(std::sync::atomic::Ordering::Acquire), 0);
         assert_eq!(b.provider.holds(), 0);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_forward_that_met_another_server_says_so_until_it_reaches_the_right_one() {
+    bounded(async {
+        let b = bench(&[]);
+        *b.provider.tunnel.lock().unwrap() = None;
+        *b.provider.refusal.lock().unwrap() = Unreached::OtherServer;
+        assert!(failed(b.start(1, 80, Some(5000)).await));
+        b.shows(|e| e == [(80, State::OtherServer)]).await;
+        *b.provider.refusal.lock().unwrap() = Unreached::Failed;
+        assert!(failed(b.start(2, 80, None).await));
+        b.shows(|e| e == [(80, State::Failed)]).await;
+        *b.provider.tunnel.lock().unwrap() = Some(FakeTunnel::new());
+        b.active(3, 80).await;
+        b.shows(|e| e == [(80, State::Active)]).await;
+        assert_eq!(b.binder.binds.load(std::sync::atomic::Ordering::Acquire), 1);
     })
     .await;
 }

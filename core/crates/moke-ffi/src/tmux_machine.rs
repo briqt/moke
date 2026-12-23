@@ -75,6 +75,7 @@ pub enum TmuxProblem {
     RememberEncryption,
     RememberInvalid,
     RememberIo,
+    OtherServer,
 }
 
 #[uniffi::remote(Record)]

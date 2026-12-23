@@ -506,6 +506,8 @@
     <string name="fwd_connecting">远端 %1$s · 正在建立…</string>
     <string name="fwd_row_remote">远端 %1$s</string>
     <string name="fwd_failed">转发不可用</string>
+    <!-- tmux 也用它：两者都要重新连接服务器，终端本身不受影响。 -->
+    <string name="session_other_server">服务器的主机密钥与此会话连接时不同，可能不是同一台机器，没有在上面做任何操作。当前终端仍可使用；要用 tmux 和端口转发，请重新打开会话。</string>
     <string name="fwd_copy_address">复制地址</string>
     <string name="fwd_stop">停止</string>
     <string name="fwd_remote_port">远端端口</string>

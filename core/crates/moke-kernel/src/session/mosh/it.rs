@@ -9,6 +9,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 use tokio::net::UdpSocket;
 
+include!("../../../tests/support/front.rs");
+
 fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("{name} is required"))
 }
@@ -107,6 +109,8 @@ struct Host {
     terminals: watch::Sender<Vec<OperationId>>,
     /// Routes other than the default target, per root.
     routes: Arc<Mutex<HashMap<u64, EffectiveTarget>>>,
+    /// The first server it was asked to trust.
+    server: Arc<OnceLock<HostKeys>>,
 }
 impl Host {
     fn start(port: &Port) -> Arc<Self> {
@@ -114,6 +118,7 @@ impl Host {
             authentications: Arc::default(),
             terminals: watch::Sender::new(Vec::new()),
             routes: Arc::default(),
+            server: Arc::default(),
         });
         let (port, me) = (port.clone(), host.clone());
         tokio::spawn(async move {
@@ -124,6 +129,7 @@ impl Host {
                         Notice::Request { id, source } => {
                             let (port, counts) = (port.clone(), me.authentications.clone());
                             let route = me.routes.lock().unwrap().get(&source).cloned();
+                            let server = me.server.clone();
                             tokio::spawn(async move {
                                 // A request revoked before its body was read is
                                 // still answered by its ID, so it can be reclaimed.
@@ -143,11 +149,17 @@ impl Host {
                                         target: route.unwrap_or_else(target),
                                         epoch: 0,
                                     },
-                                    HostRequest::Verify { .. } => HostAnswer::Verified {
-                                        trusted: true,
-                                        changed: false,
-                                        notice: None,
-                                    },
+                                    HostRequest::Verify { fingerprint, .. } => {
+                                        let _ = server.set(HostKeys {
+                                            target: fingerprint,
+                                            jump: None,
+                                        });
+                                        HostAnswer::Verified {
+                                            trusted: true,
+                                            changed: false,
+                                            notice: None,
+                                        }
+                                    }
                                     HostRequest::Authenticate { .. } => {
                                         *counts.lock().unwrap().entry(source).or_default() += 1;
                                         HostAnswer::Password {
@@ -302,7 +314,8 @@ async fn gone(dialer: &Dialer, instance: &str) {
     .expect("server instance is still running");
 }
 
-fn inspector(port: &Port, executor: &SshExecutor) -> Dialer {
+/// Dials the server that `host` was asked to trust first.
+fn inspector(port: &Port, executor: &SshExecutor, host: &Host) -> Dialer {
     Dialer {
         session: OperationId { instance:port.instance(), serial:1000 },
         port: port.clone(),
@@ -314,6 +327,7 @@ fn inspector(port: &Port, executor: &SshExecutor) -> Dialer {
         epoch: 0,
         executor: executor.clone(),
         dial: Arc::default(),
+        server: host.server.clone(),
         prompts: Arc::default(),
     }
 }
@@ -420,7 +434,7 @@ fn a_ready_client_shows_remote_output_and_ends_with_the_server() {
             // The first command reuses the bootstrap connection.
             assert_eq!(
                 opened.slot.run("printf reused".into()).await.as_deref(),
-                Some("reused")
+                Ok("reused")
             );
             assert_eq!(host.authentications(op), 1);
             // The marker is assembled remotely, so typed input cannot show it.
@@ -442,7 +456,7 @@ fn a_ready_client_shows_remote_output_and_ends_with_the_server() {
             assert!(shown[done..].contains("finished"), "{shown}");
             assert_eq!(host.ended(guard).await, 1);
             lifecycle(&hooks, 1, true);
-            gone(&inspector(&port, &kernel.ssh), &opened.instance).await;
+            gone(&inspector(&port, &kernel.ssh, &host), &opened.instance).await;
             // The server ended with its client; the guard had nothing to do.
             assert_eq!(counts(&hooks), (1, 1, 0));
             assert!(port.dispose(op).await.unwrap());
@@ -481,7 +495,7 @@ fn a_driver_failure_after_udp_start_cleans_up_the_server() {
             assert_eq!(host.authentications(op) + host.authentications(guard), 1);
             assert_eq!(counts(&hooks), (1, 1, 1));
             let instance = hooks.instance.lock().unwrap().clone().unwrap();
-            gone(&inspector(&port, &kernel.ssh), &instance).await;
+            gone(&inspector(&port, &kernel.ssh, &host), &instance).await;
             assert!(port.dispose(op).await.unwrap());
             assert!(port.dispose(guard).await.unwrap());
         })
@@ -520,7 +534,7 @@ fn closing_before_commit_after_commit_or_after_the_client_started_leaves_no_serv
             let port = kernel.port.clone();
             // One reader of the control plane per kernel.
             let host = Host::start(&port);
-            let inspect = inspector(&port, &kernel.ssh);
+            let inspect = inspector(&port, &kernel.ssh, &host);
             let launcher = direct(&kernel);
             // Before the commit: the server command never runs.
             let (gate1, mut seen, release) = gate();
@@ -635,6 +649,22 @@ impl Launcher for Held {
     }
 }
 
+/// The local port of a forward to `port` of the server, or how it is shown.
+async fn forward(session: &Session, request: u64, port: u16) -> Result<u16, crate::forward::State> {
+    use crate::forward::Conclusion;
+    let target = target_of(port);
+    let admission = session.forward_start(request, target.clone(), None);
+    assert_eq!(admission, Admission::Accepted);
+    match session.forward_outcome(request).await {
+        Some(Conclusion::Started { local_port, .. }) => Ok(local_port),
+        Some(Conclusion::Failed { revision }) => {
+            let view = session.forwards(revision - 1).await;
+            Err(view.entries.iter().find(|e| e.target == target).unwrap().state)
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 #[ignore = "requires a mosh server container"]
 fn a_lost_control_connection_is_dialed_again_while_the_terminal_stays_up() {
@@ -643,12 +673,19 @@ fn a_lost_control_connection_is_dialed_again_while_the_terminal_stays_up() {
             let port = kernel.port.clone();
             let host = Host::start(&port);
             let launcher = direct(&kernel);
-            let (op, guard, hooks) = open(&kernel, 1, launcher, Hooks::default()).await;
+            let (name, leads) = watch::channel(env("MOKE_SSH_IT"));
+            let mut seed = seed("named");
+            seed.target.host.endpoint.address = "127.0.0.1".into();
+            seed.target.host.endpoint.port = front(leads).await.into();
+            let (op, guard) = ids(&port, 1);
+            host.route([op, guard], &seed.target);
+            let (op, guard, hooks) =
+                open_seeded(&kernel, 1, seed, launcher.clone(), Hooks::default()).await;
             let opened = ready(&kernel, op, &hooks).await;
-            assert_eq!(opened.slot.run("printf one".into()).await.as_deref(), Some("one"));
+            assert_eq!(opened.slot.run("printf one".into()).await.as_deref(), Ok("one"));
             assert_eq!(host.authentications(op), 1);
             opened.slot.current().unwrap().close();
-            assert_eq!(opened.slot.run("printf two".into()).await.as_deref(), Some("two"));
+            assert_eq!(opened.slot.run("printf two".into()).await.as_deref(), Ok("two"));
             assert_eq!(host.authentications(op), 2);
             // A forward hold shares the connection and keeps it.
             let (route, hold) = opened.slot.borrow().await.unwrap();
@@ -663,34 +700,49 @@ fn a_lost_control_connection_is_dialed_again_while_the_terminal_stays_up() {
             drop(lease.tunnel.open("127.0.0.1", 22, permit).await.expect("forwarded channel"));
             assert_eq!(openings.available_permits(), 8);
             drop(lease);
+            // The name leads to another server now, which the host trusts as
+            // well. The terminal is not there: no command and no forward goes
+            // to it, not even a login.
+            let (op2, guard2, hooks2) = open(&kernel, 3, launcher, Hooks::default()).await;
+            let beside = ready(&kernel, op2, &hooks2).await;
+            assert!(beside.slot.run(OTHER_SERVER.into()).await.is_ok());
+            let other = forward(&beside.session, 1, 2222).await.unwrap();
+            while !banner(other).await {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            name.send_replace(format!("127.0.0.1:{other}"));
+            opened.slot.current().unwrap().close();
+            let refused = opened.slot.run("printf no".into()).await;
+            assert_eq!(refused, Err(Unreached::OtherServer));
+            let refused = forward(&opened.session, 1, 22).await;
+            assert_eq!(refused, Err(crate::forward::State::OtherServer));
+            assert_eq!(host.authentications(op), 2);
             type_line(&opened.session, "printf 'R%sK\\n' O").await;
             screen_shows(&opened.session, "ROK").await;
-            opened.session.stop();
-            assert_eq!(host.ended(op).await, 1);
-            assert_eq!(host.ended(guard).await, 1);
-            lifecycle(&hooks, 1, true);
-            gone(&inspector(&port, &kernel.ssh), &opened.instance).await;
+            // Back at the first server, a forward finds it at once, and the
+            // commands go on over the same connection.
+            name.send_replace(env("MOKE_SSH_IT"));
+            assert!(banner(forward(&opened.session, 2, 22).await.unwrap()).await);
+            assert_eq!(opened.slot.run("printf three".into()).await.as_deref(), Ok("three"));
+            assert_eq!(host.authentications(op), 3);
+            for (session, op, guard, hooks) in [
+                (&beside.session, op2, guard2, &hooks2),
+                (&opened.session, op, guard, &hooks),
+            ] {
+                session.stop();
+                assert_eq!(host.ended(op).await, 1);
+                assert_eq!(host.ended(guard).await, 1);
+                lifecycle(hooks, 1, true);
+            }
+            gone(&inspector(&port, &kernel.ssh, &host), &beside.instance).await;
+            for op in [op2, guard2] {
+                assert!(port.dispose(op).await.unwrap());
+            }
+            gone(&inspector(&port, &kernel.ssh, &host), &opened.instance).await;
             assert!(port.dispose(op).await.unwrap());
             assert!(port.dispose(guard).await.unwrap());
         })
     });
-}
-
-/// Reads until the forwarded secure shell server announces itself.
-async fn banner(local: u16) -> bool {
-    use tokio::io::AsyncReadExt;
-    let Ok(mut stream) = tokio::net::TcpStream::connect(("127.0.0.1", local)).await else {
-        return false;
-    };
-    let mut seen = Vec::new();
-    let mut buffer = [0; 256];
-    while seen.len() < 8 {
-        match stream.read(&mut buffer).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => seen.extend_from_slice(&buffer[..n]),
-        }
-    }
-    seen.starts_with(b"SSH-2.0-")
 }
 
 #[test]
@@ -750,7 +802,7 @@ fn forwards_through_the_control_connection_and_dial_again_after_loss() {
             assert_eq!(host.ended(op).await, 1);
             assert_eq!(host.ended(guard).await, 1);
             lifecycle(&hooks, 1, true);
-            gone(&inspector(&port, &kernel.ssh), &opened.instance).await;
+            gone(&inspector(&port, &kernel.ssh, &host), &opened.instance).await;
             assert!(port.dispose(op).await.unwrap());
             assert!(port.dispose(guard).await.unwrap());
         })
@@ -895,7 +947,7 @@ fn the_client_follows_a_new_source_port_without_the_session_noticing() {
             assert_eq!(host.authentications(op), 1);
             assert_eq!(host.ended(guard).await, 1);
             lifecycle(&hooks, 1, true);
-            gone(&inspector(&port, &kernel.ssh), &opened.instance).await;
+            gone(&inspector(&port, &kernel.ssh, &host), &opened.instance).await;
             assert!(port.dispose(op).await.unwrap());
             assert!(port.dispose(guard).await.unwrap());
         })
@@ -925,7 +977,7 @@ async fn complete(kernel: &crate::Kernel, host: &Host, opened: &Opened, hooks: &
     lifecycle(hooks, 1, true);
     assert_eq!(counts(hooks), (1, 1, 0));
     assert_eq!(host.authentications(op), 1);
-    gone(&inspector(port, &kernel.ssh), &opened.instance).await;
+    gone(&inspector(port, &kernel.ssh, host), &opened.instance).await;
     assert!(port.dispose(op).await.unwrap());
     assert!(port.dispose(guard).await.unwrap());
 }
@@ -1238,7 +1290,7 @@ fn keys_show_early_at_a_prompt_that_echoes_and_never_at_one_that_hides() {
             let s = &opened.session;
             let signal = async |name: &str| {
                 let script = format!("pkill -{name} -x mosh-server && printf done");
-                assert_eq!(opened.slot.run(script).await.as_deref(), Some("done"));
+                assert_eq!(opened.slot.run(script).await.as_deref(), Ok("done"));
             };
             // The peer is late, so guesses that may be shown are shown now. The
             // session waits for that itself, and then for a much later time.

@@ -11,8 +11,13 @@ pub(super) struct Access {
     pub(super) scope: TmuxScope,
 }
 impl Session {
-    pub(crate) async fn observe(&self, scope: TmuxScope, plan: TmuxReadPlan) -> Option<String> {
-        let script = plan.command()?;
+    pub(crate) async fn observe(
+        &self,
+        scope: TmuxScope,
+        plan: TmuxReadPlan,
+    ) -> Result<String, Unreached> {
+        let failed = Unreached::Failed;
+        let script = plan.command().ok_or(failed)?;
         let lender = self
             .turn(move |d| {
                 let access = d.access.as_ref()?;
@@ -25,12 +30,18 @@ impl Session {
                 })
             })
             .await
-            .ok()??;
+            .ok()
+            .flatten()
+            .ok_or(failed)?;
         let route = match lender {
             Lender::Route(route) => route,
             Lender::Pool(pool) => {
-                let result = pool.command(script).await;
-                return result.filter(|_| !*self.stop.borrow());
+                let result = pool.command(script).await?;
+                return if *self.stop.borrow() {
+                    Err(failed)
+                } else {
+                    Ok(result)
+                };
             }
         };
         let exec = route.clone();
@@ -40,10 +51,12 @@ impl Session {
             .handle()
             .spawn(async move { command(&exec, &script).await })
             .await
-            .ok()??;
+            .ok()
+            .flatten()
+            .ok_or(failed)?;
         if !route.alive() || *self.stop.borrow() {
-            return None;
+            return Err(failed);
         }
-        Some(result)
+        Ok(result)
     }
 }

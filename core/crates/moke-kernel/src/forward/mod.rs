@@ -35,10 +35,12 @@ pub struct Target {
 pub enum State {
     Active,
     Failed,
+    /// Failed, as the server that answers now is not the one the session is on.
+    OtherServer,
 }
 
 /// One shown forward. `generation` identifies the listener behind an active
-/// entry; a failed entry keeps the one that failed, or 0.
+/// entry; an entry that failed keeps the one that failed, or 0.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub target: Target,

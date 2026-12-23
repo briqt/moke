@@ -3,7 +3,7 @@
 
 //! One forwarding lease over either source a session lends: its own secure
 //! shell connection or a pooled control connection held against retirement.
-use crate::session::{Hold, Lend, Lender};
+use crate::session::{Hold, Lend, Lender, Unreached};
 use moke_ssh::{ByteStream, ChannelRead, SshSession};
 use std::{future::Future, pin::Pin, sync::Arc};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -106,25 +106,24 @@ pub(crate) type Borrowed = (Arc<dyn Tunnel>, Option<Hold>);
 
 /// Where leases come from while forwarding is granted.
 pub(crate) trait Provider: Send + Sync + 'static {
-    /// Runs in the caller's task on the provider's runtime. `None` when no
-    /// connection could be borrowed.
-    fn borrow(&self) -> Op<'_, Option<Borrowed>>;
+    /// Runs in the caller's task on the provider's runtime.
+    fn borrow(&self) -> Op<'_, Result<Borrowed, Unreached>>;
 }
 
 struct Route(Arc<SshSession>);
 impl Provider for Route {
-    fn borrow(&self) -> Op<'_, Option<Borrowed>> {
+    fn borrow(&self) -> Op<'_, Result<Borrowed, Unreached>> {
         let route: Arc<dyn Tunnel> = self.0.clone();
-        Box::pin(async move { Some((route, None)) })
+        Box::pin(async move { Ok((route, None)) })
     }
 }
 
 struct Pool(Arc<dyn Lend>);
 impl Provider for Pool {
-    fn borrow(&self) -> Op<'_, Option<Borrowed>> {
+    fn borrow(&self) -> Op<'_, Result<Borrowed, Unreached>> {
         Box::pin(async move {
             let (route, hold) = self.0.hold_here().await?;
-            Some((route as Arc<dyn Tunnel>, Some(hold)))
+            Ok((route as Arc<dyn Tunnel>, Some(hold)))
         })
     }
 }

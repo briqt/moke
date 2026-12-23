@@ -659,7 +659,7 @@ mod bootstrap {
 
 mod control {
     use super::super::slot::{Conn, Slot};
-    use crate::session::Io;
+    use crate::session::{Io, Unreached};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::time::Duration;
@@ -739,7 +739,7 @@ mod control {
                     let conn = Arc::new(Fake::default());
                     conn.release.send_replace(true);
                     dials.send_modify(|d| d.push(conn.clone()));
-                    Some(conn)
+                    Ok(conn)
                 })
             }),
             8,
@@ -759,16 +759,16 @@ mod control {
         slot.put(first.clone());
         // Traffic during the command proves the borrowed connection still answers.
         let (_, hold) = slot.borrow().await.unwrap();
-        assert_eq!(slot.run("a".into()).await, None);
+        assert_eq!(slot.run("a".into()).await, Err(Unreached::Failed));
         assert!(Arc::ptr_eq(&slot.current().unwrap(), &first));
         assert_eq!(first.closes.load(Ordering::Acquire), 0);
         // Silent and unanswered: the connection is retired.
         first.traffic.store(false, Ordering::Release);
-        assert_eq!(slot.run("b".into()).await, None);
+        assert_eq!(slot.run("b".into()).await, Err(Unreached::Failed));
         assert_eq!(first.closes.load(Ordering::Acquire), 1);
         assert!(slot.current().is_none());
         // The next command dials a replacement; the old hold cannot release it.
-        assert_eq!(slot.run("c".into()).await.as_deref(), Some("c"));
+        assert_eq!(slot.run("c".into()).await.as_deref(), Ok("c"));
         let second = dials.borrow()[0].clone();
         let (_, kept) = slot.borrow().await.unwrap();
         drop(hold);
@@ -801,7 +801,7 @@ mod control {
         tokio::task::yield_now().await;
         assert_eq!(conn.closes.load(Ordering::Acquire), 0);
         conn.release.send_replace(true);
-        assert_eq!(running.await.unwrap().as_deref(), Some("x"));
+        assert_eq!(running.await.unwrap().as_deref(), Ok("x"));
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_secs(44)).await;
         tokio::task::yield_now().await;
@@ -832,18 +832,18 @@ mod control {
         // A forward and a ninth command are both refused at once.
         assert!(openings.clone().try_acquire_owned().is_err());
         let ninth = tokio::time::timeout(Duration::from_secs(1), slot.run("ninth".into())).await;
-        assert_eq!(ninth, Ok(None));
+        assert_eq!(ninth, Ok(Err(Unreached::Failed)));
         assert_eq!(*conn.started.borrow(), 8);
         // A lost connection gives every open back.
         conn.stall.store(true, Ordering::Release);
         conn.close();
         conn.release.send_replace(true);
         for task in pending {
-            assert_eq!(task.await.unwrap(), None);
+            assert_eq!(task.await.unwrap(), Err(Unreached::Failed));
         }
         assert_eq!(openings.available_permits(), 8);
         drop(hold);
-        assert_eq!(slot.run("after".into()).await.as_deref(), Some("after"));
+        assert_eq!(slot.run("after".into()).await.as_deref(), Ok("after"));
         // Nothing refused stays busy: the replacement retires when idle.
         let fresh = seen.borrow()[0].clone();
         tokio::task::yield_now().await;
@@ -900,7 +900,7 @@ mod control {
         // A visible session keeps asking every five seconds and is refused.
         for _ in 0..8 {
             tokio::time::advance(Duration::from_secs(5)).await;
-            assert_eq!(slot.run("poll".into()).await, None);
+            assert_eq!(slot.run("poll".into()).await, Err(Unreached::Failed));
         }
         tokio::task::yield_now().await;
         assert_eq!(conn.closes.load(Ordering::Acquire), 0);
@@ -943,11 +943,11 @@ mod control {
                     // Connecting needs the runtime's timers.
                     tokio::time::timeout(Duration::from_secs(60), std::future::ready(()))
                         .await
-                        .ok()?;
+                        .map_err(|_| Unreached::Failed)?;
                     counted.fetch_add(1, Ordering::AcqRel);
                     let conn = Arc::new(Fake::default());
                     conn.release.send_replace(true);
-                    Some(conn)
+                    Ok(conn)
                 })
             }),
             8,
@@ -959,9 +959,50 @@ mod control {
         drop(hold);
         // A retired connection is dialed again for a command just the same.
         slot.current().unwrap().close();
-        assert_eq!(block_on(slot.run("x".into())).as_deref(), Some("x"));
+        assert_eq!(block_on(slot.run("x".into())).as_deref(), Ok("x"));
         assert_eq!(dials.load(Ordering::Acquire), 2);
         slot.close();
+    }
+
+    /// A screen that shows results of commands repeats them every few seconds.
+    /// None of that goes on to a server that is not the session's.
+    #[tokio::test(start_paused = true)]
+    async fn another_server_is_told_apart_and_left_alone_by_repeated_commands() {
+        let dials = Arc::new(AtomicUsize::new(0));
+        let (leads, name) = watch::channel(Unreached::OtherServer);
+        let slot: Arc<Slot<Fake>> = Slot::new(
+            Box::new({
+                let dials = dials.clone();
+                move || {
+                    dials.fetch_add(1, Ordering::AcqRel);
+                    let answer = *name.borrow();
+                    Box::pin(async move { Err(answer) })
+                }
+            }),
+            8,
+            Duration::from_secs(45),
+            tokio::runtime::Handle::current(),
+        );
+        let count = || dials.load(Ordering::Acquire);
+        for _ in 0..12 {
+            let polled = slot.run("poll".into()).await;
+            assert_eq!(polled, Err(Unreached::OtherServer));
+            tokio::time::advance(Duration::from_secs(5)).await;
+        }
+        assert_eq!(count(), 1);
+        // A minute later a command looks again; a forward, which the user
+        // asks for, looks at once.
+        assert!(slot.run("poll".into()).await.is_err());
+        assert_eq!(count(), 2);
+        assert_eq!(slot.borrow().await.err(), Some(Unreached::OtherServer));
+        assert_eq!(count(), 3);
+        // Whatever else keeps it from the server is tried again as before.
+        leads.send_replace(Unreached::Failed);
+        assert_eq!(slot.borrow().await.err(), Some(Unreached::Failed));
+        for dialed in 5..7 {
+            assert_eq!(slot.run("poll".into()).await, Err(Unreached::Failed));
+            assert_eq!(count(), dialed);
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -978,10 +1019,10 @@ mod control {
         assert!(seen.borrow_and_update().is_empty());
         slot.close();
         open.send_replace(true);
-        assert_eq!(pending.await.unwrap(), None);
+        assert_eq!(pending.await.unwrap(), Err(Unreached::Failed));
         let late = seen.borrow()[0].clone();
         assert_eq!(late.closes.load(Ordering::Acquire), 1);
-        assert!(slot.borrow().await.is_none());
+        assert!(slot.borrow().await.is_err());
     }
 }
 

@@ -223,14 +223,12 @@ impl TmuxHub {
                 c.view.uncertain(problem, frame.kind == Pending);
             }
         } else {
-            c.view.uncertain(
-                if matches!(reply, Reply::None) {
-                    Problem::ProbeUnavailable
-                } else {
-                    Problem::InvalidResponse
-                },
-                false,
-            );
+            let problem = match reply {
+                Reply::None => Problem::ProbeUnavailable,
+                Reply::OtherServer => Problem::OtherServer,
+                _ => Problem::InvalidResponse,
+            };
+            c.view.uncertain(problem, false);
         }
         self.publish(key);
         live
@@ -376,6 +374,7 @@ impl TmuxHub {
     fn write_reply(&mut self, mut j: Job, plan: TmuxWritePlan, current: bool, reply: Reply) {
         let key = j.step.scope.clone();
         let c = self.get_mut(&key).unwrap();
+        let elsewhere = matches!(reply, Reply::OtherServer);
         let (code, created) = match reply {
             Reply::Operation(o) => (
                 o.code,
@@ -389,6 +388,7 @@ impl TmuxHub {
             _ => (Code::Unknown, None),
         };
         let error = match code {
+            _ if elsewhere => Problem::OtherServer,
             Code::Stale => Problem::ObjectChanged,
             Code::Exists => Problem::NameExists,
             Code::Failed => Problem::ActionFailed,

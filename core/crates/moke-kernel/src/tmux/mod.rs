@@ -90,6 +90,8 @@ pub enum TmuxAnswer {
     Output {
         text: Option<String>,
     },
+    /// Nothing ran: what answered is not the server of the session.
+    OtherServer,
     Temporary {
         connection: TmuxRegistration,
     },
@@ -617,7 +619,7 @@ impl Driver {
             }
             (
                 E::Observe { .. } | E::Operate { .. },
-                TmuxAnswer::Output { .. } | TmuxAnswer::Failed,
+                TmuxAnswer::Output { .. } | TmuxAnswer::OtherServer | TmuxAnswer::Failed,
             ) if execution.is_some() => {
                 let _pending = self.pending.remove(&id.serial).unwrap();
                 let accepted = prepared.is_some_and(|mut reply| {

@@ -484,7 +484,9 @@ fun TerminalScreen(
                         val local = withContext(Dispatchers.IO) { forwards.start(target) }
                         if (controller.view === view && ts.alive.value) {
                             if (local != null) openUrl(context, PortForwards.rewriteToLocal(url, local))
-                            else Toast.makeText(context, resources.getString(R.string.fwd_open_failed, target.port), Toast.LENGTH_LONG).show()
+                            else Toast.makeText(context,
+                                if (forwards.elsewhere(target)) resources.getString(R.string.session_other_server)
+                                else resources.getString(R.string.fwd_open_failed, target.port), Toast.LENGTH_LONG).show()
                         }
                     }
                 }

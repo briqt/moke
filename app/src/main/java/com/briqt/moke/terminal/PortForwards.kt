@@ -19,7 +19,8 @@ internal interface ForwardBackend {
  * 条目保留为 [State.FAILED]，由用户在面板里重试或停止。
  */
 class PortForwards internal constructor(private val backend: ForwardBackend) {
-    enum class State { ACTIVE, FAILED }
+    /** [OTHER_SERVER]：现在应答的不是会话所在的服务器，没有在上面做任何事。 */
+    enum class State { ACTIVE, FAILED, OTHER_SERVER }
 
     /** [parsePorts] 的结果：合法端口（去重保序）与无法识别的原文片段。 */
     data class Parsed(val ports: List<Int>, val invalid: List<String>)
@@ -35,6 +36,10 @@ class PortForwards internal constructor(private val backend: ForwardBackend) {
     }
 
     val entries: StateFlow<List<Entry>> get() = backend.entries
+
+    /** Whether the latest attempt to forward [target] met another server than the session's. */
+    fun elsewhere(target: Target): Boolean =
+        entries.value.any { it.target == target && it.state == State.OTHER_SERVER }
 
     suspend fun start(remotePort: Int): Int? = start(Target(remotePort))
 

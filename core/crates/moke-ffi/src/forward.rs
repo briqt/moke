@@ -18,6 +18,8 @@ pub struct ForwardTarget {
 pub enum ForwardState {
     Active,
     Failed,
+    /// Failed, as the server that answers now is not the one the session is on.
+    OtherServer,
 }
 
 #[derive(uniffi::Record)]
@@ -74,6 +76,7 @@ fn entry(e: Entry) -> ForwardEntry {
         state: match e.state {
             State::Active => ForwardState::Active,
             State::Failed => ForwardState::Failed,
+            State::OtherServer => ForwardState::OtherServer,
         },
     }
 }

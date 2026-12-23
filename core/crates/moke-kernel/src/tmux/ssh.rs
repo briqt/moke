@@ -5,11 +5,21 @@ use super::*;
 use crate::{
     identity::SessionNetworkEpoch,
     platform::{DialApproval, HostAnswer, HostRequest, Platform},
-    session::{self, Seed, Session},
+    session::{self, Seed, Session, Unreached},
 };
 use moke_domain::EffectiveTarget;
-use moke_ssh::{ConnectOptions, SshConnect, runtime::SshExecutor};
+use moke_ssh::{ConnectOptions, SshConnect, SshError, hooks::Expecting, runtime::SshExecutor};
 use tokio::sync::mpsc;
+
+impl From<Result<String, Unreached>> for TmuxAnswer {
+    fn from(output: Result<String, Unreached>) -> Self {
+        match output {
+            Ok(text) => Self::Output { text: Some(text) },
+            Err(Unreached::OtherServer) => Self::OtherServer,
+            Err(Unreached::Failed) => Self::Output { text: None },
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct Native {
@@ -131,18 +141,15 @@ impl Native {
                 return;
             };
             let session = self.port.session(self.op).await.ok().flatten();
-            let text = if let Some(session) = session {
+            let output = if let Some(session) = session {
                 port.handle
                     .spawn(async move { session.observe(scope, plan).await })
                     .await
-                    .ok()
-                    .flatten()
+                    .unwrap_or(Err(Unreached::Failed))
             } else {
-                None
+                Err(Unreached::Failed)
             };
-            let _ = port
-                .tmux_answer(id, Some(execution), TmuxAnswer::Output { text })
-                .await;
+            let _ = port.tmux_answer(id, Some(execution), output.into()).await;
         });
     }
 
@@ -152,7 +159,9 @@ impl Native {
         script: String,
         cancel: watch::Sender<bool>,
         mut cancelled: watch::Receiver<bool>,
-    ) -> Option<String> {
+    ) -> Result<String, Unreached> {
+        // It changes what is on the server the terminal shows, and on no other.
+        let server = self.session.server().ok_or(Unreached::Failed)?;
         let (notices, mut progress) = mpsc::channel(4);
         let platform = Arc::new(Platform {
             port: self.port.clone(),
@@ -171,11 +180,11 @@ impl Native {
         });
         let dial = async {
             let HostAnswer::Commands { trust_wait, .. } =
-                platform.ask(HostRequest::Prepare).await.ok()?
+                platform.ask(HostRequest::Prepare).await?
             else {
-                return None;
+                return Err(SshError::Callback);
             };
-            let mut target = session::address(&self.target.host).ok()?;
+            let mut target = session::address(&self.target.host)?;
             if let Some(dial) = &self.dial {
                 target.host = dial.clone();
             }
@@ -185,30 +194,32 @@ impl Native {
                     .jump
                     .as_ref()
                     .map(session::address)
-                    .transpose()
-                    .ok()?,
+                    .transpose()?,
                 ConnectOptions {
                     keepalive: false,
                     trust_wait,
                 },
-                platform.clone(),
+                Arc::new(Expecting {
+                    server,
+                    hooks: platform.clone(),
+                }),
             );
-            let route = connect.connect(self.executor.clone()).await.ok()?;
-            platform.ask(platform.authenticated()).await.ok()?;
-            Some(route)
+            let route = connect.connect(self.executor.clone()).await?;
+            platform.ask(platform.authenticated()).await?;
+            Ok(route)
         };
         tokio::pin!(dial);
         let route = loop {
             tokio::select! {
                 biased;
-                _=cancelled.wait_for(|v|*v)=>return None,
+                _=cancelled.wait_for(|v|*v)=>return Err(Unreached::Failed),
                 result=&mut dial=>break result?,
                 Some(_)=progress.recv()=>{},
             }
         };
         let text = session::command(&route, &script).await;
         route.close();
-        text
+        text.ok_or(Unreached::Failed)
     }
 }
 
@@ -274,10 +285,8 @@ impl Port {
             });
             let task = handle.spawn(async move { native.owned(root, script, cancel, rx).await });
             handle.spawn(async move {
-                let text = task.await.ok().flatten();
-                let _ = port
-                    .tmux_answer(id, Some(execution), TmuxAnswer::Output { text })
-                    .await;
+                let output = task.await.unwrap_or(Err(Unreached::Failed));
+                let _ = port.tmux_answer(id, Some(execution), output.into()).await;
             });
             TmuxWrite::Accepted
         })

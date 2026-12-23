@@ -7,6 +7,7 @@
 use super::*;
 use crate::rules::Login;
 use moke_domain::tmux_machine::TmuxReady;
+use moke_ssh::HostKeys;
 use std::any::Any;
 
 pub type Io<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -80,15 +81,33 @@ pub trait Link: Send + Sync + 'static {
 /// Keeps a borrowed connection from being retired while held.
 pub type Hold = Box<dyn Any + Send + Sync>;
 
-/// A provider of secure shell connections that connects on demand.
+/// Why a provider has nothing to give.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unreached {
+    /// What answers now showed another host key than the server the session
+    /// is on. Nothing was sent to it, not even a login.
+    OtherServer,
+    Failed,
+}
+impl From<SshError> for Unreached {
+    fn from(error: SshError) -> Self {
+        match error {
+            SshError::OtherHostKey => Self::OtherServer,
+            _ => Self::Failed,
+        }
+    }
+}
+
+/// A provider of secure shell connections that connects on demand, always to
+/// the server the session is on.
 pub trait Lend: Send + Sync + 'static {
-    /// Runs one command on a connection the provider owns. `None` on any failure.
-    fn command(&self, script: String) -> Io<Option<String>>;
+    /// Runs one command on a connection the provider owns.
+    fn command(&self, script: String) -> Io<Result<String, Unreached>>;
     /// A connection to forward through, kept until the token drops.
-    fn hold(&self) -> Io<Option<(Arc<SshSession>, Hold)>>;
+    fn hold(&self) -> Io<Result<(Arc<SshSession>, Hold), Unreached>>;
     /// Like `hold`, for a caller already running on the provider's runtime:
     /// the borrow then runs within the caller's own task.
-    fn hold_here(&self) -> Io<Option<(Arc<SshSession>, Hold)>> {
+    fn hold_here(&self) -> Io<Result<(Arc<SshSession>, Hold), Unreached>> {
         self.hold()
     }
     /// Channel opens shared by this provider's commands and forwards.
@@ -117,6 +136,9 @@ pub struct Live {
     /// The address actually dialed for the target when it differs from its
     /// name, so that later connections reach the same address.
     pub dial: Option<String>,
+    /// The server the link is on, by the key each hop of its secure shell
+    /// connection showed. `None` for a link without one to the target.
+    pub server: Option<HostKeys>,
     /// Command name for the notice after a nonzero remote exit. `None` shows no notice.
     pub exit_notice: Option<String>,
     /// The link's private control. The owner only keeps it while ready.
