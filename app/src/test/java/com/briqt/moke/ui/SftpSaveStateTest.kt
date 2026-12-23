@@ -24,7 +24,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SftpSaveStateTest {
-    private val wire = SaveEvidence("/doc", SftpAttrs(0uL, 0u, 0u, 0u, 0x8000u), SaveLink("file", "/file"), null)
+    private val wire = SaveEvidence("/doc", SftpAttrs(0uL, 0u, 0u, 0u, 0x8000u), SaveLink("file", "/file"), null, "/real")
     private val meta = DecodedText("", TextCharset.UTF_16LE, true, LineEnding.CRLF)
     private val request = EditorSave(7, "/doc", 2, 1, "a\n", wire.freeze(), false)
     private val current = FileViewerUiState(
@@ -57,6 +57,15 @@ class SftpSaveStateTest {
         assertEquals(0L, pending.expected.attributes?.mtime)
         assertEquals("file", pending.expected.rawLink)
         assertEquals(request.body, pending.body)
+        // The path of the text may lead elsewhere by now, or the server may not say any more.
+        fun elsewhere(before: String?, now: String?) = checkNotNull(current.finishSave(
+            EditorSave(7, "/doc", 2, 1, request.body, wire.copy(folder = before).freeze(), false),
+            SaveReply(SaveResult.Conflict(wire.copy(folder = now), false), connection = 5uL), "",
+        ).pendingSave).let { assertEquals(now, it.expected.folder); it.elsewhere }
+        assertEquals(
+            listOf(false, true, true, false),
+            listOf("/real" to "/real", "/real" to "/other", "/real" to null, null to "/other").map { (a, b) -> elsewhere(a, b) },
+        )
         assertNull(shown.confirmation(6))
         assertNull(shown.copy(pendingSave = null).confirmation(7))
         assertNull(shown.copy(savingId = 8, pendingSave = null).confirmation(7))

@@ -720,6 +720,7 @@ internal fun SaveQuestion(pending: EditorSave, note: String, onConfirm: (Long) -
     val missing = attrs == null
     val checked = pending.checked
     val question = stringResource(when {
+        pending.elsewhere -> if (missing) R.string.sftp_save_elsewhere_missing else R.string.sftp_save_elsewhere
         missing -> R.string.sftp_save_missing_prompt
         pending.expected.rawLink != null -> R.string.sftp_save_link
         else -> when (checked?.file) {
@@ -743,7 +744,7 @@ internal fun SaveQuestion(pending: EditorSave, note: String, onConfirm: (Long) -
         message = listOfNotNull(details, before, question, late, note.takeIf { it.isNotBlank() }).joinToString("\n"),
         confirmLabel = stringResource(when {
             missing -> R.string.sftp_save_recreate
-            checked?.file == CheckedFile.DRAFT && pending.expected.rawLink == null -> R.string.sftp_save_rewrite
+            checked?.file == CheckedFile.DRAFT && pending.expected.rawLink == null && !pending.elsewhere -> R.string.sftp_save_rewrite
             else -> R.string.files_overwrite_confirm
         }),
         dismissLabel = stringResource(R.string.action_cancel),

@@ -20,6 +20,8 @@ class EditorSave internal constructor(
     internal val checked: CheckedSave? = null,
     /** On a question: the connection it was asked on. The answer counts for no other. */
     internal val asked: ULong? = null,
+    /** On a question: the path leads to another folder than the text was read in. */
+    internal val elsewhere: Boolean = false,
 )
 
 /**
@@ -83,6 +85,7 @@ internal fun FileViewerUiState.finishSave(
             pendingSave = EditorSave(
                 request.id, path, documentRevision, editRevision, request.body, result.observed.freeze(), request.reviewOnly,
                 unsettled?.checked(reply), reply.connection,
+                elsewhere = request.expected.folder.let { it != null && it != result.observed.folder },
             ),
         )
         is SaveResult.NotWritten -> finished

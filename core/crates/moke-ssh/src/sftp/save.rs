@@ -19,6 +19,10 @@ pub struct SaveEvidence {
     pub link: Option<SaveLink>,
     /// Only a conflict with a missing entry can authorize recreation.
     pub recreate_mask: Option<u32>,
+    /// Where the server says that the directory of `path` leads, or `None` if
+    /// it does not say. Through a link, a path that stays the same may lead to
+    /// another file with the same attributes.
+    pub folder: Option<String>,
 }
 
 pub struct SaveRequest {
@@ -153,7 +157,23 @@ pub(super) fn same(a: &SftpAttrs, b: &SftpAttrs) -> bool {
     a.size == b.size && a.mtime == b.mtime && a.mode == b.mode && owner(a) == owner(b)
 }
 
+/// The directory part of a path as it was given. A link in it must not be
+/// taken out together with a following `..`.
+pub(super) fn folder(path: &str) -> &str {
+    match path.rfind('/') {
+        Some(0) => "/",
+        Some(end) => &path[..end],
+        None => ".",
+    }
+}
+
 impl SaveEvidence {
+    /// Whether what was found at the same path later is in the same directory,
+    /// as far as that was known before.
+    fn stays(&self, now: &Self) -> bool {
+        self.folder.is_none() || self.folder == now.folder
+    }
+
     fn mask(&self) -> Result<u32, SaveReason> {
         match &self.attrs {
             Some(attrs) => regular(attrs),
@@ -174,11 +194,23 @@ impl SftpClient {
             attrs: None,
             link: None,
             recreate_mask: None,
+            folder: None,
         };
-        let entry = match self.lstat(path).await {
-            Ok(attrs) => attrs,
-            Err(SshError::Sftp { status: 2 }) => return Ok(evidence),
+        // Both are asked at once, for the directory first. The entry decides
+        // what went wrong, as a server may well not resolve paths.
+        let (folder, entry) = tokio::join!(self.canonicalize(folder(path)), self.lstat(path));
+        let entry = match entry {
+            Err(SshError::Sftp { status: 2 }) => None,
+            entry => Some(entry?),
+        };
+        evidence.folder = match folder {
+            Ok(folder) => Some(folder),
+            Err(SshError::Sftp { status }) if !matches!(status, 6 | 7) => None,
+            Err(SshError::Protocol { .. }) => None,
             Err(error) => return Err(error),
+        };
+        let Some(entry) = entry else {
+            return Ok(evidence);
         };
         evidence.attrs = Some(if entry.mode.is_some_and(|m| m & 0o170000 == 0o120000) {
             evidence.link = Some(SaveLink {
@@ -245,7 +277,8 @@ impl Save<'_> {
             (Some(a), Some(b)) => same(a, b),
             _ => false,
         };
-        if review_only || !matches || self.expected.link != observed.link {
+        let same = matches && self.expected.link == observed.link && self.expected.stays(&observed);
+        if review_only || !same {
             return Err(Box::new(Conflict {
                 observed,
                 temporary_left: false,
@@ -281,6 +314,7 @@ impl Save<'_> {
             return CommittedNeedsRefresh { reason };
         }
         if snapshot.link != self.expected.link
+            || !self.expected.stays(&snapshot)
             || attrs.size != Some(self.bytes.len() as u64)
             || !same(attrs, written)
         {

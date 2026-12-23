@@ -36,6 +36,8 @@ data class FileEvidence internal constructor(
     val rawLink: String?,
     val resolvedLink: String?,
     val recreateMask: UInt?,
+    /** Where the server said that the directory of [path] leads. A draft goes nowhere else unasked. */
+    val folder: String? = null,
 ) {
     /** [draft] is the encoded text; a check never hands it on. */
     internal fun request(path: String, draft: ByteArray, reviewOnly: Boolean): SaveRequest {
@@ -43,7 +45,7 @@ data class FileEvidence internal constructor(
         val attrs = attributes?.wire()
         val link = rawLink?.let { SaveLink(it, requireNotNull(resolvedLink)) }
         return SaveRequest(
-            path, SaveEvidence(this.path, attrs, link, recreateMask), if (reviewOnly) byteArrayOf() else draft, reviewOnly,
+            path, SaveEvidence(this.path, attrs, link, recreateMask, folder), if (reviewOnly) byteArrayOf() else draft, reviewOnly,
         )
     }
 
@@ -57,7 +59,7 @@ data class FileEvidence internal constructor(
     }
 }
 
-internal fun SaveEvidence.freeze() = FileEvidence(path, attrs?.attributes(), link?.raw, link?.resolved, recreateMask)
+internal fun SaveEvidence.freeze() = FileEvidence(path, attrs?.attributes(), link?.raw, link?.resolved, recreateMask, folder)
 
 internal fun permissionsOf(attrs: SftpAttributes, isLinkOverride: Boolean = false): String {
     val m = attrs.permissionsMask ?: return ""

@@ -610,6 +610,7 @@ impl Remote for FakeRemote {
             attrs,
             link,
             recreate_mask: None,
+            folder: self.fs.resolve(parent(path)).ok().map(|(dir, _)| dir),
         })
     }
     async fn save_text(&self, request: SaveRequest) -> SaveResult {

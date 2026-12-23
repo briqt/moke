@@ -64,6 +64,7 @@ fn original() -> SaveEvidence {
         link: None,
         attrs: Some(attrs(3, 0o100640)),
         recreate_mask: None,
+        folder: Some("/real".into()),
     }
 }
 
@@ -196,6 +197,21 @@ async fn run(case: &str, mut expected: SaveEvidence, bytes: &[u8]) -> (save::Sav
                     },
                 )
                 .await;
+                continue;
+            }
+            // Asked right before the entry, `checks` of which were looked at.
+            Packet::RealPath(p) if p.path.as_bytes() == b"/dir" => {
+                let turned = match case {
+                    "turned" => true,
+                    "turned-while-writing" | "direct-turned" => checks == 2,
+                    "turned-after" => committed,
+                    _ => false,
+                };
+                if case == "unresolved" {
+                    status(&mut peer, id, 8).await;
+                } else {
+                    name(&mut peer, id, if turned { "/other" } else { "/real" }).await;
+                }
                 continue;
             }
             Packet::RealPath(_) => {
@@ -477,6 +493,59 @@ fn evidence_is_bound_to_each_confirmation() {
                 temporary_left: false
             }
         );
+    });
+}
+
+/// The same path, name and attributes, in another directory.
+#[test]
+fn a_draft_stays_with_the_directory_it_came_from() {
+    block_on(async {
+        // Before anything is written, right before the new file takes its
+        // place, and before the old one is emptied.
+        for case in ["turned", "turned-while-writing", "direct-turned"] {
+            let (result, t) = run(case, original(), b"new").await;
+            let Conflict {
+                observed,
+                temporary_left: false,
+            } = result
+            else {
+                panic!("{case}: {result:?}")
+            };
+            assert_eq!(observed.folder.as_deref(), Some("/other"), "{case}");
+            assert_eq!(observed.attrs, original().attrs, "{case}");
+            assert_eq!((t.renames, t.truncations), (0, 0), "{case}");
+            assert!(t.temp.is_none(), "{case}");
+            assert_eq!(t.live, b"old", "{case}");
+            // The answer to the question that follows names the other one.
+            if case == "turned" {
+                let (result, t) = run(case, observed, b"new").await;
+                assert!(matches!(result, Committed { .. }), "{result:?}");
+                assert_eq!(t.live, b"new");
+            }
+        }
+        // What is there now cannot serve as the next baseline.
+        let (result, _) = run("turned-after", original(), b"new").await;
+        assert!(matches!(result, CommittedNeedsRefresh { .. }), "{result:?}");
+        // Not being told any more is a reason to ask, never having been is none.
+        let (result, _) = run("unresolved", original(), b"new").await;
+        assert!(matches!(result, Conflict { observed, .. } if observed.folder.is_none()));
+        let untold = SaveEvidence {
+            folder: None,
+            ..original()
+        };
+        for case in ["unresolved", "normal"] {
+            let (result, t) = run(case, untold.clone(), b"new").await;
+            assert!(matches!(result, Committed { .. }), "{case}: {result:?}");
+            assert_eq!(t.live, b"new", "{case}");
+        }
+        for (path, parent) in [
+            ("/a", "/"),
+            ("a", "."),
+            ("/a/../b", "/a/.."),
+            ("/a/b", "/a"),
+        ] {
+            assert_eq!(save::folder(path), parent);
+        }
     });
 }
 
