@@ -244,8 +244,8 @@
     <string name="new_version">新版 %1$s</string>
     <string name="about_pitch_title">一起把它做好</string>
     <string name="about_pitch_body">墨客是一个开源项目，目标是做 Android 上最好用的 SSH 客户端。遇到问题或有什么建议，欢迎随时反馈；觉得好用的话，不妨分享给身边的朋友。</string>
-    <string name="about_feedback">反馈意见</string>
-    <string name="about_share">分享给朋友</string>
+    <string name="about_feedback">反馈</string>
+    <string name="about_share">分享</string>
     <string name="about_share_chooser">分享墨客</string>
     <string name="about_share_text">推荐一个开源的 Android SSH / mosh 终端：Moke · 墨客\n%1$s</string>
     <string name="licenses_header">开源与许可</string>
