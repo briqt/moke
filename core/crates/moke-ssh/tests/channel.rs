@@ -273,15 +273,17 @@ fn with_session(check: impl AsyncFnOnce(SshSession)) {
 }
 
 fn with_server(server: Server, check: impl AsyncFnOnce(SshSession)) {
+    with_config(peer_config(), server, check);
+}
+
+fn with_config(config: Arc<server::Config>, server: Server, check: impl AsyncFnOnce(SshSession)) {
     block_on(async {
         timeout(Duration::from_secs(16), async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
             let task = tokio::spawn(async move {
                 let (socket, _) = listener.accept().await.unwrap();
-                let run = server::run_stream(peer_config(), socket, server)
-                    .await
-                    .unwrap();
+                let run = server::run_stream(config, socket, server).await.unwrap();
                 let _ = run.await;
             });
             let session = SshConnect::with_provider(
@@ -300,6 +302,24 @@ fn with_server(server: Server, check: impl AsyncFnOnce(SshSession)) {
         .await
         .unwrap();
     });
+}
+
+#[test]
+fn the_server_that_comes_with_windows_is_known_by_its_name() {
+    for (name, console) in [
+        ("SSH-2.0-OpenSSH_for_Windows_9.5", true),
+        ("SSH-2.0-OpenSSH_9.5", false),
+        ("SSH-2.0-OpenSSH_for_WindowsLike_9.5", false),
+    ] {
+        let config = server::Config {
+            server_id: russh::SshId::Standard(name.into()),
+            ..Arc::into_inner(peer_config()).unwrap()
+        };
+        with_config(Arc::new(config), Server::default(), async |session| {
+            assert_eq!(session.console_host(), console, "{name}");
+            session.close();
+        });
+    }
 }
 
 #[test]

@@ -152,6 +152,8 @@ struct ClientHandler {
     approval: Arc<AtomicBool>,
     banner_failed: Arc<AtomicBool>,
     kex: Arc<OnceLock<String>>,
+    /// How the server names its software.
+    server: Arc<OnceLock<Vec<u8>>>,
     /// The key the host trusted.
     host_key: Arc<OnceLock<String>>,
 }
@@ -191,9 +193,10 @@ impl client::Handler for ClientHandler {
         &mut self,
         _: Option<&[u8]>,
         names: &russh::Names,
-        _: &mut client::Session,
+        session: &mut client::Session,
     ) -> Result<(), SshError> {
         self.kex.get_or_init(|| names.kex.as_ref().to_owned());
+        self.server.get_or_init(|| session.remote_sshid().to_vec());
         Ok(())
     }
 
@@ -370,6 +373,7 @@ impl SshConnect {
             ..Default::default()
         });
         let kex = Arc::new(OnceLock::new());
+        let server = Arc::new(OnceLock::new());
         let host_key = Arc::new(OnceLock::new());
         let approval = Arc::new(AtomicBool::new(false));
         let banner_failed = Arc::new(AtomicBool::new(false));
@@ -381,6 +385,7 @@ impl SshConnect {
             approval: approval.clone(),
             banner_failed: banner_failed.clone(),
             kex: kex.clone(),
+            server: server.clone(),
             host_key: host_key.clone(),
         };
         let limit = if self.options.trust_wait {
@@ -415,6 +420,7 @@ impl SshConnect {
             received,
             handle: Arc::new(handle),
             kex,
+            server,
             host_key,
         })
     }
@@ -424,6 +430,7 @@ struct Link {
     received: Arc<AtomicU64>,
     handle: Arc<Handle<ClientHandler>>,
     kex: Arc<OnceLock<String>>,
+    server: Arc<OnceLock<Vec<u8>>>,
     /// The key the host trusted.
     host_key: Arc<OnceLock<String>>,
 }
@@ -487,6 +494,13 @@ impl SshSession {
     /// Name of the initial key exchange negotiated with the final endpoint.
     pub fn kex_algorithm(&self) -> Option<&str> {
         self.target.kex.get().map(String::as_str)
+    }
+
+    /// Whether the final endpoint is the server that comes with Windows. It
+    /// runs every terminal inside a console host of its own.
+    pub fn console_host(&self) -> bool {
+        let server = self.target.server.get();
+        server.is_some_and(|id| id.starts_with(b"SSH-2.0-OpenSSH_for_Windows_"))
     }
 
     /// The keys this very connection was verified with, whatever the host
