@@ -30,6 +30,10 @@ const (
 	NeedsLogin       Code = "NEEDS_LOGIN"
 	NeedsMachineAuth Code = "NEEDS_MACHINE_AUTH"
 	LoginExpired     Code = "LOGIN_EXPIRED"
+	// RegistrationRefused: the control server answered a registration made with
+	// an auth key and refused it. Servers do not agree on how to say why: it may
+	// be the key, or the device.
+	RegistrationRefused Code = "REGISTRATION_REFUSED"
 	// NotReady: the node is still starting or has not reached the control server yet.
 	NotReady     Code = "NOT_READY"
 	NotInTailnet Code = "NOT_IN_TAILNET"

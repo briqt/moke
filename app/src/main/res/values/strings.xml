@@ -545,6 +545,7 @@
     <string name="net_err_control_changed">The control server for “%1$s” changed. Check its settings or add a new network instead of reusing the previous login.</string>
     <string name="net_err_login_expired">The login for “%1$s” has expired. Log in again.</string>
     <string name="net_err_needs_machine_auth">“%1$s” is waiting for an administrator to approve this device.</string>
+    <string name="net_err_registration_refused">The control server for “%1$s” refused to register this device. Check the auth key or the device authorization.</string>
     <string name="net_err_not_ready">“%1$s” cannot reach its control server right now.</string>
     <string name="net_err_not_in_tailnet">The host is not in “%1$s”.</string>
     <string name="net_err_name_not_found">No device with this name in “%1$s”.</string>

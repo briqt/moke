@@ -16,7 +16,7 @@ use crate::store::{StoreBytes, StoreResult, StoreStatus};
 use moke_domain::RouteNetwork;
 use moke_domain::network::codes::NetCode;
 use moke_domain::network::login::{self, Attempt, LoginUrl, Stage};
-use moke_domain::network::machine::{Completion, NodeStatus, Prepared};
+use moke_domain::network::machine::{Completion, NodeState, NodeStatus, Prepared};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use tokio::sync::{mpsc, oneshot};
@@ -268,8 +268,8 @@ impl Actor {
     }
 
     /// The start steps of `attempt` ended in this step. `Ok(None)`: they
-    /// never asked for a login page. `acted`: they logged the node out or
-    /// asked for the page.
+    /// never asked for a login page. `acted`: they logged the node out,
+    /// stopped it to start it again, or asked for the page.
     pub(super) fn attempt_started(
         &mut self,
         attempt: u64,
@@ -304,6 +304,25 @@ impl Actor {
             }
             Err(reason) => Event::Failed(reason),
         });
+    }
+
+    /// A current sample of the node returned. The node goes on trying after
+    /// its registration was refused, and may get over it: the refusal shown
+    /// for the attempt that started it is then no longer true.
+    pub(super) fn attempt_registered(&mut self, status: &NodeStatus, unix: i64) {
+        let registered = match status.state {
+            NodeState::Running => !status.expired(unix),
+            NodeState::NeedsMachineAuth => true,
+            _ => false,
+        };
+        let refused = LoginError::Net(NetCode::RegistrationRefused);
+        if registered
+            && self.attempt.as_ref().is_some_and(|o| {
+                self.keyed_by == Some(o.a.attempt()) && o.a.failure() == Some(&refused)
+            })
+        {
+            self.attempt_step(Event::Cancel);
+        }
     }
 
     /// The state machine recorded a completion from a sample of this attempt.

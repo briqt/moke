@@ -326,7 +326,8 @@ fn refresh_action(
             RouteChanged if from_gate => Revoke,
             InvalidArgument => Revoke,
             Busy | Timeout | Cancelled | RouteChanged | NotInitialized | NotStarted
-            | AlreadyStarted | Limit | NeedsLogin | NeedsMachineAuth | LoginExpired | NotReady
+            | AlreadyStarted | Limit | NeedsLogin | NeedsMachineAuth | LoginExpired
+            | RegistrationRefused | NotReady
             | NotInTailnet | NameNotFound | ProxyUnreachable | ProxyAuth | ProxyRefused
             | ProxyTls | ProxyNoUdp | TargetRefused | TargetUnreachable | PeerCapMismatch
             | Internal | ControlChanged => Fail,

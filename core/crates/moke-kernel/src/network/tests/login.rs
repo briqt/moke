@@ -892,6 +892,231 @@ async fn e10_a_pasted_auth_key_is_trimmed() {
     assert_eq!(steps.asked("save"), 0);
 }
 
+/// A tailnet whose node answers `keyed` to a request for its login page while
+/// it was started with a key. It is in `state` until it is logged out.
+async fn keyed(keyed: fn(usize) -> &'static str, state: Arc<Mutex<NetReply>>) -> Rig {
+    let rig = Rig::with(signed_out).await;
+    rig.put(tailnet("t"));
+    let (key, asked) = (AtomicBool::new(false), AtomicUsize::new(0));
+    rig.set_policy(move |c| match c {
+        NetCall::StartNode { auth_key, .. } => {
+            key.store(!auth_key.expose().is_empty(), Ordering::SeqCst);
+            Some(NetReply::Done)
+        }
+        NetCall::Status { .. } => Some(state.lock().unwrap().clone()),
+        NetCall::Logout { .. } => {
+            *state.lock().unwrap() = node("NeedsLogin", false);
+            Some(NetReply::Done)
+        }
+        NetCall::LoginUrl { .. } if key.load(Ordering::SeqCst) => Some(NetReply::Error {
+            raw: keyed(asked.fetch_add(1, Ordering::SeqCst)).into(),
+        }),
+        c => signed_out(c),
+    });
+    rig
+}
+
+const REFUSED: &str = r#"{"code":"REGISTRATION_REFUSED"}"#;
+
+/// A refused registration is named as the reason. The node would go on
+/// presenting its key, whatever comes of that by then, so the browser login
+/// tried next has it started again without before it asks for a page.
+#[tokio::test(start_paused = true)]
+async fn e10_a_key_does_not_outlive_its_attempt() {
+    // Refused once; later the server is only busy, which says nothing.
+    let answer = |n| {
+        if n == 0 {
+            REFUSED
+        } else {
+            r#"{"code":"TIMEOUT"}"#
+        }
+    };
+    let state = Arc::new(Mutex::new(node("NeedsLogin", false)));
+    let rig = keyed(answer, state.clone()).await;
+    let refused = Err(NetCode::RegistrationRefused);
+    let calls = |rig: &Rig| {
+        (
+            rig.count(is("StartNode")),
+            rig.count(is("Stop")),
+            rig.count(is("LoginUrl")),
+        )
+    };
+    assert_eq!(within(rig.log_in("t", "key-1")).await, refused);
+    assert_eq!(calls(&rig), (1, 0, 1));
+    assert_eq!(within(rig.log_in("t", "")).await.as_deref(), Ok(PAGE));
+    assert_eq!(calls(&rig), (2, 1, 2));
+    // The identity stays: only a new key or control server replaces it.
+    assert_eq!(rig.count(is("StateDelete")), 1);
+    // The attempt goes on with the node it started.
+    let before = rig.count(is("Status"));
+    rig.seen(before + 2, is("Status")).await;
+    assert_eq!(rig.flow("t"), BROWSER);
+}
+
+/// A browser login that waits with a node started with an earlier key, which
+/// was slow to need login and does now.
+async fn found_late(change: impl FnOnce(&Rig)) -> Rig {
+    let state = Arc::new(Mutex::new(node("NeedsLogin", false)));
+    let rig = keyed(|_| REFUSED, state.clone()).await;
+    assert!(within(rig.log_in("t", "key-1")).await.is_err());
+    *state.lock().unwrap() = node("Starting", false);
+    let steps = Steps::new(&rig.catalog, true);
+    within(rig.login(&steps, "t")).await.unwrap();
+    let from = Instant::now();
+    while from.elapsed() < Duration::from_secs(25) {
+        let n = rig.count(is("Status"));
+        rig.seen(n + 1, is("Status")).await;
+    }
+    assert_eq!(rig.count(is("Stop")), 0);
+    change(&rig);
+    *state.lock().unwrap() = node("NeedsLogin", false);
+    rig
+}
+
+/// The policy of `rig`, except for the calls `answer` takes over.
+fn except(
+    rig: &Rig,
+    answer: impl Fn(&NetCall) -> Option<Option<NetReply>> + Send + Sync + 'static,
+) {
+    let before = std::mem::replace(&mut *rig.policy.lock().unwrap(), Box::new(|_| None));
+    rig.set_policy(move |c| answer(c).unwrap_or_else(|| before(c)));
+}
+
+/// The same, found only once the attempt already waits for the browser.
+#[tokio::test(start_paused = true)]
+async fn e10_a_key_found_late_does_not_end_the_browser_login() {
+    let rig = found_late(|_| {}).await;
+    rig.shown("t", |v| v.login.is_some_and(|l| Some(l.flow) == BROWSER))
+        .await;
+    assert_eq!((rig.count(is("StartNode")), rig.count(is("Stop"))), (2, 1));
+
+    // A restart that fails ends the attempt with its reason: there may be no
+    // node left to wait for.
+    let busy = || NetReply::Error {
+        raw: r#"{"code":"BUSY"}"#.into(),
+    };
+    for (call, reply, starts, reason) in [
+        ("Stop", busy(), 1, LoginError::InUse),
+        (
+            "StartNode",
+            NetReply::NotExecuted,
+            2,
+            LoginError::Net(NetCode::Busy),
+        ),
+    ] {
+        let rig = found_late(|rig| {
+            except(rig, move |c| {
+                (call_name(c) == call).then(|| Some(reply.clone()))
+            });
+        })
+        .await;
+        rig.shown("t", |v| v.login.is_some_and(|l| l.failure == Some(reason)))
+            .await;
+        // Long enough for several samples, too short for an idle node to stop.
+        advance(Duration::from_secs(10)).await;
+        rig.settle().await;
+        let calls = ["StartNode", "Stop", "LoginUrl"].map(|call| rig.count(is(call)));
+        assert_eq!(calls, [starts, 1, 1], "{call}");
+        assert_eq!(rig.flow("t"), Some(Flow::Failed), "{call}");
+    }
+}
+
+/// Cancelled while the node stops: what comes of that starts nothing.
+#[tokio::test(start_paused = true)]
+async fn e11_a_cancel_while_the_node_is_started_again_leaves_it_stopped() {
+    let rig = found_late(|rig| {
+        // Its answer is left to the test.
+        except(rig, |c| matches!(c, NetCall::Stop { .. }).then_some(None));
+    })
+    .await;
+    let stop = rig.next(is("Stop")).await;
+    rig.net.cancel_login("t");
+    rig.settle().await;
+    assert_eq!(rig.live("t").login, None);
+    rig.bridge.reply(stop, NetReply::Done);
+    rig.settle().await;
+    tokio::task::yield_now().await;
+    rig.settle().await;
+    assert_eq!((rig.count(is("StartNode")), rig.count(is("Stop"))), (1, 1));
+    assert_eq!((rig.live("t").login, rig.live("t").completed), (None, None));
+}
+
+/// The node goes on trying after a refusal. Once it registered after all, the
+/// refusal is no longer shown.
+#[tokio::test(start_paused = true)]
+async fn e10_a_refusal_the_node_got_over_is_taken_back() {
+    for later in ["Running", "NeedsMachineAuth"] {
+        let state = Arc::new(Mutex::new(node("NeedsLogin", false)));
+        let rig = keyed(|_| REFUSED, state.clone()).await;
+        assert!(within(rig.log_in("t", "key-1")).await.is_err());
+        let before = rig.count(is("Status"));
+        rig.seen(before + 2, is("Status")).await;
+        rig.settle().await;
+        assert_eq!(rig.flow("t"), Some(Flow::Failed));
+        *state.lock().unwrap() = node(later, true);
+        rig.shown("t", |v| v.login.is_none()).await;
+        assert_eq!((rig.count(is("StartNode")), rig.count(is("Stop"))), (1, 0));
+    }
+}
+
+/// Only a node that needs a login page is started again. One that runs, or
+/// waits for approval, stays; an expired one is logged out first.
+#[tokio::test(start_paused = true)]
+async fn e10_a_key_that_did_its_work_is_no_reason_to_start_again() {
+    let state = Arc::new(Mutex::new(node("Running", false)));
+    let rig = keyed(|_| REFUSED, state.clone()).await;
+    assert_eq!(within(rig.log_in("t", "key-1")).await.as_deref(), Ok(""));
+    assert_eq!(within(rig.log_in("t", "")).await.as_deref(), Ok(""));
+    *state.lock().unwrap() = node("NeedsMachineAuth", false);
+    let steps = Steps::new(&rig.catalog, true);
+    within(rig.login(&steps, "t")).await.unwrap();
+    let before = rig.count(is("Status"));
+    rig.seen(before + 2, is("Status")).await;
+    assert_eq!(rig.flow("t"), Some(Flow::Busy));
+    assert_eq!((rig.count(is("StartNode")), rig.count(is("Stop"))), (1, 0));
+
+    let expired = r#"{"state":"Running","expired":true,"haveNodeKey":true,"leases":0}"#;
+    *state.lock().unwrap() = NetReply::Json(expired.into());
+    within(rig.login(&steps, "t")).await.unwrap();
+    rig.shown("t", |v| v.login.is_some_and(|l| Some(l.flow) == BROWSER))
+        .await;
+    assert_eq!((rig.count(is("StartNode")), rig.count(is("Stop"))), (2, 1));
+    let order = [is("Logout"), is("Stop"), is("LoginUrl")].map(|call| rig.bridge.find(call));
+    assert!(order.iter().all(|found| found.len() == 1) && order.is_sorted());
+}
+
+/// A node still in use is not stopped for it, and that is the reason given.
+#[tokio::test(start_paused = true)]
+async fn e10_a_node_in_use_keeps_its_key() {
+    let state = Arc::new(Mutex::new(node("NeedsLogin", false)));
+    let rig = keyed(|_| REFUSED, state.clone()).await;
+    except(&rig, |c| {
+        matches!(c, NetCall::Stop { .. }).then(|| {
+            Some(NetReply::Error {
+                raw: r#"{"code":"BUSY"}"#.into(),
+            })
+        })
+    });
+    assert!(within(rig.log_in("t", "key-1")).await.is_err());
+    let steps = Steps::new(&rig.catalog, true);
+    within(rig.login(&steps, "t")).await.unwrap();
+    rig.shown("t", |v| {
+        v.login
+            .is_some_and(|l| l.failure == Some(LoginError::InUse))
+    })
+    .await;
+    assert_eq!(
+        (rig.count(is("StartNode")), rig.count(is("LoginUrl"))),
+        (1, 1)
+    );
+    // Its registration going through says nothing about this attempt.
+    *state.lock().unwrap() = node("Running", true);
+    rig.seen(1, is("MarkerWrite")).await;
+    rig.settle().await;
+    let failure = rig.live("t").login.and_then(|l| l.failure);
+    assert_eq!(failure, Some(LoginError::InUse));
+}
+
 // ---- E11
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

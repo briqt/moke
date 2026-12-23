@@ -96,7 +96,8 @@ func (f *fakeNode) StartLogin(context.Context) error {
 	}()
 	return nil
 }
-func (f *fakeNode) Logout(context.Context) error { return nil }
+func (f *fakeNode) WatchRefusal(context.Context) (<-chan struct{}, error) { return nil, nil }
+func (f *fakeNode) Logout(context.Context) error                          { return nil }
 func (f *fakeNode) Dial(ctx context.Context, target string) (net.Conn, error) {
 	return f.dial(ctx, target)
 }
@@ -519,6 +520,54 @@ func TestLoginURLWaitsForControlAndNeverLogsIt(t *testing.T) {
 	if err != nil || strings.Contains(status, "secret-login-token") {
 		t.Fatalf("status leaks login URL: %s %v", status, err)
 	}
+}
+
+// A node with an auth key registers by itself. Nothing may start another
+// registration until that one is known to be over.
+func TestLoginOnlyWatchesTheFirstRegistration(t *testing.T) {
+	tb := newTestBridge(t)
+	start := func(id string) *fakeNode {
+		n := &fakeNode{state: "NeedsLogin"}
+		tb.nodes[id] = n
+		cfg := fmt.Sprintf(`{"id":%q,"dir":%q,"controlURL":"https://control.example","authKey":"key-1","hostname":"moke-test"}`, id, t.TempDir())
+		if err := tb.startNode(cfg); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	set := func(n *fakeNode, state, url string) {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		n.state, n.authURL = state, url
+	}
+	login := func(id string, n *fakeNode, want int) {
+		t.Helper()
+		url, err := tb.loginURL(id)
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		if err != nil || url == "" || n.loginCalls != want {
+			t.Fatalf("%s: url %q err %v, %d logins, want %d", id, url, err, n.loginCalls, want)
+		}
+	}
+
+	watched := start("watched")
+	time.AfterFunc(300*time.Millisecond, func() { set(watched, "NeedsLogin", "https://control.example/a/x") })
+	login("watched", watched, 0)
+
+	// Seen running, then removed at the server: it does not log in by itself.
+	removed := start("removed")
+	set(removed, "Running", "")
+	if _, err := tb.nodeStatus("removed"); err != nil {
+		t.Fatal(err)
+	}
+	set(removed, "NeedsLogin", "")
+	login("removed", removed, 1)
+
+	out := start("out")
+	if err := tb.logout("out"); err != nil {
+		t.Fatal(err)
+	}
+	login("out", out, 1)
 }
 
 // NodeStatusFor is NodeStatus against a given bridge (tests only).

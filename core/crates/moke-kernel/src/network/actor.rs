@@ -537,6 +537,9 @@ pub(crate) struct Actor {
     pending: std::collections::BTreeMap<u64, Intent>,
     slot: Option<Channel>,
     pub(super) births: HashMap<String, u64>,
+    /// The login attempt whose auth key the running node was started with.
+    /// The node presents that key whenever it registers.
+    pub(super) keyed_by: Option<u64>,
     pub(super) gates: Arc<Gates>,
     slots: Arc<tokio::sync::Semaphore>,
     pub(super) records: HashMap<u64, Rec>,
@@ -604,6 +607,7 @@ pub(super) fn build(rt: Arc<Runtime>, id: String) -> (Actor, ActorRef, Inbox) {
         pending: Default::default(),
         slot: None,
         births: HashMap::new(),
+        keyed_by: None,
         records: HashMap::new(),
         uses: HashMap::new(),
         waiting: Vec::new(),
@@ -2046,6 +2050,7 @@ impl Actor {
             NetKind::Proxy => format!("p-{:x}-{due}", self.rt.instance),
         };
         let now = self.elapsed();
+        self.keyed_by = None;
         self.births.insert(id.clone(), due);
         self.m.start_sent(
             &id,
@@ -2219,7 +2224,9 @@ impl Actor {
         self.login_stopped(due, result);
         if result == Stop::Stopped {
             self.lost_instance(instance);
-            self.attempt_stranded();
+            if !self.login_restarts() {
+                self.attempt_stranded();
+            }
         }
         if result == Stop::Stopped && self.m.kind == NetKind::Tailnet {
             self.details = Default::default();
@@ -2232,6 +2239,7 @@ impl Actor {
             }
             _ => self.drive_retire(),
         }
+        self.login_restarted();
     }
 
     // ---- samples and readiness
@@ -2430,6 +2438,7 @@ impl Actor {
             if generation == self.m.generation {
                 self.details = details.unwrap_or_default();
                 self.see(claim.birth, generation, *s);
+                self.attempt_registered(s, unix);
             }
             if self.m.fence == 0 && self.rt.admitting() {
                 self.observe_login(ticket, s, unix);
