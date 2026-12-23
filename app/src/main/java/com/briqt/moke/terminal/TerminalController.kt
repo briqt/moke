@@ -158,7 +158,7 @@ open class TerminalController(
         view?.onEngineControl(control)
     }
 
-    internal fun onTextChanged() { onActivity?.invoke(); view?.onScreenUpdated() }
+    internal fun onTextChanged() { onActivity?.invoke(); view?.onEngineUpdated() }
     internal fun onTitleChanged(title: String) { onTitle(title) }
     /** A complete OSC 7 report. [column] is negative when its place on the screen is unknown. */
     internal fun onDirectoryAt(engine: TerminalEngine, uri: String, row: Int, column: Int, alternate: Boolean,

@@ -493,19 +493,19 @@ public final class TerminalView extends View {
     }
 
     public void onScreenUpdated() {
-        onScreenUpdated(false);
+        onEngineUpdated();
+        invalidate();
+        describeContent();
     }
 
-    public void onScreenUpdated(boolean skipScrolling) {
+    /** The engine has moved on. What it looks like now comes with a frame, and until then nothing new can be drawn. */
+    public void onEngineUpdated() {
         if (mEmulator == null) return;
 
         checkInputContext();
         syncViewport();
         // Following/Reading is explicit. Normal output never turns Reading into Following.
         scheduleMokeSearchRefresh();
-
-        invalidate();
-        if (mAccessibilityEnabled) setContentDescription(getText());
     }
 
     /**
