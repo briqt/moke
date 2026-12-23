@@ -3,6 +3,7 @@
 
 //! Direct TCP or a single use of a loopback SOCKS lease. Only direct TCP resolves names here.
 
+use std::io;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,6 +16,9 @@ use tokio::time::timeout;
 use crate::{DialTicket, Hop, IoKind, SshError};
 
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+// The system asks its name servers in turn and gives up by itself, usually
+// sooner. This bounds the wait where it does not.
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(30);
 // Let the network provider's 30-second dial return its classified error first.
 const SOCKS_TIMEOUT: Duration = Duration::from_secs(35);
 
@@ -72,7 +76,7 @@ async fn dial(
 ) -> Result<TcpStream, SshError> {
     let host = unbracketed(host);
     let Some(lease) = lease else {
-        return timeout(CONNECT_TIMEOUT, direct(host, port, keepalive)).await?;
+        return direct(host, port, keepalive).await;
     };
     let ticket = lease.ticket();
     match through_gateway(host, port, &ticket).await {
@@ -89,32 +93,46 @@ async fn dial(
 }
 
 async fn direct(host: &str, port: u16, keepalive: bool) -> Result<TcpStream, SshError> {
-    let unknown = SshError::Io {
-        kind: IoKind::UnknownHost,
-    };
-    let addrs = lookup_host((host, port))
-        .await
-        .map_err(|_| unknown.clone())?;
-    let mut last = unknown;
-    for addr in addrs {
+    let connect = |addr: SocketAddr| async move {
         let socket = if addr.is_ipv4() {
             TcpSocket::new_v4()
         } else {
             TcpSocket::new_v6()
-        };
-        let attempt = async {
-            let socket = socket?;
-            if keepalive {
-                socket.set_keepalive(true)?;
-            }
-            socket.connect(addr).await
-        };
-        match attempt.await {
-            Ok(stream) => return Ok(stream),
-            Err(e) => last = e.into(),
+        }?;
+        if keepalive {
+            socket.set_keepalive(true)?;
         }
-    }
-    Err(last)
+        socket.connect(addr).await
+    };
+    let lookup = lookup_host((host, port));
+    resolved(lookup, RESOLVE_TIMEOUT, connect, CONNECT_TIMEOUT).await
+}
+
+/// Connects to the first address that answers. A name that is slow to resolve
+/// takes nothing from the time all of them have for that.
+async fn resolved<A: IntoIterator<Item = SocketAddr>, T, C: Future<Output = io::Result<T>>>(
+    lookup: impl Future<Output = io::Result<A>>,
+    lookup_limit: Duration,
+    connect: impl Fn(SocketAddr) -> C,
+    connect_limit: Duration,
+) -> Result<T, SshError> {
+    let unknown = SshError::Io {
+        kind: IoKind::UnknownHost,
+    };
+    let Ok(Ok(addrs)) = timeout(lookup_limit, lookup).await else {
+        return Err(unknown);
+    };
+    timeout(connect_limit, async {
+        let mut last = unknown;
+        for addr in addrs {
+            match connect(addr).await {
+                Ok(stream) => return Ok(stream),
+                Err(e) => last = e.into(),
+            }
+        }
+        Err(last)
+    })
+    .await?
 }
 
 async fn through_gateway(
@@ -279,6 +297,35 @@ mod tests {
         assert_eq!(*hooks.asked.lock().unwrap(), ["before_dial", "open_dial"]);
         listener.set_nonblocking(false).unwrap();
         assert_eq!(listener.accept().unwrap().1, stream.local_addr().unwrap());
+    }
+
+    #[test]
+    fn a_slow_name_takes_nothing_from_the_time_to_connect() {
+        use std::future::pending;
+        let address = SocketAddr::from(([127, 0, 0, 1], 22));
+        let io = |kind| SshError::Io { kind };
+        let (none, ample) = (Duration::ZERO, Duration::from_secs(60));
+        let test = async {
+            // The name takes longer than there is to connect, which an address
+            // that answers at once does not need.
+            let slow = async {
+                for _ in 0..3 {
+                    let _ = timeout(none, pending::<()>()).await;
+                }
+                Ok([address])
+            };
+            let at_once = |to| async move { Ok(to) };
+            assert_eq!(resolved(slow, ample, at_once, none).await, Ok(address));
+            let never = pending::<io::Result<[SocketAddr; 1]>>();
+            let unresolved = resolved(never, none, at_once, ample).await;
+            assert_eq!(unresolved, Err(io(IoKind::UnknownHost)));
+            // All of the addresses share one limit.
+            let known = async { Ok([address, address]) };
+            let silent = |_| pending::<io::Result<()>>();
+            let unanswered = resolved(known, ample, silent, none).await;
+            assert_eq!(unanswered, Err(io(IoKind::Timeout)));
+        };
+        crate::runtime::block_on(async { timeout(Duration::from_secs(5), test).await.unwrap() });
     }
 
     /// Leases one loopback gateway and dials only through it.
