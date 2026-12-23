@@ -279,7 +279,9 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     /** 设置文件损坏后已恢复默认，等用户确认。 */
     val settingsStartedOver: StateFlow<Boolean> = settings.startedOver
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
-    fun confirmSettingsStartedOver() = viewModelScope.launch { settings.confirmStartedOver() }
+    fun confirmSettingsStartedOver() = viewModelScope.launch {
+        if (!settings.confirmStartedOver()) _networkNotice.value = str(R.string.sync_err_storage)
+    }
 
     /** 应用明暗主题 / 动态取色 / 键盘模式 / 关闭会话二次确认。 */
     val themeMode: StateFlow<ThemeMode> = settings.themeMode
