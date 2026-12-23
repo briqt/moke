@@ -28,6 +28,10 @@ pub struct FrameCell {
     pub frame_id: i64,
     pub row: i32,
     pub col: u16,
+    /// The rows that were on the screen, which may be fewer than the frame
+    /// holds: only those have been seen.
+    pub first_row: i32,
+    pub rows: i32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,7 +44,7 @@ pub enum Reject {
     Changed,
     /// A newer gesture, or a different selection identity, came first.
     Superseded,
-    /// The cell lies outside the frame window.
+    /// The cell lies outside the rows drawn, or those outside the frame.
     Bounds,
 }
 
@@ -340,6 +344,8 @@ impl Frames {
 /// One drawn frame related to the current grid.
 struct Relation<'a> {
     shown: &'a Shown,
+    /// The rows of the frame that were on the screen.
+    seen: std::ops::Range<i64>,
     /// Current shift minus the frame's shift.
     delta: i32,
 }
@@ -419,7 +425,11 @@ impl Terminal {
             return Ok(Rejected(Reject::UnknownFrame));
         };
         let s = &shown.stamp;
-        if !(s.first_row..s.first_row + s.row_count).contains(&at.row)
+        let held = i64::from(s.first_row)..i64::from(s.first_row) + i64::from(s.row_count);
+        let seen = i64::from(at.first_row)..i64::from(at.first_row) + i64::from(at.rows);
+        if seen.start < held.start
+            || seen.end > held.end
+            || !seen.contains(&at.row.into())
             || i32::from(at.col) >= s.columns
         {
             return Ok(Rejected(Reject::Bounds));
@@ -444,7 +454,7 @@ impl Terminal {
             return Ok(Rejected(Reject::Changed));
         }
         Ok(Outcome::Done((
-            Relation { shown, delta },
+            Relation { shown, seen, delta },
             Point {
                 row: y,
                 col: at.col,
@@ -452,15 +462,14 @@ impl Terminal {
         )))
     }
 
-    /// P: visible in the frame and unchanged, or already in history then.
+    /// P: seen in the frame and unchanged, or already in history then.
     fn proven(&self, relation: &Relation<'_>, y: i32, digest: Option<u64>) -> Result<bool> {
         if y < -(self.history()? as i32) || y >= i32::from(self.size.rows) {
             return Ok(false);
         }
         let then = i64::from(y) + i64::from(relation.delta);
-        if let Some(expected) = i32::try_from(then)
-            .ok()
-            .and_then(|t| relation.shown.digest(t))
+        if relation.seen.contains(&then)
+            && let Some(expected) = relation.shown.digest(then as i32)
         {
             let digest = match digest {
                 Some(d) => d,

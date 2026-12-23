@@ -10,7 +10,7 @@ use crate::{Style, Width};
 
 pub(super) const MAX_PART: usize = 8 << 20;
 /// Header bytes before the rows, excluding the session ID text.
-pub(super) const HEADER: usize = 1242;
+pub(super) const HEADER: usize = 1240;
 const MAX_TOTAL: usize = 64 << 20;
 
 fn number(bytes: &mut Vec<u8>, value: usize) {
@@ -51,7 +51,6 @@ impl Snapshot {
         ] {
             b.extend_from_slice(&n.to_le_bytes());
         }
-        b.extend_from_slice(&stamp.fraction_q16.to_le_bytes());
         for n in [
             self.sequence,
             self.palette_version,

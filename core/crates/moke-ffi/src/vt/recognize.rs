@@ -382,14 +382,14 @@ mod tests {
             row_count: 4,
             columns: 32,
             terminal_rows: 4,
-            fraction_q16: 0,
         };
         term.frame_part(VtFrameRequest {
             session_id: "demo".into(),
             binding: 1,
             window_id: 1,
             first_row: 0,
-            fraction_q16: 0,
+            shift: None,
+            extra_rows: 0,
             base_id: 0,
             pending_id: 0,
             part: 0,

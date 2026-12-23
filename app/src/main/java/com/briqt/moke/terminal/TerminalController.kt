@@ -984,7 +984,7 @@ open class TerminalController(
             // The viewport moved under a handle: report it again once a frame is drawn at the viewport it moved to.
             val target = held.dragTarget
             val again = held.dragAgain
-            if (target != null && again != null && dragTargetDrawn(target.first, target.second, frame.firstRow(), frame.fraction())) {
+            if (target != null && again != null && dragTargetDrawn(target.first, target.second, screen.drawnRow, frame.fraction())) {
                 held.dragTarget = null
                 held.dragAgain = null
                 drag(held, again.first, again.second, again.third - v.translationY, scrolled = false)
@@ -1180,11 +1180,9 @@ internal fun heldRoute(card: Boolean, action: TextAction, drawnKind: Int, free: 
     else -> HeldRoute.HIT
 }
 
-/** Whether a frame drawn at ([frameFirstRow], [frameFraction]) shows the viewport ([top], [fraction]) a handle moved to. */
-internal fun dragTargetDrawn(top: Int, fraction: Float, frameFirstRow: Int, frameFraction: Float): Boolean {
-    val wanted = if (top == 0) 0 else (fraction * 65536).toInt().coerceIn(0, 65535)
-    return frameFirstRow == top && Math.round(frameFraction * 65536) == wanted
-}
+/** Whether what is drawn from ([drawnRow], [drawnFraction]) on is the viewport ([top], [fraction]) a handle moved to. */
+internal fun dragTargetDrawn(top: Int, fraction: Float, drawnRow: Int, drawnFraction: Float): Boolean =
+    drawnRow == top && drawnFraction == if (top == 0) 0f else fraction
 
 /**
  * The menu of an engine-held selection. A click checks its item while the selection still stands; a paste then

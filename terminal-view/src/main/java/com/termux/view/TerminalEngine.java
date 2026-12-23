@@ -69,9 +69,18 @@ public interface TerminalEngine {
 
     /** Shows the rows from top on, asking for a frame when they changed. */
     void viewport(long binding, int top, float fraction);
-    /** Shows the same rows and returns the newest complete frame, or null while there is none for this size. */
+    /** As {@link #viewport}, for a gesture that may move on from there: the rows next to these are wanted too. */
+    void scroll(long binding, int top, float fraction);
+    /**
+     * Shows the same rows and returns the newest complete frame, or null while there is none for this size. The
+     * frame is drawn from those rows on as soon as it holds them.
+     */
     DrawSource frame(long binding, int top, float fraction);
     /** The frame was drawn. */
     void displayed(DrawSource frame);
+    /** {@link #getDrawnRow} while nothing is drawn, or still the rows of a screen that was left. */
+    int NOT_DRAWN = Integer.MIN_VALUE;
+    /** The row drawn first: behind the viewport as long as its rows are not here. */
+    int getDrawnRow();
     void detachView(long binding);
 }

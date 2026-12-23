@@ -99,7 +99,6 @@ impl<'a> Reader<'a> {
             row_count: self.int()?,
             columns: self.int()?,
             terminal_rows: self.int()?,
-            fraction_q16: u16::from_le_bytes(self.array()?),
         };
         let meta = Metadata {
             revisions: [self.id()?, self.id()?, self.id()?, self.id()?],
@@ -122,8 +121,8 @@ impl<'a> Reader<'a> {
                 && (0..=50000 - stamp.terminal_rows).contains(&meta.history)
                 && (!stamp.alternate || meta.history == 0)
                 && (-meta.history..=0).contains(&stamp.first_row)
-                && (stamp.first_row != 0 || stamp.fraction_q16 == 0)
-                && stamp.row_count == stamp.terminal_rows + i32::from(stamp.fraction_q16 != 0)
+                && (stamp.terminal_rows..=stamp.terminal_rows - stamp.first_row)
+                    .contains(&stamp.row_count)
                 && i64::from(stamp.columns) * i64::from(stamp.row_count) <= 1_048_576
                 && (0..stamp.terminal_rows).contains(&meta.cursor.0)
                 && (0..stamp.columns).contains(&meta.cursor.1)
@@ -422,7 +421,8 @@ pub(super) fn request(base: i64) -> VtFrameRequest {
         binding: 1,
         window_id: 1,
         first_row: 0,
-        fraction_q16: 0,
+        shift: None,
+        extra_rows: 0,
         base_id: base,
         pending_id: 0,
         part: 0,

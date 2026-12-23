@@ -1,0 +1,607 @@
+package com.briqt.moke.terminal
+
+import android.app.Activity
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Looper
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.accessibility.AccessibilityManager
+import android.widget.FrameLayout
+import androidx.test.core.app.ApplicationProvider
+import com.briqt.moke.MokeApplication
+import com.briqt.moke.core.uniffi.*
+import com.briqt.moke.data.Host
+import com.briqt.moke.data.HostProtocol
+import com.briqt.moke.data.StoreResult
+import com.briqt.moke.data.summary
+import com.briqt.moke.ui.PreviewTestStorage
+import com.briqt.moke.ui.finishTerminalApplication
+import com.termux.view.ScrollViewport
+import com.termux.view.TerminalEngine
+import com.termux.view.TerminalView
+import com.termux.view.textselection.TextSelectionCursorController
+import com.termux.view.textselection.TextSelectionHandleView
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.time.Duration
+import java.util.function.IntConsumer
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowToast
+
+/**
+ * A gesture over the history of a terminal, drawn as a view does it: move, then draw what the screen has. The far end
+ * is a socket of the test, so that it decides what comes when.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = MokeApplication::class, shadows = [PreviewTestStorage::class])
+class KernelScrollTest {
+    private val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+
+    @After fun finishApplication() = finishTerminalApplication(timeoutMs = 20_000L)
+
+    private class Hand(val session: TermSession, private val peer: OutputStream, private val lines: Int) {
+        val screen = session.session.emulator as KernelScreen
+        /** Where the history began with all of the numbered lines there. */
+        var origin = 0L
+        private val view = ScrollViewport()
+
+        private fun observe() = screen.screen.run { view.observe(historyShift, historyGeneration, activeTranscriptRows) }
+        val top get() = view.topRow()
+        private val fraction get() = view.fraction().toFloat()
+
+        /** The finger goes down, or moves by [rows]. */
+        fun touch() { observe(); screen.scroll(1, top, fraction) }
+        fun drag(rows: Double) {
+            observe()
+            view.movePixels(rows, 1.0)
+            screen.scroll(1, top, fraction)
+        }
+        fun jump(row: Double) {
+            observe()
+            view.setPosition(row)
+            screen.viewport(1, top, fraction)
+        }
+
+        /** Draws a refresh. The frame drawn, or null while there is none. */
+        fun draw(): VtFrame? {
+            observe()
+            return (screen.frame(1, top, fraction) as VtFrame?)?.also { screen.displayed(it) }
+        }
+        /** Whether what is drawn is exactly where the hand is. */
+        fun exact(frame: VtFrame?) = frame != null && screen.drawnRow == top && frame.fraction() == fraction
+        fun first() = checkNotNull(screen.drawn).run { line(firstRow()).text() }
+        /** The number of the line that belongs there. */
+        fun number() = lines - ROWS + 1 + top + (screen.screen.historyShift - origin)
+        fun right() = first() == "line ${number()}"
+        fun feed(text: String) { peer.write(text.toByteArray()); peer.flush() }
+
+        private var mark = 0
+        /** Ends [text] with a title of its own, which the screen has once it has all that came before. */
+        fun mark(text: String): String {
+            peer.write("$text\u001b]2;mark ${++mark}\u0007".toByteArray())
+            peer.flush()
+            return "mark $mark"
+        }
+        /** Whether nothing was asked for that is not here. */
+        fun settled() = !(FETCHING.get(screen) as Boolean)
+    }
+
+    /** Until [text] has come through and everything asked for since is here. */
+    private suspend fun Hand.all(text: String = "") {
+        val title = mark(text)
+        until(title) { draw(); screen.title == title && settled() }
+        draw()
+    }
+
+    private suspend fun until(label: String, condition: () -> Boolean) {
+        val limit = System.nanoTime() + 20_000_000_000L
+        while (!condition()) {
+            check(System.nanoTime() < limit) { label }
+            settle()
+        }
+    }
+    /** The same with a clock that goes slower than the real one, a refresh at a time. */
+    private suspend fun soon(label: String, condition: () -> Boolean) {
+        val start = System.nanoTime()
+        var refreshes = 0L
+        while (!condition()) {
+            val waited = System.nanoTime() - start
+            check(waited < 20_000_000_000L) { label }
+            val next = waited / 100_000_000L >= refreshes
+            if (next) refreshes++
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(if (next) 20 else 0))
+            yield()
+        }
+    }
+    private suspend fun settle() {
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(4))
+        yield()
+    }
+    /** [lines] numbered lines, the last one on the last row of a screen of 40 by [ROWS]. */
+    private fun terminal(lines: Int, test: suspend Hand.() -> Unit) = runBlocking {
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
+            val host = Host(hostProtocol = HostProtocol.TELNET, host = "127.0.0.1", port = server.localPort)
+            assertTrue(app.kernelStores.putHost(host, false) is StoreResult.Saved)
+            val session = app.sessions.open(host.summary(), networkEpoch = 0, ephemeral = true)
+            try {
+                session.session.updateSize(40, ROWS, 8, 16)
+                server.soTimeout = 20_000
+                withContext(Dispatchers.IO) { server.accept() }.use { peer ->
+                    val hand = Hand(session, peer.getOutputStream(), lines)
+                    hand.screen.viewport(1, 0, 0f)
+                    // Without what was written while it connected.
+                    hand.all("\u001b[H\u001b[2J\u001b[3J" + (1..lines).joinToString("\r\n") { "line $it" })
+                    assertTrue(hand.screen.visibleText(0).endsWith("line $lines"))
+                    assertEquals(lines - ROWS, hand.screen.screen.activeTranscriptRows)
+                    hand.origin = hand.screen.screen.historyShift
+                    hand.test()
+                }
+            } finally {
+                app.sessions.close(session.id)
+            }
+        }
+    }
+
+    /** Half a screen is held beyond what is drawn on either side, or all there is. */
+    private fun Hand.roomy(): Boolean {
+        val frame = draw() ?: return false
+        val (held, history) = frame.stamp to frame.historyDepth()
+        val first = frame.firstRow() - ROWS / 2
+        val end = frame.firstRow() + frame.rowCount() + ROWS / 2
+        return exact(frame) && held.firstRow <= maxOf(first, -history) &&
+            held.firstRow + held.rowCount >= minOf(end, ROWS)
+    }
+
+    @Test(timeout = 60_000) fun everyMoveIsDrawnAtOnceAndMostNeedNoFrame() = terminal(400) {
+        touch()
+        until("rows above the screen") { roomy() }
+        assertEquals(2 * ROWS, checkNotNull(screen.drawn).stamp.rowCount)
+        val frames = mutableSetOf<Long>()
+        // Slowly up and down again, a refresh after each move.
+        for (step in 1..600) {
+            drag(if (step <= 400) -0.37 else 0.37)
+            val frame = checkNotNull(draw())
+            assertTrue("step $step", exact(frame))
+            assertTrue("step $step", right())
+            // What is read out or copied has no row that is not on the screen.
+            val lines = screen.visibleText(top).lines()
+            assertEquals(ROWS + (if (frame.fraction() > 0f) 1 else 0), lines.size)
+            assertEquals("line ${400 - ROWS + top + lines.size}", lines.last())
+            frames += frame.stamp.frameId
+            until("the next rows") { roomy() }
+        }
+        assertTrue("${frames.size} frames for 222 rows", frames.size in 10..60)
+
+        var pressed: VtPress? = null
+        val word = checkNotNull(screen.drawn).firstRow() + 2
+        assertTrue(screen.press(word, 6, true, SelectionCaps(false, false, false), SelectionEvidence()) { pressed = it })
+        until("a word is held") { draw(); pressed != null && screen.held?.let(screen::drawnRecord) != null }
+        var copied: VtCopy? = null
+        assertTrue(screen.copyRange(checkNotNull(screen.held)) { text, _ -> copied = text })
+        until("the word is copied") { copied != null }
+        assertEquals("${400 - ROWS + 3 + top}", (copied as VtCopy.Text).text)
+    }
+
+    /**
+     * Output comes in [batches], and what is drawn stays the same rows. Those that went out of a full history may
+     * stay until the next ones are here.
+     */
+    private suspend fun Hand.read(batches: Int, move: (Int) -> Double?) {
+        var last = number()
+        assertTrue(right())
+        for (batch in 1..batches) {
+            feed("more $batch\r\n".repeat(batch % 4 + 1))
+            val moved = move(batch)?.also { drag(it) }
+            repeat(6) {
+                val frame = checkNotNull(draw())
+                if (moved != null) assertTrue("batch $batch", exact(frame))
+                val shown = first().removePrefix("line ").toLong()
+                if (top > ROWS - 2000) assertEquals("batch $batch", number(), shown)
+                else assertTrue("batch $batch: $shown", shown in last..number())
+                last = shown
+                settle()
+            }
+        }
+        all()
+        assertTrue(exact(draw()) && right())
+    }
+
+    @Test(timeout = 60_000) fun outputMovesNoRowThatIsRead() = terminal(1000) {
+        drag(-600.4)
+        until("the history") { roomy() }
+        read(40) { if (it % 2 == 0) 0.2 else -0.2 }
+        // Long after the last touch, frames hold no more than what is drawn.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        read(40) { null }
+        val frame = checkNotNull(screen.drawn)
+        assertEquals(frame.rowCount(), frame.stamp.rowCount)
+        assertEquals(frame.rowCount(), screen.visibleText(top).lines().size)
+    }
+
+    @Test(timeout = 60_000) fun theOldestRowsOfAFullHistoryLeaveOneByOne() = terminal(1990) {
+        drag(-1960.0)
+        until("the history") { roomy() }
+        read(30) { if (it < 15) -0.1 else null }
+        assertEquals(2000 - ROWS, screen.screen.activeTranscriptRows)
+        assertEquals("the oldest row is drawn first", ROWS - 2000, top)
+        assertEquals(ROWS, screen.visibleText(top).lines().size)
+    }
+
+    @Test(timeout = 60_000) fun aGestureAheadOfTheRowsStopsAtTheLastOneAndAJumpDoesNot() = terminal(400) {
+        touch()
+        until("rows above the screen") { roomy() }
+        drag(-100.5)
+        val edge = checkNotNull(draw())
+        assertEquals(edge.stamp.firstRow, edge.firstRow())
+        assertEquals(ROWS, screen.visibleText(-ROWS).lines().size)
+        until("the rows it went to") { exact(draw()) }
+        assertTrue(right() && top == -101)
+        // From far away nothing is drawn on the way.
+        val old = first()
+        jump(-300.0)
+        until("the rows jumped to") {
+            val there = exact(draw())
+            assertTrue(if (there) right() else first() == old)
+            there
+        }
+        jump(0.0)
+        until("the last rows") { exact(draw()) }
+        assertTrue(right())
+    }
+
+    @Test(timeout = 60_000) fun onlyAGestureOverHistoryAsksForMoreRows() = terminal(400) {
+        fun held() = checkNotNull(screen.drawn).stamp.run { frameId to rowCount }
+        // Following output, and at rest in the history.
+        assertEquals(ROWS, held().second)
+        all("\r\nnext")
+        assertTrue(right() && held().second == ROWS)
+        jump(-50.5)
+        until("history") { exact(draw()) && settled() }
+        assertEquals(ROWS + 1, held().second)
+        val still = held()
+        repeat(20) { draw(); assertTrue(settled()) }
+        assertEquals(still, held())
+    }
+
+    @Test(timeout = 60_000) fun aTouchAsksOnceAndAMoveForAWhile() = terminal(400) {
+        gated { gate, now ->
+            var version = now.update.textVersion
+            // What the next frame asks for after something came from the far end.
+            suspend fun next(): UInt {
+                val before = gate.asked.size
+                screen.project(gate, now.copy(update = now.update.copy(textVersion = ++version)))
+                soon("the next request") { gate.asked.size > before }
+                soon("its frame") { settled() }
+                return gate.asked.last().extraRows
+            }
+            touch()
+            soon("the rows above") { gate.asked.size == 1 && settled() }
+            assertEquals(ROWS, gate.asked.single().extraRows.toInt())
+            assertEquals(0u, next())
+            drag(-3.0)
+            soon("the rows around") { settled() }
+            assertEquals(ROWS + 3, gate.asked.last().extraRows.toInt())
+            assertEquals(ROWS + 3, next().toInt())
+            assertEquals("rows are named by the count they were seen with", now.update.shift, gate.asked.last().shift)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+            assertEquals(0u, next())
+            // Back at the last row there is only output to follow, until the finger goes on.
+            drag(-1.0)
+            assertEquals(ROWS + 4, next().toInt())
+            drag(4.0)
+            assertEquals(0, top)
+            assertEquals(0u, next())
+            touch()
+            soon("the rows above again") { settled() }
+            drag(-0.5)
+            assertTrue(exact(draw()) && right())
+            // Another view starts without the gesture of the one before.
+            drag(-1.0)
+            screen.detachView(1)
+            screen.viewport(2, 0, 0f)
+            var frame: VtFrame? = null
+            soon("a frame for it") { frame = screen.frame(2, 0, 0f) as VtFrame?; frame != null }
+            assertEquals(ROWS, checkNotNull(frame).stamp.rowCount)
+        }
+    }
+
+    @Test(timeout = 60_000) fun anotherSizeOrScreenLeavesNothingAround() = terminal(400) {
+        touch()
+        until("rows above the screen") { roomy() && settled() }
+        session.session.updateSize(30, ROWS - 2, 8, 16)
+        assertNull(draw())
+        until("the new size") { draw()?.terminalRows() == ROWS - 2 }
+        assertEquals(ROWS - 2, screen.visibleText(top).lines().size)
+        // The other screen has no history: a touch asks for nothing.
+        session.session.updateSize(40, ROWS, 8, 16)
+        all("\u001b[?1049h\u001b[Hfull")
+        val full = checkNotNull(screen.drawn)
+        assertTrue(full.alternate() && first() == "full" && full.stamp.rowCount == ROWS)
+        touch()
+        assertTrue(settled())
+    }
+
+    /** The terminal's own handle, with a stop before each part and each confirmation. */
+    private class Gate(val real: TerminalHandle) : TerminalHandle(NoHandle) {
+        var part = CompletableDeferred(Unit)
+        var confirm = CompletableDeferred(Unit)
+        val asked = mutableListOf<VtFrameRequest>()
+        var refuse: (VtFrameRequest) -> Boolean = { false }
+        override suspend fun framePart(q: VtFrameRequest): ByteArray {
+            val stop = part
+            withContext(Dispatchers.Main) { asked += q }
+            stop.await()
+            if (refuse(q)) throw VtException.Limit()
+            return real.framePart(q)
+        }
+        override suspend fun confirm(stamp: VtFrameStamp) {
+            confirm.await()
+            real.confirm(stamp)
+        }
+    }
+
+    /** Puts a gate before the terminal. It stays as long as nothing comes from the far end. */
+    private suspend fun Hand.gated(test: suspend (Gate, TerminalProjection) -> Unit) {
+        val handle = checkNotNull(app.kernelHost.start().terminal(checkNotNull(session.transport.root)))
+        try {
+            val gate = Gate(handle)
+            val now = handle.next(0uL)
+            // A state that is still on its way would put the terminal's own handle back.
+            until("the last state") { STATE.get(screen) == now.update.copy(events = emptyList()) }
+            screen.project(gate, now)
+            until("the frame of the gate") { draw(); settled() }
+            gate.asked.clear()
+            test(gate, now)
+        } finally {
+            handle.close()
+        }
+    }
+
+    @Test(timeout = 60_000) fun aFrameThatComesAfterTheWayBackChangesNothing() = terminal(400) {
+        gated { gate, _ ->
+            touch()
+            until("rows above the screen") { roomy() && settled() }
+            for (stop in listOf("part", "confirm")) {
+                val wait = CompletableDeferred<Unit>()
+                if (stop == "part") gate.part = wait else gate.confirm = wait
+                // Rows are asked for that end above the last one, and then nobody wants them.
+                gate.asked.clear()
+                drag(-ROWS - 1.0)
+                draw()
+                until("the request") { gate.asked.size == 1 }
+                jump(0.0)
+                // They come, and the ones that are asked for in their place do not yet.
+                val next = CompletableDeferred<Unit>()
+                gate.part = next
+                wait.complete(Unit)
+                until("another request") { gate.asked.size == 2 }
+                assertTrue(stop, exact(draw()) && right())
+                next.complete(Unit)
+                until("all frames") { assertTrue(stop, exact(draw()) && right()); settled() }
+                assertEquals(0, gate.asked.last().run { firstRow + extraRows.toInt() })
+                assertEquals(2, gate.asked.size)
+                touch()
+                until("rows above the screen") { roomy() && settled() }
+            }
+        }
+    }
+
+    @Test(timeout = 60_000) fun aLateFrameDoesNotPullTheWayBackAwayAgain() = terminal(400) {
+        gated { gate, _ ->
+            touch()
+            until("rows above the screen") { roomy() && settled() }
+            drag(-13.0)
+            until("rows around the screen") { roomy() && settled() }
+            assertEquals(-25 to 36, checkNotNull(screen.drawn).stamp.run { firstRow to rowCount })
+            // On the way up more rows are asked for, and the finger turns round before they are here.
+            gate.asked.clear()
+            val wait = CompletableDeferred<Unit>()
+            gate.confirm = wait
+            drag(-8.0)
+            draw()
+            until("the request") { gate.asked.size == 1 }
+            assertEquals(-33, gate.asked.single().firstRow)
+            drag(21.0)
+            draw()
+            assertEquals("the last row held", -1, screen.drawnRow)
+            // Neither they nor the rows before reach the last one. Those that are closer stay.
+            val next = CompletableDeferred<Unit>()
+            gate.part = next
+            wait.complete(Unit)
+            until("another request") { gate.asked.size == 2 }
+            draw()
+            assertEquals(-1, screen.drawnRow)
+            next.complete(Unit)
+            until("the last row") { draw(); assertTrue(screen.drawnRow >= -1); exact(screen.drawn) && settled() }
+            assertTrue(right())
+        }
+    }
+
+    @Test(timeout = 60_000) fun anotherScreenLeavesTheOldRowsWhereTheyWere() = terminal(400) {
+        gated { gate, now ->
+            drag(-5.0)
+            until("rows around the screen") { roomy() && settled() }
+            val drawn = checkNotNull(screen.drawn)
+            val text = first()
+            val update = now.update
+            val other = update.copy(alternate = true, screenEpoch = update.screenEpoch + 1, history = 0, shift = 0)
+            val cleared = update.copy(historyGeneration = update.historyGeneration + 1, history = 0, shift = 0)
+            for (next in listOf(other, cleared)) {
+                gate.part = CompletableDeferred()
+                screen.project(gate, now.copy(update = next))
+                assertSame(drawn, draw())
+                assertEquals(-5, drawn.firstRow())
+                assertEquals(text, first())
+                // It is no row of the new screen, whatever that one starts with.
+                assertEquals(TerminalEngine.NOT_DRAWN, screen.drawnRow)
+                assertEquals("", screen.visibleText(0))
+                gate.part.cancel()
+            }
+        }
+    }
+
+    @Test(timeout = 60_000) fun aPressKnowsOnlyTheRowsOnTheScreen() = terminal(400) {
+        // The address goes on in the row after the last one that is drawn.
+        val address = "https://example.org/" + "a".repeat(40)
+        all("\r\n$address")
+        drag(-1.0)
+        until("rows around the screen") { roomy() && settled() }
+        val frame = checkNotNull(screen.drawn)
+        assertTrue(frame.stamp.firstRow + frame.stamp.rowCount > frame.firstRow() + frame.rowCount())
+        suspend fun pressed(): String {
+            var found: VtPress? = null
+            val row = checkNotNull(screen.drawn).run { firstRow() + rowCount() - 1 }
+            assertTrue(screen.press(row, 5, true, SelectionCaps(true, false, false), SelectionEvidence()) { found = it })
+            until("a hit") { draw(); found != null }
+            return checkNotNull((found as VtPress.Selected).hit).copyText
+        }
+        assertEquals(address.take(40), pressed())
+    }
+
+    @Test(timeout = 60_000) fun aFrameTooLargeWithTheRowsAroundIsMadeWithoutThem() = terminal(400) {
+        gated { gate, _ ->
+            gate.refuse = { it.extraRows > 1u }
+            for (step in 1..20) {
+                drag(-0.7)
+                until("step $step") { exact(draw()) }
+                assertTrue(right())
+            }
+            assertEquals("asked once, then not again", 1, gate.asked.count(gate.refuse))
+            assertNull(ShadowToast.getTextOfLatestToast())
+        }
+    }
+
+    /** The same through a view: its touches ask for the rows, and handles stay with what it draws. */
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test(timeout = 60_000) fun aViewDrawsUnderTheFingerAndKeepsHandlesOnTheScreen(): Unit = runBlocking {
+        val window = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = window.get()
+        val controller = TerminalController(activity)
+        shadowOf(activity.getSystemService(AccessibilityManager::class.java)).setEnabled(true)
+        val view = TerminalView(activity, null)
+        var told = 0
+        view.mokeOnTopRowChanged = IntConsumer { told = it }
+        val sample = (1..300).joinToString("\r\n") { "word $it" }
+        val session = HostTerminalSession(PreviewTransport(activity, sample.toByteArray()), controller)
+        val canvas = Canvas(Bitmap.createBitmap(600, 400, Bitmap.Config.ARGB_8888))
+        val cursors = TerminalView::class.java.getDeclaredMethod("getTextSelectionCursorController")
+            .apply { isAccessible = true }.invoke(view) as TextSelectionCursorController
+        val end = TextSelectionCursorController::class.java.getDeclaredField("mEndHandle")
+            .apply { isAccessible = true }.get(cursors) as TextSelectionHandleView
+        var y = 0f
+        var began = 0L
+        fun touch(action: Int, by: Float = 0f) {
+            y = if (action == MotionEvent.ACTION_DOWN) by else y + by
+            if (action == MotionEvent.ACTION_DOWN) began = SystemClock.uptimeMillis()
+            val event = MotionEvent.obtain(began, SystemClock.uptimeMillis(), action, 100f, y, 0)
+            event.source = InputDevice.SOURCE_TOUCHSCREEN
+            try { view.onTouchEvent(event) } finally { event.recycle() }
+        }
+        try {
+            controller.view = view
+            view.setTerminalViewClient(controller)
+            view.setTextSize(16)
+            view.isFocusableInTouchMode = true
+            activity.setContentView(view, FrameLayout.LayoutParams(600, 400))
+            window.windowFocusChanged(true)
+            view.layout(0, 0, 600, 400)
+            view.attachSession(session)
+            val screen = session.emulator as KernelScreen
+            fun drawn(): VtFrame {
+                view.draw(canvas)
+                return checkNotNull(screen.drawn)
+            }
+            fun exact() = drawn().fraction() == view.viewportFraction() && screen.drawnRow == view.topRow
+            until("the last word") {
+                view.draw(canvas)
+                screen.visibleText(0).contains("word 300") && !(FETCHING.get(screen) as Boolean)
+            }
+            assertEquals(screen.rows, drawn().stamp.rowCount)
+
+            suspend fun slide(by: Float, moves: Int) {
+                touch(MotionEvent.ACTION_DOWN, if (by > 0) 50f else 350f)
+                until("rows around the screen") { drawn().stamp.rowCount > screen.rows + 1 }
+                repeat(moves) {
+                    touch(MotionEvent.ACTION_MOVE, by)
+                    assertTrue("move $it", exact())
+                    settle()
+                }
+                // It rests before it lifts, so nothing goes on by itself.
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
+                touch(MotionEvent.ACTION_MOVE)
+                touch(MotionEvent.ACTION_UP)
+            }
+            slide(7f, 40)
+            assertTrue("${view.topRow}", view.topRow < -5)
+
+            // Others hear of the rows that are drawn, and of nothing that is still to come or was around them.
+            fun heard(row: Int) {
+                shadowOf(Looper.getMainLooper()).idle()
+                assertEquals(row, told)
+                assertEquals(screen.visibleText(row), view.contentDescription.toString())
+                assertEquals(drawn().rowCount(), view.contentDescription.lines().size)
+            }
+            val first = view.topRow
+            assertTrue(view.viewportFraction() > 0f)
+            heard(first)
+            drawn()
+            assertFalse(view.isDirty)
+            view.setTopRow(first)
+            assertTrue("no frame comes that would have it drawn", view.isDirty)
+            assertTrue(exact())
+            heard(first)
+            view.setTopRow(-200)
+            drawn()
+            assertEquals(first, screen.drawnRow)
+            heard(first)
+            until("the rows far away") { exact() }
+            heard(-200)
+            view.setTopRow(first)
+            until("the way back") { exact() }
+
+            val press = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, view.mRenderer.fontWidth * 2,
+                view.getPointY(view.topRow + screen.rows - 6) + view.mRenderer.fontLineSpacing / 2f, 0)
+            press.source = InputDevice.SOURCE_TOUCHSCREEN
+            try { assertTrue(controller.onLongPress(press)) } finally { press.recycle() }
+            until("handles") { drawn(); cursors.isActive && end.isShowing }
+            // Pulled along at the edge, the end stays on the last row that is drawn.
+            repeat(4) { step ->
+                val top = view.topRow
+                cursors.updatePosition(end, 60, view.height - 1)
+                until("step $step") { exact() && drawn().run { selectionEndRow() == firstRow() + screen.rows - 1 } }
+                assertEquals(top + 1, view.topRow)
+            }
+            // Scrolled below the screen, it takes its handle along, though the frame still has its row.
+            slide(7f, 30)
+            until("the last move") { exact() }
+            val below = drawn()
+            assertTrue(below.selectionEndRow() >= below.firstRow() + below.rowCount())
+            assertTrue(below.selectionEndRow() < below.stamp.firstRow + below.stamp.rowCount)
+            assertFalse(end.isShowing)
+        } finally {
+            view.dismissTextSelectionMode()
+            session.dispose()
+            window.pause().stop().destroy()
+        }
+    }
+}
+
+private const val ROWS = 12
+private val FETCHING = KernelScreen::class.java.getDeclaredField("fetching").apply { isAccessible = true }
+private val STATE = KernelScreen::class.java.getDeclaredField("state").apply { isAccessible = true }

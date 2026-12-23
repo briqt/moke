@@ -23,7 +23,6 @@ pub struct VtFrameStamp {
     pub row_count: i32,
     pub columns: i32,
     pub terminal_rows: i32,
-    pub fraction_q16: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,7 +31,12 @@ pub struct VtFrameRequest {
     pub binding: i64,
     pub window_id: i64,
     pub first_row: i32,
-    pub fraction_q16: u16,
+    /// The `shift` that `first_row` was counted with. What has moved up since,
+    /// or out of the history, is followed there. `None` counts from now.
+    pub shift: Option<i64>,
+    /// Rows wanted besides as many as the screen has. The last one is at most
+    /// the last of the screen.
+    pub extra_rows: u32,
     pub base_id: i64,
     pub pending_id: i64,
     pub part: u32,
@@ -197,7 +201,6 @@ impl VtFrameStamp {
             && self.layout_epoch == old.layout_epoch
             && self.history_generation == old.history_generation
             && self.shift >= old.shift
-            && self.row_count == old.row_count
             && self.columns == old.columns
             && self.terminal_rows == old.terminal_rows
     }
@@ -235,7 +238,14 @@ impl Terminal {
         let (raw, alternate) = self.screen;
         let history = self.depth(raw, alternate) as i32;
         let rows = i32::from(self.size.rows);
-        let first = request.first_row;
+        let first = match request.shift {
+            None => request.first_row,
+            Some(then) => {
+                let moved = (self.shift as i64).saturating_sub(then).max(0);
+                let first = i64::from(request.first_row).saturating_sub(moved);
+                first.max((-history).into()) as i32
+            }
+        };
         let cols = self.size.cols;
         if request.session_id.is_empty()
             || request.binding <= 0
@@ -243,14 +253,14 @@ impl Terminal {
             || request.base_id < 0
             || first > 0
             || first < -history
-            || (first == 0 && request.fraction_q16 != 0)
+            || request.extra_rows > first.unsigned_abs()
         {
             return Err(Error::Bounds);
         }
         if request.session_id.len() > 4096 {
             return Err(Error::Limit);
         }
-        let count = rows + i32::from(request.fraction_q16 != 0);
+        let count = rows + request.extra_rows as i32;
         if count as usize * usize::from(cols) > 1_048_576 {
             return Err(Error::Limit);
         }
@@ -315,7 +325,6 @@ impl Terminal {
             row_count: count,
             columns: cols.into(),
             terminal_rows: rows,
-            fraction_q16: request.fraction_q16,
         };
         let old = f.published.as_ref();
         let [input, encoding, _] = native.frame_revisions();

@@ -16,7 +16,7 @@ private const val SHADOWED = 4
 internal const val RUN_BYTES = 38
 internal const val ROW_HEADER = 21
 /** Header bytes before the rows, excluding the session ID text. */
-internal const val FRAME_HEADER = 1242
+internal const val FRAME_HEADER = 1240
 /** Bytes of the selection record that ends the header. */
 internal const val SELECTION_RECORD = 33
 
@@ -57,15 +57,28 @@ internal class VtFrame(
     override fun selectionStartColumn() = selection.cells[1]
     override fun selectionEndRow() = selection.cells[2]
     override fun selectionEndColumn() = selection.cells[3]
-    private var focusRow = Int.MIN_VALUE
-    override fun searchFocusRow() = focusRow
+    /** The rows held, from the stamp's first one on. Only some of them may be drawn. */
     val lines = ArrayList<VtLine>(stamp.rowCount)
-    internal fun addLine(line: VtLine) {
-        if (focusRow == Int.MIN_VALUE && line.hasFocus) {
-            focusRow = firstRow() + lines.size
-        }
-        lines.add(line)
+    fun line(row: Int) = lines[row - stamp.firstRow]
+    private var viewRow = stamp.firstRow
+    private var viewFraction = 0f
+
+    /** Draws a screen from [row] on, scrolled by [fraction] of a row. False if some of it is not held. */
+    fun show(row: Long, fraction: Float): Boolean {
+        val end = row + stamp.terminalRows + if (fraction > 0f) 1 else 0
+        if (row < stamp.firstRow || end > stamp.firstRow.toLong() + stamp.rowCount) return false
+        viewRow = row.toInt()
+        viewFraction = fraction
+        return true
     }
+
+    /** The row closest to [row] that a screen of held rows can start with. */
+    fun nearest(row: Long): Long {
+        val last = stamp.firstRow + stamp.rowCount - stamp.terminalRows
+        return row.coerceIn(stamp.firstRow.toLong(), last.toLong())
+    }
+    override fun searchFocusRow() =
+        (firstRow() until firstRow() + rowCount()).firstOrNull { line(it).hasFocus } ?: Int.MIN_VALUE
     var phase = true
     override fun binding() = stamp.binding
     override fun textVersion() = stamp.textVersion
@@ -77,9 +90,9 @@ internal class VtFrame(
     override fun historyGeneration() = stamp.historyGeneration
     override fun columns() = stamp.columns
     override fun terminalRows() = stamp.terminalRows
-    override fun firstRow() = stamp.firstRow
-    override fun rowCount() = stamp.rowCount
-    override fun fraction() = stamp.fractionQ16.toInt() / 65536f
+    override fun firstRow() = viewRow
+    override fun rowCount() = stamp.terminalRows + if (viewFraction > 0f) 1 else 0
+    override fun fraction() = viewFraction
     override fun reverse() = flags and 4 != 0
     override fun palette(index: Int) = colors[index]
     override fun cursorEnabled() = flags and 1 != 0
@@ -89,7 +102,7 @@ internal class VtFrame(
     override fun cursorVisible() = cursorEnabled() && phase
     fun cursorAt(row: Int) = if (cursorEnabled() && row == cy) cx else -1
     override fun row(externalRow: Int): DrawSource.Row =
-        scratch.bind(lines[externalRow - firstRow()], cursorAt(externalRow), cursorShape() == DrawSource.BLOCK)
+        scratch.bind(line(externalRow), cursorAt(externalRow), cursorShape() == DrawSource.BLOCK)
     override fun close() = scratch.release()
 
     fun accepts(old: VtFrame): Boolean =
@@ -97,15 +110,14 @@ internal class VtFrame(
             binding() == old.binding() && stamp.windowId == old.stamp.windowId &&
             alternate() == old.alternate() && screenEpoch() == old.screenEpoch() &&
             stamp.layoutEpoch == old.stamp.layoutEpoch && historyGeneration() == old.historyGeneration() &&
-            historyShift() >= old.historyShift() && rowCount() == old.rowCount() &&
-            columns() == old.columns() && terminalRows() == old.terminalRows() &&
+            historyShift() >= old.historyShift() && columns() == old.columns() && terminalRows() == old.terminalRows() &&
             paletteVersion == old.paletteVersion && reverse() == old.reverse() && colors.contentEquals(old.colors)
 
     fun reuse(old: VtFrame, source: Int): VtLine {
         require(source in old.lines.indices)
         // Subtract nonnegative shifts first. Only small viewport coordinates are added.
-        val y = firstRow() + lines.size
-        val oldY = old.firstRow() + source
+        val y = stamp.firstRow + lines.size
+        val oldY = old.stamp.firstRow + source
         require(historyShift() - old.historyShift() == (oldY - y).toLong())
         val cursor = cursorAt(y)
         require(cursor == old.cursorAt(oldY) && (cursor < 0 || shape == old.shape))
@@ -157,7 +169,7 @@ internal class VtFrameReader {
         val alt = byte()
         require(session == request.sessionId && binding == request.binding && binding > 0 && frame > 0 && alt <= 1)
         val stamp = VtFrameStamp(session, binding, frame, alt != 0, id(), id(), id(), id(), id(), id(), id(),
-            int(), int(), int(), int(), data.u16(take(2)).toUShort())
+            int(), int(), int(), int())
         val sequence = id()
         val palette = id()
         val input = id()
@@ -169,12 +181,15 @@ internal class VtFrameReader {
         val flags = byte()
         val colors = IntArray(259) { int() }
         val selection = VtFrame.Selection(id(), id(), byte(), IntArray(4) { int() })
-        require(stamp.windowId == request.windowId && stamp.firstRow == request.firstRow &&
-            stamp.fractionQ16 == request.fractionQ16 && stamp.columns in 2..65535 &&
+        // The rows asked for by an earlier count of the history may have moved up since.
+        val moved = request.shift?.let { maxOf(stamp.shift - it, 0L) } ?: 0L
+        require(stamp.windowId == request.windowId &&
+            stamp.firstRow.toLong() == maxOf(request.firstRow - moved, -history.toLong()) &&
+            stamp.columns in 2..65535 &&
             stamp.terminalRows in 2..50000 && history in 0..(50000 - stamp.terminalRows) &&
             (!stamp.alternate || history == 0) && stamp.firstRow in -history..0 &&
-            (stamp.firstRow < 0 || stamp.fractionQ16.toInt() == 0) &&
-            stamp.rowCount == stamp.terminalRows + (if (stamp.fractionQ16.toInt() != 0) 1 else 0) &&
+            request.extraRows <= (-stamp.firstRow).toUInt() &&
+            stamp.rowCount == stamp.terminalRows + request.extraRows.toInt() &&
             stamp.columns.toLong() * stamp.rowCount <= 1_048_576 &&
             y in 0 until stamp.terminalRows && x in 0 until stamp.columns && shape <= 2 && flags in 16..31)
         val cells = selection.cells
@@ -219,7 +234,7 @@ internal class VtFrameReader {
                 firstPart = data
                 val baseId = id()
                 image = header(request)
-                require(count in 1..image.rowCount() && (base == null || image.stamp.frameId > base.stamp.frameId))
+                require(count in 1..image.stamp.rowCount && (base == null || image.stamp.frameId > base.stamp.frameId))
                 parts = count
                 headerEnd = offset
                 delta = baseId != 0L
@@ -231,7 +246,7 @@ internal class VtFrameReader {
                 offset = headerEnd
             }
             val f = checkNotNull(image)
-            require(first == f.lines.size && n in 1..256 && n * f.columns() <= 65536 && first + n <= f.rowCount())
+            require(first == f.lines.size && n in 1..256 && n * f.columns() <= 65536 && first + n <= f.stamp.rowCount)
             total += headerEnd
             repeat(n) {
                 val size = int()
@@ -240,16 +255,16 @@ internal class VtFrameReader {
                     f.reuse(base, int())
                 } else {
                     require(size in ROW_HEADER..(limit - offset) && total + size + 4 <= MAX_WINDOW)
-                    row(size, f.columns(), f.cursorAt(f.firstRow() + f.lines.size))
+                    row(size, f.columns(), f.cursorAt(f.stamp.firstRow + f.lines.size))
                 }
                 total += line.size + 4
                 require(total <= MAX_WINDOW)
-                f.addLine(line)
+                f.lines.add(line)
             }
             require(offset == limit)
             part++
         }
-        return checkNotNull(image).also { require(it.lines.size == it.rowCount()) }
+        return checkNotNull(image).also { require(it.lines.size == it.stamp.rowCount) }
     }
 
     private fun row(size: Int, cols: Int, cursor: Int): VtLine {

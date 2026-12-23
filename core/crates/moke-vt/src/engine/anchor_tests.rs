@@ -33,6 +33,8 @@ fn at(stamp: &VtFrameStamp, row: i32, col: u16) -> FrameCell {
         frame_id: stamp.frame_id,
         row,
         col,
+        first_row: stamp.first_row,
+        rows: stamp.row_count,
     }
 }
 fn done<T>(o: Outcome<T>) -> T {
@@ -161,6 +163,32 @@ fn windows_hold_only_proven_rows() {
     let p = probe(&mut t, 1, at(&a, -2, 0));
     assert_eq!(p.window.first + p.window.rows.len() as i32, 0);
     assert!(p.window.first < -4 && p.cut_below && !p.cut_above);
+
+    // Of a frame that holds more rows, only those that were drawn are seen.
+    let q = VtFrameRequest {
+        session_id: "test".into(),
+        binding: B,
+        first_row: -6,
+        extra_rows: 6,
+        ..request(0)
+    };
+    let frame = t.freeze_frame(q, 64 << 20).unwrap();
+    t.confirm_frame(frame.stamp()).unwrap();
+    let a = frame.stamp().clone();
+    let drawn = |first_row, row| FrameCell {
+        first_row,
+        rows: 4,
+        ..at(&a, row, 0)
+    };
+    for (serial, first, end) in [(2, -3, 1), (3, 0, 4), (4, -6, 0)] {
+        let p = probe(&mut t, serial, drawn(first, first));
+        assert_eq!(p.window.first + p.window.rows.len() as i32, end);
+        assert_eq!((p.window.first < -6, p.cut_below), (true, end < 4));
+    }
+    for (serial, first, row) in [(5, -3, 1), (6, -3, -4), (7, -7, -6), (8, 1, 1)] {
+        let r = t.probe_cell(B, serial, drawn(first, row));
+        assert_eq!(rejected(r.unwrap()), Reject::Bounds);
+    }
 
     // The fallback range covers the touched cluster, both halves of a wide one.
     let mut t = terminal(20, 4);
@@ -382,6 +410,8 @@ fn commits_check_what_happened_since_the_probe() {
                     frame_id: 0,
                     row: 0,
                     col: 0,
+                    first_row: 0,
+                    rows: 1,
                 };
                 rejected(t.probe_cell(B, 2, unknown).unwrap());
             },

@@ -243,6 +243,12 @@ public final class TerminalView extends View {
                 checkInputContext();
                 mTouchStartX = x;
                 mTouchStartY = y;
+                // The next rows are here by the time the finger has moved far enough to scroll.
+                if (mEmulator != null && mTermSession != null && MokeScroll.ACTION_LOCAL
+                    == mEmulator.route(mokeScrollMode, isSelectingText(), mTermSession.isRunning())) {
+                    syncViewport();
+                    refreshViewportAnchor(true);
+                }
                 return stopping;
             }
 
@@ -870,7 +876,6 @@ public final class TerminalView extends View {
         if (!Double.isNaN(target)) {
             mokeCancelScroll();
             setViewportPosition(target);
-            mokeNotifyTopRow();
         } else {
             updateSearchOverlayTranslation();
         }
@@ -959,12 +964,12 @@ public final class TerminalView extends View {
     }
 
     private void mokeNotifyTopRow() {
-        if (mokeOnTopRowChanged == null || mTopRow == mokeNotifiedTopRow) return;
-        final int row = mTopRow;
+        final int row = mEmulator.getDrawnRow();
+        if (mokeOnTopRowChanged == null || row == TerminalEngine.NOT_DRAWN || row == mokeNotifiedTopRow) return;
         final long binding = mBindingGeneration;
         mokeNotifiedTopRow = row;
         post(() -> {
-            if (binding == mBindingGeneration && row == mTopRow && mokeOnTopRowChanged != null)
+            if (binding == mBindingGeneration && row == mokeNotifiedTopRow && mokeOnTopRowChanged != null)
                 mokeOnTopRowChanged.accept(row);
         });
     }
@@ -1021,8 +1026,15 @@ public final class TerminalView extends View {
     }
 
     private void refreshViewportAnchor() {
+        refreshViewportAnchor(false);
+    }
+
+    private void refreshViewportAnchor(boolean scrolling) {
         if (mEmulator == null || mDetached) return;
-        mEmulator.viewport(mBindingGeneration, mViewport.topRow(), (float) mViewport.fraction());
+        int row = mViewport.topRow();
+        float fraction = (float) mViewport.fraction();
+        if (scrolling) mEmulator.scroll(mBindingGeneration, row, fraction);
+        else mEmulator.viewport(mBindingGeneration, row, fraction);
         if (mViewport.isFollowing()) mEmulator.takeResizeAnchor();
         else mEmulator.setResizeAnchor(mViewport.topRow(), 0);
     }
@@ -1090,7 +1102,7 @@ public final class TerminalView extends View {
             syncViewport();
             if (!mViewport.movePixels(pixels, mRenderer.mFontLineSpacing)) mMotion.cancel();
             mTopRow = mViewport.topRow();
-            refreshViewportAnchor();
+            refreshViewportAnchor(true);
             updateSearchOverlayTranslation();
             if (!awakenScrollBars()) invalidate();
         } else if (gesture.action != MokeScroll.ACTION_NONE) {
@@ -1643,10 +1655,8 @@ public final class TerminalView extends View {
             try {
                 DrawSource frame = mEmulator.frame(mBindingGeneration, mTopRow, (float) mViewport.fraction());
                 if (frame == null) return;
-                if (frame != mInstalledFrame) {
-                    mInstalledFrame = frame;
-                    updateSearchOverlayTranslation();
-                }
+                mInstalledFrame = frame;
+                updateSearchOverlayTranslation();
                 mRenderer.render(frame, canvas, glyphPainter);
                 mEmulator.displayed(frame);
             } finally {
@@ -1674,7 +1684,7 @@ public final class TerminalView extends View {
     }
 
     private CharSequence getText() {
-        return mEmulator.visibleText(mTopRow);
+        return mEmulator.visibleText(mEmulator.getDrawnRow());
     }
 
     public int getCursorX(float x) {
@@ -1747,9 +1757,9 @@ public final class TerminalView extends View {
         mTopRow = mViewport.topRow();
         refreshViewportAnchor();
         updateSearchOverlayTranslation();
+        // Its rows may be here already, and then no frame comes that would draw them.
+        invalidate();
     }
-
-
 
     /**
      * Define functions required for AutoFill API

@@ -26,7 +26,6 @@ pub struct VtFrameStamp {
     pub row_count: i32,
     pub columns: i32,
     pub terminal_rows: i32,
-    pub fraction_q16: u16,
 }
 
 #[uniffi::remote(Record)]
@@ -35,7 +34,8 @@ pub struct VtFrameRequest {
     pub binding: i64,
     pub window_id: i64,
     pub first_row: i32,
-    pub fraction_q16: u16,
+    pub shift: Option<i64>,
+    pub extra_rows: u32,
     pub base_id: i64,
     pub pending_id: i64,
     pub part: u32,

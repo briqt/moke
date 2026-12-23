@@ -43,7 +43,8 @@ impl Local {
             binding: 1,
             window_id: 1,
             first_row: 0,
-            fraction_q16: 0,
+            shift: None,
+            extra_rows: 0,
             base_id: 0,
             pending_id: 0,
             part: 0,
@@ -91,6 +92,8 @@ fn at(frame: i64, row: i32, col: i32) -> VtFrameCell {
         frame_id: frame,
         row,
         col,
+        first_row: 0,
+        rows: 4,
     }
 }
 fn evidence(directories: Vec<DirectoryEvidence>, basis: Option<VtBasis>) -> VtEvidence {
@@ -321,8 +324,12 @@ fn a_pane_anchor_vouches_only_for_output_after_its_sample() {
             Some(basis(anchor.basis)),
         )
     };
-    assert!(!actions(&l, 1, at(frame, 0, 1), vouched()).contains(&TextAction::Preview));
-    assert!(actions(&l, 2, at(frame, 1, 1), vouched()).contains(&TextAction::Preview));
+    let at = |row, col| VtFrameCell {
+        rows: 6,
+        ..at(frame, row, col)
+    };
+    assert!(!actions(&l, 1, at(0, 1), vouched()).contains(&TextAction::Preview));
+    assert!(actions(&l, 2, at(1, 1), vouched()).contains(&TextAction::Preview));
 }
 
 #[test]

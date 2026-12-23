@@ -4,34 +4,37 @@ use super::{reference::*, *};
 use crate::{Point, Size, Span};
 
 pub(super) fn terminal(cols: u16, rows: u16) -> Terminal {
-    Terminal::new(
-        Size {
-            cols,
-            rows,
-            cell_width: 8,
-            cell_height: 16,
-        },
-        2000,
-    )
-    .unwrap()
+    with_history(cols, rows, 2000)
+}
+fn with_history(cols: u16, rows: u16, history: usize) -> Terminal {
+    let size = Size {
+        cols,
+        rows,
+        cell_width: 8,
+        cell_height: 16,
+    };
+    Terminal::new(size, history).unwrap()
 }
 
 #[test]
 fn translated_sources_match_full_after_random_scroll() {
-    let mut a = terminal(20, 8);
-    let mut b = terminal(20, 8);
+    let mut a = with_history(20, 8, 200);
+    let mut b = with_history(20, 8, 200);
     let mut previous = None;
     let mut rng = 7u32;
     let mut translated = 0;
+    let mut evicted = 0;
     for i in 0..512 {
         rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
         let data = format!("{}{:08x}界\r\n", "\r\n".repeat((rng % 3) as usize), rng);
         a.feed(data.as_bytes()).unwrap();
         b.feed(data.as_bytes()).unwrap();
         let mut q = request(previous.as_ref().map_or(0, |p: &Image| p.stamp.frame_id));
-        if i % 7 == 0 && a.history().unwrap() > 2 {
-            q.first_row = -2;
-        }
+        // Any window, some up to the oldest row, of another size every time.
+        let depth = a.history().unwrap() as u32;
+        let up = if i % 5 == 0 { depth } else { (rng >> 4) % (depth.min(24) + 1) };
+        q.first_row = -(up as i32);
+        q.extra_rows = (rng >> 12) % (up.min(24) + 1);
         let inc = receive(&mut a, q.clone(), previous.as_ref(), |_| {}).unwrap();
         q.base_id = 0;
         let full = receive(&mut b, q, None, |_| {}).unwrap();
@@ -43,10 +46,63 @@ fn translated_sources_match_full_after_random_scroll() {
             && inc.reused > 0
         {
             translated += 1;
+            evicted += u32::from(inc.meta.history == old.meta.history);
         }
         previous = Some(inc);
     }
-    assert!(translated > 400, "{translated}");
+    assert!(translated > 250 && evicted > 200, "{translated} {evicted}");
+}
+
+#[test]
+fn a_window_ends_with_the_screen_and_starts_with_the_history() {
+    let mut t = terminal(8, 3);
+    t.feed(b"0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6").unwrap();
+    let mut window = |first_row, extra_rows| {
+        let request = VtFrameRequest {
+            first_row,
+            extra_rows,
+            ..request(0)
+        };
+        let image = receive(&mut t, request, None, |_| {})?;
+        assert_eq!(image.rows.len(), image.stamp.row_count as usize);
+        let text = |row: &Row| row.cells[0].text.to_string();
+        Ok::<_, Error>(image.rows.iter().map(|row| text(row)).collect::<String>())
+    };
+    assert_eq!(window(0, 0), Ok("456".into()));
+    assert_eq!(window(-1, 1), Ok("3456".into()));
+    assert_eq!(window(-4, 2), Ok("01234".into()));
+    assert_eq!(window(-4, 4), Ok("0123456".into()));
+    for (first, extra) in [(0, 1), (-1, 2), (-4, 5), (-5, 0), (1, 0), (-4, u32::MAX)] {
+        assert_eq!(window(first, extra), Err(Error::Bounds));
+    }
+}
+
+#[test]
+fn a_window_keeps_to_its_rows_while_output_moves_them() {
+    let mut t = with_history(8, 3, 9);
+    let read = |t: &mut Terminal, first_row, shift, extra_rows| {
+        let request = VtFrameRequest {
+            first_row,
+            shift,
+            extra_rows,
+            ..request(0)
+        };
+        let image = receive(t, request, None, |_| {})?;
+        let text = |row: &Row| row.cells[0].text.to_string();
+        let rows = image.rows.iter().map(|row| text(row)).collect::<String>();
+        Ok::<_, Error>((image.stamp.first_row, rows))
+    };
+    t.feed(b"a\r\nb\r\nc\r\nd\r\ne\r\nf").unwrap();
+    let then = draw(&mut t, None).stamp.shift;
+    let seen = Ok((-2, "bcde".into()));
+    assert_eq!(read(&mut t, -2, Some(then), 1), seen);
+    t.feed(b"\r\ng\r\nh").unwrap();
+    assert_eq!(read(&mut t, -2, Some(then), 1), Ok((-4, "bcde".into())));
+    assert_eq!(read(&mut t, -2, None, 1), Ok((-2, "defg".into())));
+    // The history is full now, and its oldest rows are gone.
+    t.feed(b"\r\ni\r\nj\r\nk\r\nl").unwrap();
+    assert_eq!(read(&mut t, -2, Some(then), 1), Ok((-6, "defg".into())));
+    assert_eq!(read(&mut t, -2, None, 0), Ok((-2, "hij".into())));
 }
 
 fn point(row: i32, col: u16) -> Point {
@@ -476,7 +532,7 @@ fn paged_search_preserves_history_progress_and_rejects_late_queries() {
     ));
     let mut req = request(0);
     req.first_row = -10;
-    req.fraction_q16 = 32768;
+    req.extra_rows = 1;
     let history = receive(&mut t, req, None, |_| {}).unwrap();
     assert_eq!(history.stamp.row_count, 6);
     assert_eq!(history.rows[0].cells[0].marks, 2);
@@ -625,15 +681,14 @@ fn search_survives_output_and_refresh_until_evicted() {
 }
 
 #[test]
-fn fractional_reuse_and_phase_underline() {
+fn reuse_beyond_the_screen_and_phase_underline() {
     let mut t = terminal(8, 3);
     t.feed(b"\r\n\r\n\r\n\x1b[4mA\r\x1b[?12h").unwrap();
     let mut q = request(0);
     q.first_row = -1;
-    q.fraction_q16 = 1;
+    q.extra_rows = 1;
     let first = receive(&mut t, q.clone(), None, |_| {}).unwrap();
     q.base_id = first.stamp.frame_id;
-    q.fraction_q16 = 62000;
     let inc = receive(&mut t, q.clone(), Some(&first), |_| {}).unwrap();
     q.base_id = 0;
     let full = receive(&mut t, q, None, |_| {}).unwrap();

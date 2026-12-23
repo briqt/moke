@@ -55,8 +55,8 @@ internal class TerminalGlyphs(
             this.light = light
         }
         updateOrigin(canvas)
-        for (index in source.lines.indices) {
-            val line = source.lines[index]
+        for (row in source.firstRow() until source.firstRow() + source.rowCount()) {
+            val line = source.line(row)
             if (!line.hasGraphics) continue
             val bytes = line.bytes
             var at = line.clusters

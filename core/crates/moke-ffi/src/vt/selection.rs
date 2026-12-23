@@ -20,6 +20,9 @@ pub struct VtFrameCell {
     pub frame_id: i64,
     pub row: i32,
     pub col: i32,
+    /// The rows of the frame that were drawn.
+    pub first_row: i32,
+    pub rows: i32,
 }
 
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,6 +146,8 @@ fn cell(at: VtFrameCell) -> Result<(i64, FrameCell), VtError> {
             frame_id: at.frame_id,
             row: at.row,
             col: at.col.try_into().map_err(|_| VtError::Bounds)?,
+            first_row: at.first_row,
+            rows: at.rows,
         },
     ))
 }

@@ -13,6 +13,10 @@ use std::collections::VecDeque;
 use tokio::sync::OwnedSemaphorePermit;
 
 const FRAME_COPIES: usize = 3;
+/// The most a frame may take that also holds rows around the screen. Once
+/// confirmed it stays until the next one is, which needs its own room. This
+/// leaves enough for the screens that devices reach, not for every size.
+const AROUND_BYTES: usize = 8 << 20;
 
 // A confirmed base stays pinned until the candidate is acknowledged. No
 // other session can free those bytes for us, so only external pressure is retryable.
@@ -739,13 +743,18 @@ impl Display {
             .base
             .as_ref()
             .map_or(0, OwnedSemaphorePermit::num_permits);
-        let limit = (FRAME_BUDGET - base) / FRAME_COPIES;
+        let mut limit = (FRAME_BUDGET - base) / FRAME_COPIES;
+        // One extra row is on the screen in part.
+        let around = q.extra_rows > 1;
+        if around {
+            limit = limit.min(AROUND_BYTES);
+        }
         let again = self.terminal.shadowed().then(|| q.clone());
         let mut frame = self.terminal.freeze_charged(q, limit, |bytes| {
             charge_frame(budget, &mut permit, base, bytes)
         });
         if let Some(q) = again
-            && matches!(frame, Err(Error::Native | Error::Limit))
+            && (matches!(frame, Err(Error::Native)) || !around && matches!(frame, Err(Error::Limit)))
         {
             // What is only expected must never keep the screen from being
             // shown. Start again without it and without its reservation.
@@ -831,6 +840,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rows_around_the_screen_leave_room_for_the_next_frame() {
+        use moke_vt::Error;
+        let mut d = Display::new(
+            &super::fake::seed(),
+            super::fake::port(),
+            watch::channel(0).0,
+        )
+        .unwrap();
+        let size = moke_vt::Size {
+            cols: 1000,
+            rows: 200,
+            cell_width: 8,
+            cell_height: 16,
+        };
+        d.apply(Mutation::Resize { size, anchor: None }).unwrap();
+        let root = d.root.clone();
+        let show = |d: &mut Display, first_row: i32, extra_rows| {
+            let frame = d.frame(VtFrameRequest {
+                session_id: root.clone(),
+                binding: 1,
+                window_id: 1,
+                first_row,
+                shift: None,
+                extra_rows,
+                base_id: 0,
+                pending_id: 0,
+                part: 0,
+            })?;
+            let bytes = frame.retained_bytes();
+            d.confirm(frame.stamp().clone()).map(|()| bytes)
+        };
+        // Rows of one color each are small enough to come with more of them.
+        let plain = format!("{}\r\n", "x".repeat(999)).repeat(600);
+        d.feed(plain.into()).unwrap();
+        let around = show(&mut d, -300, 100).unwrap();
+        assert!(around <= AROUND_BYTES);
+        // Rows with a color for every cell are not. As many as the screen has
+        // fit again and again, whatever frame came before.
+        let dense = format!("{}\r\n", "\x1b[31mx\x1b[32my".repeat(499)).repeat(600);
+        d.feed(dense.into()).unwrap();
+        // The refusal is no reason to give up what is only expected.
+        d.predictor = Some(Predictor::default());
+        let expected = Shadow {
+            cells: vec![ShadowCell {
+                row: 0,
+                col: 0,
+                text: Some('a'),
+                style: d.terminal.pen().unwrap(),
+            }],
+            ..Shadow::default()
+        };
+        d.apply(Mutation::Shadow(Some(expected))).unwrap();
+        assert_eq!(show(&mut d, -300, 200), Err(Error::Limit));
+        assert!(d.terminal.shadowed() && d.predictor.is_some());
+        for first_row in [-300, -300, -299] {
+            let bytes = show(&mut d, first_row, 1).unwrap();
+            assert!(bytes > AROUND_BYTES, "{bytes}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_frame_that_cannot_show_what_is_expected_shows_the_screen() {
         let mut d = Display::new(
             &super::fake::seed(),
@@ -862,7 +932,8 @@ mod tests {
             binding: 1,
             window_id: 1,
             first_row: 0,
-            fraction_q16: 0,
+            shift: None,
+            extra_rows: 0,
             base_id: 0,
             pending_id: 0,
             part: 0,

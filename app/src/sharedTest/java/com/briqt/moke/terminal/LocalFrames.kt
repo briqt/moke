@@ -27,11 +27,12 @@ internal class LocalFrames private constructor(
     private val reader = VtFrameReader()
 
     fun request(binding: Long = 1, base: Long = 0, top: Int = 0, fraction: Float = 0f) =
-        VtFrameRequest(id, binding, binding, top, (fraction * 65536).toInt().toUShort(), base, 0, 0u)
+        VtFrameRequest(id, binding, binding, top, null, if (fraction > 0f) 1u else 0u, base, 0, 0u)
 
     /** A complete frame from row [top] scrolled by [fraction] of a row, delta from [base] when given. */
     suspend fun read(base: VtFrame? = null, binding: Long = 1, top: Int = 0, fraction: Float = 0f): VtFrame =
         reader.read(request(binding, base?.stamp?.frameId ?: 0, top, fraction), base) { handle.framePart(it) }
+            .also { check(it.show(top.toLong(), fraction)) }
 
     /** Waits until the session is ready and its title is [title]. */
     suspend fun titled(title: String) = within("title $title") {
@@ -71,7 +72,7 @@ internal class LocalFrames private constructor(
 
         /** The text of [row] in [frame], trailing blanks trimmed. */
         fun text(frame: VtFrame, row: Int): String =
-            frame.lines[row - frame.firstRow()].let { String(it.bytes, ROW_HEADER, it.units * 2, Charsets.UTF_16LE) }.trimEnd()
+            frame.line(row).let { String(it.bytes, ROW_HEADER, it.units * 2, Charsets.UTF_16LE) }.trimEnd()
 
         /** Runs [block] within the limit; running out is a failure named by [label], not a cancellation. */
         private suspend fun <T> within(label: String, block: suspend CoroutineScope.() -> T): T = try {

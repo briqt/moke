@@ -11,7 +11,8 @@
 //! - `resize <columns> <rows> <column> <row>` keeps that cell anchored when it is shown
 //! - `reset`
 //! - `find <hex>` clears any earlier search, searches to the end and focuses the first match
-//! - `view <first row> <fraction of a row in 1/65536>`
+//! - `view <first row> <fraction of a row in 1/65536>`: any fraction adds the
+//!   row that comes into sight below
 //! - `select <first row> <last row> <first column> <last column>`
 //! - `tap <row> <first column> <last column>...` highlights the spans as a tap
 //! - `draw` writes the current frame to `<n>.vtf1`, counting from 0
@@ -32,7 +33,7 @@ struct Open {
     alternate: bool,
     anchored: [bool; 2],
     top: i32,
-    fraction: u16,
+    extra: u32,
     query: i64,
 }
 
@@ -46,7 +47,7 @@ impl Open {
             alternate: false,
             anchored: [false; 2],
             top: 0,
-            fraction: 0,
+            extra: 0,
             query: 0,
         };
         open.apply(Mutation::Palette(Box::new(*palette)));
@@ -67,7 +68,8 @@ impl Open {
             binding: 1,
             window_id: 1,
             first_row: self.top,
-            fraction_q16: self.fraction,
+            shift: None,
+            extra_rows: self.extra,
             base_id: 0,
             pending_id: 0,
             part: 0,
@@ -114,7 +116,7 @@ impl Open {
         });
         self.top = self.top.clamp(-self.history, 0);
         if self.top == 0 {
-            self.fraction = 0;
+            self.extra = 0;
         }
         let screen = usize::from(self.alternate);
         if std::mem::take(&mut self.anchored[screen]) {
@@ -190,7 +192,7 @@ fn main() {
             }
             "view" => {
                 o.top = n(1).clamp(-o.history, 0);
-                o.fraction = if o.top == 0 { 0 } else { n(2) as u16 };
+                o.extra = u32::from(o.top != 0 && n(2) != 0);
             }
             "select" => o.overlay(Overlay::Select(
                 Point {
