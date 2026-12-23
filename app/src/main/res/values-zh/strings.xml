@@ -57,7 +57,7 @@
     <string name="tmux_via_jump">经 %1$s</string>
     <string name="tmux_take_over_confirm_title">接管 tmux 会话？</string>
     <plurals name="tmux_take_over_confirm_message">
-        <item quantity="other">将断开「%2$s」现有的 %1$d 个客户端，再由当前设备附加。会话中的程序不会终止。</item>
+        <item quantity="other">将断开「%2$s」现有的 %1$d 个客户端，再由本机附加。会话中的程序不会终止。</item>
     </plurals>
     <string name="tmux_detach_confirm_title">断开 tmux 客户端？</string>
     <plurals name="tmux_detach_confirm_message">
@@ -97,7 +97,7 @@
     <!-- 会话 -->
     <string name="empty_sessions_title">没有打开的会话</string>
     <string name="empty_sessions_hint">在「主机」页点一台即可连接</string>
-    <string name="sessions_clear_ended">清理已结束 (%1$d)</string>
+    <string name="sessions_clear_ended">清理已结束（%1$d）</string>
     <string name="session_ended_short">已结束</string>
     <string name="close_session">关闭会话</string>
     <string name="sessions_sorted_manually">已切换为手动排序</string>
@@ -122,7 +122,7 @@
     <!-- 分组维度选项 -->
     <string name="group_none">无</string>
     <string name="group_current_directory">项目（当前目录）</string>
-    <string name="group_connection">连接分组</string>
+    <string name="group_connection">主机分组</string>
     <string name="group_host">主机</string>
 
     <!-- 设置菜单 -->
@@ -472,7 +472,6 @@
     <string name="host_delete_also">一并删除：%1$s。</string>
     <string name="host_delete_password">保存的密码</string>
     <string name="host_delete_private_key">私钥</string>
-    <string name="host_delete_fingerprint">主机指纹</string>
     <string name="host_delete_key_kept">SSH 密钥会保留。</string>
     <string name="sessions_clear_ended_title">清理已结束会话</string>
     <plurals name="sessions_clear_ended_confirm">
@@ -531,7 +530,7 @@
     <string name="net_err_needs_login">「%1$s」未登录。</string>
     <string name="net_err_control_changed">「%1$s」的控制服务器已更改，无法复用原登录。请核对网络配置，或添加新网络。</string>
     <string name="net_err_login_expired">「%1$s」登录已过期，请重新登录。</string>
-    <string name="net_err_needs_machine_auth">「%1$s」正在等待管理员批准本设备。</string>
+    <string name="net_err_needs_machine_auth">「%1$s」正在等待管理员批准本机。</string>
     <string name="net_err_registration_refused">「%1$s」的控制服务器拒绝了设备登记。请检查认证密钥或设备授权。</string>
     <string name="net_err_not_ready">「%1$s」暂时连不上控制服务器。</string>
     <string name="net_err_not_in_tailnet">目标不在「%1$s」中。</string>
@@ -615,8 +614,11 @@
     </plurals>
     <string name="network_stops_files">使用相关网络的文件页和传输会中止。</string>
     <string name="network_delete_tailnet">本机也会离开该 tailnet。</string>
-    <string name="network_delete_plain">此操作无法撤销。</string>
+    <string name="network_delete_plain">此操作无法恢复。</string>
     <string name="network_logout_offline">已清除本机在「%1$s」的登录，但没能通知控制服务器。请在它的管理控制台移除这台设备。</string>
+    <string name="network_logout_unconfirmed">无法确认是否已退出登录。请返回，重新打开这个网络查看登录状态。</string>
+    <string name="network_delete_unconfirmed">无法确认网络是否已删除。请返回，看它是否还在列表中。</string>
+    <string name="network_delete_check_login">如果还在，请打开它查看登录状态，本机可能已退出登录。</string>
     <string name="network_saved_sessions_unaffected">已保存。已连接的会话不受影响，新连接使用新设置。</string>
     <string name="network_saved_device_name_next_start">设备名将在此网络下次启动时生效，当前连接不受影响。</string>
     <string name="field_network">网络</string>
@@ -697,7 +699,7 @@
     <string name="network_edit_tailnet">编辑 Tailscale</string>
     <string name="network_edit_proxy">编辑代理</string>
     <string name="proxy_socks5_udp_note">使用 mosh 还需要 SOCKS5 服务端支持 UDP 转发。</string>
-    <string name="net_waiting_approval_hint">管理员批准本设备后才能连接。</string>
+    <string name="net_waiting_approval_hint">管理员批准本机后才能连接。</string>
     <string name="net_return_after_login">在浏览器完成授权后返回墨客。</string>
     <string name="net_logged_in_hint">在主机编辑页的「网络」中选择此网络。</string>
     <string name="terminal_keyboard_space_hidden">空间不足，已收起软键盘。</string>

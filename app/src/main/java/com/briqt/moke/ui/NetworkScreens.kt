@@ -81,6 +81,22 @@ import kotlinx.coroutines.ensureActive
 // Compatibility alias; the data transaction owns the single limit.
 const val MAX_TAILNETS = MAX_TAILNET_ENTRIES
 
+/** What can be done to a saved network besides saving it. */
+internal enum class StoredAction {
+    LOGOUT, DELETE;
+
+    /**
+     * What to say after it failed. This device's login is removed before the entry changes, so a failure does not mean
+     * that nothing happened: the network and its login have to be looked at again.
+     */
+    fun failure(reason: StoreFailure, kind: NetworkKind): List<Int> = when {
+        reason == StoreFailure.MISSING -> listOf(R.string.store_failure_missing)
+        this == LOGOUT -> listOf(R.string.network_logout_unconfirmed)
+        kind == NetworkKind.TAILSCALE -> listOf(R.string.network_delete_unconfirmed, R.string.network_delete_check_login)
+        else -> listOf(R.string.network_delete_unconfirmed)
+    }
+}
+
 enum class TailnetPhase { CHECKING, NOT_LOGGED_IN, CONNECTING, WAITING_BROWSER, WAITING_APPROVAL, EXPIRED, LOGGED_IN, ACTIVE }
 
 @Composable
@@ -277,7 +293,7 @@ fun NetworkEditScreen(
     var authSubmitted by remember(id) { mutableStateOf(false) }
     var submitting by remember(id) { mutableStateOf(false) }
     var failure by remember(id) { mutableStateOf<StoreFailure?>(null) }
-    var actionFailure by remember(id) { mutableStateOf(false) }
+    var action by remember(id) { mutableStateOf<StoredAction?>(null) }
     val scope = rememberCoroutineScope()
     val targets = remember(id) { List(10) { EditorTarget() } }
     val entries = (networkState as? ListState.Ready)?.items.orEmpty()
@@ -334,7 +350,7 @@ fun NetworkEditScreen(
         val first = errors.indexOfFirst { it != null }.let { if (it < 0 && useKey && authError != null) 8 else it }
         if (first >= 0) { scope.launch { targets[first].reveal() }; return }
         val draft = current()
-        actionFailure = false
+        action = null
         val editing = savedEntry != null
         val key = if (useKey) authKey.trim() else ""
         val sentBefore = sentKey
@@ -360,18 +376,18 @@ fun NetworkEditScreen(
             } finally { submitting = false }
         }
     }
-    fun storedAction(delete: Boolean) {
+    fun storedAction(chosen: StoredAction) {
         val entry = savedEntry ?: return
         if (submitting) return
-        actionFailure = true
+        action = chosen
         submitting = true
         failure = null
         scope.launch {
             try {
-                val result = if (delete) onDelete(entry) else onLogout(entry)
+                val result = if (chosen == StoredAction.DELETE) onDelete(entry) else onLogout(entry)
                 currentCoroutineContext().ensureActive()
                 when (result) {
-                    is StoreResult.Saved -> if (delete) onClose(null) else clearKey()
+                    is StoreResult.Saved -> if (chosen == StoredAction.DELETE) onClose(null) else clearKey()
                     is StoreResult.Failed -> { failure = result.reason; targets[9].reveal(false) }
                 }
             } catch (cancelled: CancellationException) { throw cancelled
@@ -393,7 +409,7 @@ fun NetworkEditScreen(
         else -> R.string.network_new_proxy
     })
     EditorScaffold(title, rawDraft() != baseline, submitting, onLeave = { onClose(savedEntry?.id) }, onSave = { submit() },
-        submittingLabel = if (actionFailure) R.string.action_working else R.string.action_saving) { padding ->
+        submittingLabel = if (action != null) R.string.action_working else R.string.action_saving) { padding ->
         CenteredScrollColumn(
             contentPadding = padding,
             extraContainerModifier = Modifier.consumeWindowInsets(padding).imePadding(),
@@ -402,8 +418,8 @@ fun NetworkEditScreen(
         ) {
             Column(modifier = Modifier.editorTarget(targets[9])) {
                 failure?.let {
-                    val saving = if (actionFailure) "" else stringResource(R.string.store_save_failed) + "\n"
-                    InfoNote(saving + stringResource(storeFailureMessage(it)), error = true)
+                    val lines = action?.failure(it, kind) ?: listOf(R.string.store_save_failed, storeFailureMessage(it))
+                    InfoNote(lines.map { line -> stringResource(line) }.joinToString("\n"), error = true)
                 }
                 when (networkState) {
                     ListState.Loading -> InfoNote(stringResource(R.string.networks_loading))
@@ -477,14 +493,14 @@ fun NetworkEditScreen(
                 add(stringResource(R.string.network_delete_plain))
             }
             ConfirmDialog(stringResource(R.string.network_delete_title, stored.name), parts.joinToString("\n"), stringResource(R.string.action_delete),
-                destructive = true, onConfirm = { confirmDelete = false; storedAction(true) }, onDismiss = { confirmDelete = false })
+                destructive = true, onConfirm = { confirmDelete = false; storedAction(StoredAction.DELETE) }, onDismiss = { confirmDelete = false })
         }
         if (confirmLogout) {
             val sessions = liveSessionsUsing(id)
             ConfirmDialog(stringResource(R.string.logout_title, stored.name), listOfNotNull(stringResource(R.string.logout_message),
                 if (sessions > 0) pluralStringResource(R.plurals.network_close_sessions, sessions, sessions) else null,
                 if (id in fileNetworks) stringResource(R.string.network_stops_files) else null).joinToString("\n"), stringResource(R.string.action_logout),
-                destructive = true, onConfirm = { confirmLogout = false; storedAction(false) }, onDismiss = { confirmLogout = false })
+                destructive = true, onConfirm = { confirmLogout = false; storedAction(StoredAction.LOGOUT) }, onDismiss = { confirmLogout = false })
         }
     }
 }

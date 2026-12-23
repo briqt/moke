@@ -111,10 +111,10 @@
     <string name="sync_reason_stale">预览后本机配置有变化</string>
     <string name="sync_reason_dependency">所依赖的网络或密钥与预览不一致</string>
     <string name="sync_reason_capacity">已达 tailnet 数量上限</string>
-    <string name="sync_reason_cleanup">部分网络未能退出登录，已保留原样</string>
+    <string name="sync_reason_cleanup">部分网络未能完成本机清理，相应的改动没有应用</string>
     <string name="sync_reason_layout">分组布局未能保存</string>
     <string name="sync_reason_busy">本机存储正忙，恢复已中止</string>
-    <string name="sync_reason_network_list">已退出 %1$s 的登录，但网络列表可能没有更新</string>
+    <string name="sync_reason_network_list">已完成 %1$s 的本机清理，网络列表是否更新尚未确认</string>
     <string name="sync_result_repreview">重新预览</string>
     <string name="sync_result_login">需要在本机登录的网络</string>
     <string name="sync_result_login_hint">每台设备在 Tailscale 里都是独立的设备，需要各自登录一次。</string>
