@@ -20,6 +20,7 @@ import com.briqt.moke.data.StoreResult
 import com.briqt.moke.data.summary
 import com.briqt.moke.ui.PreviewTestStorage
 import com.briqt.moke.ui.finishTerminalApplication
+import com.termux.view.ScrollMotion
 import com.termux.view.ScrollViewport
 import com.termux.view.TerminalEngine
 import com.termux.view.TerminalView
@@ -1169,38 +1170,47 @@ class KernelScrollTest {
         }
     }
 
-    /** It was asked for with the rows of 20, and is made with those of 8, where the same count is other rows. */
+    /** It was asked for at one height and is made at another, where the same count names other rows. */
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test(timeout = 60_000) fun aFrameWithoutTheRowsThatAreReadTakesNobodysPlace() = terminal(400) {
         paper {
-            view.setTopRow(-100)
-            settled()
-            // The engine has heard of that, and no rows above the screen are asked for any more.
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
-            all()
-            assertEquals("line 281", text(0))
-            gated { gate, now ->
-                val first = CompletableDeferred<Unit>()
-                gate.part = first
-                screen.project(gate, now)
-                until("the request") { gate.asked.size == 1 }
-                height(8)
-                until("the engine and the view have the size") { view.topRow == -112 }
-                // The next one waits as well.
-                val next = CompletableDeferred<Unit>()
-                gate.part = next
-                screen.project(gate, now.copy(update = STATE.get(screen) as VtEngineUpdate))
-                first.complete(Unit)
-                until("the frame of before, and another request") { gate.asked.size == 2 }
-                assertEquals((0 until 8).toList(), draw())
-                assertEquals("line 281", text(0))
-                assertFalse(screen.isGridDrawn())
-                // Nothing more comes from the far end after that one.
-                next.complete(Unit)
-                until("the last frame") { hand.settled() }
-                assertEquals((0 until 8).toList(), draw())
-                assertTrue(screen.isGridDrawn())
-                assertEquals("line 281", text(0))
+            // The other way round the view is at the last row by then.
+            for ((before, after, top, there, line) in listOf(listOf(20, 8, -100, -112, 281), listOf(8, 20, -12, 0, 381))) {
+                height(before)
+                // The handle of the terminal is back with this, after a gate.
+                all()
+                view.setTopRow(top)
+                settled()
+                // The engine has heard of that, and no rows above the screen are asked for any more.
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+                all()
+                settled()
+                assertEquals("line $line", text(0))
+                gated { gate, now ->
+                    val first = CompletableDeferred<Unit>()
+                    gate.part = first
+                    screen.project(gate, now)
+                    until("the request") { gate.asked.size == 1 }
+                    assertEquals(top to 0u, gate.asked.single().run { firstRow to extraRows })
+                    height(after)
+                    until("the engine and the view have the size") { view.topRow == there }
+                    // The next one waits as well.
+                    val next = CompletableDeferred<Unit>()
+                    gate.part = next
+                    screen.project(gate, now.copy(update = STATE.get(screen) as VtEngineUpdate))
+                    first.complete(Unit)
+                    until("the frame of before, and another request") { gate.asked.size == 2 }
+                    assertEquals((0 until 8).toList(), draw())
+                    assertEquals("line $line", text(0))
+                    assertFalse(screen.isGridDrawn())
+                    // Nothing more comes from the far end after that one.
+                    next.complete(Unit)
+                    until("the last frame") { hand.settled() }
+                    assertEquals((0 until after).toList(), draw())
+                    assertTrue(screen.isGridDrawn())
+                    assertEquals("line $line", text(0))
+                    assertEquals("line ${line + after - 1}", text(after - 1))
+                }
             }
         }
     }
@@ -1453,8 +1463,12 @@ class KernelScrollTest {
     private inner class Pointer(private val paper: Paper, private val source: Int = InputDevice.SOURCE_TOUCHSCREEN) {
         private var began = 0L
         // What measures the speed of a finger is used again, and takes no times that are earlier than another test's.
-        init { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(++pointers)) }
+        init {
+            val ahead = touched + 1000 - SystemClock.uptimeMillis()
+            if (ahead > 0) shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ahead))
+        }
         fun at(action: Int, row: Double, column: Int = 2, axis: Float = 0f) {
+            touched = maxOf(touched, SystemClock.uptimeMillis())
             if (action == MotionEvent.ACTION_DOWN) began = SystemClock.uptimeMillis()
             val view = paper.view
             val mouse = source == InputDevice.SOURCE_MOUSE
@@ -1474,11 +1488,11 @@ class KernelScrollTest {
                 if (action == MotionEvent.ACTION_SCROLL) view.onGenericMotionEvent(event) else view.onTouchEvent(event)
             } finally { event.recycle() }
         }
-        /** Moves from [from] by [rows], one every 8 ms, and lets go after a rest or in full swing. */
+        /** Moves from [from] by [rows], the first at once and one every 8 ms, and lets go after a rest or in full swing. */
         suspend fun swipe(from: Double, rows: Int, fling: Boolean = false, moved: suspend () -> Unit = {}) {
             at(MotionEvent.ACTION_DOWN, from)
             for (step in 1..kotlin.math.abs(rows)) {
-                refresh(8)
+                if (step > 1) refresh(8)
                 at(MotionEvent.ACTION_MOVE, from + if (rows > 0) step else -step)
             }
             if (fling) at(MotionEvent.ACTION_UP, from + rows)
@@ -1489,10 +1503,25 @@ class KernelScrollTest {
                 at(MotionEvent.ACTION_MOVE, from + rows)
             }
             at(MotionEvent.ACTION_UP, from + rows)
+            stop()
         }
+        /** Nothing moves by itself, as after a rest. What measures the speed here still counts what was before that. */
+        fun stop() = (MOTION.get(paper.view) as ScrollMotion).cancel()
         fun refresh(millis: Long = 16) {
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(millis))
             paper.draw()
+        }
+    }
+
+    /** On paper, with refreshes that come when the test's clock gets there, not all at once. */
+    private suspend fun Hand.timed(test: suspend Paper.() -> Unit) {
+        val paused = ShadowChoreographer.isPaused()
+        val delay = ShadowChoreographer.getFrameDelay()
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+        try { paper(test) } finally {
+            ShadowChoreographer.setPaused(paused)
+            ShadowChoreographer.setFrameDelay(delay)
         }
     }
 
@@ -1506,7 +1535,7 @@ class KernelScrollTest {
 
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test(timeout = 60_000) fun aSwipeRightAfterAnotherSizeReachesTheProgramWhole() = terminal(400) {
-        paper {
+        timed {
             all("\u001b[?1049h\u001b[?1000h\u001b[?1006h\u001b[2J" + (1..20).joinToString("") { "\u001b[$it;1Hrow $it" })
             height(16)
             settled()
@@ -1576,27 +1605,10 @@ class KernelScrollTest {
                 }
                 finger.at(MotionEvent.ACTION_UP, 10.0)
             })
-            // A touch before all of it has gone out only stops that.
-            hold()
-            height(16)
-            draw()
-            assertEquals(emptyList<String>(), heard(finger) {
-                finger.at(MotionEvent.ACTION_DOWN, 15.0)
-                for (row in listOf(11.0, 7.0, 2.0)) {
-                    finger.refresh(8)
-                    finger.at(MotionEvent.ACTION_MOVE, row)
-                }
-                finger.refresh(50)
-                finger.at(MotionEvent.ACTION_MOVE, 2.0)
-                finger.at(MotionEvent.ACTION_UP, 2.0)
-                arrive()
-                finger.at(MotionEvent.ACTION_DOWN, 4.0)
-                finger.at(MotionEvent.ACTION_UP, 4.0)
-            })
             // Arrow keys know no cells and do not wait.
             all("\u001b[?1049h\u001b[?1000l")
             hold()
-            height(20)
+            height(16)
             draw()
             finger.swipe(14.0, -5)
             assertFalse(screen.isGridDrawn())
@@ -1606,34 +1618,39 @@ class KernelScrollTest {
 
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test(timeout = 60_000) fun aFlingEndsWithTheScreenItWasMeantFor() = terminal(400) {
-        val paused = ShadowChoreographer.isPaused()
-        val delay = ShadowChoreographer.getFrameDelay()
-        // Refreshes come when the test's clock gets there, not all at once.
-        ShadowChoreographer.setPaused(true)
-        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
-        try {
-            paper {
-                val finger = Pointer(this)
-                for (bye in listOf("", "\u001b[2J\u001b[3J\u001b[Hother", "\u001b[?1049h", "\u001bc\u001b[?1000h\u001b[?1006h")) {
-                    all("\u001b[?1049l\u001b[?1000h\u001b[?1006h" + "\r\nmore".repeat(30))
-                    settled()
-                    hand.mouse(::until)
-                    finger.swipe(14.0, -4, true) {
-                        finger.refresh()
-                        finger.refresh()
-                    }
-                    val title = hand.mark(bye)
-                    soon(title, 1) { screen.title == title }
-                    // What had gone out by then may still be on its way.
-                    val before = hand.mouse { word, there -> soon(word, 1, there) }
-                    assertTrue("$before", before.isNotEmpty())
-                    val after = heard(finger) {}
-                    assertEquals("$bye: $after", bye.isEmpty(), after.isNotEmpty())
+        timed {
+            val finger = Pointer(this)
+            for (bye in listOf("", "\u001b[2J\u001b[3J\u001b[Hother", "\u001b[?1049h", "\u001bc\u001b[?1000h\u001b[?1006h")) {
+                all("\u001b[?1049l\u001b[?1000h\u001b[?1006h" + "\r\nmore".repeat(30))
+                settled()
+                hand.mouse(::until)
+                finger.swipe(14.0, -4, true) {
+                    finger.refresh()
+                    finger.refresh()
                 }
+                // What is still in a queue goes as well.
+                soon("the first of it", 1) { hand.sent().isNotEmpty() }
+                val title = hand.mark(bye)
+                soon(title, 1) { screen.title == title }
+                // What had gone out by then may still be on its way.
+                val before = hand.mouse { word, there -> soon(word, 1, there) }
+                assertTrue("$before", before.isNotEmpty())
+                val after = heard(finger) {}
+                assertEquals("$bye: $after", bye.isEmpty(), after.isNotEmpty())
             }
-        } finally {
-            ShadowChoreographer.setPaused(paused)
-            ShadowChoreographer.setFrameDelay(delay)
+            // A touch before all that waited has gone out only stops that, also if nothing moves by itself.
+            hold()
+            height(16)
+            draw()
+            assertEquals(emptyList<String>(), heard(finger) {
+                finger.at(MotionEvent.ACTION_DOWN, 15.0)
+                finger.at(MotionEvent.ACTION_MOVE, 2.0)
+                finger.at(MotionEvent.ACTION_UP, 2.0)
+                finger.stop()
+                arrive()
+                finger.at(MotionEvent.ACTION_DOWN, 4.0)
+                finger.at(MotionEvent.ACTION_UP, 4.0)
+            })
         }
     }
 
@@ -1726,6 +1743,11 @@ class KernelScrollTest {
             mouse.at(MotionEvent.ACTION_DOWN, 5.0)
             view.mokeCancelScroll()
             assertEquals(listOf("0;2;5M", "0;2;5m"), heard(mouse) { mouse.at(MotionEvent.ACTION_UP, 7.0, 5) })
+            mouse.at(MotionEvent.ACTION_DOWN, 5.0)
+            view.setTextSize(18)
+            assertEquals(listOf("0;2;5M", "0;2;5m"), heard(mouse) {})
+            view.setTextSize(16)
+            settled()
             // A program that is gone hears of no end, and neither does the prompt that is there instead.
             for (bye in listOf("\u001b[?1002l\u001b[?1006l", "\u001b[?1049h", "\u001bc\u001b[?1002h\u001b[?1006h")) {
                 all("\u001bc\u001b[?1002h\u001b[?1006h")
@@ -1923,7 +1945,9 @@ private fun TextSelectionHandleView.touch(action: Int, by: Float = 0f, fingers: 
 }
 
 private const val ROWS = 12
-private var pointers = 0L
+/** When a finger last did something in any test here, and later than other tests get. */
+private var touched = 60_000L
 private val FETCHING = KernelScreen::class.java.getDeclaredField("fetching").apply { isAccessible = true }
 private val DIRTY = KernelScreen::class.java.getDeclaredField("dirty").apply { isAccessible = true }
+private val MOTION = TerminalView::class.java.getDeclaredField("mMotion").apply { isAccessible = true }
 private val STATE = KernelScreen::class.java.getDeclaredField("state").apply { isAccessible = true }

@@ -72,4 +72,17 @@ public class ScrollMotionTest {
         assertEquals(0, wheel.add(.25, 8));
         assertEquals(0, wheel.add(Double.NaN, 8));
     }
+
+    @Test public void aMotionThatHadToWaitGoesOnFromWhereItWas() {
+        double[] moved = new double[2];
+        for (int wait = 0; wait < 2; wait++) {
+            ScrollMotion motion = new ScrollMotion();
+            motion.start(1500, 1000, true, 20);
+            long now = 1000 + wait * 240;
+            motion.resume(now);
+            while (motion.isRunning()) moved[wait] += motion.step(now += 16);
+        }
+        assertTrue(moved[0] > 0);
+        assertEquals(moved[0], moved[1], 1e-9);
+    }
 }

@@ -221,8 +221,10 @@ internal class KernelScreen(
         alternate() == it.alternate && screenEpoch() == it.screenEpoch && textVersion() >= it.cleared
     } == true
     /** What may be set to other rows or another size: the newest one first, unless it may not have what is read. */
-    private fun images() = listOfNotNull(base, shown.takeIf { it !== base }).filter { it.current() }
-        .sortedBy { top != 0 && !it.placed && rowIn(it)?.let { at -> it.holds(at, fraction) } != true }
+    private fun images() = listOfNotNull(base, shown.takeIf { it !== base }).filter { it.current() }.sortedBy {
+        // The last rows are the same ones by any count.
+        !it.placed && (if (top == 0) 0L else rowIn(it))?.let { at -> it.holds(at, fraction) } != true
+    }
     /** A whole screen that was left may stay as it is drawn until the next one is here: an empty view would flash. */
     private fun remains() = shown?.takeIf { it.fits() && !it.fitted }
 
