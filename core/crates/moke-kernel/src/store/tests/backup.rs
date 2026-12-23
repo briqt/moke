@@ -612,6 +612,96 @@ async fn settings_that_did_not_open_are_read_again_or_entered_anew() {
     .unwrap()
 }
 #[tokio::test(start_paused = true)]
+async fn a_deletion_spares_the_version_that_was_not_shown() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let refused = |failure: &str| SyncReply::DavFailed {
+            failure: failure.into(),
+            status: 412,
+        };
+        let listed = |rows: Value| SyncReply::Listed { files: bytes(rows) };
+        let row = |etag: &str| json!({"name":"n","size":1,"etag":etag});
+        // The tag shown, the answers of the server, and the result.
+        type Case<'a> = (Option<&'a str>, Vec<SyncReply>, StoreStatus, Value);
+        let cases: Vec<Case> = vec![
+            (
+                Some("1"),
+                vec![SyncReply::Done],
+                StoreStatus::Saved,
+                Value::Null,
+            ),
+            (None, vec![SyncReply::Done], StoreStatus::Saved, Value::Null),
+            // Another version now has the name.
+            (
+                Some("1"),
+                vec![refused("CHANGED"), listed(json!([{"name":"m"}, row("2")]))],
+                StoreStatus::Saved,
+                json!({"current":row("2")}),
+            ),
+            // The same version, so the condition itself is what the server refuses.
+            (
+                Some("1"),
+                vec![refused("CHANGED"), listed(json!([row("1")]))],
+                StoreStatus::Saved,
+                json!({"current":{"name":"n","size":1,"etag":null}}),
+            ),
+            (
+                Some("1"),
+                vec![refused("CHANGED"), listed(json!([]))],
+                StoreStatus::Saved,
+                Value::Null,
+            ),
+            // Nothing is known about it now, but it was not deleted.
+            (
+                Some("1"),
+                vec![refused("CHANGED"), refused("NETWORK")],
+                StoreStatus::Io,
+                json!({"error":"CHANGED","status":412}),
+            ),
+            (
+                Some("1"),
+                vec![refused("FORBIDDEN")],
+                StoreStatus::Io,
+                json!({"error":"FORBIDDEN","status":412}),
+            ),
+        ];
+        for (tag, replies, status, value) in cases {
+            let settings = json!({"url":"https://example.invalid"});
+            let mut f = Fixture::new([(Block::Sync, settings)], json!({}));
+            let delete = BackupCommand::Delete {
+                name: "n".into(),
+                etag: tag.map(str::to_owned),
+            };
+            let (result, ()) = tokio::join!(
+                f.flow.backup(delete, &mut f.session, Serial::default()),
+                async {
+                    for (i, reply) in replies.into_iter().enumerate() {
+                        let (SyncCall::Dav { op, .. }, tx) = f.calls.recv().await.unwrap() else {
+                            panic!()
+                        };
+                        match op {
+                            DavOp::Delete { name, etag } if i == 0 => {
+                                assert_eq!((name.as_str(), etag.as_deref()), ("n", tag))
+                            }
+                            DavOp::List if i == 1 => {}
+                            _ => panic!("a deletion is sent once"),
+                        }
+                        assert!(tx.send(reply).is_ok());
+                    }
+                }
+            );
+            let result = result.unwrap();
+            assert_eq!(result.status, status);
+            let shown = result.value.map(|v| json_value(&v).unwrap());
+            assert_eq!(shown.unwrap_or_default(), value);
+            assert!(f.calls.try_recv().is_err());
+            f.finish().await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
 async fn retire_lets_a_request_finish_and_cancel_drops_the_waiter() {
     tokio::time::timeout(Duration::from_secs(10), async {
         let mut f = Fixture::new(

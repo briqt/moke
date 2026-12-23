@@ -84,13 +84,13 @@ internal class SyncHost(
                     val files = JSONArray()
                     client.list().forEach { file ->
                         files.put(JSONObject().put("name", file.name).put("size", file.size)
-                            .put("modifiedMillis", file.modifiedMillis))
+                            .put("modifiedMillis", file.modifiedMillis).put("etag", file.etag))
                     }
                     SyncReply.Listed(files.toString().encodeToByteArray())
                 }
                 is DavOp.Get -> SyncReply.Body(client.download(op.name))
                 is DavOp.Create -> if (client.create(op.name, op.bytes)) SyncReply.Created else SyncReply.Exists
-                is DavOp.Delete -> { client.delete(op.name); SyncReply.Done }
+                is DavOp.Delete -> { client.delete(op.name, op.etag); SyncReply.Done }
             }
         } catch (e: WebDavException) {
             return SyncReply.DavFailed(e.failure.name, e.status)

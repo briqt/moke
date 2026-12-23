@@ -406,4 +406,51 @@ class NetworkConfirmationTest {
             until { run == null && !it.show("Home") }
         }
     }
+
+    @Test(timeout = 60_000)
+    fun aReplacedBackupIsShownAgainBeforeItCanBeDeleted(): Unit = runBlocking {
+        val file = BackupFile(OperationId(1uL, 1uL), 1uL, 0, 0, 0, 0, 0)
+        val plan = BackupPreview(file, emptySet(), JSONObject("""{"preview":1,"settings":true,"keysRequired":false,
+            "networksRequired":false,"danglingKeys":0,"danglingNetworks":0}"""))
+        val byName = app.localized(R.string.sync_delete_by_name)
+        // The tag it has after the first attempt, and what is said about that.
+        for ((next, note) in listOf(
+            "\"2\"" to app.localized(R.string.sync_delete_replaced),
+            null to app.localized(R.string.sync_delete_unverified),
+        )) {
+            val asked = mutableListOf<String?>()
+            var downloads = 0
+            var released = 0
+            var left = false
+            page({
+                BackupScreen(
+                    backup = RemoteBackup(RemoteFile("backup", 1, null, "\"1\""), null),
+                    onDownload = { downloads++; SyncOutcome.Ok(ByteArray(0)) }, onDecrypt = { _, _ -> OpenOutcome.Ready(file) },
+                    onRelease = { released++ }, onPlan = { _, _, _ -> SyncOutcome.Ok(plan) },
+                    liveSessionsUsing = { 0 }, fileNetworks = emptySet(),
+                    run = null, busy = null, onStartRestore = { false }, onClearRun = {},
+                    onDelete = {
+                        asked += it.etag
+                        SyncOutcome.Ok(if (asked.size == 1) RemoteBackup(it.copy(etag = next), null) else null)
+                    },
+                    networkLive = MokeViewModel.NetworkLive(), loginFlows = emptyMap(), onWatchNetworks = {}, onLogin = {},
+                    onDone = {}, onBack = { left = true },
+                )
+            }) {
+                tap(app.localized(R.string.sync_delete_backup))
+                until { it.show(app.localized(R.string.sync_delete_title)) }
+                assertFalse(shown().show(byName))
+                tap(app.localized(R.string.action_delete))
+                until { it.show(note) && it.show(app.localized(R.string.sync_restore_what)) }
+                assertEquals(listOf(2, 1), listOf(downloads, released))
+                assertFalse(left)
+                tap(app.localized(R.string.sync_delete_backup))
+                until { it.show(app.localized(R.string.sync_delete_title)) }
+                assertEquals(next == null, shown().show(byName))
+                tap(app.localized(R.string.action_delete))
+                until { left }
+                assertEquals(listOf("\"1\"", next), asked)
+            }
+        }
+    }
 }

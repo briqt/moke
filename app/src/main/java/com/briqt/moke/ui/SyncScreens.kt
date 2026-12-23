@@ -70,6 +70,7 @@ import com.briqt.moke.sync.StepReason
 import com.briqt.moke.sync.BackupName
 import com.briqt.moke.sync.OpenOutcome
 import com.briqt.moke.sync.RemoteBackup
+import com.briqt.moke.sync.RemoteFile
 import com.briqt.moke.sync.RestoreCategory
 import com.briqt.moke.sync.RestoreMode
 import com.briqt.moke.sync.BackupPreview
@@ -105,6 +106,7 @@ fun syncErrorText(error: SyncError): String = when (error) {
         WebDavFailure.SERVER -> stringResource(R.string.sync_err_server, error.status)
         WebDavFailure.PROTOCOL -> stringResource(R.string.sync_err_protocol)
         WebDavFailure.TOO_LARGE -> stringResource(R.string.sync_err_too_large)
+        WebDavFailure.CHANGED -> stringResource(R.string.sync_err_changed)
     }
 }
 
@@ -453,8 +455,8 @@ fun BackupScreen(
     busy: MokeViewModel.BackupOp?,
     onStartRestore: (BackupPreview) -> Boolean,
     onClearRun: () -> Unit,
-    /** null：另一项恢复或删除正在进行。 */
-    onDelete: suspend (String) -> SyncOutcome<Unit>?,
+    /** null：另一项恢复或删除正在进行。成功但带回一个备份：没有删除，这是现在用这个名字的文件。 */
+    onDelete: suspend (RemoteFile) -> SyncOutcome<RemoteBackup?>?,
     networkLive: MokeViewModel.NetworkLive,
     loginFlows: Map<String, MokeViewModel.LoginFlow>,
     onWatchNetworks: (Boolean) -> Unit,
@@ -463,6 +465,9 @@ fun BackupScreen(
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    // What is shown here, and so what may be deleted.
+    var current by remember { mutableStateOf(backup) }
+    var replaced by remember { mutableStateOf(false) }
     var detail by remember { mutableStateOf<Detail>(Detail.Loading) }
     var attempt by remember { mutableIntStateOf(0) }
     var deleting by remember { mutableStateOf(false) }
@@ -476,19 +481,19 @@ fun BackupScreen(
         // Back from signing in to a network: this visit's result is still shown, nothing is downloaded again.
         if (run != null) return@LaunchedEffect
         detail = Detail.Loading
-        detail = when (val r = onDownload(backup.name)) {
+        detail = when (val r = onDownload(current.name)) {
             is SyncOutcome.Failed -> Detail.Failed(r.error)
             is SyncOutcome.Ok -> decryptToDetail(r.value, null, onDecrypt)
         }
     }
 
-    Scaffold(topBar = { SyncTopBar(backup.parsed?.device ?: backup.name, onBack) }) { padding ->
+    Scaffold(topBar = { SyncTopBar(current.parsed?.device ?: current.name, onBack) }) { padding ->
         CenteredScrollColumn(
             contentPadding = padding,
             extraContainerModifier = Modifier.consumeWindowInsets(padding).imePadding(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            backupSubtitle(backup)?.let {
+            backupSubtitle(current)?.let {
                 Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 4.dp))
             }
@@ -528,6 +533,8 @@ fun BackupScreen(
                         if (onStartRestore(plan)) detail = Detail.Loading
                     })
             }
+            if (replaced) InfoNote(stringResource(
+                if (current.file.etag != null) R.string.sync_delete_replaced else R.string.sync_delete_unverified), error = true)
             deleteError?.let { InfoNote(syncErrorText(it), error = true) }
             TextButton(onClick = { confirmDelete = true }, enabled = detail !is Detail.Loading && !deleting && busy == null, modifier = Modifier.padding(top = 12.dp).sizeIn(minHeight = 48.dp)) {
                 Text(stringResource(if (deleting) R.string.sync_deleting else R.string.sync_delete_backup), color = MaterialTheme.colorScheme.error)
@@ -537,7 +544,8 @@ fun BackupScreen(
     if (confirmDelete) {
         ConfirmDialog(
             title = stringResource(R.string.sync_delete_title),
-            message = stringResource(R.string.sync_delete_message, backup.name),
+            message = stringResource(R.string.sync_delete_message, current.name) +
+                if (current.file.etag == null) "\n\n" + stringResource(R.string.sync_delete_by_name) else "",
             confirmLabel = stringResource(R.string.action_delete),
             destructive = true,
             onConfirm = {
@@ -545,8 +553,14 @@ fun BackupScreen(
                 deleting = true
                 deleteError = null
                 scope.launch {
-                    when (val r = onDelete(backup.name)) {
-                        is SyncOutcome.Ok -> onBack()
+                    when (val r = onDelete(current.file)) {
+                        is SyncOutcome.Ok -> r.value?.let { now ->
+                            (detail as? Detail.Ready)?.let { onRelease(it.bundle) }
+                            detail = Detail.Loading
+                            current = now
+                            replaced = true
+                            attempt++
+                        } ?: onBack()
                         is SyncOutcome.Failed -> deleteError = r.error
                         null -> Unit
                     }

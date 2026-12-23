@@ -255,6 +255,7 @@ pub enum BackupCommand {
     },
     Delete {
         name: String,
+        etag: Option<String>,
     },
     Open {
         bytes: StoreBytes,
@@ -278,7 +279,7 @@ pub enum DavOp {
     List,
     Create { name: String, bytes: StoreBytes },
     Get { name: String },
-    Delete { name: String },
+    Delete { name: String, etag: Option<String> },
 }
 #[uniffi::remote(Enum)]
 pub enum SyncCall {

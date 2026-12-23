@@ -70,6 +70,12 @@ private fun JSONObject.strings(field: String): List<String> {
     return List(array.length()) { array.getString(it) }
 }
 
+private fun JSONObject.backup(): RemoteBackup {
+    val file = RemoteFile(getString("name"), getLong("size"),
+        if (isNull("modifiedMillis")) null else getLong("modifiedMillis"), if (isNull("etag")) null else getString("etag"))
+    return RemoteBackup(file, BackupName.parse(file.name))
+}
+
 private fun ByteArray.json() = JSONObject(decodeToString(throwOnInvalidSequence = true))
 private fun StoreResult.error(): SyncError {
     if (status == StoreStatus.BUSY || status == StoreStatus.UNKNOWN) return SyncError.Unavailable
@@ -119,17 +125,18 @@ class KernelSync internal constructor(
 
     suspend fun list(): SyncOutcome<List<RemoteBackup>> = request(BackupCommand.List) { bytes ->
         val files = JSONArray(checkNotNull(bytes).decodeToString())
-        List(files.length()) { index ->
-            val row = files.getJSONObject(index)
-            val file = RemoteFile(row.getString("name"), row.getLong("size"),
-                if (row.isNull("modifiedMillis")) null else row.getLong("modifiedMillis"))
-            RemoteBackup(file, BackupName.parse(file.name))
-        }.sortedWith(compareByDescending<RemoteBackup> { it.sortKey }.thenByDescending { it.name })
+        List(files.length()) { files.getJSONObject(it).backup() }.sortedWith(compareByDescending<RemoteBackup> { it.sortKey }.thenByDescending { it.name })
     }
 
     suspend fun upload(): SyncOutcome<String> = request(BackupCommand.Upload) { checkNotNull(it).json().getString("name") }
     suspend fun download(name: String): SyncOutcome<ByteArray> = request(BackupCommand.Download(name)) { checkNotNull(it) }
-    suspend fun delete(name: String): SyncOutcome<Unit> = request(BackupCommand.Delete(name)) {}
+
+    /**
+     * Null once [file] is gone. Otherwise nothing was deleted, and the result is what has its name now: another version,
+     * or the same one without its tag if the server would not go by that.
+     */
+    suspend fun delete(file: RemoteFile): SyncOutcome<RemoteBackup?> =
+        request(BackupCommand.Delete(file.name, file.etag)) { it?.json()?.optJSONObject("current")?.backup() }
 
     suspend fun open(blob: ByteArray, password: String?): OpenOutcome {
         val root = try {
