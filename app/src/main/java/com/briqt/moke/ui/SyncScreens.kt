@@ -346,6 +346,8 @@ fun WebDavEditScreen(
     var submitting by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf<Saving?>(null) }
     var error by remember { mutableStateOf<SyncError?>(null) }
+    // Whatever is tried afterwards, only a save that succeeds tells what is stored now.
+    var unconfirmed by remember { mutableStateOf(false) }
     var confirmRemove by remember { mutableStateOf(false) }
     val baseline = remember { listOf(url, username, password, directory, "", "") }
     val dirty = listOf(url, username, password, directory, syncPassword, syncConfirm) != baseline
@@ -374,6 +376,7 @@ fun WebDavEditScreen(
             submitting = false
             val failure = (result as? SyncOutcome.Failed)?.error
             val unsaved = failure != null && failure != SyncError.Unconfirmed
+            if (failure == SyncError.Unconfirmed) unconfirmed = true
             if (failure == null) onClose() else if (!unsaved || !save.stop.isCompleted) error = failure
             save.unsaved.complete(unsaved)
         }
@@ -386,6 +389,7 @@ fun WebDavEditScreen(
         onLeave = onClose,
         onSave = ::submit,
         submittingLabel = R.string.sync_connecting,
+        unconfirmed = if (unconfirmed) stringResource(R.string.sync_unconfirmed_leave) else null,
         // The server may take long. Once it has answered, the settings are stored, and the page is left as after any save.
         onStop = saving?.let { save -> { save.stop.complete(); save.unsaved.await() } },
     ) { padding ->

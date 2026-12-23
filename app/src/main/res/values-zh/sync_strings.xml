@@ -53,7 +53,8 @@
     <string name="sync_err_unavailable">本机存储暂时没有响应，请稍后重试</string>
     <string name="sync_err_not_configured">还没有设置 WebDAV</string>
     <string name="sync_err_storage">无法保存设置</string>
-    <string name="sync_err_unconfirmed">没有收到保存结果，不确定设置是否已写入。请再保存一次，或返回后重新打开此页核对。</string>
+    <string name="sync_err_unconfirmed">没有收到保存结果，设置可能已写入，也可能没有。请再保存一次来确认。</string>
+    <string name="sync_unconfirmed_leave">上次保存没有收到结果，设置可能已写入，离开不会撤销。如果改过备份密码，请留在此页再保存一次，因为重新打开时不会显示它。</string>
 
     <string name="sync_backup_loading">正在下载并解密…</string>
     <string name="sync_backup_password_title">这份备份使用了不同的密码</string>

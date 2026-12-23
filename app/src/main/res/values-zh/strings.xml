@@ -679,6 +679,8 @@
     <string name="action_view_network">查看网络</string>
     <string name="editor_discard_title">放弃修改？</string>
     <string name="editor_discard_message">未保存的修改将丢失。</string>
+    <string name="editor_unconfirmed_title">修改可能已保存</string>
+    <string name="action_leave_page">离开</string>
     <string name="store_save_failed">保存失败，输入已保留。</string>
     <string name="store_failure_unreadable">无法读取原数据，数据已保留。请重试。</string>
     <string name="store_failure_encryption">无法加密修改，原数据未被覆盖。</string>

@@ -205,13 +205,27 @@ class RecoveryUiTest {
                 assertFalse(case, after.shows(R.string.sync_err_storage))
                 assertEquals(case, if (first is SyncOutcome.Ok || first == stopped && !edited) 1 else 0, closed)
                 if (closed == 1) return@steps
+                if (first == unknown) {
+                    // Nothing can be said to be discarded, whether or not anything was entered.
+                    back()
+                    val leaving = rendered()
+                    assertTrue(case, leaving.shows(R.string.editor_unconfirmed_title) && leaving.shows(R.string.sync_unconfirmed_leave))
+                    assertFalse(case, leaving.shows(R.string.editor_discard_title))
+                    if (!edited) {
+                        leaving.tap(R.string.action_leave_page)
+                        rendered()
+                        assertEquals(case, 1, closed)
+                        return@steps
+                    }
+                    leaving.tap(R.string.action_keep_editing)
+                }
                 // What was entered is still there, to be corrected and saved again.
                 if (first == stopped) after.tap(R.string.action_keep_editing)
                 val form = rendered()
                 assertFalse(case, form.saving())
                 form.tap(R.string.action_save)
                 assertTrue(case, rendered().saving())
-                assertEquals(case, if (edited) "https://other.invalid" else "https://example.invalid", saves.last().url)
+                assertEquals(case, "https://other.invalid", saves.last().url)
                 assertFalse(case, saves.last().stop.isCompleted)
                 saves.last().answer.complete(SyncOutcome.Ok(Unit))
                 rendered()

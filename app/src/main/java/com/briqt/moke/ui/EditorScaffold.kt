@@ -45,6 +45,8 @@ internal fun EditorScaffold(
      * Without it the page cannot be left until the submission has ended.
      */
     onStop: (suspend () -> Boolean)? = null,
+    /** Set once a submission may have taken effect without an answer. Leaving discards nothing then, and this says so. */
+    unconfirmed: String? = null,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     var confirmLeave by remember { mutableStateOf(false) }
@@ -52,7 +54,7 @@ internal fun EditorScaffold(
     val scope = rememberCoroutineScope()
     val held = submitting && (onStop == null || stopping)
     val leave = {
-        fun ask() { if (dirty) confirmLeave = true else onLeave() }
+        fun ask() { if (dirty || unconfirmed != null) confirmLeave = true else onLeave() }
         if (!submitting) ask()
         else if (onStop != null && !stopping) {
             stopping = true
@@ -84,9 +86,9 @@ internal fun EditorScaffold(
     )
     if (confirmLeave) {
         ConfirmDialog(
-            title = stringResource(R.string.editor_discard_title),
-            message = stringResource(R.string.editor_discard_message),
-            confirmLabel = stringResource(R.string.action_discard_changes),
+            title = stringResource(if (unconfirmed == null) R.string.editor_discard_title else R.string.editor_unconfirmed_title),
+            message = unconfirmed ?: stringResource(R.string.editor_discard_message),
+            confirmLabel = stringResource(if (unconfirmed == null) R.string.action_discard_changes else R.string.action_leave_page),
             dismissLabel = stringResource(R.string.action_keep_editing),
             destructive = true,
             onConfirm = { confirmLeave = false; onLeave() },

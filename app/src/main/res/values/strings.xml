@@ -693,6 +693,8 @@
     <string name="action_view_network">View network</string>
     <string name="editor_discard_title">Discard changes?</string>
     <string name="editor_discard_message">Your unsaved changes will be lost.</string>
+    <string name="editor_unconfirmed_title">The changes may be saved</string>
+    <string name="action_leave_page">Leave</string>
     <string name="store_save_failed">Couldn\'t save. Your changes are kept.</string>
     <string name="store_failure_unreadable">Couldn\'t read the stored data. It has been kept. Try again.</string>
     <string name="store_failure_encryption">Couldn\'t encrypt the changes. The stored data has not been replaced.</string>

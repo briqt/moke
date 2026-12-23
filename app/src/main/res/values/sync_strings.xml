@@ -53,7 +53,8 @@
     <string name="sync_err_unavailable">This device\'s storage is not responding. Try again in a moment.</string>
     <string name="sync_err_not_configured">WebDAV is not set up</string>
     <string name="sync_err_storage">Could not save the settings</string>
-    <string name="sync_err_unconfirmed">The save got no answer, so the settings may or may not be stored. Save them once more, or go back and reopen this page to check.</string>
+    <string name="sync_err_unconfirmed">The save got no answer, so the settings may or may not be stored. Save them once more to be sure.</string>
+    <string name="sync_unconfirmed_leave">The last save got no answer. The settings may be stored, and leaving does not undo that. If you changed the backup password, stay and save once more, because it is not shown when this page is opened again.</string>
 
     <string name="sync_backup_loading">Downloading and decrypting…</string>
     <string name="sync_backup_password_title">This backup uses a different password</string>
