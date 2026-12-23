@@ -26,15 +26,12 @@
     <string name="empty_hosts_title">还没有主机</string>
     <string name="empty_hosts_hint">点右下角的 + 添加第一台主机</string>
     <string name="ungrouped">未分组</string>
-    <string name="drag_to_reorder">拖动排序</string>
     <string name="group_collapse">折叠分组</string>
     <string name="group_expand">展开分组</string>
     <string name="tmux_title">tmux 会话</string>
     <string name="tmux_open">tmux 会话</string>
     <string name="tmux_new">新建会话</string>
     <string name="tmux_attach">打开</string>
-    <string name="tmux_resume">恢复</string>
-    <string name="tmux_join">加入</string>
     <string name="tmux_return">返回</string>
     <string name="tmux_take_over">接管</string>
     <string name="tmux_rename">重命名</string>
@@ -62,7 +59,6 @@
     <plurals name="tmux_take_over_confirm_message">
         <item quantity="other">将断开「%2$s」现有的 %1$d 个客户端，再由当前设备附加。会话中的程序不会终止。</item>
     </plurals>
-    <string name="close_tmux_connection_confirm">断开「%1$s」的当前客户端？tmux 会话及其中程序会继续在服务器运行。</string>
     <string name="tmux_detach_confirm_title">断开 tmux 客户端？</string>
     <plurals name="tmux_detach_confirm_message">
         <item quantity="other">将断开当前附加到「%2$s」的 %1$d 个客户端，但不会终止其中的程序。</item>
@@ -93,8 +89,6 @@
     <string name="tmux_target_changed">连接目标已更改，请重新选择。</string>
     <string name="tmux_select_session">选择会话</string>
     <string name="tmux_left">已离开 tmux，请刷新查看远端状态。</string>
-    <string name="tmux_left_short">已离开 tmux</string>
-    <string name="tmux_attach_unconfirmed">无法确认当前 tmux 会话。</string>
     <string name="host_edit">编辑</string>
     <string name="host_duplicate">创建副本</string>
     <string name="host_copy_command">复制连接命令</string>
@@ -119,8 +113,6 @@
     <string name="session_title_fields_hint">留空使用自动值；填写只固定对应字段。</string>
 
     <!-- 排序方式 -->
-    <string name="sort_name">名称</string>
-    <string name="sort_recent">最近</string>
     <string name="sort_created">创建时间</string>
     <string name="sort_updated">更新时间</string>
     <string name="sort_manual">手动</string>
@@ -129,15 +121,9 @@
     <string name="sort_menu_hint">排序</string>
     <!-- 分组维度选项 -->
     <string name="group_none">无</string>
-    <string name="group_project">项目</string>
     <string name="group_current_directory">项目（当前目录）</string>
     <string name="group_connection">连接分组</string>
     <string name="group_host">主机</string>
-    <string name="group_date">日期</string>
-    <!-- 按日期分组的时间桶 -->
-    <string name="date_today">今天</string>
-    <string name="date_yesterday">昨天</string>
-    <string name="date_earlier">更早</string>
 
     <!-- 设置菜单 -->
     <string name="section_preferences">使用偏好</string>
@@ -332,7 +318,6 @@
     <string name="files_send_to_terminal">把路径发到终端</string>
     <string name="files_path_copied">已复制路径</string>
     <string name="files_link">链接</string>
-    <string name="files_pick_download_dir">选择下载目录</string>
     <string name="files_change_download_dir">更改下载目录</string>
     <string name="files_transfers">传输</string>
     <string name="files_transfer_resume">继续</string>
@@ -415,19 +400,15 @@
 
     <!-- 关闭会话二次确认 -->
     <string name="menu_confirm_close">关闭前询问</string>
-    <string name="session_close">关闭会话</string>
-    <string name="close_connection_confirm">关闭「%1$s」的连接？</string>
 
     <!-- 凭据显隐 -->
     <string name="action_reveal">显示</string>
     <string name="action_hide">隐藏</string>
 
-
     <!-- 终端配色随明暗联动 -->
     <string name="scheme_follows_theme">随主题自动切换</string>
     <string name="color_scheme_dark">配色方案 · 深色模式</string>
     <string name="color_scheme_light">配色方案 · 浅色模式</string>
-
 
     <!-- 设置分组 -->
     <string name="menu_terminal_input">终端与输入</string>
@@ -479,7 +460,6 @@
     <!-- 0.1.20-rc.2：会话状态行 + 字体错误（issue #1） -->
     <string name="term_connect_failed">[连接失败: %1$s]</string>
     <string name="term_session_ended">[会话结束]</string>
-    <string name="term_left_tmux">[已离开 tmux]</string>
     <string name="term_session_ended_code">[会话结束，退出码 %1$d]</string>
     <string name="font_no_url">该字体没有下载地址</string>
     <string name="font_checksum_failed">校验失败（sha256 不匹配）</string>

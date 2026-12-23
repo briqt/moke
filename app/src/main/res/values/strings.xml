@@ -26,15 +26,12 @@
     <string name="empty_hosts_title">No hosts yet</string>
     <string name="empty_hosts_hint">Tap + to add your first host</string>
     <string name="ungrouped">Ungrouped</string>
-    <string name="drag_to_reorder">Drag to reorder</string>
     <string name="group_collapse">Collapse group</string>
     <string name="group_expand">Expand group</string>
     <string name="tmux_title">tmux sessions</string>
     <string name="tmux_open">tmux sessions</string>
     <string name="tmux_new">New session</string>
     <string name="tmux_attach">Open</string>
-    <string name="tmux_resume">Resume</string>
-    <string name="tmux_join">Join</string>
     <string name="tmux_return">Return</string>
     <string name="tmux_take_over">Take over</string>
     <string name="tmux_rename">Rename</string>
@@ -65,7 +62,6 @@
         <item quantity="one">Detach %1$d existing client from “%2$s”, then attach this device. Programs in the session will keep running.</item>
         <item quantity="other">Detach %1$d existing clients from “%2$s”, then attach this device. Programs in the session will keep running.</item>
     </plurals>
-    <string name="close_tmux_connection_confirm">Disconnect this client from “%1$s”? The tmux session and its programs will keep running on the server.</string>
     <string name="tmux_detach_confirm_title">Detach tmux clients?</string>
     <plurals name="tmux_detach_confirm_message">
         <item quantity="one">Detach %1$d client from “%2$s”? Programs in the session will keep running.</item>
@@ -99,8 +95,6 @@
     <string name="tmux_target_changed">Connection target changed. Select a session again.</string>
     <string name="tmux_select_session">Select session</string>
     <string name="tmux_left">Left tmux. Refresh to check the remote session.</string>
-    <string name="tmux_left_short">left tmux</string>
-    <string name="tmux_attach_unconfirmed">Could not confirm the current tmux session.</string>
     <string name="host_edit">Edit</string>
     <string name="host_duplicate">Duplicate</string>
     <string name="host_copy_command">Copy connect command</string>
@@ -125,8 +119,6 @@
     <string name="session_title_fields_hint">Leave empty to use automatic values. Each field is independent.</string>
 
     <!-- 排序方式 -->
-    <string name="sort_name">Name</string>
-    <string name="sort_recent">Recent</string>
     <string name="sort_created">Created</string>
     <string name="sort_updated">Updated</string>
     <string name="sort_manual">Manual</string>
@@ -135,15 +127,9 @@
     <string name="sort_menu_hint">Sort by</string>
     <!-- 分组维度选项 -->
     <string name="group_none">None</string>
-    <string name="group_project">Project</string>
     <string name="group_current_directory">Project (current directory)</string>
     <string name="group_connection">Connection group</string>
     <string name="group_host">Host</string>
-    <string name="group_date">Date</string>
-    <!-- 按日期分组的时间桶 -->
-    <string name="date_today">Today</string>
-    <string name="date_yesterday">Yesterday</string>
-    <string name="date_earlier">Earlier</string>
 
     <!-- 设置菜单 -->
     <string name="section_preferences">Preferences</string>
@@ -340,7 +326,6 @@
     <string name="files_send_to_terminal">Send path to terminal</string>
     <string name="files_path_copied">Path copied</string>
     <string name="files_link">link</string>
-    <string name="files_pick_download_dir">Choose a download folder</string>
     <string name="files_change_download_dir">Change download folder</string>
     <string name="files_transfers">Transfers</string>
     <string name="files_transfer_resume">Resume</string>
@@ -423,19 +408,15 @@
 
     <!-- 关闭会话二次确认 -->
     <string name="menu_confirm_close">Ask before closing</string>
-    <string name="session_close">Close session</string>
-    <string name="close_connection_confirm">Close the connection to “%1$s”?</string>
 
     <!-- 凭据显隐 -->
     <string name="action_reveal">Show</string>
     <string name="action_hide">Hide</string>
 
-
     <!-- 终端配色随明暗联动 -->
     <string name="scheme_follows_theme">Follow app theme</string>
     <string name="color_scheme_dark">Color scheme · dark mode</string>
     <string name="color_scheme_light">Color scheme · light mode</string>
-
 
     <!-- 设置分组 -->
     <string name="menu_terminal_input">Terminal &amp; input</string>
@@ -487,7 +468,6 @@
     <!-- 0.1.20-rc.2: session status lines + font errors (issue #1) -->
     <string name="term_connect_failed">[connect failed: %1$s]</string>
     <string name="term_session_ended">[session ended]</string>
-    <string name="term_left_tmux">[left tmux]</string>
     <string name="term_session_ended_code">[session ended, exit code %1$d]</string>
     <string name="font_no_url">This font has no download URL</string>
     <string name="font_checksum_failed">Checksum mismatch (sha256)</string>
