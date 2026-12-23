@@ -3,6 +3,7 @@ package com.briqt.moke.terminal
 import android.os.SystemClock
 import android.view.Choreographer
 import android.view.KeyEvent
+import android.view.View
 import com.briqt.moke.core.uniffi.*
 import com.termux.view.DrawSource
 import com.termux.view.MokeScroll
@@ -85,7 +86,11 @@ internal class KernelScreen(
         publishContext()
     }
     fun observeVisibility() = controller.observeTerminalVisibility(::visibilityChanged)
-    fun visibilityChanged() { epoch++; publishContext() }
+    fun visibilityChanged() {
+        epoch++
+        publishContext()
+        if (dirty) request()
+    }
 
     fun project(
         native: TerminalHandle,
@@ -233,13 +238,17 @@ internal class KernelScreen(
         Choreographer.getInstance().postFrameCallback { next.complete(Unit) }
     }
 
+    /** Nobody sees what would be drawn. The application starts before its window shows, which asks for the frame in time. */
+    private fun hidden() = !TerminalAlerts.appVisible &&
+        controller.view?.let { it.isAttachedToWindow && it.windowVisibility != View.VISIBLE } == true
+
     private fun request() {
         dirty = true
         if (fetching || dead || binding <= 0 || handle == null) return
         fetching = true
         scope.launch {
             try {
-                while (dirty && !dead && binding > 0) {
+                while (dirty && !dead && binding > 0 && !hidden()) {
                     val rested = refresh?.isCompleted != false
                     if (!leading) refresh?.await()
                     if (!dirty || dead || binding <= 0) break
