@@ -173,6 +173,7 @@ internal class LegacyBlobs(
                 prefs[collapsed] = (layout.optJSONArray("collapsedGroups") ?: JSONArray()).toString()
             } else {
                 val key = keys.getValue(name)
+                if (name == Block.SYNC) prefs.clearStartedOver()
                 if (name != Block.SYNC && decodeHosts(prefs[key], decrypt).unreadable) {
                     result = StoreReply.Unreadable
                     return@edit

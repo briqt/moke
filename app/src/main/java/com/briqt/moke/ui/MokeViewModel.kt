@@ -273,6 +273,11 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     val extraKeysLayout: StateFlow<String> = settings.extraKeysLayout
         .stateIn(viewModelScope, SharingStarted.Eagerly, "")
 
+    /** 设置文件损坏后已恢复默认，等用户确认。 */
+    val settingsStartedOver: StateFlow<Boolean> = settings.startedOver
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    fun confirmSettingsStartedOver() = viewModelScope.launch { settings.confirmStartedOver() }
+
     /** 应用明暗主题 / 动态取色 / 键盘模式 / 关闭会话二次确认。 */
     val themeMode: StateFlow<ThemeMode> = settings.themeMode
         .stateIn(viewModelScope, SharingStarted.Eagerly, ThemeMode.SYSTEM)
@@ -598,14 +603,20 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     val sync = com.briqt.moke.sync.KernelSync(application)
 
-    /** 同步设置：null = 还在读；Ready(null) = 未配置。 */
-    val syncSettings: StateFlow<SyncSettingsState> = sync.settings
-        .map<com.briqt.moke.sync.SyncSettings?, SyncSettingsState> { SyncSettingsState.Ready(it) }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, SyncSettingsState.Loading)
+    /** Ready(null) = 未配置。 */
+    val syncSettings: StateFlow<SyncSettingsState> = sync.config.map { config ->
+        when (config) {
+            com.briqt.moke.sync.SyncConfig.None -> SyncSettingsState.Ready(null)
+            is com.briqt.moke.sync.SyncConfig.Saved -> SyncSettingsState.Ready(config.settings)
+            is com.briqt.moke.sync.SyncConfig.Unreadable -> SyncSettingsState.Unreadable(config.damaged)
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, SyncSettingsState.Loading)
 
     sealed interface SyncSettingsState {
         data object Loading : SyncSettingsState
         data class Ready(val settings: com.briqt.moke.sync.SyncSettings?) : SyncSettingsState
+        /** [damaged]：文件损坏后已重置，重试没有用。 */
+        data class Unreadable(val damaged: Boolean) : SyncSettingsState
     }
 
     /**

@@ -2,7 +2,6 @@ package com.briqt.moke.data
 
 import android.content.Context
 import androidx.datastore.core.DataStore
-import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -11,7 +10,6 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
 import com.briqt.moke.terminal.FontCatalog
 import com.briqt.moke.terminal.TerminalThemes
 import kotlinx.coroutines.CancellationException
@@ -24,10 +22,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 
-internal val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "moke_settings",
-    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
-)
+internal val Context.settingsDataStore: DataStore<Preferences> by recoverablePreferences("moke_settings")
 
 /** 用户上传的本地字体记录（文件存于 filesDir/fonts/<id>.ttf）。 */
 data class UserFont(val id: String, val name: String)
@@ -119,6 +114,13 @@ class SettingsStore internal constructor(
 
     private val safeData: Flow<Preferences> = preferencesStore.data.catch { e ->
         if (e is IOException) emit(emptyPreferences()) else throw e
+    }
+
+    /** 设置文件损坏后回到了默认值，用户还没有确认。 */
+    val startedOver: Flow<Boolean> = safeData.map { it.startedOver }
+
+    suspend fun confirmStartedOver() {
+        preferencesStore.edit { it.clearStartedOver() }
     }
 
     /** 终端配色（关闭联动时的唯一选择；开启联动后作为「深色模式用」那一套）。 */

@@ -142,9 +142,12 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
         }
     }
     val backupOp by vm.backupOp.collectAsState()
-    val syncSubtitle = (syncSettings as? MokeViewModel.SyncSettingsState.Ready)?.let { ready ->
-        syncSummary(ready.settings)
-    }.orEmpty()
+    val syncSubtitle = when (val state = syncSettings) {
+        MokeViewModel.SyncSettingsState.Loading -> ""
+        is MokeViewModel.SyncSettingsState.Ready -> syncSummary(state.settings)
+        is MokeViewModel.SyncSettingsState.Unreadable -> stringResource(R.string.sync_config_unreadable)
+    }
+    val settingsStartedOver by vm.settingsStartedOver.collectAsState()
     val networksState by vm.networksState.collectAsState()
     val keys by vm.keys.collectAsState()
     val keysState by vm.keysState.collectAsState()
@@ -527,6 +530,8 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
             onOpenKeys = { screen = Screen.Keys },
             onOpenSync = { screen = Screen.Sync },
             syncSubtitle = syncSubtitle,
+            settingsStartedOver = settingsStartedOver,
+            onConfirmStartedOver = { vm.confirmSettingsStartedOver() },
             preflight = vm::preflight,
             onLoginNetwork = { screen = Screen.NetworkEdit(NetworkKind.TAILSCALE, it.id, Screen.Home) },
             hostsState = hostsState,
@@ -599,6 +604,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
             state = syncSettings,
             onList = vm.sync::list,
             onUpload = vm.sync::upload,
+            onRetryConfig = vm.sync::retryConfig,
             onSetup = { screen = Screen.SyncSetup },
             onOpen = { screen = Screen.SyncBackup(it) },
             onBack = { screen = Screen.Home; homeTab = HomeTab.Settings },

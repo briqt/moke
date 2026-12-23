@@ -86,7 +86,9 @@ class KernelSync internal constructor(
 ) {
     private val stores get() = app.kernelStores
     private val host get() = app.kernelHost
-    val settings get() = app.syncConfigStore.settings
+    val config get() = app.syncConfigStore.config
+
+    fun retryConfig() = app.syncConfigStore.refresh()
 
     private suspend fun <T> request(
         command: BackupCommand, root: OperationId? = null, read: (ByteArray?) -> T,
@@ -109,7 +111,11 @@ class KernelSync internal constructor(
         return request(BackupCommand.Configure(entry, password == null)) {}
     }
 
-    suspend fun clearSettings() = request(BackupCommand.Clear) {} is SyncOutcome.Ok
+    suspend fun clearSettings(): Boolean {
+        if (request(BackupCommand.Clear) {} !is SyncOutcome.Ok) return false
+        withContext(Dispatchers.IO) { app.discardDamagedSync() }
+        return true
+    }
 
     suspend fun list(): SyncOutcome<List<RemoteBackup>> = request(BackupCommand.List) { bytes ->
         val files = JSONArray(checkNotNull(bytes).decodeToString())

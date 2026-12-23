@@ -176,6 +176,7 @@ fun SyncScreen(
     state: MokeViewModel.SyncSettingsState,
     onList: suspend () -> SyncOutcome<List<RemoteBackup>>,
     onUpload: suspend () -> SyncOutcome<String>,
+    onRetryConfig: () -> Unit,
     onSetup: () -> Unit,
     onOpen: (RemoteBackup) -> Unit,
     onBack: () -> Unit,
@@ -206,6 +207,12 @@ fun SyncScreen(
     }) { padding ->
         when {
             state is MokeViewModel.SyncSettingsState.Loading -> Unit
+            state is MokeViewModel.SyncSettingsState.Unreadable -> SyncEmpty(
+                padding, onSetup,
+                title = R.string.sync_config_unreadable,
+                hint = if (state.damaged) R.string.sync_config_damaged_hint else R.string.sync_config_unreadable_hint,
+                onRetry = onRetryConfig.takeUnless { state.damaged },
+            )
             settings == null -> SyncEmpty(padding, onSetup)
             else -> CenteredScrollColumn(
                 contentPadding = padding,
@@ -276,7 +283,13 @@ fun SyncScreen(
 }
 
 @Composable
-private fun SyncEmpty(padding: PaddingValues, onSetup: () -> Unit) {
+private fun SyncEmpty(
+    padding: PaddingValues,
+    onSetup: () -> Unit,
+    title: Int = R.string.sync_empty_title,
+    hint: Int = R.string.sync_empty_hint,
+    onRetry: (() -> Unit)? = null,
+) {
     Box(
         modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())
             .padding(horizontal = 32.dp, vertical = 16.dp),
@@ -284,10 +297,16 @@ private fun SyncEmpty(padding: PaddingValues, onSetup: () -> Unit) {
     ) {
         Column(modifier = Modifier.widthIn(max = 420.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Icon(Icons.Filled.CloudSync, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(44.dp))
-            Text(stringResource(R.string.sync_empty_title), fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-            Text(stringResource(R.string.sync_empty_hint), style = MaterialTheme.typography.bodyMedium,
+            Text(stringResource(title), fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+            Text(stringResource(hint), style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-            Button(onClick = onSetup, modifier = Modifier.padding(top = 8.dp).sizeIn(minHeight = 48.dp)) { Text(stringResource(R.string.sync_setup_webdav)) }
+            Button(onClick = onRetry ?: onSetup, modifier = Modifier.padding(top = 8.dp).sizeIn(minHeight = 48.dp)) {
+                Text(stringResource(if (onRetry != null) R.string.action_retry else R.string.sync_setup_webdav))
+            }
+            // Connecting again replaces what is stored, so it comes second while that may still open.
+            if (onRetry != null) {
+                TextButton(onClick = onSetup, modifier = Modifier.sizeIn(minHeight = 48.dp)) { Text(stringResource(R.string.sync_setup_webdav)) }
+            }
         }
     }
 }
