@@ -310,7 +310,7 @@ impl Driver {
                     .map_err(|_| Error::Closed)?;
                 backend.pending = Some((request, rx));
             }
-            if let Some(at) = backend.schedule.due(self.path, reply) {
+            if let Some(at) = backend.schedule.due(self.path, reply, needed) {
                 delay = delay.min(at.saturating_sub(now.elapsed));
             }
             if changed || resumed || refreshed {
