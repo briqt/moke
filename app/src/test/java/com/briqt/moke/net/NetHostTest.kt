@@ -8,7 +8,9 @@ import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.*
 import com.briqt.moke.data.Host
+import com.briqt.moke.data.Route
 import com.briqt.moke.data.summary
+import com.briqt.moke.terminal.HostAttempt
 import com.briqt.moke.terminal.KernelHost
 import com.briqt.moke.ui.PreviewTestStorage
 import com.briqt.moke.ui.finishTerminalApplication
@@ -47,6 +49,9 @@ class NetHostTest {
             val answers = AtomicInteger()
         }
         val entries = ConcurrentHashMap<OperationId, Entry>()
+        /** File owners by when their network returns have settled. The first wait for one gives up. */
+        val files = ConcurrentHashMap<OperationId, CompletableDeferred<Unit>>()
+        private val gaveUp = ConcurrentHashMap.newKeySet<OperationId>()
         val listed = CompletableDeferred<Unit>()
         private val listing = ConcurrentHashMap.newKeySet<OperationId>()
         private fun OperationId.flip(): OperationId {
@@ -76,6 +81,14 @@ class NetHostTest {
         }
         override suspend fun ack(instance: ULong, sequence: ULong) = real.ack(instance, sequence)
         override suspend fun dispose(op: OperationId) = real.dispose(op.flip())
+        override suspend fun filesLookup(root: OperationId) = files[root]?.let { Phase.REVOKED }
+        override suspend fun filesCancel(root: OperationId) = filesLookup(root)
+        override suspend fun filesDrain(root: OperationId): Boolean {
+            val settled = files[root] ?: return false
+            if (gaveUp.add(root)) return false
+            settled.await()
+            return files.remove(root) != null
+        }
         override suspend fun hostWork(id: RequestId): HostWork? {
             val entry = entries[id.owner.flip()] ?: return real.hostWork(id)?.also {
                 if ((it.request as? HostRequest.Net)?.call == NetCall.IdentityList) listing.add(id.owner)
@@ -633,5 +646,31 @@ class NetHostTest {
             bridge.unblock.countDown()
         }
         waiting.forEach { assertEquals(HostAnswer.Net(NetReply.Backend(2u)), it.await()) }
+    }
+
+    /** The network may answer long after a page was closed for good. The page holds one of few places until then. */
+    @Test(timeout = 65_000)
+    fun aFileOwnerNobodyComesBackToIsGivenBackAfterItsLateAnswers() = withReader {
+        assertEquals(NetReply.Done, ask(NetCall.SweepTickets))
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val access = app.connectionAccess
+        val late = CompletableDeferred<Unit>()
+        suspend fun closed(): Pair<OperationId, HostAttempt> {
+            val owner = HostAttempt(app, access, access.bind(Route.Ok(Host().summary(), null, null))) {}
+            val root = host.submitOwned(owner) { _, op -> op.also { port.files[it] = late } }
+            assertTrue(runCatching { host.closeOwned(root, owner) }.isFailure)
+            return root to owner
+        }
+        closed()
+        val (root, owner) = closed()
+        // An explicit retry waits for the same end, whoever sees it first.
+        val retry = host.scope.async { host.closeOwned(root, owner) }
+        assertEquals(2, port.files.size)
+        assertFalse(host.idle)
+        late.complete(Unit)
+        retry.await()
+        while (!host.idle) yield()
+        assertTrue(port.files.isEmpty())
+        host.closeOwned(root, owner)
     }
 }

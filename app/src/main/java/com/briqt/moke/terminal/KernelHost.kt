@@ -337,12 +337,13 @@ internal class KernelHost(
         }
     }
 
-    // Failed admissions and finished uploads have no page that can retry.
-    // Keep their owner until the original network return has settled.
+    // Nobody may come back for the root of a failed admission, a finished upload or a closed page.
+    // Keep its owner, and its place in the kernel, until the original network return has settled.
     private fun drainDetached(kernel: Kernel, root: OperationId, owner: HostAttempt) {
+        if (owner.draining.getAndSet(true)) return
         scope.launch {
             while (owners[root.serial] === owner && running === kernel) {
-                if (kernel.filesDrain(root) || kernel.filesLookup(root) == null) {
+                if (drained(kernel, root)) {
                     forget(root)
                     return@launch
                 }
@@ -350,15 +351,20 @@ internal class KernelHost(
         }
     }
 
-    /** A retry may find the root already drained. It still waits for the original attempt's work.
-     * After this point no request can open another dial for the root. */
-    suspend fun closeOwned(root: OperationId, owner: HostAttempt, detached: Boolean = false) {
+    /** Waits for a bounded time. Of several waits for one root only one takes it, and the others find it gone. */
+    private suspend fun drained(kernel: Kernel, root: OperationId): Boolean =
+        kernel.filesDrain(root) || kernel.filesLookup(root) == null
+
+    /** Fails if the network keeps the root for too long. It is drained in the background from then on, and a retry
+     * waits for the same end. A retry may find the root already drained. It still waits for the original attempt's
+     * work. After this point no request can open another dial for the root. */
+    suspend fun closeOwned(root: OperationId, owner: HostAttempt) {
         // The admitted owner pins its kernel until the page has drained. A retry
         // after that point only waits for the original attempt's remaining work.
         if (owners[root.serial] === owner) {
             val kernel = checkNotNull(running)
-            if (kernel.filesCancel(root) != null && !kernel.filesDrain(root)) {
-                if (detached) drainDetached(kernel, root, owner)
+            if (kernel.filesCancel(root) != null && !drained(kernel, root)) {
+                drainDetached(kernel, root, owner)
                 error("File dial cleanup pending")
             }
             forget(root)
@@ -740,6 +746,8 @@ internal class HostAttempt(
     internal var transferFiles: TransferFiles? = null
     internal var transferHost: TransferHost? = null
     internal val cleanupFailed = AtomicBoolean()
+    /** Its root is being drained in the background. */
+    internal val draining = AtomicBoolean()
     internal var attachmentBarrier: (() -> AttachmentBarrier?)? = null
 
     /** The control reader never waits for the terminal pump. Interrupt, close and pump exit all
