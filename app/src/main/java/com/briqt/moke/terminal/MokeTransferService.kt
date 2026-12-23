@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -7,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -56,9 +58,11 @@ class MokeTransferService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val notification = build(active())
         try {
-            ServiceCompat.startForeground(this, NOTIF_ID, build(active()), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            ServiceCompat.startForeground(this, NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } catch (e: IllegalStateException) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || e !is ForegroundServiceStartNotAllowedException) throw e
             // 系统可以在启动之后才拒绝：不许从后台转前台，或 dataSync 当天的时限已用完。传输照常进行，只是没有
             // 服务护着；回到应用时会再申请一次。
             Log.w(TAG, "Not allowed in the foreground", e)

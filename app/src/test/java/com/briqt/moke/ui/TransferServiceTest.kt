@@ -25,6 +25,8 @@ import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -50,13 +52,13 @@ internal class RefusableStarts {
     }
 }
 
-/** A foreground that the system does not grant while [exhausted], as when the time for transfers is used up. */
+/** A foreground that fails with [failure], as when the time for transfers is used up. */
 @Implements(ServiceCompat::class, isInAndroidSdk = false)
 internal class RefusableForeground {
     companion object {
-        @Volatile var exhausted = false
+        @Volatile var failure: RuntimeException? = null
         @JvmStatic @Implementation fun startForeground(service: Service, id: Int, notification: Notification, type: Int) {
-            if (exhausted) throw ForegroundServiceStartNotAllowedException("no time left")
+            failure?.let { throw it }
             service.startForeground(id, notification, type)
         }
     }
@@ -82,7 +84,7 @@ class TransferServiceTest {
         NotedFiles.failing = null
         NotedFiles.gate = null
         RefusableStarts.refused = false
-        RefusableForeground.exhausted = false
+        RefusableForeground.failure = null
     }
 
     @After fun finish() {
@@ -197,22 +199,27 @@ class TransferServiceTest {
     @Test(timeout = 90_000)
     fun aForegroundThatIsNotGrantedDoesNotEndTheTransfer() = test {
         val vm = visit()
-        RefusableForeground.exhausted = true
+        val refusal = ForegroundServiceStartNotAllowedException("no time left")
+        RefusableForeground.failure = refusal
         vm.downloadDoc()
         assertTrue(requested())
         assertFalse(serving())
         until { app.transfers.tasks.value.any { it.active } }
         leave()
-        RefusableForeground.exhausted = false
+        RefusableForeground.failure = null
         visit()
         assertTrue(requested())
         assertTrue(serving())
         // One that is refused later does not end the service that runs.
-        RefusableForeground.exhausted = true
+        RefusableForeground.failure = refusal
         leave()
         visit()
         assertTrue(requested())
         assertTrue(serving())
+        // Any other failure is not taken for a refusal.
+        val mistake = IllegalStateException("not a refusal")
+        RefusableForeground.failure = mistake
+        assertSame(mistake, assertThrows(IllegalStateException::class.java) { running?.startCommand(0, ++starts) })
     }
 
     @Test(timeout = 90_000)
