@@ -12,6 +12,7 @@ import java.security.cert.CertificateException
 import javax.net.ssl.SSLHandshakeException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -23,12 +24,12 @@ class RequestFailureTest {
     @Test fun failuresAreToldApartByWhatTheUserCanDo() {
         assertEquals(R.string.update_timeout, SocketTimeoutException("timeout").requestFailure())
         assertEquals(R.string.update_timeout, InterruptedIOException("timeout").requestFailure())
+        assertEquals(R.string.sync_err_network, InterruptedIOException("interrupted").requestFailure())
         assertEquals(R.string.sync_err_network, UnknownHostException("Unable to resolve host").requestFailure())
         assertEquals(R.string.sync_err_network, SSLHandshakeException("connection closed").requestFailure())
         val untrusted = SSLHandshakeException("chain").apply { initCause(CertificateException("no trust anchor")) }
         assertEquals(R.string.sync_err_certificate, untrusted.requestFailure())
-        val full = IOException("write failed", ErrnoException("write", OsConstants.ENOSPC))
-        assertEquals(R.string.store_failure_io, full.requestFailure())
+        assertTrue(IOException("write failed", ErrnoException("write", OsConstants.ENOSPC)).outOfSpace())
         assertNull(IllegalStateException("not a request").requestFailure())
     }
 }

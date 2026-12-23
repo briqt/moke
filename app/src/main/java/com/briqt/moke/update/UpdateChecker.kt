@@ -7,6 +7,7 @@ import com.briqt.moke.core.uniffi.semverIsNewer
 import com.briqt.moke.core.uniffi.semverPickLatest
 import com.briqt.moke.localized
 import com.briqt.moke.net.requestFailure
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -69,6 +70,8 @@ object UpdateChecker {
                 val latest = picked.tag.removePrefix("v").removePrefix("V")
                 if (isNewer(latest, current)) UpdateStatus.Available(picked.tag, picked.url)
                 else UpdateStatus.UpToDate(current)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Throwable) {
                 // 捕获 Throwable（含 Error），否则未捕获异常会让上层 spinner 永转。
                 UpdateStatus.Failed(context.localized(e.requestFailure() ?: R.string.update_parse_failed))
