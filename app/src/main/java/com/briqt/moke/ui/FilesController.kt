@@ -102,6 +102,8 @@ class UploadTarget internal constructor(
     val directory: String get() = listed.path
     /** Where the files go, however long that takes: a link on the way to [directory] may lead elsewhere by then. */
     val place: String get() = listed.own
+    /** What [place] has to lead to when they arrive, if the server told. */
+    internal val folder: String? get() = listed.leads
 }
 
 class UploadInspection internal constructor(

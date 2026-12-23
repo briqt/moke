@@ -58,6 +58,8 @@ struct Fixture {
     late: std::cell::Cell<(u32, u32)>,
     /// The first write after this one of them fails.
     broken_after: std::cell::Cell<u32>,
+    /// What happens on the server while the next file is opened here.
+    meanwhile: std::cell::Cell<Option<fn(&Fs)>>,
 }
 #[derive(PartialEq, Eq, Copy, Clone, Debug)]
 enum Trouble {
@@ -124,6 +126,7 @@ impl Fixture {
             asked: Default::default(),
             late: Default::default(),
             broken_after: Default::default(),
+            meanwhile: Default::default(),
         }
     }
     fn task(&self, upload: bool) -> Row {
@@ -131,7 +134,8 @@ impl Fixture {
         r.upload = upload;
         r.destination = Some(transfer_destination(target().host.endpoint, None, None));
         if upload {
-            r.uri = self.path.display().to_string()
+            r.uri = self.path.display().to_string();
+            r.folder = Some("/".into());
         }
         r
     }
@@ -306,6 +310,9 @@ impl Fixture {
                             refused(LocalRefusal::Unreadable)
                         }
                         HostRequest::FileOpen { .. } | HostRequest::FileCreate { .. } => {
+                            if let Some(change) = self.meanwhile.take() {
+                                change(&self.fs);
+                            }
                             let mut options = fs::OpenOptions::new();
                             match req {
                                 HostRequest::FileOpen { mode, .. } => {
@@ -1370,6 +1377,108 @@ async fn first_replay_uses_one_read_write_handle_for_a_matching_prefix() {
         assert_eq!(f.fs.calls("read"), 1);
         assert_eq!(f.fs.calls("set_len"), 1);
         assert!(matches!(f.fs.node("/item"), Some(Node::File{bytes,..}) if bytes == b"aaaa"));
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upload_goes_only_to_the_folder_it_was_selected_for() {
+    bounded(async {
+        // By the path that was shown, and by that of the folder itself. The
+        // link is pointed elsewhere, or takes its place, while the file waits.
+        for path in ["/srv/current", "/srv/a"] {
+            for turned in [false, true] {
+                let f = Fixture::new();
+                fs::write(&f.path, b"text").unwrap();
+                for dir in ["/srv/a", "/srv/b"] {
+                    f.fs.dir(dir);
+                }
+                f.fs.link("/srv/current", "/srv/a");
+                let row = Row {
+                    path: format!("{path}/item"),
+                    folder: Some("/srv/a".into()),
+                    ..f.task(true)
+                };
+                f.files.enqueue(1, vec![(row, None)], None).unwrap();
+                if turned {
+                    f.fs.link(path, "/srv/b");
+                }
+                let row = f.upload_once(Change::None).await;
+                let made = |dir: &str| f.fs.node(&format!("{dir}/item")).is_some();
+                let ended = (row.error, made("/srv/a"), made("/srv/b"));
+                let other = Some(Failure::OtherFolder);
+                let expected = if turned {
+                    (other, false, false)
+                } else {
+                    (None, true, false)
+                };
+                assert_eq!(ended, expected, "{path}");
+            }
+        }
+        // While the source is made ready, before anything is opened to write:
+        // a new file, one that is there, the rest of one, and a new one that is
+        // to take the place of another.
+        for exists in [false, true] {
+            let f = Fixture::new();
+            fs::write(&f.path, b"text").unwrap();
+            for dir in ["/srv/a", "/srv/b"] {
+                f.fs.dir(dir);
+                if exists {
+                    f.fs.file(&format!("{dir}/item"), b"old");
+                }
+            }
+            f.fs.link("/srv/current", "/srv/a");
+            let row = Row {
+                path: "/srv/current/item".into(),
+                folder: Some("/srv/a".into()),
+                ..f.task(true)
+            };
+            let replace = f.fs.attrs_of("/srv/a/item");
+            f.files.enqueue(1, vec![(row, replace)], None).unwrap();
+            f.meanwhile
+                .set(Some(|fs| fs.link("/srv/current", "/srv/b")));
+            let row = f.upload_once(Change::None).await;
+            assert_eq!(row.error, Some(Failure::OtherFolder), "{exists}");
+            assert_eq!((f.opened.get(), f.fs.calls("open")), (1, 0), "{exists}");
+            for dir in ["/srv/a", "/srv/b"] {
+                let old = match f.fs.node(&format!("{dir}/item")) {
+                    Some(Node::File { bytes, .. }) => bytes == b"old",
+                    None => !exists,
+                    _ => false,
+                };
+                assert!(old, "{dir} {exists}");
+            }
+        }
+        for change in [Change::None, Change::NewSource] {
+            let f = Fixture::new();
+            if change == Change::None {
+                f.lose_first_reply().await;
+                f.files.retry(1, "id", None, None);
+            } else {
+                f.approve_new_source().await;
+            }
+            let opened = f.fs.calls("open");
+            f.meanwhile.set(Some(|fs| {
+                fs.fail("canonicalize", SshError::Sftp { status: 2 })
+            }));
+            let row = f.upload_once(change).await;
+            assert_eq!(row.error, Some(Failure::OtherFolder));
+            assert_eq!(f.fs.calls("open"), opened);
+        }
+        // It is asked again right before a file takes the place of another.
+        let f = Fixture::new();
+        f.approve_new_source().await;
+        let next = f.fs.calls("chmod") + 1;
+        f.fs.hold("chmod");
+        let (row, ()) = tokio::join!(f.upload_once(Change::NewSource), async {
+            f.fs.entered("chmod", next).await;
+            f.fs.fail("canonicalize", SshError::Sftp { status: 2 });
+            f.fs.release("chmod");
+        });
+        assert_eq!(row.error, Some(Failure::OtherFolder));
+        assert!(matches!(f.fs.node("/item"), Some(Node::File { bytes, .. }) if bytes == b"aaaa"));
+        // The new file is taken away again.
+        assert_eq!(f.fs.calls("remove"), 1);
     })
     .await;
 }

@@ -6,11 +6,11 @@ import com.briqt.moke.core.uniffi.TransferLeftover
 import com.briqt.moke.core.uniffi.TransferProblem
 import com.briqt.moke.core.uniffi.TransferRow
 
-internal fun TransferTask.row(target: UploadDestination? = destination, server: HostKeys?) = TransferRow(
+internal fun TransferTask.row(target: UploadDestination? = destination, server: HostKeys?, folder: String? = null) = TransferRow(
     id, hostId, hostLabel, direction == TransferDirection.UPLOAD, remotePath, name, localUri, treeUri, actualTreeUri,
     total.knownLength(), done, CheckpointState.valueOf(state.name),
     error.takeIf { it.isNotEmpty() }?.let { TransferProblem.Text(it) }, remoteSize.knownLength(), remoteMtime.knownLength(),
-    sourceVerified, remoteUid, remoteGid, appendSupported, createdAt, target?.toCore(), server, null,
+    sourceVerified, remoteUid, remoteGid, appendSupported, createdAt, target?.toCore(), server, folder, null,
 )
 
 internal fun TransferRow.task(strings: TransferStrings, leftover: TransferLeftover? = null) = TransferTask(
@@ -27,6 +27,7 @@ internal fun TransferProblem?.message(strings: TransferStrings): String = when (
     is TransferProblem.Result -> strings.transferFailure(issue.v1)
     TransferProblem.Interrupted -> strings.interrupted()
     TransferProblem.OtherServer -> strings.otherServer()
+    TransferProblem.OtherFolder -> strings.otherFolder()
     is TransferProblem.Destination -> when {
         issue.upload && issue.missing -> strings.destinationUnverified()
         issue.upload -> strings.destinationChanged()

@@ -177,6 +177,7 @@ fn row(o: &Object, downloads: &str) -> Option<Row> {
         error: (!error.is_empty()).then_some(Failure::Text(error)),
         destination,
         server,
+        folder: None,
     })
 }
 

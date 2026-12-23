@@ -7,7 +7,7 @@ use super::{
     Dialed, FileError, LocalRefusal, Registry,
     attach::Sources,
     checkpoint,
-    fault::network_lost,
+    fault::{network_lost, refused},
     local::{CreateKind, HostFiles, OpenMode, Opened},
     queue::{Discard, Discarded, Extent, Failure, Job, Removal, Row, Storage, Ticket, extent},
     registry::Stamp,
@@ -26,7 +26,8 @@ use crate::{
 use moke_domain::{
     EffectiveTarget, RouteNetworkConfig, TransferAction, TransferDigest, TransferEffect,
     TransferFacts, TransferInput, TransferPlan, TransferResult as ResultKind, TransferSource,
-    TransferStage, UPLOAD_BATCH_BYTES, finish_transfer, plan_transfer, transfer_authorized,
+    TransferStage, UPLOAD_BATCH_BYTES, finish_transfer, plan_transfer, remote_parent,
+    transfer_authorized,
 };
 use moke_ssh::{HostKeys, SftpAttrs, SshError};
 use std::{
@@ -743,6 +744,21 @@ impl Attempt<'_> {
         }
         Err(interrupted())
     }
+    /// Whether an upload still goes to the folder it was selected for, however
+    /// long it waited. A link on the way to that may be pointed elsewhere by
+    /// now, or stand in its place. If that happens after the answer, a new
+    /// file may still be made there.
+    async fn folder(&self, remote: &impl Remote) -> ResultOf<()> {
+        let row = &self.job.row;
+        let Some(folder) = &row.folder else {
+            return Ok(());
+        };
+        match remote.canonicalize(&remote_parent(&row.path)).await {
+            Ok(now) if now == *folder => Ok(()),
+            Err(error) if !refused(&error) => Err(error.into()),
+            Ok(_) | Err(_) => Err(Error::Reason(Failure::OtherFolder)),
+        }
+    }
     async fn claim(&self, key: Key) -> ResultOf<()> {
         let mut signal = self.files.changes();
         tokio::time::timeout(Duration::from_secs(10), async {
@@ -1167,10 +1183,13 @@ impl Attempt<'_> {
         let current = if purpose == Purpose::Replace
             && let Some(old) = rename
         {
+            first(self.folder(remote).await)?;
             self.isolate(remote, &old).await?;
             inspect(remote, path).await?
         } else {
-            first(inspect(remote, path).await)?
+            let (folder, current) = tokio::join!(self.folder(remote), inspect(remote, path));
+            first(folder)?;
+            first(current)?
         };
         if purpose == Purpose::Replace && current != self.job.replace {
             return Err(confirm());
@@ -1242,6 +1261,9 @@ impl Attempt<'_> {
             return Err(confirm());
         }
         self.destination().await?;
+        // Getting the source ready may have taken long, and what is opened next
+        // is written to.
+        self.folder(remote).await?;
         if purpose == Purpose::Replace {
             let tmp = temporary(path)?;
             self.evidence(|e| Ok(e.guard(self.ticket(), purpose)?))?;
@@ -1392,7 +1414,9 @@ impl Attempt<'_> {
         self.destination().await?;
         // The route request may have waited for storage. Recheck the name
         // after it returns, immediately before registering the rename.
-        if inspect(remote, path).await?.as_ref() != expected {
+        let (folder, current) = tokio::join!(self.folder(remote), inspect(remote, path));
+        folder?;
+        if current?.as_ref() != expected {
             return Err(confirm());
         }
         self.begin(Purpose::Replace, Operation::Commit(tmp.into()))?;

@@ -668,7 +668,7 @@ fn transfer_resumes_after_abort_through_the_same_descriptor(){
             name:"resume".into(),uri:source.display().to_string(),tree:String::new(),actual_tree:None,
             total:Some(len as i64),done:0,state:State::Queued,error:None,size:None,modified:None,
             verified:Some(false),uid:None,gid:None,append:true,created:0,
-            destination:Some(transfer_destination(target().host.endpoint,None,None)),server,restart:None,
+            destination:Some(transfer_destination(target().host.endpoint,None,None)),server,folder:Some(home.clone()),restart:None,
         };
         files.enqueue(queue.run,vec![(row,None)],None).unwrap();
         for pass in 0..2{

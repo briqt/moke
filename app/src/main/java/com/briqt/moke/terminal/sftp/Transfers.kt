@@ -26,11 +26,11 @@ internal interface Transfers {
     val networks: StateFlow<Set<String>>
     val storage: StateFlow<TransferStorage>
     val uploadCompletions: Flow<UploadCompletion>
-    /** To [server] only, however long the upload waits. */
+    /** To [server] only, and there only while [remoteDir] leads to [folder], if that is known, however long the upload waits. */
     suspend fun enqueueUpload(
         host: HostSummary, uris: List<Uri>, remoteDir: String,
         names: List<String>? = null, destination: UploadDestination, server: HostKeys,
-        confirmed: Map<String, SftpAttributes> = emptyMap(), current: () -> Boolean = { true },
+        confirmed: Map<String, SftpAttributes> = emptyMap(), folder: String? = null, current: () -> Boolean = { true },
     ): EnqueueResult
     /** From the server of [entry] only. */
     suspend fun enqueueDownload(host: HostSummary, entry: RemoteEntry, treeUri: Uri?, destination: UploadDestination): EnqueueResult

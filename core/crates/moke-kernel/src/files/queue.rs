@@ -21,6 +21,8 @@ pub enum Failure {
     /// Another machine was at the address. Nothing was read or written there.
     OtherServer,
     Result(TransferResult),
+    /// The folder of an upload is not the one it was selected for.
+    OtherFolder,
 }
 
 #[derive(Clone, Debug)]
@@ -53,6 +55,9 @@ pub struct Row {
     /// The only server the task is for. A record from before this was kept
     /// has none, and takes the first one it reaches.
     pub server: Option<HostKeys>,
+    /// Where the folder of an upload led when it was selected, or `None` if
+    /// its server did not say. A download has none.
+    pub folder: Option<String>,
     pub restart: Option<u64>,
 }
 impl Row {
@@ -767,6 +772,7 @@ pub(crate) fn row(id: &str) -> Row {
             target: "first".into(),
             jump: None,
         }),
+        folder: None,
         restart: None,
     }
 }
