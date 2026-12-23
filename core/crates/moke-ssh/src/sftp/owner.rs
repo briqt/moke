@@ -50,10 +50,11 @@ impl Ownership {
         mode
     }
 
-    /// Whether the new file can have `mode` as it is. Then it also has to stay
-    /// readable for an owner who is now one of the group or of everybody.
+    /// Whether the new file can have `mode` as it is. The old owner is now one
+    /// of the group or of everybody, and whoever saves is not any more, so with
+    /// another owner either all of them can read it or nobody can.
     pub(super) fn allows(self, mode: u32) -> bool {
-        self.narrowed(mode) == mode && (self.uid || mode & 0o400 == 0 || mode & 0o044 == 0o044)
+        self.narrowed(mode) == mode && (self.uid || matches!(mode & 0o444, 0 | 0o444))
     }
 }
 
@@ -120,6 +121,9 @@ mod tests {
             (0o755, 0o755, true, true),
             (0o600, 0o600, true, false),
             (0o000, 0o000, true, true),
+            // The other way round: only the old owner could not read these.
+            (0o044, 0o044, true, false),
+            (0o055, 0o055, true, false),
             (0o640, 0o600, false, false),
             (0o660, 0o600, false, false),
             (0o664, 0o644, false, true),
