@@ -94,13 +94,14 @@ class Downloaded(val file: RemoteFile, val bytes: ByteArray)
 
 class KernelSync internal constructor(
     private val app: MokeApplication,
+    private val configs: SyncConfigStore = app.syncConfigStore,
     private val retryRelease: suspend () -> Unit = { delay(100) },
 ) {
     private val stores get() = app.kernelStores
     private val host get() = app.kernelHost
-    val config get() = app.syncConfigStore.config
+    val config get() = configs.config
 
-    fun retryConfig() = app.syncConfigStore.refresh()
+    fun retryConfig() = configs.refresh()
 
     private suspend fun <T> request(
         command: BackupCommand, root: OperationId? = null,
@@ -124,7 +125,12 @@ class KernelSync internal constructor(
 
     suspend fun testAndSave(config: WebDavConfig, password: String?): SyncOutcome<Unit> {
         val entry = SyncSettings(config, password.orEmpty()).configJson().encodeToByteArray()
-        return request(BackupCommand.Configure(entry, password == null)) {}
+        return try {
+            request(BackupCommand.Configure(entry, password == null)) {}
+        } finally {
+            // Reading ends when it fails, and would not notice what is stored now, whether or not that was confirmed.
+            retryConfig()
+        }
     }
 
     suspend fun clearSettings() = request(BackupCommand.Clear) {} is SyncOutcome.Ok

@@ -1,6 +1,8 @@
 package com.briqt.moke.sync
 
+import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.test.core.app.ApplicationProvider
@@ -21,11 +23,16 @@ import com.briqt.moke.data.StoreResult as EditResult
 import com.briqt.moke.data.kernel.LegacyBlobs
 import com.briqt.moke.ui.finishKernelHost
 import com.briqt.moke.ui.finishTerminalApplication
+import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.stateIn
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -249,6 +256,44 @@ class KernelSyncTest {
                 assertEquals("C" to "C", now?.file?.etag to held)
                 assertNull((sync.delete(checkNotNull(now).file) as SyncOutcome.Ok).value)
                 assertNull(held)
+            } finally {
+                try {
+                    finishKernelHost(host)
+                } finally {
+                    host.storeRequests = null
+                    host.syncRequests = original
+                    scope.coroutineContext.job.cancelAndJoin()
+                }
+            }
+        }
+    }
+
+    @Test fun aSavedSetupShowsAlsoAfterReadingHadFailed(): Unit = runBlocking {
+        withTimeout(20_000) {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val host = app.kernelHost
+            val original = host.syncRequests
+            val dir = tmp.newFolder()
+            val files = (Block.entries - Block.TRUST).associateWith { block ->
+                PreferenceDataStoreFactory.create(scope = scope) { dir.resolve("$block.preferences_pb") }
+            }
+            val saved = files.getValue(Block.SYNC)
+            var full = true
+            val reader = SyncConfigStore(object : DataStore<Preferences> by saved {
+                override val data get() = flow { if (full) throw IOException("no space"); emitAll(saved.data) }
+            }) { it }
+            val sync = KernelSync(app, reader)
+            host.syncRequests = SyncRequests { _, _ -> SyncReply.Done }
+            host.storeRequests = LegacyBlobs(files, app.knownHosts, { it }, { it })
+            // The page follows it once, from before the failure.
+            val page = sync.config.stateIn(scope, SharingStarted.Eagerly, null)
+            try {
+                assertEquals(SyncConfig.Unreadable(damaged = false), page.first { it != null })
+                full = false
+                val config = WebDavConfig("https://example.invalid", "", "")
+                assertTrue(sync.testAndSave(config, "password") is SyncOutcome.Ok)
+                val shown = withTimeoutOrNull(5_000) { page.first { it is SyncConfig.Saved } } as SyncConfig.Saved?
+                assertEquals(config, shown?.settings?.webDav)
             } finally {
                 try {
                     finishKernelHost(host)
