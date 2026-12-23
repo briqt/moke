@@ -756,6 +756,60 @@ fn feed_event(t: &mut Terminal, data: &[u8], visible: bool, visibility_epoch: i6
     .unwrap()
 }
 
+/// Only a program that clears the history takes rows away. Output that fills
+/// it, also in one piece, and other sizes leave what was drawn as it was.
+#[test]
+fn a_cleared_history_is_told_from_one_that_moved() {
+    let lines = |n: usize| "text\r\n".repeat(n);
+    let feed = |t: &mut Terminal, text: &str| feed_event(t, text.as_bytes(), true, 1);
+    let size = |cols, rows| Size {
+        cols,
+        rows,
+        cell_width: 0,
+        cell_height: 0,
+    };
+    for total in [24, 2000] {
+        let mut t = Terminal::new(size(12, 4), total).unwrap();
+        for count in [1, 3, 60, 3000, 700, 9000] {
+            assert_eq!(feed(&mut t, &lines(count)).cleared, 0, "{total} {count}");
+        }
+        assert_eq!(feed(&mut t, &"\n".repeat(12_000)).cleared, 0);
+        for rows in [9, 3, 4] {
+            let next = Mutation::Resize {
+                size: size(12 + rows, rows),
+                anchor: None,
+            };
+            assert_eq!(t.apply_mutation("test".into(), next).unwrap().cleared, 0);
+        }
+        assert_eq!(feed(&mut t, "\x1b[2J\x1b[H\x1b[?1049h\x1b[3J").cleared, 0);
+        assert_eq!(feed(&mut t, "\x1b[?1049l").cleared, 0);
+        let depth = t.history().unwrap();
+        assert_eq!(depth, total - 4);
+        // Alone, before output that fills it again, and after some of its own.
+        for text in [
+            "\x1b[3J".to_owned(),
+            format!("\x1b[3J{}", lines(15)),
+            format!("\x1b[H\x1b[2J\x1b[3J{}", lines(20)),
+            format!("{}\x1b[3J", lines(9)),
+            format!("\x1b[3J{}", "\n".repeat(2100)),
+        ] {
+            // The sequence may come in pieces as well.
+            for at in [0, 1, text.find("3J").unwrap(), text.find("3J").unwrap() + 1] {
+                let before = feed(&mut t, &lines(8));
+                feed(&mut t, &text[..at]);
+                let u = feed(&mut t, &text[at..]);
+                assert!(before.cleared < u.cleared, "{total} {at} {text:?}");
+                assert_eq!(u.cleared, u.text_version);
+                assert_eq!(feed(&mut t, &lines(3)).cleared, u.cleared);
+            }
+        }
+        // Nothing was there to clear.
+        feed(&mut t, "\x1b[H\x1b[2J\x1b[3J");
+        let u = feed(&mut t, "");
+        assert_eq!(feed(&mut t, "\x1b[3J").cleared, u.cleared);
+    }
+}
+
 #[test]
 fn clipboard_requires_continuous_ownership() {
     let bytes = b"\x1b]52;c;YQ==\x1b\\";

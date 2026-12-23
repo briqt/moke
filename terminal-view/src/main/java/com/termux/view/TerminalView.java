@@ -93,12 +93,45 @@ public final class TerminalView extends View {
     private float mGeometryFontWidth;
     private boolean mFontGeometryDirty;
     private float mTouchStartX, mTouchStartY;
+    private boolean mTouchBeganOnGrid;
     private boolean mMouseStopSequence;
     private int mMouseButton;
     private final ScrollMotion.WheelAccumulator mPhysicalWheel = new ScrollMotion.WheelAccumulator();
     private int mUserInputDepth;
     private boolean mScrollFramePosted, mPreserveScaleOnCancel;
     private double mPendingScrollPixels;
+    /** The wheel had to wait until the present grid is drawn, and not all that the finger did has gone out since. */
+    private boolean mScrollBehind;
+    /** Since when it waits, or 0. After so long a wait nobody expects what the finger did before. */
+    private long mScrollWaitSince;
+    private static final long MAX_SCROLL_WAIT_MILLIS = 250;
+
+    /** Lets the wheel wait: it turns in a cell, which is another one for the program as long as the last grid is drawn. */
+    private boolean waitForGrid(ScrollGesture gesture) {
+        if (gesture.action != MokeScroll.ACTION_WHEEL || mEmulator.isGridDrawn()) return false;
+        mScrollBehind = true;
+        if (mScrollWaitSince == 0) mScrollWaitSince = SystemClock.uptimeMillis();
+        return true;
+    }
+
+    /** The present grid is drawn: what waited for it goes out now. */
+    private void endScrollWait() {
+        long now = SystemClock.uptimeMillis();
+        if (now - mScrollWaitSince > MAX_SCROLL_WAIT_MILLIS) {
+            cancelScrollMotion();
+            return;
+        }
+        mScrollWaitSince = 0;
+        mMotion.resume(now);
+        if (mScrollFramePosted) return;
+        mScrollFramePosted = true;
+        post(mScrollFrame);
+    }
+
+    /** The screen was switched, reset or cleared: what a program was to scroll before is not meant for what comes. */
+    public void onEngineScreenLeft() {
+        if (mScrollGesture != null && mScrollGesture.action != MokeScroll.ACTION_LOCAL) cancelScrollMotion();
+    }
 
     private void postScrollFrame() {
         if (!mScrollFramePosted) {
@@ -112,8 +145,16 @@ public final class TerminalView extends View {
             mScrollFramePosted = false;
             ScrollGesture gesture = mScrollGesture;
             if (gesture == null || !isScrollValid(gesture)) { cancelScrollMotion(); checkInputContext(); return; }
+            if (waitForGrid(gesture)) return;
             double pixels = mPendingScrollPixels + mMotion.step(SystemClock.uptimeMillis());
             mPendingScrollPixels = 0;
+            if (mScrollBehind) {
+                double bound = gesture.unitPixels * ScrollMotion.MAX_UNITS_PER_FRAME;
+                mPendingScrollPixels = pixels - Math.max(-bound, Math.min(bound, pixels));
+                pixels -= mPendingScrollPixels;
+                mScrollBehind = mPendingScrollPixels != 0;
+                if (mScrollBehind) postScrollFrame();
+            }
             dispatchScrollPixels(gesture, pixels);
             if (mMotion.isRunning() && isScrollValid(gesture)) postScrollFrame();
         }
@@ -226,8 +267,7 @@ public final class TerminalView extends View {
                 }
                 if (!isSelectingText() && mEmulator.isMouseTrackingActive()) {
                     followCurrentScreen();
-                    sendMouseEventCode(event, TerminalEngine.MOUSE_LEFT_BUTTON, true);
-                    sendMouseEventCode(event, TerminalEngine.MOUSE_LEFT_BUTTON, false);
+                    clickMouse(event);
                     requestFocus();
                     mClient.onMouseTap(event);
                     return true;
@@ -243,8 +283,7 @@ public final class TerminalView extends View {
                 } else if (mEmulator.isMouseTrackingActive()) {
                     // Remote input and local keyboard activation share the tap, without link handling.
                     followCurrentScreen();
-                    sendMouseEventCode(event, TerminalEngine.MOUSE_LEFT_BUTTON, true);
-                    sendMouseEventCode(event, TerminalEngine.MOUSE_LEFT_BUTTON, false);
+                    clickMouse(event);
                     requestFocus();
                     mClient.onMouseTap(event);
                 } else {
@@ -281,8 +320,9 @@ public final class TerminalView extends View {
             }
 
             @Override public boolean onDown(float x, float y) {
-                boolean stopping = mMotion.isRunning();
+                boolean stopping = mMotion.isRunning() || mScrollBehind;
                 cancelScrollMotion();
+                mTouchBeganOnGrid = mEmulator != null && mEmulator.isGridDrawn();
                 if (mTextSelectionCursorController != null) mTextSelectionCursorController.endDrag();
                 checkInputContext();
                 mTouchStartX = x;
@@ -343,7 +383,7 @@ public final class TerminalView extends View {
         mViewports.clear();
         mViewport = new ScrollViewport();
         mViewportBuffer = null;
-        mInstalledFrame = null;
+        mInstalledFrame = mDrawnFrame = null;
         mMokeSearchResult = null;
         mMokeSearchPending = null;
         recordUserViewportAction();
@@ -629,12 +669,50 @@ public final class TerminalView extends View {
         return new int[] { column, row };
     }
 
-    /** Send a single mouse event code to the terminal. */
-    void sendMouseEventCode(MotionEvent e, int button, boolean pressed) {
+    /** The engine that was told of a press and of no release yet, its screen then, and the cell it was told of last. */
+    private TerminalEngine mMousePressed;
+    private long mMouseScreen;
+    private int mMouseX, mMouseY;
+
+    /** A tap is a click only if the present grid was drawn when the finger came down: it aimed at what was there then. */
+    private void clickMouse(MotionEvent e) {
+        if (!mTouchBeganOnGrid) return;
+        pressMouse(e);
+        releaseMouse(e);
+    }
+
+    /** A program is told of cells of its own grid only: while another one is drawn, of no press and no move. */
+    private void pressMouse(MotionEvent e) {
+        if (!mEmulator.isGridDrawn()) return;
+        releaseMouse(null);
+        mMousePressed = mEmulator;
+        mMouseScreen = mEmulator.getScreenEpoch();
+        sendMouse(e, TerminalEngine.MOUSE_LEFT_BUTTON, true);
+    }
+
+    private void moveMouse(MotionEvent e) {
+        if (mMousePressed == mEmulator && mEmulator.isGridDrawn())
+            sendMouse(e, TerminalEngine.MOUSE_LEFT_BUTTON_MOVED, true);
+    }
+
+    /**
+     * Every press that was sent has an end, at the last cell sent if there is no {@code e} in the grid drawn. Only a
+     * program that is gone or listens no more hears nothing of it: whatever reads its input now would.
+     */
+    private void releaseMouse(@Nullable MotionEvent e) {
+        TerminalEngine pressed = mMousePressed;
+        if (pressed == null) return;
+        mMousePressed = null;
+        if (pressed.getScreenEpoch() != mMouseScreen || !pressed.isMouseTrackingActive()) return;
+        if (e != null && pressed == mEmulator && pressed.isGridDrawn()) sendMouse(e, TerminalEngine.MOUSE_LEFT_BUTTON, false);
+        else pressed.sendMouseEvent(TerminalEngine.MOUSE_LEFT_BUTTON, mMouseX, mMouseY, false);
+    }
+
+    private void sendMouse(MotionEvent e, int button, boolean pressed) {
         int[] columnAndRow = getColumnAndRow(e, false);
-        int x = columnAndRow[0] + 1;
-        int y = columnAndRow[1] + 1;
-        mEmulator.sendMouseEvent(button, x, y, pressed);
+        mMouseX = columnAndRow[0] + 1;
+        mMouseY = columnAndRow[1] + 1;
+        mEmulator.sendMouseEvent(button, mMouseX, mMouseY, pressed);
     }
 
     /** Current-connection temporary override: 0 automatic, 1 wheel, 2 arrow keys. */
@@ -756,22 +834,20 @@ public final class TerminalView extends View {
         }
         DrawSource frame = mInstalledFrame;
         if (frame.binding() != mBindingGeneration
-            || frame.columns() != mEmulator.getColumns()
-            || frame.terminalRows() != mEmulator.getRows()
             || frame.alternate() != mEmulator.isAlternateBufferActive()
-            || frame.screenEpoch() != mEmulator.getScreenEpoch()
-            || frame.historyGeneration() != mEmulator.getScreen().getHistoryGeneration()) {
+            || frame.screenEpoch() != mEmulator.getScreenEpoch()) {
             return 0f;
         }
         int overlayPx = effectiveSearchOverlayPx();
         boolean searchOpen = !mMokeSearchQuery.isEmpty() && overlayPx > 0;
         if (!searchOpen) return 0f;
+        TerminalRenderer renderer = rendererOf(frame);
         return SearchOverlayShift.translationY(
             true,
             overlayPx,
             getHeight(),
-            mRenderer.mFontLineSpacing,
-            mRenderer.mFontLineSpacingAndAscent,
+            renderer.mFontLineSpacing,
+            renderer.mFontLineSpacingAndAscent,
             frame.firstRow(),
             frame.rowCount(),
             frame.fraction(),
@@ -942,6 +1018,7 @@ public final class TerminalView extends View {
     /** Invalidate queued scroll writes as well as every view-side continuation and delayed tap. */
     public void mokeCancelScroll() {
         cancelScrollMotion();
+        releaseMouse(null);
         mMouseButton = 0;
         if (mGestureRecognizer != null && !mPreserveScaleOnCancel) mGestureRecognizer.cancel();
     }
@@ -952,6 +1029,8 @@ public final class TerminalView extends View {
         removeCallbacks(mScrollFrame);
         mScrollFramePosted = false;
         mPendingScrollPixels = 0;
+        mScrollBehind = false;
+        mScrollWaitSince = 0;
         if (mScrollGesture != null) {
             mScrollGesture.cancelled = true;
             mScrollGesture.emulator.cancelScroll(mScrollGesture.id);
@@ -1094,7 +1173,6 @@ public final class TerminalView extends View {
         final TerminalEngine emulator = mEmulator;
         final Screen screen = mEmulator.getScreen();
         final long inputGeneration = mEmulator.getInputModeGeneration();
-        final long historyGeneration = screen.getHistoryGeneration();
         final long binding = mBindingGeneration, geometry = mGeometryGeneration;
         final int mode = mokeScrollMode;
         final boolean running = session.isRunning();
@@ -1120,21 +1198,23 @@ public final class TerminalView extends View {
         }
     }
 
+    /** Another history generation ends no gesture: the engine may only now take over a size that the view had before it. */
     private boolean isScrollValid(ScrollGesture gesture) {
         return !gesture.cancelled && gesture.session == mTermSession && gesture.emulator == mEmulator
             && gesture.binding == mBindingGeneration && gesture.geometry == mGeometryGeneration
             && gesture.running == gesture.session.isRunning()
             && gesture.mode == mokeScrollMode && gesture.screen == mEmulator.getScreen()
-            && gesture.inputGeneration == mEmulator.getInputModeGeneration()
-            && gesture.historyGeneration == gesture.screen.getHistoryGeneration();
+            && gesture.inputGeneration == mEmulator.getInputModeGeneration();
     }
 
     private void queueScrollPixels(ScrollGesture gesture, double pixels) {
         if (gesture.action == MokeScroll.ACTION_LOCAL) {
             dispatchScrollPixels(gesture, pixels);
         } else if (gesture.action != MokeScroll.ACTION_NONE) {
+            waitForGrid(gesture);
             // A busy UI cannot accumulate an unbounded amount of old input between frames.
-            double bound = gesture.unitPixels * ScrollMotion.MAX_UNITS_PER_FRAME;
+            double bound = gesture.unitPixels
+                * (mScrollBehind ? ScrollMotion.MAX_UNITS_PER_GESTURE : ScrollMotion.MAX_UNITS_PER_FRAME);
             mPendingScrollPixels = Math.max(-bound, Math.min(bound, mPendingScrollPixels + pixels));
             postScrollFrame();
         }
@@ -1192,13 +1272,20 @@ public final class TerminalView extends View {
         if (mScrollGesture.action == MokeScroll.ACTION_LOCAL) {
             dispatchScrollPixels(mScrollGesture, -axis * 3.0 * mRenderer.mFontLineSpacing);
         } else if (mScrollGesture.action != MokeScroll.ACTION_NONE) {
+            boolean arrows = mScrollGesture.action == MokeScroll.ACTION_ARROWS;
+            if (!arrows && !mEmulator.isGridDrawn()) {
+                // What turns before the present grid is drawn is dropped, with what was left of a notch: nobody can
+                // tell which cell it is meant for.
+                mPhysicalWheel.clear();
+                return true;
+            }
             int units = mPhysicalWheel.add(-axis, ScrollMotion.MAX_UNITS_PER_FRAME);
             if (units != 0) {
                 recordUserViewportAction();
                 // Each physical event targets its own cell, never the previous touch's starting pane.
                 int x = Math.max(1, Math.min(mEmulator.getColumns(), getCursorX(event.getX()) + 1));
                 int y = Math.max(1, Math.min(mEmulator.getRows(), currentScreenRow(event.getY()) + 1));
-                mEmulator.sendScrollIntent(mScrollGesture.action == MokeScroll.ACTION_ARROWS, units, x, y, mScrollGesture.id);
+                mEmulator.sendScrollIntent(arrows, units, x, y, mScrollGesture.id);
             }
         }
         return true;
@@ -1239,7 +1326,7 @@ public final class TerminalView extends View {
         }
         if (event.isFromSource(InputDevice.SOURCE_MOUSE)) {
             if (action == MotionEvent.ACTION_DOWN) {
-                mMouseStopSequence = mMotion.isRunning();
+                mMouseStopSequence = mMotion.isRunning() || mScrollBehind;
                 cancelScrollMotion();
                 mMouseButton = event.isButtonPressed(MotionEvent.BUTTON_SECONDARY) ? MotionEvent.BUTTON_SECONDARY
                     : event.isButtonPressed(MotionEvent.BUTTON_TERTIARY) ? MotionEvent.BUTTON_TERTIARY : MotionEvent.BUTTON_PRIMARY;
@@ -1265,10 +1352,10 @@ public final class TerminalView extends View {
             if (mEmulator.isMouseTrackingActive()) {
                 mGestureRecognizer.cancel();
                 if (action == MotionEvent.ACTION_DOWN) followCurrentScreen();
-                if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP)
-                    sendMouseEventCode(event, TerminalEngine.MOUSE_LEFT_BUTTON, action == MotionEvent.ACTION_DOWN);
-                else if (action == MotionEvent.ACTION_MOVE && event.isButtonPressed(MotionEvent.BUTTON_PRIMARY))
-                    sendMouseEventCode(event, TerminalEngine.MOUSE_LEFT_BUTTON_MOVED, true);
+                if (action == MotionEvent.ACTION_DOWN) pressMouse(event);
+                else if (action == MotionEvent.ACTION_UP) releaseMouse(event);
+                else if (action == MotionEvent.ACTION_CANCEL) releaseMouse(null);
+                else if (action == MotionEvent.ACTION_MOVE && event.isButtonPressed(MotionEvent.BUTTON_PRIMARY)) moveMouse(event);
                 return true;
             }
         }
@@ -1571,12 +1658,37 @@ public final class TerminalView extends View {
         return true;
     }
 
-    private int terminalColumns(int width) {
-        return Math.max(4, (int) (width / mRenderer.mFontWidth));
+    /** A grid that was asked for, and what draws it. */
+    private static final class Grid {
+        final int columns, rows;
+        final TerminalRenderer renderer;
+        Grid(int columns, int rows, TerminalRenderer renderer) {
+            this.columns = columns;
+            this.rows = rows;
+            this.renderer = renderer;
+        }
+    }
+    /** More than there can be between a frame and the newest size. */
+    private static final int MAX_GRIDS = 16;
+    /** The last ones, newest first. Frames of them may still come, or be all there is to draw. */
+    private final java.util.ArrayDeque<Grid> mGrids = new java.util.ArrayDeque<>();
+    /** What is drawn, and with what: it can be drawn again however many sizes there were since. */
+    private DrawSource mDrawnFrame;
+    private TerminalRenderer mDrawnRenderer;
+
+    private void noteGrid(int columns, int rows) {
+        Grid last = mGrids.peekFirst();
+        if (last != null && last.columns == columns && last.rows == rows) mGrids.removeFirst();
+        mGrids.addFirst(new Grid(columns, rows, mRenderer));
+        if (mGrids.size() > MAX_GRIDS) mGrids.removeLast();
     }
 
-    private int terminalRows(int height) {
-        return Math.max(4, (height - mRenderer.mFontLineSpacingAndAscent) / mRenderer.mFontLineSpacing);
+    /** What draws {@code frame} in the grid it was made for. */
+    private TerminalRenderer rendererOf(DrawSource frame) {
+        if (frame == mDrawnFrame) return mDrawnRenderer;
+        for (Grid grid : mGrids)
+            if (grid.columns == frame.columns() && grid.rows == frame.terminalRows()) return grid.renderer;
+        return mRenderer;
     }
 
     /**
@@ -1629,6 +1741,7 @@ public final class TerminalView extends View {
             mFontGeometryDirty = false;
             mGeometryGeneration++;
             cancelScrollMotion();
+            releaseMouse(null);
             // Font changes made by an active pinch must not end that pinch after its first frame.
             if (!mGestureRecognizer.isInProgress()) mGestureRecognizer.cancel();
             mGeometryWidth = viewWidth;
@@ -1638,8 +1751,9 @@ public final class TerminalView extends View {
         }
 
         // Set to 80 and 24 if you want to enable vttest.
-        int newColumns = terminalColumns(viewWidth);
-        int newRows = terminalRows(viewHeight);
+        int newColumns = mRenderer.columns(viewWidth);
+        int newRows = mRenderer.rows(viewHeight);
+        noteGrid(newColumns, newRows);
 
         if (mEmulator == null || (newColumns != mEmulator.getColumns() || newRows != mEmulator.getRows())) {
             boolean resizingExisting = mEmulator != null;
@@ -1695,14 +1809,27 @@ public final class TerminalView extends View {
             if (trace) android.os.Trace.beginSection("Terminal.render.vtf1");
             try {
                 DrawSource frame = mEmulator.frame(mBindingGeneration, mTopRow, (float) mViewport.fraction());
-                if (frame == null) return;
+                TerminalRenderer renderer = mRenderer;
+                if (frame == null) {
+                    frame = mEmulator.earlierFrame(mBindingGeneration);
+                    if (frame == null) {
+                        mInstalledFrame = mDrawnFrame = null;
+                        return;
+                    }
+                    renderer = rendererOf(frame);
+                    mEmulator.fit(frame, renderer.rows(getHeight()));
+                }
                 mInstalledFrame = frame;
                 updateSearchOverlayTranslation();
-                mRenderer.render(frame, canvas, glyphPainter);
+                renderer.render(frame, canvas, glyphPainter);
+                mDrawnFrame = frame;
+                mDrawnRenderer = renderer;
                 mEmulator.displayed(frame);
             } finally {
                 if (trace) android.os.Trace.endSection();
             }
+
+            if (mScrollWaitSince != 0 && mEmulator.isGridDrawn()) endScrollWait();
 
             // render the text selection handles
             renderTextSelection();
@@ -2177,8 +2304,14 @@ public final class TerminalView extends View {
 
     /** The row of [frame] drawn at view pixel [y], using that frame's own first row and fraction. */
     public int frameRowAt(DrawSource frame, float y) {
-        return (int) Math.floor((y - mRenderer.mFontLineSpacingAndAscent) / mRenderer.mFontLineSpacing
+        TerminalRenderer renderer = rendererOf(frame);
+        return (int) Math.floor((y - renderer.mFontLineSpacingAndAscent) / renderer.mFontLineSpacing
             + frame.firstRow() + frame.fraction());
+    }
+
+    /** The column of [frame] drawn at view pixel [x]. */
+    public int frameColumnAt(DrawSource frame, float x) {
+        return (int) Math.floor(x / rendererOf(frame).mFontWidth);
     }
 
     public void stopTextSelectionMode() {
@@ -2204,7 +2337,7 @@ public final class TerminalView extends View {
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         mDetached = false;
-        mInstalledFrame = null;
+        mInstalledFrame = mDrawnFrame = null;
         if (mEmulator != null) mEmulator.detachView(mBindingGeneration);
         mBindingGeneration = NEXT_BINDING.incrementAndGet();
         updateSearchOverlayTranslation();
@@ -2236,7 +2369,7 @@ public final class TerminalView extends View {
     protected void onDetachedFromWindow() {
         stopTerminalCursorBlinker();
         mDetached = true;
-        mInstalledFrame = null;
+        mInstalledFrame = mDrawnFrame = null;
         mMokeSearchResult = null;
         mMokeSearchPending = null;
         recordUserViewportAction();

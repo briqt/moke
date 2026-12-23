@@ -62,15 +62,54 @@ internal class VtFrame(
     fun line(row: Int) = lines[row - stamp.firstRow]
     private var viewRow = stamp.firstRow
     private var viewFraction = 0f
+    private var viewRows = stamp.terminalRows
+    /**
+     * The rows it is set to are known to be the ones that are read. They are not if it came with another count of the
+     * rows than it was asked for with, until the screen has that count too and it turns out to hold them.
+     */
+    var placed = false
+
+    /** Whether all of a screen from [row] on, scrolled by [fraction] of a row, is held. */
+    fun holds(row: Long, fraction: Float) = row >= stamp.firstRow &&
+        row + stamp.terminalRows + (if (fraction > 0f) 1 else 0) <= stamp.firstRow.toLong() + stamp.rowCount
 
     /** Draws a screen from [row] on, scrolled by [fraction] of a row. False if some of it is not held. */
     fun show(row: Long, fraction: Float): Boolean {
-        val end = row + stamp.terminalRows + if (fraction > 0f) 1 else 0
-        if (row < stamp.firstRow || end > stamp.firstRow.toLong() + stamp.rowCount) return false
+        if (!holds(row, fraction)) return false
         viewRow = row.toInt()
         viewFraction = fraction
+        viewRows = stamp.terminalRows + if (fraction > 0f) 1 else 0
         return true
     }
+
+    /**
+     * Draws a screen of [rows] rows instead of its own number, while there is no frame of that size: from [reading]
+     * on, or the end of the output if that is null. If those rows are not held it starts where it did, and what is
+     * missing at the end stays empty. The end of the output is where a terminal has it that changes its height: empty
+     * rows below the cursor go first, and only a screen with the cursor on its last row takes some back from the
+     * history. The other screen has no history, and a program lays out all of its rows, empty or not.
+     */
+    fun fit(rows: Int, reading: Long?, fraction: Float) {
+        val end = stamp.firstRow + stamp.rowCount
+        if (alternate()) {
+            viewRow = maxOf(end - rows, 0)
+            viewFraction = 0f
+        } else if (reading == null && end == stamp.terminalRows) {
+            val used = maxOf(cy, (end - 1 downTo 0).firstOrNull { line(it).text().isNotEmpty() } ?: 0) + 1
+            viewRow = when {
+                rows <= end -> maxOf(used - rows, 0)
+                cy == end - 1 -> maxOf(end - rows, stamp.firstRow)
+                else -> 0
+            }
+            viewFraction = 0f
+        } else if (reading != null && reading in stamp.firstRow until end) {
+            viewRow = reading.toInt()
+            viewFraction = fraction
+        }
+        viewRows = minOf(rows + if (viewFraction > 0f) 1 else 0, end - viewRow)
+    }
+    /** It was set to another number of rows. */
+    val fitted get() = viewRows != stamp.terminalRows + if (viewFraction > 0f) 1 else 0
 
     /** The row closest to [row] that a screen of held rows can start with. */
     fun nearest(row: Long): Long {
@@ -91,7 +130,7 @@ internal class VtFrame(
     override fun columns() = stamp.columns
     override fun terminalRows() = stamp.terminalRows
     override fun firstRow() = viewRow
-    override fun rowCount() = stamp.terminalRows + if (viewFraction > 0f) 1 else 0
+    override fun rowCount() = viewRows
     override fun fraction() = viewFraction
     override fun reverse() = flags and 4 != 0
     override fun palette(index: Int) = colors[index]

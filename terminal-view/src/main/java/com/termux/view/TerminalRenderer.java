@@ -285,6 +285,10 @@ public final class TerminalRenderer implements DrawSource.Sink {
         }
     }
 
+    /** The grid that fills so many pixels. */
+    int columns(int width) { return Math.max(4, (int) (width / mFontWidth)); }
+    int rows(int height) { return Math.max(4, (height - mFontLineSpacingAndAscent) / mFontLineSpacing); }
+
     public float getFontWidth() { return mFontWidth; }
     public int getFontLineSpacing() { return mFontLineSpacing; }
 }

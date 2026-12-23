@@ -105,7 +105,7 @@ class TerminalSessionEndTest {
         fun projection(id: String, through: ULong, ends: Boolean): TerminalProjection {
             val bell = if (ends) listOf(VtEngineEvent(1, VtEngineEffect.Bell)) else emptyList()
             val fault = ends && ending == Ending.ENGINE_FAULT
-            val update = VtEngineUpdate(id, through.toLong(), 1, 1, 1, 1, 1, false, 1, 0, 0, null, bell, false,
+            val update = VtEngineUpdate(id, through.toLong(), 1, 1, 1, 1, 1, false, 1, 0, 0, 0, null, bell, false,
                 ends && !fault, 0u, 0u, false)
             return TerminalProjection(listOf(VtScrollRoute.LOCAL), true, through, false, if (ends) "last" else "first",
                 update, if (fault) Stage.ENGINE_FAULT else if (ends) Stage.ENDED else Stage.READY, null,

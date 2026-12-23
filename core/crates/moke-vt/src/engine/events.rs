@@ -97,6 +97,10 @@ pub struct EngineUpdate {
     pub history_generation: i64,
     pub shift: i64,
     pub history: i32,
+    /// The text version that history was last cleared in, or zero. Earlier
+    /// frames show rows that are gone. Rows that output pushes out or another
+    /// size moves are no such rows.
+    pub cleared: i64,
     pub anchor: Option<Point>,
     pub events: Vec<EngineEvent>,
     pub search_refresh_needed: bool,
@@ -137,6 +141,7 @@ pub(crate) struct Lifecycle {
     pub(crate) shifts: [u64; 2],
     pub(crate) generation: [i64; 2],
     pub(crate) screen_epoch: i64,
+    pub(crate) cleared: i64,
     /// What `read_from` was told last.
     pub(crate) read: super::Place,
     pub(crate) formal: bool,
@@ -232,6 +237,7 @@ impl Terminal {
             history_generation: self.life.generation[self.screen.1 as usize],
             shift: self.shift as i64,
             history: self.history()? as i32,
+            cleared: self.life.cleared,
             anchor: change.anchor,
             events: change.stream,
             search_refresh_needed: self.frames.overlays.refresh_needed,

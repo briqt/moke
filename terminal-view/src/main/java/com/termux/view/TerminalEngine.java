@@ -86,8 +86,17 @@ public interface TerminalEngine {
      * frame is drawn from those rows on as soon as it holds them.
      */
     DrawSource frame(long binding, int top, float fraction);
+    /**
+     * While {@link #frame} has none of this size: the newest one of another size, or null if it shows another screen
+     * or one that was reset or cleared since. It is drawn in the grid it was made for, after {@link #fit}.
+     */
+    DrawSource earlierFrame(long binding);
+    /** Sets such a frame to what a screen of so many of its rows shows of it: the rows read, or the last ones. */
+    void fit(DrawSource frame, int rows);
     /** The frame was drawn. */
     void displayed(DrawSource frame);
+    /** What is drawn is the screen in its present grid. Only then is a cell of the view the one a program has there. */
+    boolean isGridDrawn();
     /** {@link #getDrawnRow} while nothing is drawn, or still the rows of a screen that was left. */
     int NOT_DRAWN = Integer.MIN_VALUE;
     /** The row drawn first: behind the viewport as long as its rows are not here. */

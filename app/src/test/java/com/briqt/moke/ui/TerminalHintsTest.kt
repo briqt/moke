@@ -57,7 +57,7 @@ class TerminalHintsTest {
     }
 
     private fun frame(screen: KernelScreen): TerminalProjection {
-        val update = VtEngineUpdate(screen.id, 1, 1, 1, 1, 1, 1, false, 1, 0, 0, null,
+        val update = VtEngineUpdate(screen.id, 1, 1, 1, 1, 1, 1, false, 1, 0, 0, 0, null,
             listOf(VtEngineEvent(1, VtEngineEffect.Bell)), false, false, 0u, 0u, false)
         return TerminalProjection(listOf(VtScrollRoute.ARROWS), true, 1u, false, "", update,
             Stage.READY, null, 0, null, null, "", waiting.copy(status = MoshStatus.ONLINE, ageSeconds = 0u))

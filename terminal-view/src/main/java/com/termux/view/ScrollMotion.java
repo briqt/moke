@@ -21,6 +21,12 @@ public final class ScrollMotion {
     public boolean isRunning() { return running; }
     public void cancel() { running = false; velocity = 0; }
 
+    /** Goes on at {@code nowMillis} from where it was, after a time in which nothing could move. */
+    public void resume(long nowMillis) {
+        endTime += nowMillis - lastTime;
+        lastTime = nowMillis;
+    }
+
     /** Delayed frames never catch up by replaying a backlog of old motion. */
     public double step(long nowMillis) {
         if (!running || nowMillis <= lastTime) return 0;
