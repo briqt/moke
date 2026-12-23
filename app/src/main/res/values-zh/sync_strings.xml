@@ -86,6 +86,8 @@
     <string name="sync_preview_none">没有需要改变的内容</string>
     <string name="sync_preview_relogin">%1$s 的控制服务器会改变，需要在本机重新登录</string>
     <string name="sync_preview_skipped">超出 Tailscale 网络数量上限，未恢复：%1$s</string>
+    <string name="sync_preview_hosts_skipped">不会恢复的主机：%1$s。它们用到的网络或密钥不在本机，或与备份里的不同。</string>
+    <string name="sync_preview_hosts_skipped_select">勾选「网络」和「密钥」可一并恢复。</string>
     <plurals name="sync_preview_dangling_keys">
         <item quantity="other">%d 台主机用到的密钥不在本机，恢复后需要重新为它们选择密钥。</item>
     </plurals>
@@ -109,7 +111,7 @@
     <string name="sync_result_line_skipped">%1$s：未写入，%2$s</string>
     <string name="sync_result_line_failed">%1$s：写入失败</string>
     <string name="sync_reason_stale">预览后本机配置有变化</string>
-    <string name="sync_reason_dependency">所依赖的网络或密钥与预览不一致</string>
+    <string name="sync_reason_dependency">用到的网络或密钥不在本机，或与备份里的不同</string>
     <string name="sync_reason_capacity">已达 tailnet 数量上限</string>
     <string name="sync_reason_cleanup">部分网络未能完成本机清理，相应的改动没有应用</string>
     <string name="sync_reason_layout">分组布局未能保存</string>

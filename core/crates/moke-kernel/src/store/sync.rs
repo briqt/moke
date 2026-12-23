@@ -551,7 +551,8 @@ impl Preview {
             "danglingKeys":c.dangling_keys,"danglingNetworks":c.dangling_networks});
         if let Some(p) = &c.hosts {
             out["hosts"] = json!({"added":p.added.iter().map(display_name).collect::<Vec<_>>(),
-                "updated":p.updated.len(),"removed":p.removed.iter().map(display_name).collect::<Vec<_>>(),"layoutChanged":p.layout_changed});
+                "updated":p.updated.len(),"removed":p.removed.iter().map(display_name).collect::<Vec<_>>(),
+                "skipped":p.skipped.iter().map(display_name).collect::<Vec<_>>(),"layoutChanged":p.layout_changed});
         }
         if let Some(p) = &c.keys {
             out["keys"] = json!({"added":p.added.iter().map(|k|&k.name).collect::<Vec<_>>(),"updated":p.updated.len(),
@@ -1018,7 +1019,8 @@ impl<B: Blobs> Flow<B> {
         let changed = self
             .write_restore(&v, Block::Hosts, rows_value(&next), None)
             .await?;
-        let reason = (!blocked.is_empty()).then_some(StepReason::Dependency);
+        let reason =
+            (!blocked.is_empty() || !p.skipped.is_empty()).then_some(StepReason::Dependency);
         progress.at = "layout";
         match self.restore_layout(plan, p, file).await {
             Err(StoreStatus::Busy) if changed => {

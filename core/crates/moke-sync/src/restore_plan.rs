@@ -3,6 +3,7 @@
 
 //! Configuration restore planning and reconciliation against the current stored state.
 
+use crate::restore_apply::blocked_in_preview;
 use std::collections::{HashMap, HashSet};
 
 impl std::fmt::Debug for RestoreKey {
@@ -156,6 +157,9 @@ pub struct RestoreHostPlan {
     pub added: Vec<RestoreHost>,
     pub updated: Vec<RestoreHost>,
     pub removed: Vec<RestoreHost>,
+    /// Hosts of the backup that stay out because the network or key they use would not be the
+    /// one they were saved with. What this device has under the same ID is kept.
+    pub skipped: Vec<RestoreHost>,
     pub group_order: Vec<String>,
     pub collapsed_groups: Vec<String>,
     pub layout_changed: bool,
@@ -261,23 +265,27 @@ pub fn restore_key_mapping(file: &[RestoreKey], local: &[RestoreKey]) -> Mapping
     )
 }
 
+/// Whether both lead to the same place. A proxy may serve each account another private network,
+/// so the same server with another account does not. The password only proves the account.
+pub(crate) fn same_network_identity(a: &RestoreNetwork, b: &RestoreNetwork) -> bool {
+    a.kind == b.kind
+        && match a.kind {
+            RestoreNetworkKind::Tailscale => a.control_url == b.control_url,
+            RestoreNetworkKind::Proxy => {
+                a.proxy_type == b.proxy_type
+                    && a.proxy_host == b.proxy_host
+                    && a.proxy_port == b.proxy_port
+                    && a.username == b.username
+            }
+        }
+}
+
 pub fn restore_network_mapping(file: &[RestoreNetwork], local: &[RestoreNetwork]) -> Mapping {
     equivalent_mapping(
         file,
         local,
         |n| &n.id,
-        |a, b| {
-            a.kind == b.kind
-                && same_name(a.name.trim(), b.name.trim())
-                && match a.kind {
-                    RestoreNetworkKind::Tailscale => a.control_url == b.control_url,
-                    RestoreNetworkKind::Proxy => {
-                        a.proxy_type == b.proxy_type
-                            && a.proxy_host == b.proxy_host
-                            && a.proxy_port == b.proxy_port
-                    }
-                }
-        },
+        |a, b| same_name(a.name.trim(), b.name.trim()) && same_network_identity(a, b),
     )
 }
 
@@ -580,11 +588,19 @@ fn plan_hosts(
     keys: &Mapping,
     networks: &Mapping,
     replace: bool,
+    skipped_ids: &[String],
 ) -> RestoreHostPlan {
     let mut result = if replace { vec![] } else { local.hosts.clone() };
-    let (mut added, mut updated) = (vec![], vec![]);
+    let (mut added, mut updated, mut skipped) = (vec![], vec![], vec![]);
     for h in &file.hosts {
         let old = local.hosts.iter().find(|v| v.id == h.id);
+        if skipped_ids.contains(&h.id) {
+            skipped.push(h.clone());
+            if replace {
+                result.extend(old.cloned());
+            }
+            continue;
+        }
         let mut next = h.clone();
         if !h.key_id.trim().is_empty() {
             next.key_id = mapped(&h.key_id, keys).to_owned();
@@ -633,6 +649,7 @@ fn plan_hosts(
         result,
         added,
         updated,
+        skipped,
         group_order,
         collapsed_groups,
         layout_changed,
@@ -695,7 +712,7 @@ pub fn restore_plan(
         .then(|| plan_networks(&file.networks, &local.networks, &nm, opts));
     let hosts = opts
         .hosts
-        .then(|| plan_hosts(file, local, &km, &nm, opts.replace));
+        .then(|| plan_hosts(file, local, &km, &nm, opts.replace, &[]));
     let fingerprints = opts.fingerprints.then(|| {
         let local = local
             .fingerprints
@@ -704,6 +721,26 @@ pub fn restore_plan(
             .collect();
         plan_fingerprints(&file.fingerprints, &local, &nm, opts.replace)
     });
+    let mut changes = RestoreChanges {
+        hosts,
+        keys,
+        networks,
+        fingerprints,
+        dangling_keys: 0,
+        dangling_networks: 0,
+    };
+    // Applying the plan holds these back in any case. The preview says so instead of counting them.
+    let skipped = blocked_in_preview(&changes, file, local).host_ids;
+    if !skipped.is_empty() {
+        let replan = |_| plan_hosts(file, local, &km, &nm, opts.replace, &skipped);
+        changes.hosts = changes.hosts.map(replan);
+    }
+    let RestoreChanges {
+        hosts,
+        keys,
+        networks,
+        ..
+    } = &changes;
     let final_keys = key_ids(keys.as_ref().map_or(&local.keys, |p| &p.result));
     let final_networks: HashSet<_> = networks
         .as_ref()
@@ -727,12 +764,9 @@ pub fn restore_plan(
         .filter(|h| !h.network_id.trim().is_empty() && !final_networks.contains(&h.network_id))
         .count() as i32;
     RestoreChanges {
-        hosts,
-        keys,
-        networks,
-        fingerprints,
         dangling_keys,
         dangling_networks,
+        ..changes
     }
 }
 
@@ -911,7 +945,14 @@ mod tests {
     fn layout_changes_without_any_entity_edits() {
         let mut file = snapshot();
         file.group_order.push("work".into());
-        let plan = plan_hosts(&file, &snapshot(), &Mapping::new(), &Mapping::new(), false);
+        let plan = plan_hosts(
+            &file,
+            &snapshot(),
+            &Mapping::new(),
+            &Mapping::new(),
+            false,
+            &[],
+        );
         assert!(plan.layout_changed);
         assert!(plan.added.is_empty() && plan.updated.is_empty() && plan.removed.is_empty());
     }
@@ -1007,6 +1048,115 @@ mod tests {
         };
         let preview = plan_networks(&[imported], &current, &Mapping::new(), &opts);
         assert_eq!(preview.added[0].name, "ς (4)");
+    }
+
+    fn proxy(id: &str, account: &str) -> RestoreNetwork {
+        RestoreNetwork {
+            kind: RestoreNetworkKind::Proxy,
+            proxy_host: "proxy.example".into(),
+            username: account.into(),
+            password: format!("secret of {id}"),
+            ..tailnet(id, "Office")
+        }
+    }
+
+    fn telnet(id: &str, network: &str, jump: &str) -> RestoreHost {
+        RestoreHost {
+            id: id.into(),
+            label: id.into(),
+            host_protocol: RestoreHostProtocol::Telnet,
+            host: "10.0.0.5".into(),
+            port: 23,
+            username: String::new(),
+            auth_type: RestoreAuthType::Password,
+            password: String::new(),
+            key_id: String::new(),
+            private_key_pem: String::new(),
+            passphrase: String::new(),
+            use_mosh: false,
+            jump_host_id: jump.into(),
+            network_id: network.into(),
+            startup_command: String::new(),
+            login_command: String::new(),
+            group: String::new(),
+            last_connected_at: 0,
+            persistence: RestoreSessionPersistence::None,
+            tmux_session_name: String::new(),
+            forward_ports: String::new(),
+            tmux_target_stamp: String::new(),
+            telnet_charset: RestoreTelnetCharset::Utf8,
+            telnet_backspace: RestoreTelnetBackspace::Del,
+        }
+    }
+
+    #[test]
+    fn hosts_do_not_move_to_the_same_proxy_with_another_account() {
+        let ids = |rows: &[RestoreHost]| rows.iter().map(|h| h.id.clone()).collect::<Vec<_>>();
+        for replace in [false, true] {
+            // The ID and account on this device, and whether networks are restored too.
+            for (id, account, selected) in [
+                ("theirs", "alice", false),
+                ("theirs", "alice", true),
+                ("theirs", "bob", false),
+                ("theirs", "bob", true),
+                ("ours", "bob", false),
+                ("ours", "bob", true),
+            ] {
+                let case = format!("{id} {account} {selected} {replace}");
+                let mut file = snapshot();
+                file.networks = vec![proxy("ours", "alice")];
+                file.hosts = vec![
+                    telnet("new", "ours", ""),
+                    telnet("behind", "", "new"),
+                    telnet("changed", "ours", ""),
+                    telnet("direct", "", ""),
+                ];
+                let mut local = snapshot();
+                local.networks = vec![proxy(id, account)];
+                local.hosts = vec![telnet("changed", id, "")];
+                local.hosts[0].host = "10.0.0.9".into();
+                let opts = RestoreOptions {
+                    replace,
+                    hosts: true,
+                    networks: selected,
+                    keys: false,
+                    fingerprints: false,
+                    default_device_name: String::new(),
+                };
+                let plan = restore_plan(&file, &local, &opts);
+                let hosts = plan.hosts.unwrap();
+                assert!(hosts.removed.is_empty(), "{case}");
+                assert_eq!(plan.dangling_networks, 0, "{case}");
+                // One more entry only for another account, however often it was made.
+                if let Some(networks) = &plan.networks {
+                    let added = networks.added.iter().map(|n| n.name.as_str());
+                    let name = if replace { "Office" } else { "Office (2)" };
+                    let expected = (id != "ours" && account == "bob").then_some(name);
+                    assert_eq!(
+                        added.collect::<Vec<_>>(),
+                        Vec::from_iter(expected),
+                        "{case}"
+                    );
+                }
+                if account == "alice" || selected {
+                    assert!(hosts.skipped.is_empty(), "{case}");
+                    let network = if account == "alice" { id } else { "ours" };
+                    for host in hosts.result.iter().filter(|h| !h.network_id.is_empty()) {
+                        assert_eq!(host.network_id, network, "{case}");
+                    }
+                    assert_eq!(hosts.result.len(), 4, "{case}");
+                } else {
+                    assert_eq!(ids(&hosts.skipped), ["new", "behind", "changed"], "{case}");
+                    assert_eq!(ids(&hosts.added), ["direct"], "{case}");
+                    assert!(hosts.updated.is_empty(), "{case}");
+                    // The one of this device stays as it is.
+                    assert!(hosts.result.contains(&local.hosts[0]), "{case}");
+                    assert_eq!(hosts.result.len(), 2, "{case}");
+                    // A network this device lacks can be selected along with the hosts.
+                    assert_eq!(restore_networks_required(&file, &local), id != "ours");
+                }
+            }
+        }
     }
 
     #[test]
