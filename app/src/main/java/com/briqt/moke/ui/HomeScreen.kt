@@ -107,6 +107,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -264,10 +267,11 @@ fun HomeScreen(
         railState.snapTo(targetRailValue)
     }
     val navTabs = listOf(
-        NavSpec(HomeTab.Connections, Icons.Filled.Dns, stringResource(R.string.nav_connections), null, false),
-        NavSpec(HomeTab.Sessions, Icons.Filled.Terminal, stringResource(R.string.nav_sessions), sessions.size.takeIf { it > 0 }, false),
+        NavSpec(HomeTab.Connections, Icons.Filled.Dns, stringResource(R.string.nav_connections)),
+        NavSpec(HomeTab.Sessions, Icons.Filled.Terminal, stringResource(R.string.nav_sessions), sessions.size.takeIf { it > 0 }),
         // 有新版时给「设置」tab 点一方朱砂小印（顺着分组一路指到「关于」）。
-        NavSpec(HomeTab.Settings, Icons.Filled.Settings, stringResource(R.string.nav_settings), null, updateInfo != null),
+        NavSpec(HomeTab.Settings, Icons.Filled.Settings, stringResource(R.string.nav_settings),
+            news = updateInfo?.let { stringResource(R.string.update_found, it.tag) }),
     )
     Row(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
     if (useRail) {
@@ -282,6 +286,7 @@ fun HomeScreen(
                     selected = tab == spec.tab,
                     onClick = { switchTab(spec.tab) },
                     icon = { NavIcon(spec) },
+                    modifier = Modifier.describeNews(spec),
                     label = { Text(spec.label, maxLines = 1) },
                     railExpanded = railExpanded,
                     iconPosition = WideNavigationRailItemDefaults.iconPositionFor(railExpanded),
@@ -296,14 +301,12 @@ fun HomeScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
+                    TopBarTitle(
                         when (tab) {
                             HomeTab.Connections -> stringResource(R.string.app_title)
                             HomeTab.Sessions -> stringResource(R.string.nav_sessions)
                             HomeTab.Settings -> stringResource(R.string.nav_settings)
                         },
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
                     )
                 },
                 // 会话页：有已结束会话时出现「清理已结束」图标，多于一个会话时出现 ⋮（分组 / 排序单选）。
@@ -343,6 +346,7 @@ fun HomeScreen(
                         selected = tab == spec.tab,
                         onClick = { switchTab(spec.tab) },
                         icon = { NavIcon(spec) },
+                        modifier = Modifier.describeNews(spec),
                         label = { Text(spec.label, maxLines = 1) },
                     )
                 }
@@ -456,19 +460,19 @@ internal fun removedWithHost(host: HostSummary, hosts: List<HostSummary>): List<
     if (hosts.none { it.id != host.id && !it.isTelnet && it.fingerprint() == host.fingerprint() }) add(R.string.host_delete_fingerprint)
 }
 
-private data class NavSpec(val tab: HomeTab, val icon: ImageVector, val label: String, val count: Int?, val dot: Boolean)
+private data class NavSpec(val tab: HomeTab, val icon: ImageVector, val label: String, val count: Int? = null,
+    /** What the dot on the icon stands for; no dot without it. */
+    val news: String? = null)
 
+private fun Modifier.describeNews(spec: NavSpec): Modifier =
+    if (spec.news == null) this else semantics { stateDescription = spec.news }
+
+/** The label under the icon names it, so that a screen reader does not say it twice. */
 @Composable
 private fun NavIcon(spec: NavSpec) {
-    when {
-        // 计数用中性小方块；「有新版」用 M3 官方 6dp 朱砂圆点（宽度须 <= 6dp 以锚定图标右上角外缘）。
-        spec.count != null -> BadgedBox(badge = { CountBadge(spec.count.toString()) }) {
-            Icon(spec.icon, contentDescription = spec.label, modifier = Modifier.size(24.dp))
-        }
-        spec.dot -> BadgedBox(badge = { Dot() }) {
-            Icon(spec.icon, contentDescription = spec.label, modifier = Modifier.size(24.dp))
-        }
-        else -> Icon(spec.icon, contentDescription = spec.label, modifier = Modifier.size(24.dp))
+    // 计数用中性小方块；「有新版」用 M3 官方 6dp 朱砂圆点（宽度须 <= 6dp 以锚定图标右上角外缘）。
+    BadgedBox(badge = { if (spec.count != null) CountBadge(spec.count.toString()) else if (spec.news != null) Dot() }) {
+        Icon(spec.icon, contentDescription = null, modifier = Modifier.size(24.dp))
     }
 }
 
@@ -720,7 +724,7 @@ internal fun GroupHeaderRow(
         ) {
             Text(
                 name,
-                modifier = Modifier.weight(1f, fill = false),
+                modifier = Modifier.weight(1f, fill = false).semantics { heading() },
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,

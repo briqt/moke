@@ -785,6 +785,7 @@
     <string name="viewer_conflict_message">This file was modified on the server after you opened it. Overwrite the remote file?</string>
     <string name="viewer_image_decode_failed">Could not decode this image.</string>
     <string name="viewer_pdf_open_failed">Could not open this PDF document.</string>
+    <string name="viewer_pdf_page">Page %1$d</string>
 
     <!-- Terminal local scrollback search -->
     <string name="terminal_find">Find</string>

@@ -126,7 +126,7 @@ fun KeysScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.menu_keys), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
+                title = { TopBarTitle(stringResource(R.string.menu_keys)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))

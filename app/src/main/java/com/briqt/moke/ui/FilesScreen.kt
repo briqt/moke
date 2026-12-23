@@ -97,6 +97,8 @@ import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
@@ -269,6 +271,8 @@ fun FilesScreen(
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.semantics { heading() },
                         )
                         if (state.path.isNotBlank() || state.loading) {
                             Text(
@@ -1006,7 +1010,7 @@ private fun EntryActions(
             Text(
                 entry.name,
                 style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp).semantics { heading() },
             )
             Text(
                 entry.path,
@@ -1152,7 +1156,7 @@ private fun TransferQueueSheet(
                 Text(
                     stringResource(R.string.files_transfers),
                     style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).semantics { heading() },
                 )
                 TextButton(onClick = onClearFinished) { Text(stringResource(R.string.files_transfer_clear)) }
             }

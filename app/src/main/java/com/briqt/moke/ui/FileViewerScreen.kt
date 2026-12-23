@@ -70,6 +70,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -237,6 +239,7 @@ fun FileViewerScreen(
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.semantics { heading() },
                         )
                         val subtitle = viewerSubtitle(content)
                         if (subtitle.isNotBlank()) {
@@ -608,6 +611,7 @@ fun FileViewerScreen(
                     content is RemoteFileContent.BitmapImage -> {
                         ZoomableBitmapViewer(
                             file = content.localCacheFile,
+                            description = content.snapshot.name,
                             onDownload = { onDownload(content) },
                             onOpenExternal = { triggerOpenExternal(content.snapshot.path, content.snapshot.name) },
                             modifier = Modifier.fillMaxSize(),

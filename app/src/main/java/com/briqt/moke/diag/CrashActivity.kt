@@ -112,6 +112,7 @@ class CrashActivity : Activity() {
         // 标题与透明脱敏说明
         val titleView = TextView(this).apply {
             text = getString(R.string.diag_crash_title)
+            isAccessibilityHeading = true
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
             setTypeface(Typeface.DEFAULT_BOLD)
             setTextColor(textColor)
