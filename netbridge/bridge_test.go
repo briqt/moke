@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -448,6 +449,39 @@ func TestStartNodeValidation(t *testing.T) {
 	fresh.reportDefault = func(string) {}
 	if codeOf(t, fresh.startNode(ok)) != codes.NotInitialized {
 		t.Fatal("start without store/logs dir accepted")
+	}
+}
+
+func TestInitializeOpensTheListenerThatFailedBefore(t *testing.T) {
+	b := newBridge()
+	b.reportDefault = func(string) {}
+	b.listen = func(string, string) (net.Listener, error) { return nil, syscall.EMFILE }
+	if codeOf(t, b.initialize(snapshot)) != codes.Internal {
+		t.Fatal("a missing listener was not reported")
+	}
+	b.listen = net.Listen
+	if err := b.initialize(snapshot); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if b.ln != nil {
+			b.ln.Close()
+		}
+		b.socks.CloseAll()
+	})
+	if err := b.startProxy(`{"id":"office","type":"socks5","host":"proxy.example","port":1080}`); err != nil {
+		t.Fatal(err)
+	}
+	first, err := b.openDial("office")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One listener serves the process, however often this is called.
+	if err := b.initialize(snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := b.openDial("office"); err != nil || again.Addr != first.Addr {
+		t.Fatalf("listener replaced: %q, then %q, %v", first.Addr, again.Addr, err)
 	}
 }
 

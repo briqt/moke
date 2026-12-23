@@ -96,6 +96,7 @@ type bridge struct {
 	newNode       func(tailnet.Config, tailnet.Store) tailnetNode
 	setup         func(func() ([]netmon.Interface, error))
 	setenv        func(string, string) error
+	listen        func(network, address string) (net.Listener, error)
 	reportDefault func(string)
 	now           func() time.Time
 }
@@ -109,6 +110,7 @@ func newBridge() *bridge {
 		relays:        relay.NewManager(),
 		newNode:       func(c tailnet.Config, s tailnet.Store) tailnetNode { return tailnet.New(c, s) },
 		setenv:        os.Setenv,
+		listen:        net.Listen,
 		reportDefault: reportDefaultRoute,
 		now:           time.Now,
 	}
@@ -142,22 +144,26 @@ func (b *bridge) initialize(snapshotJSON string) error {
 	if err := b.ifaces.Update(snapshotJSON); err != nil {
 		return codes.Boundary("initialize", err, codes.InvalidArgument)
 	}
-	b.mu.Lock()
-	first := !b.initialized
-	b.initialized = true
-	b.mu.Unlock()
-	if first {
+	if !b.isInitialized() {
 		if b.setup != nil {
 			b.setup(b.interfaceSnapshot)
 		}
-		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		ln, err := b.listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			return codes.Boundary("open loopback SOCKS", err, codes.Internal)
 		}
+		// Only a bridge with its listener is initialized, so a failure can be tried again.
 		b.mu.Lock()
-		b.ln = ln
+		first := !b.initialized
+		if first {
+			b.ln, b.initialized = ln, true
+		}
 		b.mu.Unlock()
-		go b.socks.Serve(ln)
+		if first {
+			go b.socks.Serve(ln)
+		} else {
+			ln.Close()
+		}
 	}
 	b.interfacesChanged()
 	return nil
