@@ -64,12 +64,24 @@ pub struct Row {
     /// something else may have written to it, or where that is not known.
     pub left: Option<Version>,
 }
-/// A file whose length and time of last change, in nanoseconds, are both the
-/// same was not written to in between.
+/// The length of a file and the time of its last change, in nanoseconds. If
+/// either differs, something wrote to it. If both are the same, most likely
+/// nothing did: a program may set the time back, and a file system may keep it
+/// too coarsely to tell. So this never shows what the file contains.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Version {
     pub length: u64,
     pub modified: i64,
+}
+impl Version {
+    /// Whether the file is still as it was, by what is found now. Some file
+    /// systems keep the time in steps of 10 ms, 1 s or 2 s, and round it down
+    /// only once the file was closed.
+    pub fn holds(self, now: Self) -> bool {
+        let rounded = now.modified % 10_000_000 == 0
+            && (0..2_000_000_000).contains(&self.modified.saturating_sub(now.modified));
+        self.length == now.length && (self.modified == now.modified || rounded)
+    }
 }
 impl Row {
     pub fn active(&self) -> bool {
@@ -437,15 +449,20 @@ impl Queue {
     }
     /// What an attempt left in `uri`, once nothing of it can write there any
     /// more. The row may have been taken up again since, or lead elsewhere.
-    pub fn leave(&mut self, t: &Ticket, uri: &str, left: Option<Version>) {
+    /// A file that something else changed is never gone on with, also after
+    /// the list was read again.
+    pub fn leave(&mut self, t: &Ticket, uri: &str, left: Option<Version>, changed: bool) {
         if !self.live(t.run) || uri.is_empty() {
             return;
         }
         let same = |e: &&mut Entry| e.row.id == t.task && e.row.uri == uri;
         if let Some(e) = self.entries.iter_mut().find(same) {
-            let left = left.filter(|_| e.row.state != State::Done);
-            if e.row.left != left {
+            let left = left.filter(|_| e.row.state != State::Done && !changed);
+            if e.row.left != left || changed {
                 e.row.left = left;
+                if changed {
+                    e.row.verified = Some(false);
+                }
                 self.seq += 1;
             }
         }
@@ -1312,6 +1329,29 @@ mod tests {
     }
 
     #[test]
+    fn a_file_is_as_it_was_if_its_time_was_only_rounded_down() {
+        const MS: i64 = 1_000_000;
+        let at = |modified| Version {
+            length: 2,
+            modified,
+        };
+        let left = at(5_000 * MS + 123_456);
+        for (now, holds) in [
+            (left, true),
+            (at(5_000 * MS), true),
+            (at(4_000 * MS), true),
+            // Neither a step of a file system, nor that far, nor later.
+            (at(4_999 * MS), false),
+            (at(2_000 * MS), false),
+            (at(5_010 * MS), false),
+            (at(left.modified + 1), false),
+            (Version { length: 3, ..left }, false),
+        ] {
+            assert_eq!(left.holds(now), holds, "{now:?}");
+        }
+    }
+
+    #[test]
     fn what_an_attempt_left_belongs_to_its_file_alone() {
         let uri = format!("{DOWNLOADS}1");
         let mut unknown = failed("a", &uri);
@@ -1325,17 +1365,22 @@ mod tests {
             attempt: 1,
         };
         // Another run, or a row that was begun anew since.
-        q.leave(&ticket(run + 1), &uri, Some(LEFT));
-        q.leave(&ticket(run), &format!("{DOWNLOADS}2"), Some(LEFT));
+        q.leave(&ticket(run + 1), &uri, Some(LEFT), false);
+        q.leave(&ticket(run), &format!("{DOWNLOADS}2"), Some(LEFT), false);
         assert_eq!((q.entries[0].row.left, q.seq), (None, 0));
-        q.leave(&ticket(run), &uri, Some(LEFT));
+        q.leave(&ticket(run), &uri, Some(LEFT), false);
         assert_eq!((q.entries[0].row.left, q.seq), (Some(LEFT), 1));
         // It is stored only when it changed, and not for a finished one.
-        q.leave(&ticket(run), &uri, Some(LEFT));
+        q.leave(&ticket(run), &uri, Some(LEFT), false);
         assert_eq!(q.seq, 1);
         q.entries[0].row.state = State::Done;
-        q.leave(&ticket(run), &uri, Some(LEFT));
+        q.leave(&ticket(run), &uri, Some(LEFT), false);
         assert_eq!((q.entries[0].row.left, q.seq), (None, 2));
+        // One that something else changed is neither deleted nor gone on with.
+        q.entries[0].row.state = State::Failed;
+        q.leave(&ticket(run), &uri, Some(LEFT), true);
+        assert_eq!((q.entries[0].row.left, q.seq), (None, 3));
+        assert_eq!(q.entries[0].row.verified, Some(false));
         q.entries[0].row.left = Some(LEFT);
         q.entries[0].row.reset();
         assert_eq!(q.entries[0].row.left, None);

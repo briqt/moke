@@ -213,6 +213,19 @@ impl Fs {
     pub(crate) fn stall(&self, op: &'static str, stall: impl FnOnce() + Send + 'static) {
         self.stalls.lock().unwrap().insert(op, Box::new(stall));
     }
+    /// As [Self::stall], but not before `op` was done `count` more times.
+    pub(crate) fn after(
+        self: &Arc<Self>,
+        op: &'static str,
+        count: u32,
+        stall: impl FnOnce() + Send + 'static,
+    ) {
+        if count == 0 {
+            return self.stall(op, stall);
+        }
+        let fs = self.clone();
+        self.stall(op, move || fs.after(op, count - 1, stall));
+    }
     /// Waits until `op` was entered `count` times.
     pub(crate) async fn entered(&self, op: &'static str, count: usize) {
         let mut entered = self.entered.subscribe();

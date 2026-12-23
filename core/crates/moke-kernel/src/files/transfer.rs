@@ -439,16 +439,17 @@ async fn delete(
 /// runs. Only a request the host never took ends without its answer.
 async fn remove_partial(port: &crate::port::Port, root: OperationId, discard: &Discard) -> Removal {
     let uri = || discard.uri.clone();
-    let left = discard.left;
-    let checked = |length: Option<u64>, modified: Option<i64>| match length {
-        None => Err(Removal::Stuck),
-        Some(length) if (length, modified) == (left.length, Some(left.modified)) => Ok(()),
-        Some(_) => Err(Removal::Changed),
+    let checked = |length: Option<u64>, modified: Option<i64>| {
+        let length = length.ok_or(Removal::Stuck)?;
+        modified
+            .map(|modified| Version { length, modified })
+            .filter(|now| discard.left.holds(*now))
+            .ok_or(Removal::Changed)
     };
     let measured = port
         .try_ask(root, TransferCall::Measure { uri: uri() }.request())
         .await;
-    let same = match measured {
+    let found = match measured {
         Ok((
             Answer::Stat {
                 length, modified, ..
@@ -464,13 +465,14 @@ async fn remove_partial(port: &crate::port::Port, root: OperationId, discard: &D
         Ok((Answer::Refused { .. }, _)) => Err(Removal::Stuck),
         Ok(_) | Err(_) => Err(Removal::NotRun),
     };
-    if let Err(removal) = same {
-        return removal;
-    }
+    let Version { length, modified } = match found {
+        Ok(found) => found,
+        Err(removal) => return removal,
+    };
     let call = TransferCall::Discard {
         uri: uri(),
-        length: left.length,
-        modified: left.modified,
+        length,
+        modified,
     };
     match port.try_ask(root, call.request()).await {
         Ok((
@@ -500,9 +502,9 @@ fn settle(files: &Registry, t: &Ticket, result: Result<i64, Failure>, attrs: Opt
 
 /// Let the next one have what an attempt held, once all of it was closed.
 fn leave(files: &Registry, t: &Ticket, written: &Mutex<Written>) {
-    let Written { uri, left } = std::mem::take(&mut *written.lock().unwrap());
+    let w = std::mem::take(&mut *written.lock().unwrap());
     let mut b = files.book.lock().unwrap();
-    b.queue.leave(t, &uri, left);
+    b.queue.leave(t, &w.uri, w.left, w.changed);
     b.targets.exit(t);
 }
 
@@ -700,6 +702,24 @@ struct Written {
     /// What it was like after the last write, if every write to it so far was
     /// one of this task.
     left: Option<Version>,
+    /// Something else wrote to it. What this task wrote may be gone.
+    changed: bool,
+}
+impl Written {
+    /// Whether the file is still as this task left it, as far as that is
+    /// known. A longer one than was noted last is not as noted, but the app
+    /// may have been killed after it had written more. Then nothing is known.
+    fn check(&mut self, now: Option<Version>) -> ResultOf<()> {
+        match (self.left, now) {
+            (Some(left), Some(now)) if left.length < now.length => self.left = None,
+            (Some(left), now) if !now.is_some_and(|now| left.holds(now)) => {
+                self.changed = true;
+                return Err(confirm());
+            }
+            _ => (),
+        }
+        Ok(())
+    }
 }
 /// `None` for what is no file, as when a provider takes a stream.
 fn version(file: &std::fs::File) -> Option<Version> {
@@ -1738,6 +1758,7 @@ impl Attempt<'_> {
             *self.written.lock().unwrap() = Written {
                 uri: row.uri.clone(),
                 left,
+                changed: false,
             };
             self.stat(&row.uri).await.map_err(|_| confirm())?.1
         } else {
@@ -1773,7 +1794,14 @@ impl Attempt<'_> {
                 })
                 .await
                 .map_err(|_| confirm())?;
+            // The sample only shows the end of what is there. Nothing is added
+            // to a file that something else wrote to, nor is it complete.
+            let written = self.written.clone();
             self.blocking(move || {
+                written
+                    .lock()
+                    .unwrap()
+                    .check(version(opened.descriptor.file()))?;
                 let sample = position(&opened, plan.offset, &plan).map_err(|_| confirm())?;
                 Ok((opened, sample, plan))
             })
@@ -1818,7 +1846,11 @@ impl Attempt<'_> {
             output = self
                 .blocking(move || {
                     let left = version(output.descriptor.file()).filter(|v| v.length == 0);
-                    *written.lock().unwrap() = Written { uri: created, left };
+                    *written.lock().unwrap() = Written {
+                        uri: created,
+                        left,
+                        changed: false,
+                    };
                     Ok(output)
                 })
                 .await?;
@@ -1856,6 +1888,11 @@ impl Attempt<'_> {
             output = self
                 .blocking(move || {
                     let mut fd = output.descriptor.file();
+                    let mut written = written.lock().unwrap();
+                    let known = written.left.is_some();
+                    if known {
+                        written.check(version(fd))?;
+                    }
                     if output.seekable && fd.metadata().map_err(|_| confirm())?.len() != pos as u64
                     {
                         return Err(confirm());
@@ -1863,11 +1900,8 @@ impl Attempt<'_> {
                     if owner.phase() != Phase::Open {
                         return Err(interrupted());
                     }
-                    // Once anything else has written to it, it stays.
-                    let mut written = written.lock().unwrap();
-                    let own = written.left.is_some() && written.left == version(fd);
                     let result = fd.write_all(&data);
-                    written.left = version(fd).filter(|_| own);
+                    written.left = version(fd).filter(|_| known);
                     result.map_err(|_| {
                         failed(TransferStage::Write, pos, TransferEffect::PossiblyPartial)
                     })?;

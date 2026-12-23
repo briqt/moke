@@ -192,6 +192,28 @@ impl Fixture {
         let (result, observed) = self.drive(change, attempt.run(&connector)).await;
         self.finish(&job, result, observed).await
     }
+    async fn download_once(&self) -> Row {
+        let run = self.files.book.lock().unwrap().queue.run;
+        let job = self.files.claim_task(run).unwrap();
+        let owner = self
+            .files
+            .accept_attempt(&job.ticket, root(2), None)
+            .unwrap();
+        let conn = connect_owned(&owner, &self.fs.connector(), &Stop::default())
+            .await
+            .unwrap();
+        let attempt = self.attempt(&job, &owner);
+        let (result, observed) = self.drive(Change::None, attempt.execute(&*conn)).await;
+        let result = result.map_err(|e| match e {
+            Error::Reason(reason) => reason,
+            _ => Failure::Interrupted,
+        });
+        settle(&self.files, &job.ticket, result, observed);
+        self.files.cancel(root(2));
+        assert!(self.files.drain(root(2)).await);
+        leave(&self.files, &job.ticket, &attempt.written);
+        self.files.snapshot(run).unwrap().rows.remove(0)
+    }
     async fn finish(&self, job: &Job, result: ResultOf<i64>, observed: Option<SftpAttrs>) -> Row {
         let result = result.map_err(|e| match e {
             Error::Reason(reason) => reason,
@@ -2157,6 +2179,134 @@ async fn temporary_cleanup_checks_the_last_byte_across_multiple_batches() {
     .await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_download_goes_on_only_with_the_file_it_left() {
+    use super::super::queue::Command;
+    const BLOCK: usize = 128 * 1024;
+    /// What happens to the file after the first attempt, or during the next.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Between {
+        Nothing,
+        /// Its first byte, far from the place where it goes on.
+        Changed,
+        /// The same after all of it was there, but closing it had failed.
+        Finished,
+        During,
+        /// It is shorter, but what is left is right.
+        Shorter,
+        /// The app was killed while it wrote more, after it had noted this.
+        Killed,
+        /// Its time is only as exact as the file system keeps it.
+        Rounded,
+        /// An earlier version noted nothing.
+        Unknown,
+    }
+    bounded(async {
+        let source: Vec<u8> = (0..3 * BLOCK + 9).map(|n| (n % 251) as u8).collect();
+        for between in [
+            Between::Nothing,
+            Between::Changed,
+            Between::Finished,
+            Between::During,
+            Between::Shorter,
+            Between::Killed,
+            Between::Rounded,
+            Between::Unknown,
+        ] {
+            let case = format!("{between:?}");
+            let f = Fixture::new();
+            f.fs.file("/item", &source);
+            f.files
+                .enqueue(1, vec![(f.task(false), None)], None)
+                .unwrap();
+            let blocks = if between == Between::Finished { 4 } else { 1 };
+            let breaks = f.fs.clone();
+            f.fs.after("read", blocks, move || breaks.fail("read", reset()));
+            let first = f.download_once().await;
+            assert_eq!(first.state, moke_domain::CheckpointState::Failed, "{case}");
+            assert!(first.left.is_some(), "{case}");
+
+            let touch = |path: &std::path::Path| {
+                let mut bytes = fs::read(path).unwrap();
+                bytes[0] ^= 1;
+                fs::write(path, bytes).unwrap();
+                later(path);
+            };
+            match between {
+                Between::Changed | Between::Finished => touch(&f.path),
+                Between::Shorter => {
+                    let bytes = fs::read(&f.path).unwrap();
+                    fs::write(&f.path, &bytes[..BLOCK / 2]).unwrap();
+                    later(&f.path);
+                }
+                Between::Killed => {
+                    fs::write(&f.path, &source[..2 * BLOCK]).unwrap();
+                    later(&f.path);
+                }
+                Between::Rounded => {
+                    let time = first.left.unwrap().modified as u64 / 1_000_000_000;
+                    let time = std::time::UNIX_EPOCH + Duration::from_secs(time);
+                    let file = fs::File::options().write(true).open(&f.path).unwrap();
+                    file.set_modified(time).unwrap();
+                }
+                _ => (),
+            }
+            if between == Between::Unknown {
+                f.files.book.lock().unwrap().queue.entries[0].row.left = None;
+            }
+            if between == Between::During {
+                // The sample is read first, and then the next block.
+                let path = f.path.clone();
+                f.fs.after("read", 2, move || touch(&path));
+            }
+            f.files.retry(1, "id", None, None);
+            let before = fs::read(&f.path).unwrap();
+            let next = f.download_once().await;
+            let now = fs::read(&f.path).unwrap();
+            if matches!(
+                between,
+                Between::Changed | Between::Finished | Between::During | Between::Shorter
+            ) {
+                assert!(next.restart.is_some(), "{case}");
+                // Removing the task is not to say that the file goes with it.
+                assert_eq!((next.left, next.verified), (None, Some(false)), "{case}");
+                assert_eq!(next.state, moke_domain::CheckpointState::Failed, "{case}");
+                if between == Between::During {
+                    assert_eq!((now[0], now.len()), (source[0] ^ 1, 2 * BLOCK), "{case}");
+                } else {
+                    assert_eq!(now, before, "{case}");
+                }
+                // Nor does it go on after the list was read again.
+                let rows = f.files.book.lock().unwrap().queue.checkpoint().unwrap().1;
+                f.files.stop_queue(1);
+                let run = f.files.start_queue("").unwrap();
+                f.files
+                    .book
+                    .lock()
+                    .unwrap()
+                    .queue
+                    .restore(run, rows, None, false);
+                f.files.retry(run, "id", None, None);
+                let again = f.download_once().await;
+                assert!(again.restart.is_some(), "{case}");
+                assert_eq!(fs::read(&f.path).unwrap(), now, "{case}");
+                f.files.command(run, Command::Remove { id: "id".into() });
+            } else {
+                assert_eq!(next.state, moke_domain::CheckpointState::Done, "{case}");
+                assert!(now == source, "{case}");
+            }
+        }
+    })
+    .await;
+}
+
+/// Not every file system tells two writes in a row apart.
+fn later(path: &std::path::Path) {
+    let later = std::time::SystemTime::now() + Duration::from_secs(1);
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(later).unwrap();
+}
+
 /// What the host answers about a file that is really there.
 fn look(path: &std::path::Path) -> Answer {
     let found = fs::File::open(path).ok().and_then(|file| version(&file));
@@ -2219,10 +2369,7 @@ async fn a_file_that_anything_else_wrote_to_is_not_deleted_with_its_task() {
                         None => bytes.push(1),
                     }
                     fs::write(&path, bytes).unwrap();
-                    // Not every file system tells two writes in a row apart.
-                    let later = std::time::SystemTime::now() + Duration::from_secs(1);
-                    let file = fs::File::options().write(true).open(path).unwrap();
-                    file.set_modified(later).unwrap();
+                    later(&path);
                 }
             };
             let mut next = None;
@@ -2409,6 +2556,13 @@ async fn only_a_file_measured_as_it_was_left_is_deleted() {
             (measured(Some(3)), None, Discarded::Kept, None),
             (changed_at(Some(2), Some(8)), None, Discarded::Kept, None),
             (changed_at(Some(2), None), None, Discarded::Kept, None),
+            // The time was only rounded down.
+            (
+                changed_at(Some(2), Some(0)),
+                Some(Answer::Done),
+                Discarded::Deleted,
+                None,
+            ),
             (
                 refused(LocalRefusal::Missing),
                 None,
@@ -2484,7 +2638,7 @@ async fn only_a_file_measured_as_it_was_left_is_deleted() {
             port.host_answer(id, length).await.unwrap();
             if let Some(answer) = deletion {
                 let (id, call) = taken(&port).await;
-                assert!(matches!(call, TransferCall::Discard { uri, length: 2, modified: 7 } if uri == OWNED));
+                assert!(matches!(call, TransferCall::Discard { uri, length: 2, modified: 0 | 7 } if uri == OWNED));
                 port.host_answer(id, answer).await.unwrap();
             }
             let result = tokio::select! {
