@@ -70,9 +70,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -183,7 +185,7 @@ private val LocalInSettingsGroup = staticCompositionLocalOf { false }
 /** 设置行外壳：在 [SettingsGroup] 里是一段，单独使用时自成一块圆角面。两种情况行高、内边距一致。 */
 @Composable
 private fun SettingsRowShell(
-    onClick: () -> Unit,
+    onClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
     content: @Composable RowScope.() -> Unit,
 ) {
@@ -193,7 +195,7 @@ private fun SettingsRowShell(
             .fillMaxWidth()
             .clip(shape)
             .background(MaterialTheme.colorScheme.surface)
-            .clickable(onClick = onClick)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .heightIn(min = RowMinHeight)
             .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -571,6 +573,19 @@ fun CountBadge(text: String, modifier: Modifier = Modifier) {
     }
 }
 
+/** A page's title in its top bar: one line, and a stop for a screen reader's navigation by headings. */
+@Composable
+internal fun TopBarTitle(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.semantics { heading() },
+    )
+}
+
 /** 各页顶栏统一配色：与页面同底，滚动后浮起到栏色。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -751,7 +766,7 @@ fun SliderSettingRow(
     onMinus: () -> Unit,
     onPlus: () -> Unit,
 ) {
-    SettingsRowShell(onClick = {}) {
+    SettingsRowShell(onClick = null) {
         Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(
             title,
@@ -776,7 +791,7 @@ fun SliderSettingRow(
                     activeTickColor = androidx.compose.ui.graphics.Color.Transparent,
                     inactiveTickColor = androidx.compose.ui.graphics.Color.Transparent,
                 ),
-                modifier = Modifier.weight(1f).height(32.dp),
+                modifier = Modifier.weight(1f).height(32.dp).semantics { contentDescription = title; stateDescription = valueText },
             )
         }
         androidx.compose.material3.IconButton(onClick = onPlus, modifier = Modifier.size(32.dp)) {

@@ -109,13 +109,7 @@ fun DiagnosticsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = {
-                    Text(
-                        stringResource(if (selected == null) R.string.diag_title else R.string.diag_detail_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                },
+                title = { TopBarTitle(stringResource(if (selected == null) R.string.diag_title else R.string.diag_detail_title)) },
                 navigationIcon = {
                     IconButton(onClick = handleBack) {
                         Icon(

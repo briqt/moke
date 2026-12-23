@@ -54,6 +54,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -140,7 +142,7 @@ private fun SyncTopBar(title: String, onBack: () -> Unit, actions: @Composable (
                 title,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                modifier = Modifier.horizontalScroll(rememberScrollState()).semantics { heading() },
             )
         },
         navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back)) } },
@@ -766,7 +768,7 @@ private fun RestoreResultView(
         RestoreOverall.PARTLY_RESTORED -> R.string.sync_result_partial
         RestoreOverall.FAILED -> R.string.sync_result_none
     }), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(horizontal = 4.dp))
+        modifier = Modifier.padding(horizontal = 4.dp).semantics { heading() })
     result.outcomes.forEach { (c, outcome) ->
         val name = stringResource(when (c) {
             RestoreCategory.HOSTS -> R.string.sync_cat_hosts

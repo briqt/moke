@@ -134,7 +134,7 @@ fun openLoginPage(context: Context, url: String): Boolean {
 @Composable
 private fun SubPageTopBar(title: String, onBack: () -> Unit) {
     TopAppBar(
-        title = { Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
+        title = { TopBarTitle(title) },
         navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back)) } },
         expandedHeight = MokeDimens.topBarHeight,
         colors = mokeTopBarColors(),

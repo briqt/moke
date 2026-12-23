@@ -768,6 +768,7 @@
     <string name="viewer_conflict_message">此文件在打开后已被远端修改，是否覆盖远端内容？</string>
     <string name="viewer_image_decode_failed">无法解析此图片。</string>
     <string name="viewer_pdf_open_failed">无法打开此 PDF 文档。</string>
+    <string name="viewer_pdf_page">第 %1$d 页</string>
 
     <!-- 终端本地滚屏文本查找 -->
     <string name="terminal_find">查找</string>

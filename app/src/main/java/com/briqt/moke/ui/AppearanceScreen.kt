@@ -64,7 +64,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
@@ -193,13 +192,7 @@ fun AppearanceScreen(
         snackbarHost = { SnackbarHost(snackbarState) },
         topBar = {
             TopAppBar(
-                title = {
-                    Text(
-                        stringResource(R.string.menu_appearance),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                },
+                title = { TopBarTitle(stringResource(R.string.menu_appearance)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))

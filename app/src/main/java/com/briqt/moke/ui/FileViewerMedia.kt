@@ -95,6 +95,7 @@ private sealed interface BitmapDecodeState {
 @Composable
 internal fun ZoomableBitmapViewer(
     file: File,
+    description: String,
     onDownload: () -> Unit,
     onOpenExternal: () -> Unit,
     modifier: Modifier = Modifier,
@@ -169,7 +170,7 @@ internal fun ZoomableBitmapViewer(
             ) {
                 Image(
                     bitmap = s.bitmap,
-                    contentDescription = null,
+                    contentDescription = description,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
@@ -447,7 +448,7 @@ private fun PdfPageItem(
         if (bmp != null && !bmp.isRecycled) {
             Image(
                 bitmap = bmp.asImageBitmap(),
-                contentDescription = null,
+                contentDescription = stringResource(R.string.viewer_pdf_page, pageIndex + 1),
                 contentScale = ContentScale.FillBounds,
                 modifier = Modifier.fillMaxSize(),
             )
