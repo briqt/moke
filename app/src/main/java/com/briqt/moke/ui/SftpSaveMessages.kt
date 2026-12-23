@@ -63,6 +63,7 @@ private fun Context.refusal(result: SaveResult.NotWritten, plain: Boolean): Stri
         localized(R.string.sftp_save_missing, fields)
     }
     SaveReason.Denied -> localized(if (plain) R.string.sftp_save_denied else R.string.sftp_permission_denied)
+    SaveReason.Ownership -> localized(R.string.sftp_save_owner).let { if (plain) localized(R.string.sftp_save_stopped, it) else it }
     SaveReason.InvalidTarget -> localized(R.string.sftp_save_invalid)
     SaveReason.Failed -> when {
         result.stage == SaveStage.RENAME -> localized(R.string.sftp_save_replace)

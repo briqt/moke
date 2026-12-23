@@ -49,6 +49,8 @@ class SftpSaveMessagesTest {
                 SaveResult.Conflict(evidence, true) to if (zh) "临时文件" else "temporary file",
                 SaveResult.NotWritten(SaveStage.PERMISSIONS, SaveReason.Failed, false) to
                     if (zh) "权限" else "permissions",
+                SaveResult.NotWritten(SaveStage.PERMISSIONS, SaveReason.Ownership, false) to
+                    if (zh) "未保存。此文件属于其他" else "Not saved. This file belongs to another",
             )) {
                 val message = context.saveMessage(result)
                 assertTrue(message, word in message && evidence.path !in message)
@@ -56,6 +58,7 @@ class SftpSaveMessagesTest {
             // With an earlier save in doubt, the text may be in the file. Nothing claims that it is not.
             val stopped = SaveResult.NotWritten(SaveStage.VERIFY, SaveReason.Failed, false)
             val denied = SaveResult.NotWritten(SaveStage.VERIFY, SaveReason.Denied, false)
+            val others = SaveResult.NotWritten(SaveStage.PERMISSIONS, SaveReason.Ownership, false)
             for (written in listOf(true, false)) {
                 val before = UnsettledSave(written, null, FileEvidence("/private", null, null, null, 0u))
                 val known = when {
@@ -67,6 +70,7 @@ class SftpSaveMessagesTest {
                     context.saveMessage(denied, null, before, check = true) to if (zh) "拒绝" else "denied",
                     context.saveMessage(stopped, null, before, check = true) to if (zh) "未能核对" else "could not be checked",
                     context.saveMessage(stopped, IOException("offline"), before) to if (zh) "这次没有写入" else "Nothing was written this time",
+                    context.saveMessage(others, null, before) to if (zh) "属于其他" else "belongs to another",
                     context.saveAgain(before, R.string.sftp_save_again) to if (zh) "核对" else "check",
                 )
                 for ((message, word) in checks) {

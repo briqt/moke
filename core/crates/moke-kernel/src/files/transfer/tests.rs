@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     control::{Decision, Notice},
     files::{
-        fake::{Fs, Node, bounded, reset},
+        fake::{Fs, Node, UID, bounded, reset},
         local::{HostFd, Lane},
         queue::{Leftover, row},
         remote::connect_owned,
@@ -1370,6 +1370,55 @@ async fn first_replay_uses_one_read_write_handle_for_a_matching_prefix() {
         assert_eq!(f.fs.calls("read"), 1);
         assert_eq!(f.fs.calls("set_len"), 1);
         assert!(matches!(f.fs.node("/item"), Some(Node::File{bytes,..}) if bytes == b"aaaa"));
+    })
+    .await;
+}
+
+/// A file that takes the place of another belongs to a group of its own. Until
+/// it has that of the other one, nobody but its owner may read it.
+#[tokio::test(start_paused = true)]
+async fn a_replacement_lets_no_other_group_in() {
+    bounded(async {
+        for (hidden, allowed, owner, mode) in [
+            (false, true, (UID, 50), 0o640),
+            (false, false, (UID, 9), 0o600),
+            (true, false, (UID, 9), 0o600),
+        ] {
+            let f = Fixture::new();
+            if hidden {
+                f.fs.hide_owners();
+            }
+            f.lose_first_reply().await;
+            f.fs.put(
+                "/item",
+                Node::File {
+                    bytes: b"aaaa".into(),
+                    mode: 0o640,
+                    mtime: 100,
+                },
+            );
+            f.fs.own("/item", (UID, 50));
+            f.fs.group_new_files(9, allowed);
+            fs::write(&f.path, b"bbbb").unwrap();
+            f.files.retry(1, "id", None, None);
+            let approval = f.upload_once(Change::NewSource).await.restart;
+            f.files.retry(1, "id", approval, None);
+            let before = f.fs.log().len();
+            let replaced = f.upload_once(Change::NewSource).await;
+            assert_eq!(replaced.state, moke_domain::CheckpointState::Done);
+            let attrs = f.fs.attrs_of("/item").unwrap();
+            assert_eq!(attrs.uid.zip(attrs.gid), Some(owner));
+            assert_eq!(attrs.mode, Some(0o100000 | mode));
+            let Some(Node::File { bytes, .. }) = f.fs.node("/item") else {
+                panic!()
+            };
+            assert_eq!(bytes, b"bbbb");
+            let log = f.fs.log().split_off(before);
+            let order = log.iter().map(|l| l.split(' ').next().unwrap());
+            let steps = ["create", "chown", "write", "chmod", "rename"];
+            let steps = steps.into_iter().filter(|s| allowed || *s != "chown");
+            assert!(order.eq(steps), "{log:?}");
+        }
     })
     .await;
 }

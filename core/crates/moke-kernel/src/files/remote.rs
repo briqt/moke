@@ -3,7 +3,7 @@
 
 //! One SFTP connection per file owner, dialed through the kernel's platform.
 //! Every dial has its own approval, progress and failure record.
-use super::fault::Dialed;
+use super::fault::{Dialed, refused};
 use super::targets::UploadProof;
 use crate::{
     control::OperationId,
@@ -14,8 +14,8 @@ use crate::{
 };
 use moke_domain::{EffectiveTarget, RouteHost};
 use moke_ssh::{
-    ConnectOptions, ExecOutcome, HostKeys, SftpAttrs, SftpClient, SftpEntry, SftpFile, SshConnect,
-    SshError, SshSession, TailscaleAuthKind, Target,
+    ConnectOptions, ExecOutcome, HostKeys, Ownership, SftpAttrs, SftpClient, SftpEntry, SftpFile,
+    SshConnect, SshError, SshSession, TailscaleAuthKind, Target,
     hooks::{AsyncHooks, Expecting},
     runtime::SshExecutor,
     save::{SaveEvidence, SaveRequest, SaveResult},
@@ -111,6 +111,12 @@ pub trait RemoteFile: Send + Sync + 'static {
     ) -> impl Future<Output = Result<(), SshError>> + Send;
     fn set_len(&self, len: u64) -> impl Future<Output = Result<(), SshError>> + Send;
     fn stat(&self) -> impl Future<Output = Result<SftpAttrs, SshError>> + Send;
+    /// Gives this new file, which is to take the place of `original`, the
+    /// owner and the group of that as far as the server allows it.
+    fn adopt_owner(
+        &self,
+        original: &SftpAttrs,
+    ) -> impl Future<Output = Result<Ownership, SshError>> + Send;
     /// Waits for the server to confirm the close.
     fn close(&self) -> impl Future<Output = Result<(), SshError>> + Send;
 }
@@ -575,6 +581,14 @@ impl RemoteFile for SftpFile {
     }
     async fn stat(&self) -> Result<SftpAttrs, SshError> {
         SftpFile::stat(self).await
+    }
+    async fn adopt_owner(&self, original: &SftpAttrs) -> Result<Ownership, SshError> {
+        match SftpFile::adopt_owner(self, original).await {
+            Ok((ownership, _)) => Ok(ownership),
+            // An upload goes on without a server that describes open files.
+            Err(error) if refused(&error) => Ok(Ownership::between(original, None)),
+            Err(error) => Err(error),
+        }
     }
     async fn close(&self) -> Result<(), SshError> {
         SftpFile::close(self).await

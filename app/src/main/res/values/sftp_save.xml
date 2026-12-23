@@ -6,6 +6,7 @@
     <string name="sftp_save_mode">file type and permissions</string>
     <string name="sftp_save_invalid">Cannot verify a regular file. Save stopped.</string>
     <string name="sftp_save_denied">Permission denied. File not saved.</string>
+    <string name="sftp_save_owner">This file belongs to another user or group, and saving would change who can read it. Use an account that may write to it.</string>
     <string name="sftp_save_permissions">Could not verify permissions. File not saved.</string>
     <string name="sftp_save_failed">File not saved. Check the connection and try again.</string>
     <string name="sftp_save_verify">Could not verify the remote file. File not saved.</string>

@@ -4,6 +4,7 @@
 //! SFTP v3 on one authenticated route. File operations use explicit offsets and
 //! acknowledge a complete batch before advancing the caller's transfer checkpoint.
 
+pub(crate) mod owner;
 mod protocol;
 pub mod save;
 pub mod transfer;
