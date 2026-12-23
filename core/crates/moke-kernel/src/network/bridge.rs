@@ -211,7 +211,8 @@ impl Expected {
 }
 
 impl NetCall {
-    /// Returns never wait behind other calls; file actions have their own lane.
+    /// Returns never wait behind other calls. File actions have their own
+    /// lane, and so have refreshes, which may wait for long.
     pub fn channel(&self) -> Channel {
         use NetCall::*;
         match self {
@@ -225,6 +226,7 @@ impl NetCall {
             | IdentityList
             | RetireWrite { .. }
             | RetireClear { .. } => Channel::File,
+            RefreshLocalRelay { .. } => Channel::Refresh,
             _ => Channel::Normal,
         }
     }

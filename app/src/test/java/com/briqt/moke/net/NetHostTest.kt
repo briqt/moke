@@ -144,6 +144,10 @@ class NetHostTest {
         }
         override fun refreshLocalRelay(relay: String, backend: Long, request: Long, needed: Boolean): Long {
             calls["refresh"] = "$relay/$backend/$request/$needed"
+            if (relay == "block") {
+                starts.countDown()
+                check(unblock.await(10, TimeUnit.SECONDS))
+            }
             return if (request == 3L) 0 else backend + 1
         }
         override fun closeRelay(relay: String) { calls["close"] = relay }
@@ -614,5 +618,20 @@ class NetHostTest {
         pending.forEach {
             assertEquals(HostAnswer.Net(NetReply.Json(bridge.status("block"))), it.await())
         }
+    }
+
+    /** A proxy may take long to answer a refresh, which must not hold up what the other networks need. */
+    @Test(timeout = 65_000)
+    fun refreshesWaitingForTheirProxyLeaveTheOtherCallsAlone() = withReader {
+        val waiting = List(4) { submit(NetCall.RefreshLocalRelay("block", 1u, 4u, true)) }
+        assertTrue(bridge.starts.await(5, TimeUnit.SECONDS))
+        try {
+            // The recovery after a wake samples every network, and holds back their terminals until then.
+            assertEquals(NetReply.Count(3u), withTimeout(3_000) { ask(NetCall.Leases("node")) })
+            assertTrue(waiting.none { it.isCompleted })
+        } finally {
+            bridge.unblock.countDown()
+        }
+        waiting.forEach { assertEquals(HostAnswer.Net(NetReply.Backend(2u)), it.await()) }
     }
 }

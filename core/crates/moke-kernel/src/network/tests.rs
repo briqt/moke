@@ -13,6 +13,12 @@ fn calls_take_their_lane_deadline_and_settlement() {
         instance: "a".into(),
     };
     let close = NetCall::CloseRelay { relay: "r".into() };
+    let refresh = NetCall::RefreshLocalRelay {
+        relay: "r".into(),
+        backend: 1,
+        request: 1,
+        needed: false,
+    };
     let list = NetCall::RetireList;
     let identities = NetCall::IdentityList;
     assert_eq!(identities.channel(), Channel::File);
@@ -20,8 +26,13 @@ fn calls_take_their_lane_deadline_and_settlement() {
     assert!(Expected::for_call(&identities).accepts(&NetReply::Ids(vec![])));
     assert!(!Expected::for_call(&identities).accepts(&NetReply::Done));
     assert_eq!(
-        [stop.channel(), close.channel(), list.channel()],
-        [Channel::Normal, Channel::Release, Channel::File]
+        [&stop, &close, &list, &refresh].map(NetCall::channel),
+        [
+            Channel::Normal,
+            Channel::Release,
+            Channel::File,
+            Channel::Refresh
+        ]
     );
     assert_eq!(stop.timeout().as_secs(), 120);
     assert_eq!(close.timeout().as_secs(), 30);
@@ -2267,6 +2278,50 @@ async fn local_relay_control_stays_with_the_live_lease() {
     assert_eq!(rig.count(is("CloseRelay")), 1);
 }
 
+/// A proxy that does not answer keeps the refreshes of its relays waiting for
+/// long. The review after a wake samples every network meanwhile, and the
+/// terminals of all of them stand still until it is over.
+#[tokio::test(start_paused = true)]
+async fn refreshes_that_wait_for_their_proxy_hold_up_no_other_network() {
+    let rig = Rig::with(|c| match c {
+        NetCall::OpenRelay { .. } => Some(NetReply::Port(40200)),
+        c => manual_open(c),
+    })
+    .await;
+    rig.put(proxy("slow", 1));
+    rig.put(proxy("quick", 1));
+    let dialing = rig.spawn_dial("quick", 10);
+    let open = rig.next(is("OpenDial")).await;
+    rig.bridge.reply(open, dial("quick"));
+    let _quick = within(dialing).await.unwrap().unwrap().complete(true);
+    let (session, _standing) = standing();
+    // One more than the ordinary calls that may be out at a time.
+    let mut refreshes = Vec::new();
+    for serial in 20..29 {
+        let holder = rig.holder(serial, HolderKind::Guard);
+        let mut route = rig.route("slow");
+        let grant = rig.grant("slow");
+        let lease = rig.net.open_relay(holder, grant, "target".into(), &mut route);
+        let lease = within(lease).await.unwrap();
+        let session = session.clone();
+        refreshes.push(tokio::spawn(async move {
+            lease.refresh_local(1, 1, true, session, &mut route).await
+        }));
+    }
+    rig.seen(8, is("RefreshLocalRelay")).await;
+    let both = vec!["slow".into(), "quick".into()];
+    assert_eq!(within(rig.net.resumed(both)).await, [true, true]);
+    assert!(refreshes.iter().all(|r| !r.is_finished()));
+    for _ in 0..9 {
+        let call = rig.next(is("RefreshLocalRelay")).await;
+        rig.bridge.reply(call, NetReply::Backend(2));
+    }
+    for refresh in refreshes {
+        let answer = within(refresh).await.unwrap();
+        assert_eq!(answer, Ok(super::actor::RelayResult::Backend(2)));
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn relay_checks_resume_before_submission_after_quota_and_at_claim() {
     let rig = Rig::with(|c| match c {
@@ -2300,53 +2355,44 @@ async fn relay_checks_resume_before_submission_after_quota_and_at_claim() {
     races::pending(start.as_mut());
     rig.settle().await;
     assert_eq!(rig.count(is("StartLocalRelay")), 0);
-    resume.send_replace((1, Some(true)));
-    let (result, ()) = tokio::join!(within(start), async {
-        let id = rig.next(is("StartLocalRelay")).await;
-        rig.bridge.reply(id, NetReply::Done);
-    });
-    assert_eq!(result, Ok(()));
+    // Approved, it waits for one of eight ordinary calls to end. By then
+    // another review has begun.
     let dials: Vec<_> = (0..8).map(|i| rig.spawn_dial("p", 300 + i)).collect();
     rig.seen(8, is("OpenDial")).await;
-    let mut route = rig.route("p");
-    let refresh = lease.refresh_local(1, 9, true, session.clone(), &mut route);
-    tokio::pin!(refresh);
-    races::pending(refresh.as_mut());
+    resume.send_replace((1, Some(true)));
+    races::pending(start.as_mut());
     rig.settle().await;
     resume.send_replace((2, None));
     let first = rig.next(is("OpenDial")).await;
     rig.bridge.reply(first, dial("first"));
     rig.settle().await;
     rig.settle().await;
-    assert_eq!(rig.count(is("RefreshLocalRelay")), 0);
-    races::pending(refresh.as_mut());
+    assert_eq!(rig.count(is("StartLocalRelay")), 0);
+    races::pending(start.as_mut());
     resume.send_replace((2, Some(true)));
     let id = tokio::select! {
-        _=&mut refresh=>panic!("no answer yet"),
-        id=rig.next(is("RefreshLocalRelay"))=>id,
+        _=&mut start=>panic!("no answer yet"),
+        id=rig.next(is("StartLocalRelay"))=>id,
     };
     resume.send_replace((3, None));
-    rig.bridge.reply(id, NetReply::Backend(2));
+    rig.bridge.reply(id, NetReply::Done);
     rig.settle().await;
-    races::pending(refresh.as_mut());
+    races::pending(start.as_mut());
     resume.send_replace((3, Some(true)));
-    assert_eq!(
-        within(refresh).await,
-        Ok(super::actor::RelayResult::Backend(2))
-    );
-    assert_eq!(rig.count(is("RefreshLocalRelay")), 1);
-    // A second request is withdrawn on denial even if the physical answer
-    // is still missing. The record owns the last occupied slot until then.
-    let mut last_route = rig.route("p");
-    let last = lease.refresh_local(2, 10, true, session, &mut last_route);
-    tokio::pin!(last);
+    assert_eq!(within(start).await, Ok(()));
+    assert_eq!(rig.count(is("StartLocalRelay")), 1);
+    // A refresh is withdrawn on denial even if the physical answer is still
+    // missing. The record owns its slot until then.
+    let mut route = rig.route("p");
+    let refresh = lease.refresh_local(1, 9, true, session, &mut route);
+    tokio::pin!(refresh);
     let serial = tokio::select! {
-        _=&mut last=>panic!("no answer yet"),
+        _=&mut refresh=>panic!("no answer yet"),
         id=rig.next(is("RefreshLocalRelay"))=>id,
     };
     resume.send_replace((4, None));
     resume.send_replace((4, Some(false)));
-    assert_eq!(within(last).await, Err(NetCode::Cancelled));
+    assert_eq!(within(refresh).await, Err(NetCode::Cancelled));
     let used = || {
         rig.net
             .runtime()
@@ -2354,12 +2400,12 @@ async fn relay_checks_resume_before_submission_after_quota_and_at_claim() {
             .table
             .lock()
             .unwrap()
-            .used(Channel::Normal)
+            .used(Channel::Refresh)
     };
-    assert_eq!(used(), 8);
-    rig.bridge.reply(serial, NetReply::Backend(3));
+    assert_eq!(used(), 1);
+    rig.bridge.reply(serial, NetReply::Backend(2));
     rig.settle().await;
-    assert_eq!(used(), 7);
+    assert_eq!(used(), 0);
     for task in dials {
         task.abort();
     }

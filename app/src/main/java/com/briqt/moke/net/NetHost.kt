@@ -101,7 +101,10 @@ private class GoBridge(private val app: Context) : NetworkBridge {
     override fun closeRelay(relay: String) = Netbridge.closeUDPRelay(relay)
 }
 
-/** Separate workers keep releases available when all ordinary calls are blocked. */
+/**
+ * Separate workers keep releases available when all ordinary calls are blocked, and the ordinary calls of every
+ * network when refreshes wait for a proxy that does not answer.
+ */
 private object NetworkLanes {
     private fun lane(name: String, count: Int) = ThreadPoolExecutor(
         count, count, 60, TimeUnit.SECONDS, LinkedBlockingQueue(),
@@ -111,8 +114,11 @@ private object NetworkLanes {
     private val normal = lane("call", 4)
     private val release = lane("release", 2)
     private val files = lane("files", 1)
+    /** As many as the kernel has out at a time, so that no refresh waits for another. */
+    private val refreshes = Dispatchers.IO.limitedParallelism(64)
 
     fun forCall(call: NetCall) = when (call) {
+        is NetCall.RefreshLocalRelay -> refreshes
         is NetCall.CancelDial, is NetCall.CloseRelay -> release
         is NetCall.MarkerRead, is NetCall.MarkerWrite, is NetCall.MarkerClear,
         is NetCall.StateExists, is NetCall.StateDelete, NetCall.RetireList, NetCall.IdentityList,
