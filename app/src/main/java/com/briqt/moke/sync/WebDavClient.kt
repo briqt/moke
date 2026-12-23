@@ -204,6 +204,7 @@ class WebDavClient internal constructor(
         private const val PROPFIND_BODY = """<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/><d:getlastmodified/><d:getetag/></d:prop></d:propfind>"""
 
+        /** Each limit is for a step without progress. The kernel limits the whole exchange, so there is no limit per call. */
         val sharedClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .connectTimeout(15, TimeUnit.SECONDS)

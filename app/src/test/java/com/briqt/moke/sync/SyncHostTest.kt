@@ -200,6 +200,22 @@ class SyncHostTest {
         })
     }
 
+    @Test fun aRequestEndsByItselfOnlyWhenItStopsMakingProgress() {
+        with(WebDavClient.sharedClient) {
+            val steps = listOf(connectTimeoutMillis, readTimeoutMillis, writeTimeoutMillis)
+            assertTrue("$steps", steps.all { it in 1..60_000 })
+            assertEquals("a slow transfer goes on", 0, callTimeoutMillis)
+        }
+        // One byte of the body arrives, and no more until the server gives up after eight seconds.
+        assertEquals(1, serve(200) { cfg, http, _ ->
+            val client = WebDavClient(cfg, http.newBuilder().callTimeout(0, TimeUnit.SECONDS).readTimeout(300, TimeUnit.MILLISECONDS).build())
+            val start = System.nanoTime()
+            val error = runCatching { client.download("one") }.exceptionOrNull()
+            assertTrue("the client gave up first", System.nanoTime() - start < TimeUnit.SECONDS.toNanos(5))
+            assertEquals(WebDavFailure.NETWORK, (error as? WebDavException)?.failure)
+        })
+    }
+
     @Test fun languageTasksCompareInsideTheQueueAndRestoreMemoryOnFailure() = runBlocking {
         withTimeout(3000) {
             val tasks = ArrayDeque<Runnable>()

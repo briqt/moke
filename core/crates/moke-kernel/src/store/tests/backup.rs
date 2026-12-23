@@ -1156,6 +1156,89 @@ async fn a_lost_create_receipt_is_a_network_failure_without_a_second_request() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_exchange_may_take_long_but_ends_once() {
+    use crate::{
+        control::{Decision, Notice, RequestId},
+        port::Port,
+    };
+    async fn next(port: &Port) -> Notice {
+        loop {
+            let batch = port.next_control().await.unwrap();
+            assert!(port.ack(batch.instance, batch.sequence).await.unwrap());
+            if let [first, ..] = batch.items[..] {
+                return first;
+            }
+        }
+    }
+    async fn delivered(port: &Port) -> RequestId {
+        let Notice::Request { id, .. } = next(port).await else {
+            panic!()
+        };
+        assert!(matches!(
+            port.host_request(id).await.unwrap(),
+            Some((
+                HostRequest::Sync {
+                    call: SyncCall::Dav { .. }
+                },
+                _
+            ))
+        ));
+        id
+    }
+    let host = |port: &Port| host::Host {
+        port: port.clone(),
+        root: id(1),
+    };
+    let call = |op| SyncCall::Dav {
+        config: bytes(json!({})),
+        op,
+    };
+    tokio::time::timeout(Duration::from_secs(7200), async {
+        // The host itself ends a request that stops making progress. One that
+        // goes on is not cut off, be it a large file or many directories.
+        for (op, reply) in [
+            (
+                DavOp::Get { name: "n".into() },
+                SyncReply::Body {
+                    bytes: bytes(json!({})),
+                    etag: None,
+                },
+            ),
+            (DavOp::Ensure, SyncReply::Done),
+        ] {
+            let port = port();
+            let host = host(&port);
+            let (got, ()) = tokio::join!(host.sync(call(op)), async {
+                let id = delivered(&port).await;
+                tokio::time::advance(Duration::from_secs(20 * 60)).await;
+                let answer = HostAnswer::Sync { reply };
+                let decision = port.host_answer(id, answer).await.unwrap();
+                assert_eq!(decision, Decision::Accepted);
+            });
+            assert!(matches!(got, Ok(SyncReply::Body { .. } | SyncReply::Done)));
+        }
+        // Without any answer the host is told to stop in the end, and what it
+        // did stays unknown.
+        let port = port();
+        let host = host(&port);
+        let start = tokio::time::Instant::now();
+        let op = DavOp::Create {
+            name: "n".into(),
+            bytes: bytes(json!({})),
+        };
+        let (got, ()) = tokio::join!(host.sync(call(op)), async {
+            let asked = delivered(&port).await;
+            let ended = next(&port).await;
+            assert_eq!(ended, Notice::Interrupt { id: asked });
+        });
+        assert!(matches!(got, Err(StoreStatus::Unknown)));
+        assert!(start.elapsed() <= Duration::from_secs(3600));
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
 async fn session_guards_clear_credentials_and_share_the_expected_write_buffer() {
     use zeroize::{Zeroize, ZeroizeOnDrop};
     fn guarded<T: ZeroizeOnDrop>(_: &T) {}

@@ -211,7 +211,10 @@ impl HostRequest {
         Duration::from_secs(match self {
             Self::Net { call } => return call.timeout(),
             Self::Storage { .. } | Self::Transfer { .. } => 60,
-            Self::Sync { call: SyncCall::Dav { .. } } => 90,
+            // The HTTP client of the host ends a request that stops making
+            // progress. This bounds all of them together, one that goes on
+            // included: the largest backup at some 18 KiB a second.
+            Self::Sync { call: SyncCall::Dav { .. } } => 30 * 60,
             Self::Verify { .. } => 150,
             Self::AttachSettle => 60,
             // A provider may need the user or a slow network.
