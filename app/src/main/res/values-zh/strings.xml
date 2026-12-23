@@ -539,6 +539,7 @@
     <string name="net_err_control_changed">「%1$s」的控制服务器已更改，无法复用原登录。请核对网络配置，或添加新网络。</string>
     <string name="net_err_login_expired">「%1$s」登录已过期，请重新登录。</string>
     <string name="net_err_needs_machine_auth">「%1$s」正在等待管理员批准本设备。</string>
+    <string name="net_err_registration_refused">「%1$s」的控制服务器拒绝了设备登记。请检查认证密钥或设备授权。</string>
     <string name="net_err_not_ready">「%1$s」暂时连不上控制服务器。</string>
     <string name="net_err_not_in_tailnet">目标不在「%1$s」中。</string>
     <string name="net_err_name_not_found">「%1$s」中没有这个名字的设备。</string>

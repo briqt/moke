@@ -19,6 +19,9 @@ pub enum NetCode {
     NeedsLogin,
     NeedsMachineAuth,
     LoginExpired,
+    /// The control server refused to register a node that brought an auth key,
+    /// for the key or for the device.
+    RegistrationRefused,
     NotReady,
     NotInTailnet,
     NameNotFound,
@@ -54,7 +57,7 @@ pub enum Recovery {
 use NetCode::*;
 use Recovery::*;
 
-const TABLE: [(NetCode, &str, Option<Recovery>); 25] = [
+const TABLE: [(NetCode, &str, Option<Recovery>); 26] = [
     (InvalidArgument, "INVALID_ARGUMENT", Some(EditNetwork)),
     (NotInitialized, "NOT_INITIALIZED", Some(Retry)),
     (NotStarted, "NOT_STARTED", Some(Retry)),
@@ -64,6 +67,7 @@ const TABLE: [(NetCode, &str, Option<Recovery>); 25] = [
     (NeedsLogin, "NEEDS_LOGIN", Some(LoginNetwork)),
     (NeedsMachineAuth, "NEEDS_MACHINE_AUTH", Some(ViewNetwork)),
     (LoginExpired, "LOGIN_EXPIRED", Some(LoginNetwork)),
+    (RegistrationRefused, "REGISTRATION_REFUSED", Some(EditNetwork)),
     (NotReady, "NOT_READY", Some(Retry)),
     (NotInTailnet, "NOT_IN_TAILNET", Some(EditHost)),
     (NameNotFound, "NAME_NOT_FOUND", Some(EditHost)),

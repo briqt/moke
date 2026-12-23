@@ -63,6 +63,7 @@ class NetworkLoginStateTest {
         val asked = AtomicInteger()
         /** A session holds the node, which is logged in: it cannot be stopped. */
         @Volatile var inUse = false
+        @Volatile var refusesKey = false
         override fun startNode(config: String) { started.incrementAndGet() }
         override fun stop(instance: String) { if (inUse) throw Exception("""{"code":"BUSY","detail":"leases"}""") }
         override fun status(instance: String): String {
@@ -71,7 +72,11 @@ class NetworkLoginStateTest {
             return """{"state":"$state","keyExpiry":0,"haveNodeKey":$inUse,"leases":${if (inUse) 1 else 0}}"""
         }
         override fun leases(instance: String) = if (inUse) 1L else 0L
-        override fun loginUrl(instance: String): String { asked.incrementAndGet(); return PAGE }
+        override fun loginUrl(instance: String): String {
+            asked.incrementAndGet()
+            if (refusesKey) throw Exception("""{"code":"REGISTRATION_REFUSED","detail":""}""")
+            return PAGE
+        }
     }
     private val node = Node()
 
@@ -160,11 +165,18 @@ class NetworkLoginStateTest {
         }
     }
 
+    /** Before that, a key the control server refuses says so too. */
     @Test(timeout = 40_000)
     fun aNewKeyHeldUpByASessionSaysToCloseIt(): Unit = runBlocking {
         val vm = page()
+        node.refusesKey = true
+        assertTrue(vm.loginTailnet(network, "key-0", editing = false) is Saved)
+        until { vm.loginFlows.value[network.id]?.error != null }
+        assertEquals(app.localized(R.string.net_err_registration_refused, network.name), vm.loginFlows.value[network.id]?.error)
+
+        node.refusesKey = false
         node.inUse = true
-        assertTrue(vm.loginTailnet(network, "", editing = false) is Saved)
+        assertTrue(vm.loginTailnet(network, "", editing = true) is Saved)
         until { vm.networkLive.value.phase(network.id) == TailnetPhase.ACTIVE }
         assertTrue(vm.loginTailnet(network, "key-1", editing = true) is Saved)
         until { vm.loginFlows.value[network.id]?.error != null }

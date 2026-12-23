@@ -14,6 +14,7 @@ fun NetworkException.describe(context: Context): String {
         "NEEDS_LOGIN" -> R.string.net_err_needs_login
         "LOGIN_EXPIRED" -> R.string.net_err_login_expired
         "NEEDS_MACHINE_AUTH" -> R.string.net_err_needs_machine_auth
+        "REGISTRATION_REFUSED" -> R.string.net_err_registration_refused
         "NOT_READY" -> R.string.net_err_not_ready
         "NOT_IN_TAILNET" -> R.string.net_err_not_in_tailnet
         "NAME_NOT_FOUND" -> R.string.net_err_name_not_found

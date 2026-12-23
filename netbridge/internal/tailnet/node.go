@@ -16,11 +16,13 @@ import (
 	"time"
 
 	"github.com/briqt/moke/netbridge/internal/codes"
+	"tailscale.com/health"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/net/tsdial"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tailcfg/nodecap"
+	"tailscale.com/tsconst"
 	"tailscale.com/tsnet"
 	"tailscale.com/types/logger"
 )
@@ -197,6 +199,55 @@ func (n *Node) StartLogin(ctx context.Context) error {
 		return err
 	}
 	return client.StartLoginInteractive(ctx)
+}
+
+// WatchRefusal closes the channel it returns once the control server answered
+// a registration and refused it. It watches until ctx ends; a refusal from
+// before the call counts only if the server repeats it, which it does as long
+// as the client keeps trying.
+func (n *Node) WatchRefusal(ctx context.Context) (<-chan struct{}, error) {
+	client, err := n.server.LocalClient()
+	if err != nil {
+		return nil, err
+	}
+	watch, err := client.WatchIPNBus(ctx, ipn.NotifyInitialHealthState)
+	if err != nil {
+		return nil, err
+	}
+	refused := make(chan struct{})
+	go func() {
+		defer watch.Close()
+		for {
+			notify, err := watch.Next()
+			if err != nil {
+				return
+			}
+			if refusal(&notify) {
+				close(refused)
+				return
+			}
+		}
+	}()
+	return refused, nil
+}
+
+// refusal says whether notify proves that the control server refused a
+// registration. The client passes on what the server says to the user as an
+// error message, together with a few of its own; everything else, such as a
+// server that cannot be reached, only shows as the last login error. The one
+// refusal among those is a bare 401, which older self-hosted servers send. It
+// arrives inside the authenticated control connection, so nothing between
+// here and the server can have made it up.
+func refusal(notify *ipn.Notify) bool {
+	if message := notify.ErrMessage; message != nil {
+		return !strings.HasPrefix(*message, "node registration rate limited") &&
+			!strings.HasPrefix(*message, "IPN bus consumer fell behind")
+	}
+	if notify.Health == nil {
+		return false
+	}
+	login := notify.Health.Warnings[tsconst.HealthWarnableLoginState]
+	return strings.HasPrefix(login.Args[health.ArgError], "register request: http 401:")
 }
 
 func (n *Node) Logout(ctx context.Context) error {

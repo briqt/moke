@@ -61,6 +61,12 @@ enum Stage {
     Logout,
     /// After logging out an expired node: it must need login now.
     Reread,
+    /// The node needs a login page, and would register with the key of an
+    /// earlier attempt first: stop it and start it again without.
+    Restart,
+    Restarting,
+    /// It stopped; what belonged to it is being cleared.
+    Restarted,
 }
 
 #[derive(Clone, Copy)]
@@ -90,7 +96,8 @@ pub(super) struct LoginRun {
     marker: Option<Option<bool>>,
     /// The switch check asked for its facts.
     asked: bool,
-    /// Logged the node out or asked for the page.
+    /// Logged the node out, stopped it to start it again, or asked for the
+    /// page.
     acted: bool,
     /// The node it was to replace is still used.
     in_use: bool,
@@ -432,7 +439,9 @@ impl Actor {
                             if !self.login_slot(Channel::Normal, op) {
                                 return;
                             }
+                            let keyed = !key.expose().is_empty();
                             let (_, due) = self.start(&config, key, false);
+                            self.keyed_by = keyed.then_some(attempt);
                             let run = self.login.as_mut().unwrap();
                             run.due = Some(due);
                             run.stage = Stage::Starting;
@@ -475,6 +484,12 @@ impl Actor {
                             }
                         }
                     };
+                    // Its own key is this attempt's even when it looks again,
+                    // which brings none.
+                    if url && self.keyed_by.is_some_and(|by| by != run.attempt) {
+                        self.login.as_mut().unwrap().stage = Stage::Restart;
+                        continue;
+                    }
                     if !self.login_slot(Channel::Normal, op) {
                         return;
                     }
@@ -501,12 +516,29 @@ impl Actor {
                     run.acted = true;
                     return;
                 }
+                Stage::Restart => {
+                    if self.m.instance(&id).is_none_or(|i| i.unsettled()) {
+                        return self.login_finish(Err(NetCode::Busy));
+                    }
+                    if !self.login_slot(Channel::Normal, op) {
+                        return;
+                    }
+                    let due = self.stop_for(&id, true, None);
+                    let run = self.login.as_mut().unwrap();
+                    run.due = Some(due);
+                    run.stage = Stage::Restarting;
+                    // From here on there may be no node left to wait for.
+                    run.acted = true;
+                    return;
+                }
                 Stage::Stopping
                 | Stage::Starting
                 | Stage::Sampling
                 | Stage::Url
                 | Stage::Logout
-                | Stage::Reread => return,
+                | Stage::Reread
+                | Stage::Restarting
+                | Stage::Restarted => return,
             }
         }
     }
@@ -635,11 +667,15 @@ impl Actor {
         let Some(run) = self.login.as_ref() else {
             return;
         };
-        if run.due != Some(due) || run.stage != Stage::Stopping {
+        let restarting = run.stage == Stage::Restarting;
+        if run.due != Some(due) || !(restarting || run.stage == Stage::Stopping) {
             return;
         }
         let (attempt, switch) = (run.attempt, run.switch);
         match result {
+            Stop::Stopped if restarting => {
+                self.login.as_mut().unwrap().stage = Stage::Restarted;
+            }
             Stop::Stopped => match self.m.switch_finish(attempt, switch) {
                 Ok(()) => {
                     let generation = self.m.generation;
@@ -657,6 +693,21 @@ impl Actor {
             Stop::Unsettled => self.login_finish(Err(NetCode::Busy)),
             Stop::Fault => self.login_finish(Err(NetCode::Internal)),
             _ => self.login_finish(Err(NetCode::Busy)),
+        }
+    }
+
+    /// The node stopped only for the login to start it again.
+    pub(super) fn login_restarts(&self) -> bool {
+        self.login
+            .as_ref()
+            .is_some_and(|run| run.stage == Stage::Restarted)
+    }
+
+    /// Nothing of the stopped node is left: start it without a key.
+    pub(super) fn login_restarted(&mut self) {
+        if self.login_restarts() {
+            self.login.as_mut().unwrap().stage = Stage::Start;
+            self.login_advance();
         }
     }
 

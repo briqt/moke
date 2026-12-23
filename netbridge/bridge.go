@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/briqt/moke/netbridge/internal/codes"
@@ -33,6 +34,10 @@ const (
 	dialErrorTTL  = 5 * time.Minute
 )
 
+// A server may refuse a registration for a passing reason, and the node tries
+// again by itself: only a refusal it has not got over by then counts.
+const refusalGrace = 3 * time.Second
+
 // tailnetNode is the subset of *tailnet.Node the bridge uses (fakes in tests).
 type tailnetNode interface {
 	Start() error
@@ -40,6 +45,7 @@ type tailnetNode interface {
 	Snapshot(context.Context) (tailnet.Snapshot, error)
 	Peers(context.Context) ([]tailnet.Peer, error)
 	StartLogin(context.Context) error
+	WatchRefusal(context.Context) (<-chan struct{}, error)
 	Logout(context.Context) error
 	Dial(context.Context, string) (net.Conn, error)
 	ResolveUDP(context.Context, string) (netip.AddrPort, error)
@@ -58,6 +64,12 @@ type network struct {
 	dir     string // Tailnet working directory; unique per live node.
 	proxy   *proxynet.Config
 	secrets []string
+	// The node presents an auth key with every registration.
+	keyed bool
+	// It began the first by itself when it started, and how that ended is not
+	// known yet. Nothing may start another meanwhile: the server may have taken
+	// a key good for one use already, and would refuse it then.
+	registering atomic.Bool
 	// Guarded by bridge.mu.
 	leases   int
 	stopping bool
@@ -299,7 +311,8 @@ func (b *bridge) startNode(configJSON string) error {
 	if err := checkCredentialEnvironment(c.AuthKey, os.Getenv); err != nil {
 		return err
 	}
-	n := &network{id: c.ID, dir: c.Dir, secrets: []string{c.AuthKey}}
+	n := &network{id: c.ID, dir: c.Dir, secrets: []string{c.AuthKey}, keyed: c.AuthKey != ""}
+	n.registering.Store(n.keyed)
 	n.node = b.newNode(tailnet.Config{ID: c.ID, Dir: c.Dir, ControlURL: c.ControlURL, AuthKey: c.AuthKey, Hostname: c.Hostname},
 		boundStore{id: c.ID, store: store})
 	if err := b.reserve(n); err != nil {
@@ -437,7 +450,7 @@ func (b *bridge) nodeStatus(id string) (tailnet.Snapshot, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 	defer cancel()
-	s, err := n.node.Snapshot(ctx)
+	s, err := n.snapshot(ctx)
 	if err != nil {
 		return tailnet.Snapshot{}, codes.Boundary("read node status", err, codes.Internal, n.secrets...)
 	}
@@ -468,8 +481,19 @@ func (b *bridge) nodePeers(id string) ([]tailnet.Peer, error) {
 	return peers, nil
 }
 
+// snapshot reads the node and notes whether it is known to have registered.
+func (n *network) snapshot(ctx context.Context) (tailnet.Snapshot, error) {
+	s, err := n.node.Snapshot(ctx)
+	switch s.State {
+	case "Starting", "Running", "NeedsMachineAuth":
+		n.registering.Store(false)
+	}
+	return s, err
+}
+
 // loginURL starts an interactive login and waits for the control server's URL.
-// "" means no login is needed (any more).
+// "" means no login is needed (any more). The first registration of a node with
+// an auth key is only watched: running out of time leaves its outcome unknown.
 func (b *bridge) loginURL(id string) (string, error) {
 	n, err := b.nodeOf(id)
 	if err != nil {
@@ -479,7 +503,7 @@ func (b *bridge) loginURL(id string) (string, error) {
 	defer n.op.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 	defer cancel()
-	s, err := n.node.Snapshot(ctx)
+	s, err := n.snapshot(ctx)
 	if err != nil {
 		return "", codes.Boundary("read login state", err, codes.Internal, n.secrets...)
 	}
@@ -490,6 +514,7 @@ func (b *bridge) loginURL(id string) (string, error) {
 		if !s.Expired {
 			return "", nil
 		}
+		n.registering.Store(false)
 		if err := n.node.Logout(ctx); err != nil {
 			return "", codes.Boundary("log out expired node", err, codes.Internal, n.secrets...)
 		}
@@ -501,16 +526,26 @@ func (b *bridge) loginURL(id string) (string, error) {
 			return "", codes.New(codes.NotReady, "node is "+s.State)
 		}
 	}
-	if s.AuthURL == "" {
+	var refused <-chan struct{}
+	if n.keyed {
+		// Without it the outcome is only less precise.
+		refused, _ = n.node.WatchRefusal(ctx)
+	}
+	if s.AuthURL == "" && !n.registering.Load() {
 		if err := n.node.StartLogin(ctx); err != nil {
 			return "", codes.Boundary("start login", err, codes.Internal, n.secrets...)
 		}
 	}
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
+	refusal := codes.New(codes.RegistrationRefused, "control server refused the registration")
+	seen, settled := false, (<-chan time.Time)(nil)
 	for {
-		s, err = n.node.Snapshot(ctx)
+		s, err = n.snapshot(ctx)
 		if err != nil {
+			if seen && ctx.Err() != nil {
+				return "", refusal
+			}
 			return "", codes.Boundary("read login URL", err, codes.Internal, n.secrets...)
 		}
 		if s.State != "NeedsLogin" {
@@ -521,7 +556,15 @@ func (b *bridge) loginURL(id string) (string, error) {
 		}
 		select {
 		case <-ctx.Done():
+			if seen {
+				return "", refusal
+			}
 			return "", codes.New(codes.Timeout, "control server sent no login URL")
+		case <-refused:
+			// The node keeps trying by itself.
+			refused, seen, settled = nil, true, time.After(refusalGrace)
+		case <-settled:
+			return "", refusal
 		case <-ticker.C:
 		}
 	}
@@ -536,6 +579,7 @@ func (b *bridge) logout(id string) error {
 	defer n.op.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 	defer cancel()
+	n.registering.Store(false)
 	return codes.Boundary("log out", n.node.Logout(ctx), codes.Internal, n.secrets...)
 }
 
