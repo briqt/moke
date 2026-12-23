@@ -246,7 +246,7 @@ internal fun ShareTargetSheet(
                         try {
                             error = manager.checkAttachmentTarget(selected)
                             if (error == null && isCurrent() &&
-                                uploads.start(selected, request.uris, onRejected = { error = it })
+                                uploads.start(selected, request.uris, onRejected = { error = it }, opening = true)
                             ) onAccepted(selected)
                         } finally {
                             submitting = false
