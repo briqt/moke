@@ -1052,11 +1052,12 @@ public final class TerminalView extends View {
         }
         if (isSelectingText()) mViewport.hold();
         if (mViewport.hasObservation() && mViewport.historyGeneration() != screen.getHistoryGeneration()) {
-            // A saved main-buffer mark may have been reflowed lazily while the alternate buffer was shown.
-            int[] mapped = mEmulator.takeResizeAnchor();
-            if (mapped != null && !mViewport.isFollowing()) {
-                mViewport.restore(mapped[1] + mViewport.fraction(), false, screen.getHistoryShift(),
-                    screen.getHistoryGeneration(), screen.getActiveTranscriptRows());
+            // Another grid, or more than one since, maybe while the other screen was shown.
+            double row = mViewport.isFollowing() ? Double.NaN
+                : mEmulator.rowNow(mViewport.historyGeneration(), mViewport.contentPosition());
+            if (!Double.isNaN(row)) {
+                mViewport.restore(row, screen.getHistoryShift(), screen.getHistoryGeneration(),
+                    screen.getActiveTranscriptRows());
             }
             forceStopTextSelection();
         }
@@ -1080,8 +1081,8 @@ public final class TerminalView extends View {
         float fraction = (float) mViewport.fraction();
         if (scrolling) mEmulator.scroll(mBindingGeneration, row, fraction);
         else mEmulator.viewport(mBindingGeneration, row, fraction);
-        if (mViewport.isFollowing()) mEmulator.takeResizeAnchor();
-        else mEmulator.setResizeAnchor(mViewport.topRow(), 0);
+        if (mViewport.isFollowing()) mEmulator.follow();
+        else mEmulator.readFrom(row);
     }
 
     private int currentScreenRow(float y) {
@@ -1643,13 +1644,8 @@ public final class TerminalView extends View {
         if (mEmulator == null || (newColumns != mEmulator.getColumns() || newRows != mEmulator.getRows())) {
             boolean resizingExisting = mEmulator != null;
             long resizeBefore = resizingExisting ? mEmulator.getResizeSequence() : 0L;
-            boolean following = true;
-            double fraction = 0;
             if (resizingExisting) {
                 syncViewport();
-                following = mViewport.isFollowing();
-                fraction = mViewport.fraction();
-                if (!following) mEmulator.setResizeAnchor(mViewport.topRow(), 0);
                 forceStopTextSelection();
             }
             cancelScrollMotion();
@@ -1661,17 +1657,11 @@ public final class TerminalView extends View {
             if (gridResized && (repositionSearchFocus || mSearchFollow.hasPendingReposition())) {
                 mSearchFollow.repositionFor(resizeAfter);
             }
-            Screen screen = mEmulator.getScreen();
-            int[] anchor = mEmulator.takeResizeAnchor();
-            mViewportBuffer = screen;
-            mViewport = mViewports.computeIfAbsent(screen, ignored -> new ScrollViewport());
-            double row = anchor == null ? -screen.getActiveTranscriptRows() : anchor[1] + fraction;
-            mViewport.restore(row, following, screen.getHistoryShift(), screen.getHistoryGeneration(), screen.getActiveTranscriptRows());
-            mTopRow = mViewport.topRow();
-            refreshViewportAnchor();
             mPreserveScaleOnCancel = mGestureRecognizer.isInProgress();
             try {
                 checkInputContext();
+                // What is read stays the same rows until the engine has the new size and says where they are then.
+                syncViewport();
             } finally {
                 mPreserveScaleOnCancel = false;
             }
@@ -1767,29 +1757,16 @@ public final class TerminalView extends View {
     }
 
     /**
-     * Completes an asynchronous engine resize: ignores stale requests or requests superseded by a
-     * later user viewport action, otherwise restores the mapped anchor and confirms any search
-     * reposition bound to this request.
+     * Completes an asynchronous engine resize while a search is shown: ignores stale requests or requests superseded
+     * by a later user viewport action, otherwise confirms any search reposition bound to this request.
      */
-    public void onEngineResizeApplied(
-        long request,
-        long actionSerial,
-        @Nullable Long appliedGeneration,
-        @Nullable Integer anchorRow
-    ) {
+    public void onEngineResizeApplied(long request, long actionSerial, long appliedGeneration) {
         if (mDetached || mEmulator == null || request != mEmulator.getResizeSequence()) return;
         if (actionSerial < 0L || actionSerial != mViewportActionSerial) {
             mSearchFollow.cancelReposition();
             return;
         }
-        boolean confirmed = appliedGeneration != null
-            && mSearchFollow.confirmReposition(request, appliedGeneration);
-        if (anchorRow != null) {
-            setViewportPosition(anchorRow);
-        }
-        if (confirmed) {
-            recheckMokeSearchAfterResize();
-        }
+        if (mSearchFollow.confirmReposition(request, appliedGeneration)) recheckMokeSearchAfterResize();
     }
 
     private void recheckMokeSearchAfterResize() {

@@ -137,6 +137,8 @@ pub(crate) struct Lifecycle {
     pub(crate) shifts: [u64; 2],
     pub(crate) generation: [i64; 2],
     pub(crate) screen_epoch: i64,
+    /// What `read_from` was told last.
+    pub(crate) read: super::Place,
     pub(crate) formal: bool,
     pub(crate) bound: bool,
 }

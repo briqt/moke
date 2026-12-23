@@ -1775,7 +1775,7 @@ async fn apply(session: &Session, size: Size) {
         assert_eq!(d.size, size);
         result
     });
-    assert_eq!(result.await.unwrap(), Ok(None));
+    assert_eq!(result.await.unwrap(), Ok(()));
 }
 
 #[tokio::test(start_paused = true)]

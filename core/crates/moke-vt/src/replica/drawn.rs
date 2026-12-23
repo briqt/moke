@@ -509,6 +509,17 @@ mod tests {
         assert_eq!(c, Some(Point { row: 1, col: 0 }));
         let c = resize(&mut t, size(5, 3), c).unwrap().anchor;
         assert_eq!(c, Some(Point { row: 2, col: 0 }));
+        // So does the place that the host reads.
+        let mut t = start("A\r\nB\r\nC", 100);
+        let c = crate::engine::Place {
+            position: 2,
+            ..Default::default()
+        };
+        t.read_from(Some(c)).unwrap();
+        for (grid, row) in [(size(4, 2), 1), (size(5, 3), 2)] {
+            resize(&mut t, grid, None).unwrap();
+            assert_eq!(t.reading().map(|r| r.row), Some(row));
+        }
     }
 
     #[test]

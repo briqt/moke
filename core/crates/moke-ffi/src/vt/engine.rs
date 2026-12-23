@@ -7,7 +7,7 @@ mod recognize;
 use super::{VtError, VtPoint, VtSize};
 use moke_text::{DirectoryEvidence, GridSpan, PaneLines, SelectionCaps, TextHit};
 use moke_vt::engine::{EngineEffect, Mutation, VtColorChange, VtResetKind};
-use moke_vt::engine::{Find, VtFrameRequest, VtFrameStamp};
+use moke_vt::engine::{Find, Place as VtPlace, Reading as VtReading, VtFrameRequest, VtFrameStamp};
 
 #[uniffi::remote(Record)]
 pub struct VtFrameStamp {
@@ -50,7 +50,6 @@ pub enum VtMutation {
     },
     Resize {
         size: VtSize,
-        anchor: Option<VtPoint>,
     },
     CursorStyle {
         shape: u8,
@@ -135,6 +134,20 @@ pub struct VtEngineEvent {
     pub effect: VtEngineEffect,
 }
 
+/// Text on the primary screen or in its history: a row plus the shift it is
+/// counted with.
+#[uniffi::remote(Record)]
+pub struct VtPlace {
+    pub history_generation: i64,
+    pub position: i64,
+}
+
+#[uniffi::remote(Record)]
+pub struct VtReading {
+    pub place: VtPlace,
+    pub row: i32,
+}
+
 #[derive(uniffi::Record)]
 pub struct VtEngineUpdate {
     pub session_id: String,
@@ -148,7 +161,7 @@ pub struct VtEngineUpdate {
     pub history_generation: i64,
     pub shift: i64,
     pub history: i32,
-    pub anchor: Option<VtPoint>,
+    pub reading: Option<VtReading>,
     pub events: Vec<VtEngineEvent>,
     pub search_refresh_needed: bool,
     pub eof: bool,
@@ -337,9 +350,9 @@ impl TryFrom<VtMutation> for Mutation {
                 visibility_epoch,
             },
             VtMutation::PrimaryOnly { enabled } => Self::PrimaryOnly(enabled),
-            VtMutation::Resize { size, anchor } => Self::Resize {
+            VtMutation::Resize { size } => Self::Resize {
                 size: size.size().map_err(|_| VtError::Bounds)?,
-                anchor: anchor.map(VtPoint::point).transpose()?,
+                anchor: None,
             },
             VtMutation::CursorStyle { shape } => Self::CursorStyle(shape),
             VtMutation::Palette { colors } => {
@@ -360,7 +373,7 @@ pub fn vt_consume_modifiers(modifiers: u8) -> u8 {
     moke_vt::engine::consume_modifiers(modifiers)
 }
 
-fn project(u: moke_vt::engine::EngineUpdate) -> VtEngineUpdate {
+fn project(u: moke_vt::engine::EngineUpdate, reading: Option<VtReading>) -> VtEngineUpdate {
     VtEngineUpdate {
         session_id: u.session_id,
         text_version: u.text_version,
@@ -373,7 +386,7 @@ fn project(u: moke_vt::engine::EngineUpdate) -> VtEngineUpdate {
         history_generation: u.history_generation,
         shift: u.shift,
         history: u.history,
-        anchor: u.anchor.map(point),
+        reading,
         search_refresh_needed: u.search_refresh_needed,
         eof: u.eof,
         mouse_mode: u.mouse_mode,

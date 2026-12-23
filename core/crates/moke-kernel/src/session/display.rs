@@ -51,6 +51,8 @@ pub struct Snapshot {
     pub gap: bool,
     pub title: String,
     pub update: EngineUpdate,
+    /// Where the text is now that the host reads.
+    pub reading: Option<moke_vt::engine::Reading>,
     pub stage: Stage,
     pub exit: Option<u32>,
     pub display_code: i32,
@@ -313,6 +315,7 @@ impl Display {
             gap,
             title: self.title.clone(),
             update,
+            reading: self.terminal.reading(),
             stage: self.stage,
             exit: self.exit,
             display_code: self.display_code,
@@ -595,23 +598,18 @@ impl Display {
         }
         Ok(())
     }
-    pub fn control(&mut self, m: Mutation) -> moke_vt::Result<Option<moke_vt::Point>> {
+    pub fn control(&mut self, m: Mutation) -> moke_vt::Result<()> {
         match m {
             Mutation::Resize { size, .. }
                 if self.stage == Stage::Draining && self.presentation.is_some() =>
             {
                 self.deferred_size = Some(size);
-                return Ok(None);
             }
-            Mutation::Resize { size, anchor } => {
-                let anchor = anchor.filter(|p| {
-                    p.col < self.size.cols
-                        && (-self.update.history..i32::from(self.size.rows)).contains(&p.row)
-                });
+            Mutation::Resize { size, .. } => {
                 if !self.queue.replaces_resize() {
                     self.terminal.heard();
                 }
-                self.apply(Mutation::Resize { size, anchor })?;
+                self.apply(m)?;
                 self.unsettled |= self.terminal.defers();
                 self.size = size;
                 self.change_layout();
@@ -626,7 +624,7 @@ impl Display {
             Mutation::Palette(_) | Mutation::CursorStyle(_) => self.apply(m)?,
             _ => return Err(moke_vt::Error::Bounds),
         }
-        Ok(self.update.anchor)
+        Ok(())
     }
     pub fn insert(
         &mut self,

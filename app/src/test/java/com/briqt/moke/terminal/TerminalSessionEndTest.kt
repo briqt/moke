@@ -81,7 +81,7 @@ class TerminalSessionEndTest {
             override suspend fun stop() { stopped.complete(Unit) }
             override suspend fun failure() = Unit
             override suspend fun changeContext(context: TerminalContext, token: ULong) = Unit
-            override suspend fun control(m: VtMutation): VtPoint? = null
+            override suspend fun control(m: VtMutation) = Unit
             override suspend fun detach(binding: Long) = Unit
         }
         private val kernel = object : Kernel(NoHandle) {

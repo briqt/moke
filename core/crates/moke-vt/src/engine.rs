@@ -43,7 +43,9 @@ pub struct VtFrameRequest {
 }
 
 mod anchor;
-pub use anchor::{Basis, FrameCell, GridAnchor, Held, Kind, Origin, Outcome, Probe, Reject};
+pub use anchor::{
+    Basis, FrameCell, GridAnchor, Held, Kind, Origin, Outcome, Place, Probe, Reading, Reject,
+};
 mod events;
 pub use events::*;
 pub(crate) mod input;

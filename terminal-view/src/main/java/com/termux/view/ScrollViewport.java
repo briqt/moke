@@ -40,31 +40,28 @@ public final class ScrollViewport {
 
     /**
      * Observe content origins, not total history size or the emulator's margin scroll counter.
-     * A changed generation means old coordinates no longer identify the same content.
+     * A changed generation means old coordinates no longer identify the same content: then the distance from the
+     * bottom is all that is known, and with no rows left above there is nothing to stay with.
      * @return origin shift, or Long.MIN_VALUE when old content coordinates were invalidated.
      */
     public long observe(long shift, long generation, int rows) {
         historyRows = Math.max(0, rows);
         long delta = observed ? shift - historyShift : 0;
         boolean invalidated = observed && generation != historyGeneration;
-        if (invalidated) {
-            position = following ? 0 : -historyRows;
-        } else if (!following) {
-            position -= Math.max(0, delta);
-        }
+        if (!invalidated && !following) position -= Math.max(0, delta);
         position = clamp(position);
+        if (invalidated && historyRows == 0) following = true;
         historyShift = shift;
         historyGeneration = generation;
         observed = true;
         return invalidated ? Long.MIN_VALUE : Math.max(0, delta);
     }
 
-    /** Reflow has already mapped this anchor; do not apply its counter changes a second time. */
-    public void restore(double rows, boolean wasFollowing, long shift, long generation, int history) {
+    /** What was read is at {@code rows} in this generation. Output is followed again if all of it is on the screen now. */
+    public void restore(double rows, long shift, long generation, int history) {
         observed = false;
         observe(shift, generation, history);
-        position = wasFollowing ? 0 : clamp(rows);
-        following = wasFollowing;
+        setPosition(rows);
     }
 
     private double clamp(double rows) {

@@ -70,6 +70,24 @@ pub struct Basis {
     pub shift: i64,
 }
 
+/// Some text on the primary screen or in its history.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Place {
+    pub history_generation: i64,
+    /// A row plus the shift it is counted with. Output that moves the rows
+    /// leaves this as it is.
+    pub position: i64,
+}
+
+/// Where the host reads the history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reading {
+    /// As the host named it.
+    pub place: Place,
+    /// The row where that text is now.
+    pub row: i32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GridAnchor {
     pub row: i32,
