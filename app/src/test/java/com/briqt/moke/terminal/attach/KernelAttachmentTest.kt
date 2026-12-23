@@ -1,6 +1,9 @@
 package com.briqt.moke.terminal.attach
 
 import com.briqt.moke.data.StoreResult.Saved
+import android.app.Activity
+import android.content.pm.ProviderInfo
+import android.net.Uri
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
@@ -10,6 +13,8 @@ import com.briqt.moke.core.uniffi.HostRequest
 import com.briqt.moke.core.uniffi.HostWork
 import com.briqt.moke.terminal.KernelTerminal
 import com.briqt.moke.terminal.KernelScreen
+import com.briqt.moke.terminal.KnownHosts
+import com.briqt.moke.terminal.TerminalAlerts
 import com.briqt.moke.terminal.TmuxPresence
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.Route
@@ -17,11 +22,14 @@ import com.briqt.moke.data.summary
 import com.briqt.moke.terminal.FileRequests
 import com.briqt.moke.terminal.HostKeyPrompt
 import com.briqt.moke.terminal.sftp.KernelFiles
+import com.briqt.moke.terminal.sftp.Relay
 import com.briqt.moke.terminal.sftp.RemoteFileContent
+import com.briqt.moke.terminal.sftp.TransferDiscardTest
 import com.briqt.moke.terminal.sftp.deleteListed
 import com.briqt.moke.ui.PreviewTestStorage
 import com.briqt.moke.ui.finishTerminalApplication
 import com.sun.jna.NativeLibrary
+import com.termux.view.TerminalView
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.*
@@ -30,9 +38,11 @@ import org.junit.Assert.*
 import org.junit.Assume.assumeNotNull
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = MokeApplication::class, shadows = [PreviewTestStorage::class])
@@ -50,39 +60,57 @@ class KernelAttachmentTest {
     }
 
     /** Only replace the device provider. Hand the real kernel a newly owned descriptor. */
-    private class Source(val file: File, val beforeOpen: suspend () -> Unit = {}) : FileRequests {
+    private class Source(val file: File, val uri: String = file.path, val beforeOpen: suspend () -> Unit = {}) : FileRequests {
         override suspend fun answer(source: ULong, resource: ULong, job: HostWork, hand: (AutoCloseable) -> Unit): HostAnswer {
             val request = job.request as HostRequest.FileOpen
-            check(request.uri == file.path)
+            check(request.uri == uri)
             beforeOpen()
             val lib = NativeLibrary.getProcess()
             val fd = lib.getFunction("open").invokeInt(arrayOf<Any>(file.path, 0))
             check(fd >= 0)
             hand(AutoCloseable { lib.getFunction("close").invokeInt(arrayOf(fd)) })
-            return HostAnswer.File(resource, fd, file.path, 0u, true, true, false, null, null, null)
+            return HostAnswer.File(resource, fd, uri, 0u, true, true, false, null, null, null)
         }
     }
 
+    /** The terminal stays with its server when another one takes the address over, and so do its files. */
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test(timeout = 90_000)
     fun attachmentBatchUploadsThroughTheKernel(): Unit = runBlocking {
-        val host = host()
-        assertTrue(app.kernelStores.putHost(host, false) is Saved)
+        val first = host()
+        val second = checkNotNull(System.getenv("MOKE_SSH_IT_JUMP"))
         val old = app.kernelHost.fileRequests
         val trust = HostKeyPrompt.autoTrust
         val file = File.createTempFile("source", ".txt", app.cacheDir)
-        try {
-            file.writeText("one batch")
-            app.kernelHost.fileRequests = Source(file)
-            HostKeyPrompt.autoTrust = true
-            val route = Route.Ok(host.summary(), null, null)
-            val source = AttachSource(file.path, "${UUID.randomUUID()}.txt", "text/plain", "file")
-            withTimeout(30_000) {
-                val pending = async(Dispatchers.IO) { uploadAttachments(app, route, 0, null, listOf(source, source)) {} }
+        val window = Robolectric.buildActivity(Activity::class.java).setup()
+        TerminalAlerts.onAppStarted()
+        Relay().use { relay ->
+            relay.lead("${first.host}:${first.port}")
+            val host = first.copy(id = UUID.randomUUID().toString(), host = "127.0.0.1", port = relay.port)
+            assertTrue(app.kernelStores.putHost(host, false) is Saved)
+            assertTrue(app.kernelStores.putHost(first, false) is Saved)
+            try {
+                file.writeText("one batch")
+                app.kernelHost.fileRequests = Source(file)
+                HostKeyPrompt.autoTrust = true
+                val route = Route.Ok(host.summary(), null, null)
+                val source = AttachSource(file.path, "${UUID.randomUUID()}.txt", "text/plain", "file")
+                val ts = app.sessions.open(host.summary(), networkEpoch = 0)
+                // Pasted while the terminal still starts: it is not even admitted before it has a size.
+                val pending = async(Dispatchers.IO) {
+                    uploadAttachments(app, route, 0, checkNotNull(ts.transport.admitted()), listOf(source, source)) {}
+                }
+                ts.session.updateSize(90, 30, 8, 16)
                 until("upload") { pending.isCompleted }
                 val result = pending.await()
                 assertFalse(result.inserted)
                 assertEquals(2, result.paths.distinct().size)
-                KernelFiles(host.summary(), null, app).use { reader ->
+                suspend fun <T> page(at: Host = host, use: suspend (KernelFiles) -> T): T {
+                    val done = async(Dispatchers.IO) { KernelFiles(at.summary(), null, app).use { use(it) } }
+                    until("page") { done.isCompleted }
+                    return done.await()
+                }
+                page { reader ->
                     for (path in result.paths) {
                         assertTrue(path.startsWith(result.directory + "/"))
                         val content = reader.inspectAndRead(path, server = null) as RemoteFileContent.Text
@@ -90,11 +118,79 @@ class KernelAttachmentTest {
                         reader.deleteListed(path)
                     }
                 }
+
+                // The same from another page: its paths go in by themselves once the terminal is shown.
+                val uri = Uri.parse("content://files/document")
+                val provider = ProviderInfo().apply {
+                    authority = uri.authority
+                    packageName = "documents"
+                    name = "documents.Provider"
+                }
+                shadowOf(app.packageManager).addOrUpdateProvider(provider)
+                Robolectric.buildContentProvider(TransferDiscardTest.Media::class.java).create(provider)
+                app.kernelHost.fileRequests = Source(file, uri.toString())
+                val tag = "share" + UUID.randomUUID().toString().replace("-", "")
+                suspend fun atFirst(command: String) = page(first) { checkNotNull(it.probe(command)) { command } }
+                /** What the share ended with, and the line that the terminal got from it. */
+                suspend fun share(): Pair<AttachmentStatus?, String> {
+                    ts.transport.write("stty -echo; cat > $tag\r")
+                    until("reader") { atFirst("test -e $tag && echo ready || echo waiting").trim() == "ready" }
+                    assertTrue(app.sessions.attachmentUploads.start(ts, listOf(uri), opening = true))
+                    val view = TerminalView(window.get(), null)
+                    ts.controller.view = view
+                    view.setTerminalViewClient(ts.controller)
+                    view.setTextSize(16)
+                    window.get().setContentView(view)
+                    view.layout(0, 0, 720, 480)
+                    view.attachSession(ts.session)
+                    TerminalAlerts.visibleSessionId = ts.id
+                    until("share") { ts.attachments.value !is AttachmentStatus.Uploading }
+                    ts.transport.write("END\r\u0004")
+                    until("line") { atFirst("grep -c END $tag; true").trim() == "1" }
+                    TerminalAlerts.visibleSessionId = null
+                    ts.controller.view = null
+                    return ts.attachments.value to atFirst("cat $tag; rm $tag")
+                }
+                val shared = share().let { (status, line) ->
+                    val done = status as? AttachmentStatus.Uploaded ?: error("$status")
+                    assertTrue(done.inserted)
+                    assertEquals("${done.paths.single()} END\n", line)
+                    done
+                }
+                assertEquals("one batch", atFirst("cat ${shared.paths.single()}; rm ${shared.paths.single()}"))
+                app.sessions.attachmentUploads.dismiss(ts, shared)
+
+                relay.lead(second, cut = false)
+                val gate = KnownHosts.idOf(host.host, host.port)
+                app.kernelStores.fingerprint(gate, checkNotNull(app.knownHosts.stored(gate)))
+                // The other one is trusted by now, as after its files were opened.
+                val holds = "test -e ${result.paths.first()} && echo there || echo missing"
+                assertEquals("missing", page { it.probe(holds) }?.trim())
+                val root = checkNotNull(ts.transport.root)
+                val late = async(Dispatchers.IO) {
+                    runCatching { uploadAttachments(app, route, 0, root, listOf(source)) {} }.exceptionOrNull()
+                }
+                until("refusal") { late.isCompleted }
+                assertEquals(com.briqt.moke.R.string.attach_other_server, (late.await() as? AttachmentProblem)?.text)
+                assertEquals("missing", page { it.probe(holds) }?.trim())
+                val files = "find ${result.directory} 2>/dev/null; echo end"
+                val before = page { it.probe(files) }
+                val (refused, line) = share()
+                assertEquals(AttachmentStatus.Failed(app.getString(com.briqt.moke.R.string.attach_other_server), false), refused)
+                assertEquals("END\n", line)
+                assertEquals(before, page { it.probe(files) })
+                assertTrue(ts.alive.value)
+            } finally {
+                file.delete()
+                app.sessions.sessions.value.forEach { app.sessions.close(it.id) }
+                window.pause().stop().destroy()
+                // Later tests of the same process share the list of hosts.
+                for (id in listOf(host.id, first.id)) app.kernelStores.removeHost(id)
+                TerminalAlerts.visibleSessionId = null
+                TerminalAlerts.resetVisibilityForTest()
+                HostKeyPrompt.autoTrust = trust
+                app.kernelHost.fileRequests = old
             }
-        } finally {
-            file.delete()
-            HostKeyPrompt.autoTrust = trust
-            app.kernelHost.fileRequests = old
         }
     }
 

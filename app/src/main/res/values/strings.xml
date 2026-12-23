@@ -830,6 +830,7 @@
     <string name="attach_copy_failed">Could not copy path. Try again.</string>
     <string name="attach_failed">Upload failed: %1$s</string>
     <string name="attach_unsafe_dir">The remote folder %1$s is not private to this account. Upload stopped.</string>
+    <string name="attach_other_server">The server\'s host key is not the one it had when this session connected, so it may be another machine. Nothing was uploaded. Open a new session to upload there.</string>
     <string name="attach_unreadable">Couldn\'t read the file to upload.</string>
     <string name="attach_telnet">Telnet sessions can\'t upload files.</string>
     <string name="attach_busy">Upload in progress</string>

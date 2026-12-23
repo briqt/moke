@@ -5,11 +5,11 @@
 use super::{
     FileError, LocalRefusal,
     local::{Lane, Opened, Reservation},
-    remote::{Connector, Remote, RemoteFile, Stop, connect_owned},
+    remote::{Connector, Remote, RemoteFile, Stop, connect_expecting},
 };
 use crate::executor::{Owner, Phase, Pools, Work};
 use moke_domain::{attachment_candidate, attachment_directory, attachment_name};
-use moke_ssh::{SftpAttrs, SshError};
+use moke_ssh::{HostKeys, SftpAttrs, SshError};
 use std::{io::Read, time::Duration};
 use tokio::sync::watch;
 
@@ -127,16 +127,20 @@ impl<C: Connector, L: Sources> Attachment<'_, C, L> {
         }
     }
 
+    /// The batch goes to `server` alone, which may not be known at first. Another
+    /// one at the address is sent nothing, also if the host trusts it by now.
+    ///
     /// A stop wakes the job even when no network event arrives. Give a pending
     /// write and rollback three seconds on the live connection before dropping it.
     pub async fn upload(
         &self,
         username: &str,
+        server: impl Future<Output = Option<HostKeys>>,
         sources: Vec<Source>,
         stopping: impl Future<Output = ()>,
     ) -> Result<Uploaded, Error> {
         let _worker = self.owner.enter().ok_or(CANCELLED)?;
-        let upload = self.run(username, sources);
+        let upload = self.run(username, server, sources);
         tokio::pin!(upload);
         tokio::select! {
             biased;
@@ -148,16 +152,30 @@ impl<C: Connector, L: Sources> Attachment<'_, C, L> {
         Err(CANCELLED)
     }
 
-    async fn run(&self, username: &str, sources: Vec<Source>) -> Result<Uploaded, Error> {
+    async fn run(
+        &self,
+        username: &str,
+        server: impl Future<Output = Option<HostKeys>>,
+        sources: Vec<Source>,
+    ) -> Result<Uploaded, Error> {
         let directory = attachment_directory(username).ok_or(Error::MissingUser)?;
         if sources.is_empty() {
             return Err(UNREADABLE);
         }
-        let remote = connect_owned(&self.owner, &self.connector, &Stop::default())
+        let server = tokio::select! {
+            biased;
+            _ = self.owner.cancelled() => return Err(CANCELLED),
+            server = server => server.ok_or(FileError::Gone)?,
+        };
+        let stop = Stop::default();
+        let remote = connect_expecting(&self.owner, &self.connector, &stop, Some(&server))
             .await
-            .map_err(|d| FileError::Connect {
-                error: d.error,
-                dial: d.dial,
+            .map_err(|d| match d.error {
+                SshError::OtherHostKey => FileError::OtherServer,
+                error => FileError::Connect {
+                    error,
+                    dial: d.dial,
+                },
             })?;
         prepare(&*remote, &directory).await?;
         let mut paths = Vec::new();
@@ -328,30 +346,33 @@ impl Sources for super::local::HostFiles {
 #[cfg(feature = "vt")]
 impl Attachment<'_, super::remote::Dialer<super::remote::SshHandshake>, super::local::HostFiles> {
     /// Keep the same owner through the upload, the host command barrier and
-    /// the ordered insert. An absent terminal can only receive a manual receipt.
+    /// the ordered insert.
     pub async fn run_batch(
         self,
         registry: &super::Registry,
-        session: Option<crate::control::OperationId>,
+        session: crate::control::OperationId,
         expected: Option<crate::rules::Context>,
         sources: Vec<Source>,
     ) -> Result<(Uploaded, bool), Error> {
         use crate::platform::{HostAnswer, HostRequest};
         let _worker = self.owner.enter().ok_or(CANCELLED)?;
         let port = &self.local.port;
-        let terminal = match session {
-            Some(id) => Some(port.session(id).await.ok().flatten().ok_or(CANCELLED)?),
-            None => None,
-        };
-        let stopping = async {
-            match &terminal {
-                Some(t) => t.stopping().await,
-                None => std::future::pending().await,
-            }
-        };
+        let terminal = port
+            .session(session)
+            .await
+            .ok()
+            .flatten()
+            .ok_or(CANCELLED)?;
         let username = &self.connector.target.host.endpoint.username;
-        let uploaded = self.upload(username, sources, stopping).await?;
-        let (Some(terminal), Some(expected)) = (terminal, expected) else {
+        let uploaded = self
+            .upload(
+                username,
+                terminal.server_once_ready(),
+                sources,
+                terminal.stopping(),
+            )
+            .await?;
+        let Some(expected) = expected else {
             return Ok((uploaded, false));
         };
         let Some(claim) = registry.insertion(self.local.root) else {
@@ -430,6 +451,12 @@ mod tests {
             mime: None,
             fallback: "item".into(),
         }
+    }
+    async fn known(target: &str) -> Option<HostKeys> {
+        Some(HostKeys {
+            target: target.into(),
+            jump: None,
+        })
     }
     fn batch(fs: &Arc<Fs>, owner: Owner) -> Attachment<'static, FakeConnector, Input> {
         let pools = Box::leak(Box::new(Pools::new(Handle::current(), 1, 2, 1)));
@@ -525,7 +552,12 @@ mod tests {
             let fs = Fs::new();
             let job = batch(&fs, Owner::default());
             let result = job
-                .upload("u", vec![source("ok"), source("denied")], pending())
+                .upload(
+                    "u",
+                    known("first"),
+                    vec![source("ok"), source("denied")],
+                    pending(),
+                )
                 .await;
             assert_eq!(
                 result.err(),
@@ -539,7 +571,7 @@ mod tests {
             assert_eq!(fs.node("/tmp/moke-u"), Some(Node::Dir { mode: 0o700 }));
             fs.file("/tmp/moke-u/a", b"old");
             let result = job
-                .upload("u", vec![source("ok")], pending())
+                .upload("u", known("first"), vec![source("ok")], pending())
                 .await
                 .unwrap();
             assert_eq!(result.paths, ["/tmp/moke-u/a-1"]);
@@ -556,7 +588,12 @@ mod tests {
                 move || fs.put("/tmp/moke-u", Node::Dir { mode: 0o755 })
             });
             let result = job
-                .upload("u", vec![source("ok"), source("ok")], pending())
+                .upload(
+                    "u",
+                    known("first"),
+                    vec![source("ok"), source("ok")],
+                    pending(),
+                )
                 .await;
             assert_eq!(result.err(), Some(Error::Unsafe("/tmp/moke-u".into())));
             assert_eq!(fs.calls("remove"), 0);
@@ -591,7 +628,9 @@ mod tests {
                         fs.put(PATH, file);
                     }
                 });
-                let result = job.upload("u", vec![source("short")], pending()).await;
+                let result = job
+                    .upload("u", known("first"), vec![source("short")], pending())
+                    .await;
                 assert_eq!(result.err(), Some(UNREADABLE));
                 assert_eq!(fs.handles(), (1, 1));
                 assert_eq!(fs.node(PATH), Some(replacement));
@@ -606,7 +645,9 @@ mod tests {
         bounded(async {
             let fs = Fs::new();
             let job = batch(&fs, Owner::default());
-            let result = job.upload("u", vec![source("short")], pending()).await;
+            let result = job
+                .upload("u", known("first"), vec![source("short")], pending())
+                .await;
             assert_eq!(result.err(), Some(UNREADABLE));
             assert_eq!(fs.calls("write"), 1);
             assert_eq!(fs.node("/tmp/moke-u/a"), None);
@@ -644,7 +685,9 @@ mod tests {
                     progress: job.progress,
                 };
                 let worker = tokio::spawn(async move {
-                    job.upload("u", vec![source("item")], pending()).await.err()
+                    job.upload("u", known("first"), vec![source("item")], pending())
+                        .await
+                        .err()
                 });
                 let batch = port.next_control().await.unwrap();
                 let Notice::Request { id, .. } = batch.items[0] else {
@@ -672,6 +715,56 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_batch_goes_only_to_the_server_its_terminal_is_with() {
+        bounded(async {
+            // Whoever else is at the address is sent nothing.
+            let fs = Fs::new();
+            let job = batch(&fs, Owner::default());
+            let paths = fs.paths();
+            let other = job.upload("u", known("second"), vec![source("ok")], pending());
+            assert_eq!(other.await.err(), Some(Error::File(FileError::OtherServer)));
+            assert_eq!((fs.connections(), fs.paths()), (0, paths));
+
+            // Which one it is with may not be known yet.
+            let fs = Fs::new();
+            let job = batch(&fs, Owner::default());
+            let (shown, server) = oneshot::channel();
+            let server = async { known(server.await.unwrap()).await };
+            let sources = vec![source("ok")];
+            let (result, ()) = tokio::join!(job.upload("u", server, sources, pending()), async {
+                tokio::task::yield_now().await;
+                assert_eq!(fs.calls("connect"), 0);
+                shown.send("first").unwrap();
+            });
+            assert_eq!(result.unwrap().paths, ["/tmp/moke-u/a"]);
+
+            // It never becomes known, or the batch is stopped before.
+            for stop in [false, true] {
+                let fs = Fs::new();
+                let owner = Owner::default();
+                let job = batch(&fs, owner.clone());
+                let started = tokio::time::Instant::now();
+                let sources = vec![source("ok")];
+                let error = if stop {
+                    let stopping = tokio::task::yield_now();
+                    job.upload("u", pending(), sources, stopping).await
+                } else {
+                    job.upload("u", async { None }, sources, pending()).await
+                };
+                let expected = if stop {
+                    FileError::Cancelled
+                } else {
+                    FileError::Gone
+                };
+                assert_eq!(error.err(), Some(Error::File(expected)));
+                assert_eq!(started.elapsed(), Duration::ZERO);
+                assert_eq!(fs.calls("connect"), 0);
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_closing_session_wakes_a_stuck_batch_and_aborts_at_three_seconds() {
         bounded(async {
             let files = Registry::default();
@@ -688,9 +781,11 @@ mod tests {
                 let job = batch(&fs, owner.clone());
                 let (stop, stopped) = oneshot::channel();
                 let worker = tokio::spawn(async move {
-                    job.upload("u", vec![source("ok")], async { stopped.await.unwrap() })
-                        .await
-                        .err()
+                    job.upload("u", known("first"), vec![source("ok")], async {
+                        stopped.await.unwrap()
+                    })
+                    .await
+                    .err()
                 });
                 fs.entered(op, 1).await;
                 stop.send(()).unwrap();

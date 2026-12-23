@@ -176,6 +176,21 @@ impl Session {
     pub(crate) fn server(&self) -> Option<HostKeys> {
         self.server.get().cloned()
     }
+    /// [`Self::server`], as soon as the terminal is ready. `None` if it ends
+    /// before that, or has none.
+    pub async fn server_once_ready(&self) -> Option<HostKeys> {
+        let mut updates = self.updates.clone();
+        loop {
+            updates.borrow_and_update();
+            let connecting = |d: &mut Display| !d.established && d.display_code == 0;
+            if !self.turn(connecting).await.unwrap_or(false) {
+                return self.server();
+            }
+            if updates.changed().await.is_err() {
+                return self.server();
+            }
+        }
+    }
     #[cfg(test)]
     pub(crate) fn pane_sample(&self) -> u64 {
         *self.pane.lock().unwrap()

@@ -23,13 +23,8 @@ import com.briqt.moke.ui.PreviewTestStorage
 import com.briqt.moke.ui.finishTerminalApplication
 import com.sun.jna.NativeLibrary
 import java.io.File
-import java.io.IOException
-import java.net.InetAddress
-import java.net.ServerSocket
-import java.net.Socket
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
-import kotlin.concurrent.thread
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -81,39 +76,6 @@ class TransferServerTest {
             check(fd >= 0)
             hand(AutoCloseable { lib.getFunction("close").invokeInt(arrayOf(fd)) })
             return HostAnswer.File(resource, fd, uri, 0u, true, true, false, "".takeIf { request is HostRequest.FileCreate }, null, null)
-        }
-    }
-
-    private class Relay : AutoCloseable {
-        private val local = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
-        private val sockets = CopyOnWriteArrayList<Socket>()
-        @Volatile private var server = ""
-        val port get() = local.localPort
-
-        /** Another machine takes the address over. */
-        fun lead(to: String) {
-            server = to
-            sockets.forEach { it.close() }
-        }
-
-        init {
-            thread(isDaemon = true) {
-                while (true) {
-                    val peer = try { local.accept() } catch (_: IOException) { return@thread }
-                    val there = try { socket(server) } catch (_: IOException) { peer.close(); continue }
-                    sockets += listOf(peer, there)
-                    for ((from, to) in listOf(peer to there, there to peer)) thread(isDaemon = true) {
-                        try { from.getInputStream().copyTo(to.getOutputStream()) } catch (_: IOException) { /* Closed. */ }
-                        from.close()
-                        to.close()
-                    }
-                }
-            }
-        }
-        private fun socket(at: String) = Socket(at.substringBeforeLast(':'), at.substringAfterLast(':').toInt())
-        override fun close() {
-            local.close()
-            sockets.forEach { it.close() }
         }
     }
 

@@ -7,6 +7,8 @@ import com.briqt.moke.core.uniffi.*
 import com.briqt.moke.ui.finishTerminalApplication
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
@@ -57,6 +59,7 @@ class TerminalSessionEndTest {
         @Volatile var reads = 0
             private set
 
+        val op = OperationId(ULong.MAX_VALUE, ULong.MAX_VALUE)
         val served = object : TerminalHandle(NoHandle) {
             private var asked = 0
             /** The final projection still arrives when it was already on its way as the terminal closed. */
@@ -88,7 +91,7 @@ class TerminalSessionEndTest {
         override val owner = KernelOwner()
         override fun text() = TerminalText("", "", emptyMap(), "", "", "", "")
         override suspend fun <T> admit(block: suspend (Kernel, OperationId) -> T): T =
-            block(kernel, OperationId(ULong.MAX_VALUE, ULong.MAX_VALUE))
+            block(kernel, op)
         override suspend fun open(kernel: Kernel, op: OperationId, seed: KernelSeed): Admission {
             if (!ending.starting) return Admission.ACCEPTED
             admission.await()
@@ -166,6 +169,12 @@ class TerminalSessionEndTest {
                         if (ending.starting) terminal.admission.complete(Unit)
                         else terminal.last.complete(terminal.projection(screen.id, 2u, ends = true))
                         until("$case: end") { if (closed) terminal.releases == 2 else events.any { it.startsWith("finished") } }
+                        // Whoever waits for the terminal to be admitted learns that it never will be, also while it is still open.
+                        coroutineScope {
+                            val admitted = async { terminal.admitted() }
+                            until("$case: admission") { admitted.isCompleted }
+                            assertEquals(case, terminal.op.takeUnless { ending.starting }, admitted.await())
+                        }
                         closed = closed || ending.fails
                     }
                     Step.DISPOSE -> {

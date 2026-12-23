@@ -156,7 +156,7 @@ class NetworkConfirmationTest {
             // The upload a terminal starts: admitted by the kernel alone, with no row in the queue.
             val route = app.fileRoute(host.id)
             val upload = app.kernelHost.admission { _, op ->
-                openAttachment(op, null, null, checkNotNull(route.target), route.epoch.toULong(), route.root)
+                openAttachment(op, op, null, checkNotNull(route.target), route.epoch.toULong(), route.root)
                 op
             }
             until { all -> all.show(warning) }

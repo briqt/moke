@@ -320,13 +320,15 @@ class AttachmentUploads(
             val fallback = if (described.size == 1) "attachment-$stamp" else "attachment-$stamp-${index + 1}"
             AttachSource(source.uri.toString(), source.displayName, source.mime, fallback)
         }
+        // The terminal may still be starting. Only the server it gets to may have the files.
+        val session = batch.session ?: ts.transport.admitted() ?: throw AttachmentProblem(R.string.attach_session_gone)
         if (!isCurrent(ts)) throw CancellationException("session closed")
         val app = appContext as MokeApplication
         val route = Route.Ok(ts.host, ts.jumpHost, ts.network)
         app.connectCheck(ts.host.id, route).failure(ts.host.id)?.let { throw it }
         return uploadAttachments(
             app, route, ts.scopeKey.networkEpoch,
-            batch.session, sources, batch.expected, storageRoot = ts.fileBinding,
+            session, sources, batch.expected, storageRoot = ts.fileBinding,
             barrier = { withdraw -> barrier(ts, batch, withdraw) },
         ) { bytes ->
             batch.reportProgress(scope, AttachmentStatus.Uploading(sources.size, bytes, total), ts.attachments) { batches[ts.id] }

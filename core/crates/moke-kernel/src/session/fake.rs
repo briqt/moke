@@ -1433,6 +1433,63 @@ async fn change_before_claim(stop: bool) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_session_tells_its_server_once_it_is_ready() {
+    bounded(async {
+        let port = port();
+        let keys = moke_ssh::HostKeys {
+            target: "shown".into(),
+            jump: None,
+        };
+        let live = Live {
+            server: Some(keys.clone()),
+            ..Fake::new().live()
+        };
+        let (connect, connected) = oneshot::channel();
+        let link = connector(async move {
+            connected.await.unwrap();
+            Ok(live)
+        });
+        let session = open(&port, op(1), link).await;
+        let (told, ()) = tokio::join!(session.server_once_ready(), async {
+            tokio::task::yield_now().await;
+            assert_eq!(session.server(), None);
+            connect.send(()).unwrap();
+        });
+        assert_eq!(told, Some(keys.clone()));
+        // It stays with that one, also after its end.
+        session.stop();
+        until(&port, op(1), terminal(op(1))).await;
+        assert_eq!(session.server_once_ready().await, Some(keys));
+        assert!(port.dispose(op(1)).await.unwrap());
+
+        // One that fails or is stopped before never tells, nor does one that
+        // is on no such server.
+        for case in 2..=4 {
+            let live = Fake::new().live();
+            let link = connector(async move {
+                match case {
+                    2 => Err(SshError::AuthFailed.into()),
+                    3 => std::future::pending().await,
+                    _ => Ok(live),
+                }
+            });
+            let session = open(&port, op(case), link).await;
+            let (told, ()) = tokio::join!(session.server_once_ready(), async {
+                tokio::task::yield_now().await;
+                if case == 3 {
+                    session.stop();
+                }
+            });
+            assert_eq!(told, None, "{case}");
+            session.stop();
+            until(&port, op(case), terminal(op(case))).await;
+            assert!(port.dispose(op(case)).await.unwrap());
+        }
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_attachment_insert_is_decided_once_at_the_ordered_entry() {
     bounded(async {
         use crate::files::{Registry, registry::Kind};

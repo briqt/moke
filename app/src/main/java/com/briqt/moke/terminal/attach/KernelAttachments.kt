@@ -28,12 +28,15 @@ internal class AttachmentProblem(val text: Int, val directory: String? = null) :
 
 internal class AttachmentBarrier(val gate: Deferred<Boolean>, val current: () -> Boolean)
 
-/** A fresh owner and a separate connection for each batch. The application owns cleanup. */
+/**
+ * A fresh owner and a separate connection for each batch. The application owns cleanup. The files go to the server the
+ * terminal [session] is with, once it is ready, and to no other one that is at the address by now.
+ */
 internal suspend fun uploadAttachments(
     app: MokeApplication,
     route: Route.Ok,
     epoch: Long,
-    session: OperationId?,
+    session: OperationId,
     sources: List<AttachSource>,
     insert: TerminalContext? = null,
     barrier: ((withdraw: () -> Unit) -> AttachmentBarrier?)? = null,
@@ -83,6 +86,8 @@ internal suspend fun uploadAttachments(
     } catch (failure: FileException) {
         when (failure) {
             is FileException.Busy -> throw AttachmentProblem(R.string.attach_busy)
+            is FileException.OtherServer -> throw AttachmentProblem(R.string.attach_other_server)
+            is FileException.Gone -> throw AttachmentProblem(R.string.attach_session_gone)
             is FileException.Local -> when (failure.kind) {
                 LocalRefusal.BUSY -> throw AttachmentProblem(R.string.attach_busy)
                 LocalRefusal.DENIED, LocalRefusal.UNREADABLE, LocalRefusal.MISSING ->

@@ -15,6 +15,12 @@ import com.briqt.moke.data.routeSpec
 import com.briqt.moke.data.summary
 import com.briqt.moke.terminal.KernelHost
 import java.io.File
+import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.concurrent.thread
 import org.json.JSONObject
 
 internal val anyServer = HostKeys("SHA256:any", null)
@@ -57,4 +63,38 @@ internal fun UploadDestination.legacyDestination(): JSONObject = with(checkNotNu
         .put("jumpHost", jump?.address).put("jumpPort", jump?.port).put("jumpUsername", jump?.username)
         .put("networkId", networkId).put("networkKind", networkKind).put("networkRevision", networkRevision)
         .put("proxyHost", proxyHost).put("proxyPort", proxyPort).put("proxyType", proxyType).put("controlUrl", controlUrl)
+}
+
+/** An address where one server or another answers. */
+internal class Relay : AutoCloseable {
+    private val local = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+    private val sockets = CopyOnWriteArrayList<Socket>()
+    @Volatile private var server = ""
+    val port get() = local.localPort
+
+    /** Another machine takes the address over. Without [cut], what is connected stays with the earlier one. */
+    fun lead(to: String, cut: Boolean = true) {
+        server = to
+        if (cut) sockets.forEach { it.close() }
+    }
+
+    init {
+        thread(isDaemon = true) {
+            while (true) {
+                val peer = try { local.accept() } catch (_: IOException) { return@thread }
+                val there = try { socket(server) } catch (_: IOException) { peer.close(); continue }
+                sockets += listOf(peer, there)
+                for ((from, to) in listOf(peer to there, there to peer)) thread(isDaemon = true) {
+                    try { from.getInputStream().copyTo(to.getOutputStream()) } catch (_: IOException) { /* Closed. */ }
+                    from.close()
+                    to.close()
+                }
+            }
+        }
+    }
+    private fun socket(at: String) = Socket(at.substringBeforeLast(':'), at.substringAfterLast(':').toInt())
+    override fun close() {
+        local.close()
+        sockets.forEach { it.close() }
+    }
 }

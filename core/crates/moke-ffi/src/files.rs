@@ -588,16 +588,17 @@ mod batches {
     #[derive(uniffi::Object)]
     pub struct AttachBatch {
         job: Mutex<Option<Attachment<'static, Dialer<SshHandshake>, HostFiles>>>,
-        session: Option<OperationId>,
+        session: OperationId,
         insert: Option<TerminalContext>,
         progress: watch::Receiver<u64>,
     }
 
     /// Admission only. No source or connection is opened until the host starts the batch.
+    /// Its files go to the server the terminal `session` is with.
     #[uniffi::export]
     pub async fn open_attachment(
         root: OperationId,
-        session: Option<OperationId>,
+        session: OperationId,
         insert: Option<TerminalContext>,
         target: EffectiveTarget,
         epoch: u64,
@@ -606,7 +607,7 @@ mod batches {
         let kernel = crate::runtime::kernel();
         let owner = kernel
             .files
-            .admit(root, Kind::Attachment { session }, files::transfer::stamp(binding,&target,epoch))
+            .admit(root, Kind::Attachment { session: Some(session) }, files::transfer::stamp(binding,&target,epoch))
             .map_err(|e| if e == Refusal::Revoked { FileError::Cancelled } else { FileError::Busy })?;
         let (progress, receiver) = watch::channel(0);
         let target = Arc::new(target);

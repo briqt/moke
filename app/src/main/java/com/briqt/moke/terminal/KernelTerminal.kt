@@ -52,6 +52,7 @@ internal abstract class KernelTerminal(context: Context) {
 
     @Volatile private var handle: TerminalHandle? = null
     @Volatile private var admittedRoot: OperationId? = null
+    private val admission = CompletableDeferred<OperationId?>()
     @Volatile private var ready = false
     var registration: Job? = null
     @Volatile var admitted = false
@@ -99,6 +100,8 @@ internal abstract class KernelTerminal(context: Context) {
 
     /** The admitted root while the terminal is open. */
     internal val root: OperationId? get() = admittedRoot?.takeIf { !closed.get() }
+    /** The root as soon as the kernel admitted the terminal, or null if it closes or fails before that. */
+    internal suspend fun admitted(): OperationId? = admission.await()
     /** The live handle, until it is released. */
     protected val currentHandle: TerminalHandle? get() = handle
     /** The live handle while the session accepts work. */
@@ -130,6 +133,7 @@ internal abstract class KernelTerminal(context: Context) {
                     checkNotNull(kernel.terminal(op)).also {
                         root = op
                         admittedRoot = op
+                        admission.complete(op)
                     }
                 }
                 handle = terminal
@@ -182,6 +186,7 @@ internal abstract class KernelTerminal(context: Context) {
                     handle?.close()
                     handle = null
                     admittedRoot = null
+                    admission.complete(null)
                 }
                 released()
             }
@@ -361,6 +366,7 @@ internal abstract class KernelTerminal(context: Context) {
             }
         }
         admittedRoot = null
+        admission.complete(null)
         released()
     }
 

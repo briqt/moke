@@ -812,6 +812,7 @@
     <string name="attach_copy_failed">复制路径失败，请重试。</string>
     <string name="attach_failed">上传失败：%1$s</string>
     <string name="attach_unsafe_dir">远端目录 %1$s 不是只属于当前账户的私有目录，已停止上传。</string>
+    <string name="attach_other_server">服务器的主机密钥与这个会话连接时不同，可能不是同一台机器，没有上传任何文件。如需上传到那里，请新建会话。</string>
     <string name="attach_unreadable">无法读取要上传的文件。</string>
     <string name="attach_telnet">Telnet 会话不能上传文件。</string>
     <string name="attach_busy">正在上传文件</string>

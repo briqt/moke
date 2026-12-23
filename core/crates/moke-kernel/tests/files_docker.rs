@@ -608,6 +608,9 @@ fn attachment_uses_a_private_directory_and_cleans_up_on_cancel() {
         fallback: "item".into(),
     };
     fixture.run(async {
+        let home = page.home().await.unwrap();
+        let server = page.list(home).await.unwrap().server;
+        let known = || std::future::ready(Some(server.clone()));
         for cancel in [false, true] {
             let root = OperationId { instance: stamp, serial: if cancel { 5 } else { 4 } };
             let owner = kernel.files.admit(root, Kind::Attachment { session: None }, None).unwrap();
@@ -628,11 +631,11 @@ fn attachment_uses_a_private_directory_and_cleans_up_on_cancel() {
                 // Stop after the first write has been acknowledged, before the next source opens.
                 let mut progress = job.progress.subscribe();
                 let stop = async { progress.wait_for(|bytes| *bytes > 0).await.unwrap(); };
-                let result = job.upload(&username, vec![item("cancel"), item("later")], stop).await;
+                let result = job.upload(&username, known(), vec![item("cancel"), item("later")], stop).await;
                 assert!(matches!(result, Err(moke_kernel::files::attach::Error::File(moke_kernel::files::FileError::Cancelled))));
                 assert_eq!(remote(page, format!("test ! -e {dir}/cancel-{stamp} && test ! -e {dir}/later-{stamp} && echo clean")).await.trim(), "clean");
             } else {
-                let uploaded = job.upload(&username, vec![item("upload")], std::future::pending()).await.unwrap();
+                let uploaded = job.upload(&username, known(), vec![item("upload")], std::future::pending()).await.unwrap();
                 let path = &uploaded.paths[0];
                 assert_eq!(remote(page, format!("stat -c %a {dir} {path}")).await.trim(), "700\n600");
                 assert_eq!(remote(page, format!("sha256sum {path}")).await.split_whitespace().next(), Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
