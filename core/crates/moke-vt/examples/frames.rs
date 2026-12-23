@@ -30,8 +30,6 @@ struct Open {
     term: Terminal,
     size: Size,
     history: i32,
-    alternate: bool,
-    anchored: [bool; 2],
     top: i32,
     extra: u32,
     query: i64,
@@ -44,8 +42,6 @@ impl Open {
             term,
             size,
             history: 0,
-            alternate: false,
-            anchored: [false; 2],
             top: 0,
             extra: 0,
             query: 0,
@@ -58,7 +54,6 @@ impl Open {
     fn apply(&mut self, mutation: Mutation) {
         let update = self.term.apply_mutation(SESSION.into(), mutation).unwrap();
         self.history = update.history;
-        self.alternate = update.alternate;
     }
 
     /// Confirms a complete frame of the current view.
@@ -95,16 +90,12 @@ impl Open {
     }
 
     fn resize(&mut self, cols: u16, rows: u16, col: i32, row: i32) {
-        let screen = usize::from(self.alternate);
         let shown = (-self.history..i32::from(self.size.rows)).contains(&row)
             && (0..i32::from(self.size.cols)).contains(&col);
         let anchor = shown.then_some(Point {
             row,
             col: col as u16,
         });
-        // An anchor off the screen is cleared, as a view would.
-        let _ = self.term.set_resize_anchor(anchor);
-        self.anchored[screen] = shown;
         self.size = Size {
             cols,
             rows,
@@ -112,15 +103,11 @@ impl Open {
         };
         self.apply(Mutation::Resize {
             size: self.size,
-            anchor: None,
+            anchor,
         });
         self.top = self.top.clamp(-self.history, 0);
         if self.top == 0 {
             self.extra = 0;
-        }
-        let screen = usize::from(self.alternate);
-        if std::mem::take(&mut self.anchored[screen]) {
-            let _ = self.term.take_resize_anchor();
         }
     }
 }

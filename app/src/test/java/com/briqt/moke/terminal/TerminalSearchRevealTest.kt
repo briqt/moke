@@ -1579,8 +1579,8 @@ class TerminalSearchRevealTest {
             }
             assertEquals(0, view.topRow)
 
-            // 2) Scrolled into history without search (mapped anchor present): late anchor still
-            // returns to Main and is discarded once the user jumps to the bottom.
+            // 2) Scrolled into history without search: where that is in the new size comes with the
+            // projection, and is discarded once the user jumped to the bottom.
             val genBeforeExpand = screen.screen.historyGeneration
             resizeHeight(tallHeight)
             until("expanded back to tall viewport") {
@@ -1602,7 +1602,7 @@ class TerminalSearchRevealTest {
 
             releaseAnchoredResize.complete(Unit)
             val anchoredBarrier = checkNotNull(link.transport.barrier())
-            until("anchored resize callback and projection settled") {
+            until("anchored resize and projection settled") {
                 draw()
                 val drawn = screen.drawn
                 anchoredBarrier.isCompleted &&
@@ -1612,7 +1612,7 @@ class TerminalSearchRevealTest {
             }
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
             draw()
-            assertEquals("late mapped anchor without search must not revert scrollToBottom", 0, view.topRow)
+            assertEquals("the place read before must not revert scrollToBottom", 0, view.topRow)
             assertEquals(0, screen.drawn?.firstRow())
         } finally {
             releaseAnchoredResize.complete(Unit)

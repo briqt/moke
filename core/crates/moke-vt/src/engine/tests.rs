@@ -1286,40 +1286,71 @@ fn symbol_flag_is_independent_of_borrow_permission() {
 }
 
 #[test]
-fn inactive_primary_anchor_tracks_reflow_and_is_consumed_per_screen() {
+fn the_place_read_stays_its_text_through_sizes_of_either_screen() {
     let mut t = terminal(12, 4);
-    feed_event(
+    let feed = |t: &mut Terminal, bytes: &[u8]| {
+        feed_event(t, bytes, false, 0);
+    };
+    let width = |t: &mut Terminal, cols| {
+        let size = Size { cols, ..t.size };
+        let resize = Mutation::Resize { size, anchor: None };
+        t.apply_mutation("test".into(), resize).unwrap();
+    };
+    let place = |t: &Terminal, row: i32| {
+        let now = t.basis();
+        Some(Place {
+            history_generation: now.history_generation,
+            position: i64::from(row) + now.shift,
+        })
+    };
+    let shown = |t: &Terminal| {
+        let row = t.reading().unwrap().row;
+        t.select(t.version(), point(row, 0), point(row + 1, 1))
+            .unwrap()
+    };
+    feed(
         &mut t,
         b"0123456789\r\nbookmark\r\nabcdefghij\r\n1234567890\r\nrow4\r\nrow5",
-        false,
-        0,
     );
-    let original = point(-1, 0);
-    t.set_resize_anchor(Some(original)).unwrap();
-    feed_event(&mut t, b"\x1b[?1049h", false, 0);
-    assert_eq!(t.take_resize_anchor(), Ok(None));
-    t.set_resize_anchor(Some(point(1, 1))).unwrap();
-    t.apply_mutation(
-        "test".into(),
-        Mutation::Resize {
-            size: Size { cols: 6, ..t.size },
-            anchor: None,
-        },
-    )
-    .unwrap();
-    assert!(t.take_resize_anchor().unwrap().is_some());
-    assert_eq!(t.take_resize_anchor(), Ok(None));
-    feed_event(&mut t, b"\x1b[?1049l", false, 0);
-    let p = t.take_resize_anchor().unwrap().unwrap();
-    assert!(p.row < original.row);
-    assert_eq!(
-        t.select(t.version(), p, point(p.row + 1, 1)).unwrap(),
-        "bookmark"
-    );
-    assert_eq!(t.take_resize_anchor(), Ok(None));
-    t.set_resize_anchor(Some(p)).unwrap();
-    feed_event(&mut t, b"\x1b[!p", false, 0);
-    assert_eq!(t.take_resize_anchor(), Ok(None));
+    // The host has not seen the last row yet.
+    let seen = place(&t, -1);
+    feed(&mut t, b"\r\nrow6");
+    t.read_from(seen).unwrap();
+    let told = t.reading().unwrap();
+    assert_eq!((Some(told.place), told.row), (seen, -2));
+    // The other screen has no history to read, and marks no row of this one.
+    feed(&mut t, b"\x1b[?1049h");
+    assert_eq!(t.reading(), None);
+    assert_eq!(t.read_from(place(&t, 0)), Err(Error::Stale));
+    assert_eq!(t.read_from(seen), Err(Error::Stale));
+    width(&mut t, 7);
+    feed(&mut t, b"\x1b[!p");
+    width(&mut t, 6);
+    feed(&mut t, b"\x1b[?1049l");
+    assert_eq!(shown(&t), "bookmark");
+    let now = t.reading().unwrap();
+    assert!(now.row < told.row && now.place == told.place);
+    // One size after the other on this screen, for the middle of a line.
+    assert_eq!(t.read_from(seen), Err(Error::Stale));
+    t.read_from(place(&t, now.row + 1)).unwrap();
+    for cols in [12, 5, 9, 6] {
+        width(&mut t, cols);
+    }
+    assert_eq!(t.reading().unwrap().row, now.row + 1);
+    // It goes with its rows, and with a reset of its own screen.
+    feed(&mut t, b"\x1b[!p");
+    assert_eq!(t.reading(), None);
+    t.read_from(place(&t, -1)).unwrap();
+    feed(&mut t, b"\x1b[3J");
+    assert_eq!(t.reading(), None);
+    t.read_from(place(&t, 1)).unwrap();
+    assert_eq!(t.reading().unwrap().row, 1);
+    t.read_from(None).unwrap();
+    assert_eq!(t.reading(), None);
+    // A full reset is one of both screens.
+    t.read_from(place(&t, 1)).unwrap();
+    feed(&mut t, b"\x1b[?1049h\x1bc");
+    assert_eq!((t.screen.1, t.reading()), (false, None));
 }
 
 #[test]

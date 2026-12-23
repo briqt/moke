@@ -46,8 +46,18 @@ public interface TerminalEngine {
 
     /** Monotonic sequence of resize requests issued on this engine; 0 before any resize. */
     long getResizeSequence();
-    void setResizeAnchor(int row, int column);
-    int[] takeResizeAnchor();
+    /**
+     * The history is read from this row on, until {@link #follow}. The engine keeps that text through other sizes, also
+     * while the other screen is shown.
+     */
+    void readFrom(int row);
+    /** Output is followed. */
+    void follow();
+    /**
+     * The row now of the content at {@code position}: a row plus the shift it was counted with in an earlier
+     * {@code generation} of the history. NaN if the engine does not know.
+     */
+    double rowNow(long generation, double position);
 
     int getColumns();
     int getRows();

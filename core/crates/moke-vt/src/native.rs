@@ -158,8 +158,8 @@ fn check(ok: bool) -> Result<()> {
 pub(super) struct Native {
     handle: NonNull<c_void>,
     dcs: reply::Dcs,
-    // Pins belong to their original screen, including while it is inactive.
-    pub(super) anchors: [Option<Mark>; 2],
+    // It belongs to the primary screen, including while that is inactive.
+    pub(super) reading: Option<Mark>,
 }
 // SAFETY: The handle owns the terminal, renderer and tracked top. Both
 // supported targets use the C allocator. All callbacks are synchronous,
@@ -170,7 +170,7 @@ unsafe impl Send for Native {}
 pub(super) struct Mark(NonNull<c_void>);
 impl Drop for Native {
     fn drop(&mut self) {
-        self.anchors = [None, None];
+        self.reading = None;
         unsafe { vt_free(self.handle.as_ptr()) }
     }
 }
@@ -244,7 +244,7 @@ impl Native {
         Ok(Self {
             handle: NonNull::new(raw).ok_or(Error::Native)?,
             dcs: reply::Dcs::default(),
-            anchors: [None, None],
+            reading: None,
         })
     }
 
@@ -265,7 +265,7 @@ impl Native {
         let mut engine = Self {
             handle: NonNull::new(ptr).ok_or(Error::Native)?,
             dcs: reply::Dcs::default(),
-            anchors: [None, None],
+            reading: None,
         };
         engine.resize(size, &mut Vec::new())?;
         Ok(engine)

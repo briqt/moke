@@ -35,8 +35,8 @@ public class ScrollViewportTest {
         viewport.setPosition(-30.25);
         assertEquals(Long.MIN_VALUE, viewport.observe(0, 1, 0));
         assertEquals(0, viewport.position(), 0);
-        viewport.observe(1, 1, 1);
-        assertEquals(-1, viewport.position(), 0);
+        viewport.observe(1, 1, 1); // nothing was left to read, so output is followed again
+        assertEquals(0, viewport.position(), 0);
     }
 
     @Test public void followingIsRestoredOnlyAtBottomOrExplicitly() {
@@ -85,11 +85,24 @@ public class ScrollViewportTest {
     @Test public void reflowMarkerWinsOverChangedGenerationAndShift() {
         ScrollViewport viewport = viewport(100);
         viewport.setPosition(-30.25);
-        viewport.restore(-55.25, false, 18, 2, 200);
+        viewport.restore(-55.25, 18, 2, 200);
         viewport.observe(18, 2, 200);
         assertEquals(-55.25, viewport.position(), 0);
         viewport.observe(19, 2, 201);
         assertEquals(-56.25, viewport.position(), 0);
+        viewport.restore(3.75, 0, 3, 200); // all of it is on a taller screen
+        assertTrue(viewport.isFollowing());
+        assertEquals(0, viewport.position(), 0);
+    }
+
+    @Test public void rowsThatNobodyMappedKeepTheirDistanceFromTheBottom() {
+        ScrollViewport viewport = viewport(100);
+        viewport.setPosition(-30.25);
+        assertEquals(Long.MIN_VALUE, viewport.observe(40, 1, 300));
+        assertEquals(-30.25, viewport.position(), 0);
+        viewport.observe(0, 2, 20);
+        assertEquals(-20, viewport.position(), 0);
+        assertFalse(viewport.isFollowing());
     }
 
     @Test public void independentBuffersDoNotShareReadingOffsets() {

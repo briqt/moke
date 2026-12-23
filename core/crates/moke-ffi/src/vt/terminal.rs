@@ -223,7 +223,7 @@ impl TerminalHandle {
             through: s.through,
             gap: s.gap,
             title: s.title,
-            update: project(s.update),
+            update: project(s.update, s.reading),
             stage: s.stage,
             exit: s.exit,
             display_code: s.display_code,
@@ -267,14 +267,22 @@ impl TerminalHandle {
             .await
             .map_err(|_| VtError::Closed)??)
     }
-    pub async fn control(&self, m: VtMutation) -> Result<Option<VtPoint>, VtError> {
+    pub async fn control(&self, m: VtMutation) -> Result<(), VtError> {
         let mutation = m.try_into()?;
         Ok(self
             .0
             .turn(move |d| d.control(mutation))
             .await
-            .map_err(|_| VtError::Closed)??
-            .map(point))
+            .map_err(|_| VtError::Closed)??)
+    }
+    /// The first row shown while the history is read, or none while output is
+    /// followed.
+    pub async fn read_from(&self, place: Option<VtPlace>) -> Result<(), VtError> {
+        Ok(self
+            .0
+            .turn(move |d| d.terminal().read_from(place))
+            .await
+            .map_err(|_| VtError::Closed)??)
     }
     pub async fn send(
         &self,

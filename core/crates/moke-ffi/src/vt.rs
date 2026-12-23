@@ -4,7 +4,7 @@
 /// Link exports in other modules open and address terminals through `engine::terminal`.
 pub(crate) mod engine;
 
-use moke_vt::{Error, Point, Size};
+use moke_vt::{Error, Size};
 
 #[derive(Debug, uniffi::Error)]
 pub enum VtError {
@@ -40,14 +40,6 @@ impl From<Error> for VtError {
 pub struct VtPoint {
     pub row: i32,
     pub col: i32,
-}
-impl VtPoint {
-    fn point(self) -> Result<Point, VtError> {
-        Ok(Point {
-            row: self.row,
-            col: self.col.try_into().map_err(|_| VtError::Bounds)?,
-        })
-    }
 }
 
 #[derive(uniffi::Record)]

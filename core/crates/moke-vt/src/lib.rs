@@ -281,7 +281,9 @@ impl Terminal {
         // The local reset preserves the active grid and cursor. Cancel the
         // partial sequence, issue DECSTR, then clear modes it leaves intact.
         let mut effects = Vec::new();
-        native.anchors = [None, None];
+        if !self.screen.1 {
+            native.reading = None;
+        }
         native.local_reset(
             b"\x18\x1b[!p\x1b[?5;9;1000;1002;1003;1004;1005;1006;1007;1015;1016;2004;2026;2027l\
               \x1b]8;;\x1b\\\x1b]110\x07\x1b]111\x07\x1b]112\x07",
@@ -409,16 +411,16 @@ impl Terminal {
                         {
                             console.switched(native.view()?.y);
                         }
-                        if matches!(*op, 3 | 7) {
-                            native.anchors = [None, None];
+                        let primary = (state >> 7) & 1 == 0;
+                        if *op == 7 || (*op == 3 && primary) {
+                            native.reading = None;
                         }
                         if *op == 7 {
                             self.life.generation.iter_mut().for_each(|g| *g += 1);
                             hard = true;
                         } else if *op == 3 {
-                            self.life.generation[((state >> 7) & 1) as usize] += 1;
+                            self.life.generation[usize::from(!primary)] += 1;
                         } else if changed & 128 != 0 && matches!(id, 1047 | 1049) {
-                            native.anchors[1] = None;
                             self.life.generation[1] += 1;
                             self.life.shifts[1] = 0;
                         }
@@ -462,7 +464,9 @@ impl Terminal {
             {
                 self.life.shifts[index] += delta as u64;
             } else {
-                native.anchors[index] = None;
+                if !alt {
+                    native.reading = None;
+                }
                 self.life.generation[index] += 1;
                 self.epoch += 1;
                 self.life.shifts[index] = 0;
@@ -490,23 +494,47 @@ impl Terminal {
                 .contains(&p.row)
     }
 
-    /// Register before a possible screen switch. Upstream reflows the
-    /// primary screen even when the alternate screen receives the resize.
-    pub fn set_resize_anchor(&mut self, point: Option<Point>) -> Result<()> {
-        let (raw, alt) = self.screen;
-        let mark = point
-            .filter(|p| self.valid_anchor(*p))
-            .map(|p| self.engine()?.track(p.col, (raw as i32 + p.row) as u32))
-            .transpose()?;
-        self.native.as_mut().ok_or(Error::Closed)?.anchors[usize::from(alt)] = mark;
+    /// The first row that the host shows while it reads the history, or none
+    /// while it follows output. Only the engine can say where that text is
+    /// once the grid has another width or height, and only if it knew before:
+    /// no row of the primary screen can be marked while the alternate one is
+    /// shown.
+    pub fn read_from(&mut self, place: Option<engine::Place>) -> Result<()> {
+        let mark = match place {
+            None => None,
+            Some(place) => {
+                if self.screen.1 || self.life.generation[0] != place.history_generation {
+                    return Err(Error::Stale);
+                }
+                // Rows that have left the history take the place along.
+                let row = place.position.saturating_sub(self.shift as i64);
+                let row = row.max(-(self.history()? as i64));
+                if row >= self.size.rows.into() {
+                    return Err(Error::Bounds);
+                }
+                self.life.read = place;
+                let y = (self.screen.0 as i64 + row) as u32;
+                Some(self.engine()?.track(0, y)?)
+            }
+        };
+        self.native.as_mut().ok_or(Error::Closed)?.reading = mark;
         Ok(())
     }
-    pub fn take_resize_anchor(&mut self) -> Result<Option<Point>> {
-        let (raw, alt) = self.screen;
-        let mark = self.native.as_mut().ok_or(Error::Closed)?.anchors[usize::from(alt)].take();
-        Ok(mark
-            .and_then(|m| m.resolve(raw))
-            .filter(|p| self.valid_anchor(*p)))
+
+    fn read_at(&self) -> Option<Point> {
+        let (raw, alternate) = self.screen;
+        let mark = self.native.as_ref()?.reading.as_ref()?;
+        let at = mark.resolve(raw).filter(|_| !alternate)?;
+        Some(at).filter(|p| self.valid_anchor(*p))
+    }
+
+    /// Where the text is now that `read_from` named. None if there is none,
+    /// if it is gone, or while the alternate screen is shown.
+    pub fn reading(&self) -> Option<engine::Reading> {
+        self.read_at().map(|at| engine::Reading {
+            place: self.life.read,
+            row: at.row,
+        })
     }
     pub fn resize(&mut self, size: Size, anchor: Option<Point>) -> Result<Change> {
         self.check_writer()?;
@@ -516,7 +544,8 @@ impl Terminal {
         if size.rows as usize > self.total {
             return Err(Error::Bounds);
         }
-        let point = anchor.filter(|p| self.valid_anchor(*p));
+        let read = self.read_at().filter(|_| anchor.is_none());
+        let point = anchor.or(read).filter(|p| self.valid_anchor(*p));
         // Prepare everything that can fail while the screen is intact.
         let redraw = if (size.cols, size.rows) != (self.size.cols, self.size.rows) {
             self.plan_redraw(size)?
@@ -529,6 +558,9 @@ impl Terminal {
             .map(|p| self.engine()?.track(p.col, (history as i32 + p.row) as u32))
             .transpose()?;
         let mut native = self.native.take().ok_or(Error::Closed)?;
+        if read.is_some() {
+            native.reading = None;
+        }
         if let Some(redraw) = &redraw {
             redraw.clear(&mut native)?;
         }
@@ -568,6 +600,11 @@ impl Terminal {
                 && p.col < size.cols
         });
         let mapped = mapped.or_else(|| redraw.as_ref()?.locate(point?));
+        if read.is_some()
+            && let Some(p) = mapped
+        {
+            native.reading = Some(native.track(p.col, (after as i32 + p.row) as u32)?);
+        }
         self.native = Some(native);
         self.frames
             .changed(self.epoch, self.shift, self.depth(after, alt));

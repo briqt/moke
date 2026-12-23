@@ -13,6 +13,7 @@ import com.termux.view.TerminalEngine.Screen
 import com.termux.view.TerminalEngine.Search
 import java.util.UUID
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -58,7 +59,6 @@ internal class KernelScreen(
     var title = ""
         private set
     private var bracketed = false
-    private var anchor: VtPoint? = null
     private var epoch = 0L
     private var inputs = 0uL
     private var pane = 0uL
@@ -417,12 +417,10 @@ internal class KernelScreen(
     fun resetPalette() = change(ScreenCommand.PALETTE, VtMutation.Palette(TerminalPalette.snapshot()))
     private var resizeSequence = 0L
     override fun getResizeSequence() = resizeSequence
-    override fun setResizeAnchor(row: Int, column: Int) { anchor = VtPoint(row,column) }
-    override fun takeResizeAnchor() = anchor?.let { anchor = null; intArrayOf(it.col, it.row) }
     fun resize(columns: Int, rows: Int, cellWidth: Int, cellHeight: Int) {
         size = VtSize(columns, rows, cellWidth, cellHeight)
         cramped = false
-        val next = VtMutation.Resize(size, anchor)
+        val next = VtMutation.Resize(size)
         val owner = binding
         val request = ++resizeSequence
         val viewAtStart = controller.view?.takeIf {
@@ -430,19 +428,73 @@ internal class KernelScreen(
         }
         val actionSerial = viewAtStart?.viewportActionSerial ?: -1L
         val searchActive = search != null
+        tell()
         transport.control(ScreenCommand.RESIZE) { native ->
-            val moved = native.control(next)
-            if (owner <= 0L) return@control
-            if (!searchActive && moved == null) return@control
-            val applied = if (searchActive) native.gridAnchor()?.basis else null
+            native.control(next)
+            if (owner <= 0L || !searchActive) return@control
+            val applied = native.gridAnchor()?.basis ?: return@control
             withContext(Dispatchers.Main) {
                 if (dead || owner != binding || request != resizeSequence) return@withContext
                 val view = controller.view?.takeIf {
                     it.mEmulator === this@KernelScreen && it.bindingGeneration == owner
                 } ?: return@withContext
-                view.onEngineResizeApplied(request, actionSerial, applied?.historyGeneration, moved?.row)
+                view.onEngineResizeApplied(request, actionSerial, applied.historyGeneration)
             }
         }
+    }
+
+    /** Where the view reads the history, or null while it follows output, and what the engine was told of that. */
+    private var read: VtPlace? = null
+    private var told: VtPlace? = null
+    /** A place the engine keeps, and where that was in the grid that the view went to last. */
+    private var kept: Pair<VtPlace, VtPlace>? = null
+    private var resting = false
+    override fun readFrom(row: Int) = note(row)
+    override fun follow() = note(null)
+
+    private fun note(row: Int?) {
+        val now = state?.takeUnless { it.alternate } ?: return
+        fun place(row: Int) = VtPlace(now.historyGeneration, row + now.shift)
+        val place = row?.let(::place)
+        if (place == read) return
+        read = place
+        if (place == null) {
+            kept = null
+            return tell()
+        }
+        if (told?.historyGeneration == place.historyGeneration) {
+            // A finger that goes on is told of once it rests. Until then the engine has a place nearby.
+            if (resting) return
+            resting = true
+            scope.launch {
+                do {
+                    val last = read
+                    delay(REST_MILLIS)
+                } while (read != last)
+                resting = false
+                tell()
+            }
+        } else if (place == now.reading?.let { place(it.row) }) told = place
+        else tell()
+    }
+
+    private fun tell() {
+        val place = read
+        if (place == told) return
+        told = place
+        transport.control(ScreenCommand.READ) { it.readFrom(place) }
+    }
+
+    override fun rowNow(generation: Long, position: Double): Double {
+        val now = state
+        val reading = now?.reading
+        val before = kept?.takeIf { it.first == reading?.place }?.second
+        kept = null
+        if (reading == null) return Double.NaN
+        // The view may have moved since, while the engine was not told or could not take it.
+        val since = listOf(reading.place, before).firstOrNull { it?.historyGeneration == generation }
+        kept = reading.place to VtPlace(now.historyGeneration, reading.row + now.shift)
+        return reading.row + (position - (since?.position?.toDouble() ?: floor(position)))
     }
 
     /**
@@ -483,6 +535,7 @@ internal class KernelScreen(
         private const val MAX_CELLS = 1_048_576
         /** Longer than a finger that goes on scrolling rests between two moves. */
         private const val GESTURE_MILLIS = 500L
+        private const val REST_MILLIS = 100L
 
         /** A found row on the projected screen: [row] is meaningful only when [placement] is [Search.PLACE]. */
         internal class Placed(val placement: Int, val row: Int = 0)

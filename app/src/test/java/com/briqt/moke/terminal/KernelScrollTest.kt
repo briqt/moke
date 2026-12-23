@@ -159,6 +159,8 @@ class KernelScrollTest {
                 }
             } finally {
                 app.sessions.close(session.id)
+                // Stores outlive a test, and a page that lists many hosts shows only the first of them.
+                app.kernelStores.removeHost(host.id)
             }
         }
     }
@@ -840,6 +842,107 @@ class KernelScrollTest {
                     TerminalAlerts.resetVisibilityForTest()
                 }
             }
+        }
+    }
+
+    /** Reads the history in a view, with rows below that take more or fewer of them in a grid of another width. */
+    private suspend fun Hand.reads(test: suspend (TerminalView, read: () -> String, settle: suspend (String) -> Unit) -> Unit) {
+        all((1..20).joinToString("") { "\r\n$it " + "wide ".repeat(60) })
+        shown { _, view ->
+            val canvas = Canvas(Bitmap.createBitmap(600, 400, Bitmap.Config.ARGB_8888))
+            fun exact(): Boolean {
+                view.draw(canvas)
+                return settled() && screen.drawn?.terminalRows() == screen.rows && screen.drawnRow == view.topRow
+            }
+            suspend fun settle(text: String) {
+                val title = mark(text)
+                until(title) { exact() && screen.title == title }
+                assertTrue(exact())
+            }
+            settle("")
+            view.setTopRow(-300)
+            until("the history") { exact() }
+            assertTrue(view.topRow == -300 && screen.drawnRow == -300)
+            test(view, { screen.visibleText(view.topRow).lineSequence().first() }, ::settle)
+        }
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test(timeout = 60_000) fun aPinchOnTheOtherScreenLeavesTheHistoryWhereItWasRead() = terminal(400) {
+        reads { view, read, settle ->
+            val row = read()
+            assertTrue(row, row.startsWith("line "))
+            settle("\u001b[?1049h\u001b[Hfull")
+            for (size in listOf(18, 23, 12)) {
+                view.setTextSize(size)
+                settle("")
+            }
+            assertTrue(screen.isAlternateBufferActive && view.topRow == 0)
+            settle("\u001b[?1049l")
+            assertEquals(row, read())
+        }
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test(timeout = 60_000) fun sizesFasterThanTheEngineLeaveTheHistoryWhereItIsRead() = terminal(400) {
+        reads { view, read, settle ->
+            val row = read()
+            // The last move is right before the first size, over lines that every size wraps in another way.
+            view.setTopRow(0)
+            view.setTopRow(-20)
+            settle("")
+            view.setTopRow(-300)
+            for (round in 1..3) {
+                // As with a keyboard that comes up: every refresh has another size, and no answer is awaited.
+                for (size in listOf(17, 18, 19, 20, 21, 22, 23, 21, 19, 17, 15, 13, 14, 16)) view.setTextSize(size)
+                settle("")
+                assertEquals("round $round", row, read())
+            }
+        }
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test(timeout = 60_000) fun aReaderWhoseRowsAreAllOnTheScreenFollowsOutputAgain() = terminal(400) {
+        reads { view, _, settle ->
+            view.setTopRow(-2)
+            settle("")
+            assertEquals(-2, view.topRow)
+            val rows = screen.rows
+            view.setTextSize(10)
+            settle("")
+            assertTrue("${screen.rows} rows", screen.rows > rows + 2)
+            settle("\r\nmore".repeat(5))
+            assertEquals(0, view.topRow)
+        }
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test(timeout = 60_000) fun aMoveWhileASizeIsOnItsWayCounts() = terminal(400) {
+        reads { view, read, settle ->
+            // The engine has another grid before it hears of the move, which counts the rows of the last one.
+            assertEquals("line 201", read())
+            view.setTextSize(20)
+            view.setTopRow(-310)
+            settle("")
+            assertEquals("line 191", read())
+            // So does one that follows a size which is done, though the engine still has the place from before that.
+            view.setTextSize(18)
+            settle("")
+            assertEquals("line 191", read())
+            view.setTextSize(22)
+            view.setTopRow(view.topRow - 10)
+            settle("")
+            assertEquals("line 181", read())
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
+            settle("")
+            assertEquals("line 181", read())
+            // It knows nothing of a reader who only starts then.
+            view.setTopRow(0)
+            settle("")
+            view.setTextSize(12)
+            view.setTopRow(-100)
+            settle("")
+            assertEquals(-100, view.topRow)
         }
     }
 

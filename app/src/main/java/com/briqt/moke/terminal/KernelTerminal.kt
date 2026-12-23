@@ -16,7 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /** Pending kinds of screen and link commands; a newer command of a kind replaces an older one under pressure. */
-internal enum class ScreenCommand { CONTEXT, DETACH, RESIZE, RESET, PALETTE, CURSOR, LINK }
+internal enum class ScreenCommand { CONTEXT, DETACH, READ, RESIZE, RESET, PALETTE, CURSOR, LINK }
 private typealias TerminalCommand = suspend (TerminalHandle) -> Unit
 
 /** What every kernel terminal needs, independent of its link. */
