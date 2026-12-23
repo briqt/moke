@@ -683,13 +683,16 @@ fn absorb(
     login: &mut Login,
     chunk: Chunk,
 ) -> moke_vt::Result<bool> {
-    // Replies keep their order; the size the peer asked for follows them.
-    if d.queue.wire(d.stage, chunk.wire) != InputResult::Accepted {
+    let unanswerable = |d: &mut Display, replies| {
         d.failure = Some(SshError::Protocol {
-            reason: "link replies exceed their budget".into(),
+            reason: format!("{replies} replies exceed their budget"),
         });
         d.display_code = 1;
-        return Ok(false);
+        Ok(false)
+    };
+    // Replies keep their order; the size the peer asked for follows them.
+    if d.queue.wire(d.stage, chunk.wire) != InputResult::Accepted {
+        return unanswerable(d, "link");
     }
     if chunk.size_due {
         d.queue.resize(pty(d.size), true);
@@ -699,7 +702,12 @@ fn absorb(
         if origin != Origin::Rendered {
             login.remote(d.now());
         }
+        // Output writes nothing but its replies.
+        let refused = d.rejected_writes;
         d.feed(chunk.display)?;
+        if d.rejected_writes != refused {
+            return unanswerable(d, "terminal");
+        }
     }
     Ok(true)
 }

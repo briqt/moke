@@ -727,6 +727,69 @@ async fn link_replies_go_out_verbatim_and_an_unanswerable_peer_ends_the_session(
     .await;
 }
 
+/// Whoever asks may wait for each answer, so none is left out unsaid.
+#[tokio::test(start_paused = true)]
+async fn terminal_replies_all_go_out_or_the_session_ends() {
+    const ASKED: usize = 3000;
+    let ask = |times: usize| b"\x1b[c".repeat(times);
+    let count = |fake: &Fake| -> usize {
+        let writes = fake.writes();
+        let replies = writes.iter().filter_map(|w| match w {
+            Write::Data(bytes, Source::Reply) => Some(bytes),
+            _ => None,
+        });
+        replies
+            .map(|r| r.iter().filter(|b| **b == b'c').count())
+            .sum()
+    };
+    bounded(async {
+        // A peer that reads has all of them, however many it asked for.
+        let port = port();
+        let fake = Fake::new();
+        let session = open(&port, op(1), fake.connector()).await;
+        until(&port, op(1), ready(op(1))).await;
+        for part in 1..=ASKED / 100 {
+            fake.output(&ask(100));
+            let mut writes = fake.writes.subscribe();
+            writes
+                .wait_for(|_| count(&fake) == part * 100)
+                .await
+                .unwrap();
+        }
+        fake.end(None);
+        until(&port, op(1), terminal(op(1))).await;
+        assert!(session.turn(|d| d.failure()).await.unwrap().is_none());
+        finish(&port, op(1), &session).await;
+        // Those of one read, or of many while the peer takes none.
+        for (serial, reads) in [(2, 1), (3, 30)] {
+            let fake = Fake::new();
+            let session = open(&port, op(serial), fake.connector()).await;
+            let mut seen = until(&port, op(serial), ready(op(serial))).await;
+            fake.wait_writes(1).await;
+            fake.hold(true);
+            for read in 0..reads {
+                let mut bytes = format!("read {read}\r\n").into_bytes();
+                bytes.extend(ask(ASKED / reads));
+                fake.output(&bytes);
+            }
+            seen.extend(until(&port, op(serial), terminal(op(serial))).await);
+            settled_once(&seen, Outcome::Succeeded, Outcome::Succeeded);
+            let state = session
+                .turn(|d| (d.stage, d.display_code, d.failure()))
+                .await
+                .unwrap();
+            assert!(
+                matches!(state, (Stage::Ended, 1, Some(SshError::Protocol { .. }))),
+                "{state:?}"
+            );
+            ordered(&text(&session).await, &["read 0", "interrupted"]);
+            assert_eq!(fake.closes(), 1);
+            finish(&port, op(serial), &session).await;
+        }
+    })
+    .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn only_a_fatal_write_failure_stops_writing_and_reading_continues() {
     bounded(async {
