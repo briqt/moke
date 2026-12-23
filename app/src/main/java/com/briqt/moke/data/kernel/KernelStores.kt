@@ -45,6 +45,10 @@ internal class KernelStores(
         kernel.storeBackup(binding, id, command).also { if (it == Admission.ACCEPTED) admitted(id.serial) }
     }
 
+    /** Asks a running [backup] to stop. Its own result tells whether it did, or was already past that. */
+    suspend fun stopBackup(root: OperationId, id: ULong) =
+        host.withStoreRoot(root) { it.storeCancel(root, OperationId(root.instance, id)) }
+
     private suspend fun execute(
         expectedRoot: OperationId?, flow: Boolean, edit: StoreEdit?,
         send: suspend (Kernel, OperationId, OperationId) -> Admission,

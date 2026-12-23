@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -27,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
 import com.briqt.moke.data.StoreFailure
 import com.briqt.moke.ui.theme.MokeDimens
+import kotlinx.coroutines.launch
 
 /** Only draft pages use this shell; immediate settings and read-only panels do not. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -38,16 +40,25 @@ internal fun EditorScaffold(
     onLeave: () -> Unit,
     onSave: (() -> Unit)? = null,
     submittingLabel: Int = R.string.action_saving,
-    /** Stops the submission under way. Without it the page cannot be left until that has ended. */
-    onStop: (() -> Unit)? = null,
+    /**
+     * Asks the submission under way to stop and tells whether nothing came of it, so that the page may be left.
+     * Without it the page cannot be left until the submission has ended.
+     */
+    onStop: (suspend () -> Boolean)? = null,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     var confirmLeave by remember { mutableStateOf(false) }
-    val held = submitting && onStop == null
+    var stopping by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val held = submitting && (onStop == null || stopping)
     val leave = {
-        if (!held) {
-            if (submitting) onStop?.invoke()
-            if (dirty) confirmLeave = true else onLeave()
+        fun ask() { if (dirty) confirmLeave = true else onLeave() }
+        if (!submitting) ask()
+        else if (onStop != null && !stopping) {
+            stopping = true
+            scope.launch {
+                try { if (onStop()) ask() } finally { stopping = false }
+            }
         }
     }
     BackHandler(onBack = leave)

@@ -59,6 +59,7 @@ import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.net.TailnetDevice
 import com.briqt.moke.net.describe
+import com.briqt.moke.sync.SyncError
 import com.briqt.moke.sync.SyncOutcome
 import com.briqt.moke.sync.SyncSettings
 import com.briqt.moke.sync.WebDavConfig
@@ -81,6 +82,7 @@ import com.termux.view.TerminalView
 import java.io.IOException
 import java.time.Duration
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -160,23 +162,25 @@ class RecoveryUiTest {
         assertEquals("Too many networks are in use at once. Try again shortly or close some sessions.", text("LIMIT"))
     }
 
-    /** The server may take long, so going back stops the save first and then does what it always does. */
-    @Test fun goingBackStopsASaveThatIsUnderWay() {
+    /** Going back asks the save to stop, and what the page does then depends on what became of the save. */
+    @Test fun goingBackWaitsForWhatBecameOfTheSave() {
         val settings = SyncSettings(WebDavConfig("https://example.invalid", "u", "p"), "backup-password")
-        for (edited in listOf(false, true)) {
-            val saves = mutableListOf<Pair<String, CompletableDeferred<SyncOutcome<Unit>>>>()
-            var stopped = 0
+        val stopped = SyncOutcome.Failed(SyncError.Storage)
+        val unknown = SyncOutcome.Failed(SyncError.Unconfirmed)
+        for (edited in listOf(false, true)) for (first in listOf(stopped, SyncOutcome.Ok(Unit), unknown)) {
+            val case = "$edited $first"
+            class Save(val url: String, val stop: Job, val answer: CompletableDeferred<SyncOutcome<Unit>> = CompletableDeferred())
+            val saves = mutableListOf<Save>()
             var closed = 0
             fun back() = page.onBackPressedDispatcher.onBackPressed()
             fun List<SemanticsNode>.save() = single { node ->
                 SemanticsActions.OnClick in node.config && nodes(node).any { it.text() in listOf(app.getString(R.string.action_save), app.getString(R.string.sync_connecting)) }
             }
             fun List<SemanticsNode>.saving() = SemanticsProperties.Disabled in save().config
+            fun List<SemanticsNode>.shows(text: Int) = any { it.text() == app.getString(text) }
             steps({
-                WebDavEditScreen(settings, onSave = { config, _ ->
-                    val answer = CompletableDeferred<SyncOutcome<Unit>>()
-                    saves += config.url to answer
-                    try { answer.await() } catch (e: CancellationException) { stopped++; throw e }
+                WebDavEditScreen(settings, onSave = { config, _, stop ->
+                    Save(config.url, stop).also { saves += it }.answer.await()
                 }, onRemove = { false }, onClose = { closed++ })
             }) { rendered ->
                 if (edited) {
@@ -184,26 +188,34 @@ class RecoveryUiTest {
                     url.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("https://other.invalid"))
                 }
                 rendered().tap(R.string.action_save)
-                assertTrue(rendered().saving())
+                assertTrue(case, rendered().saving())
+                assertFalse(case, saves.single().stop.isCompleted)
                 back()
+                back()
+                // The settings may be stored already, so nothing is said to be discarded yet.
+                val waiting = rendered()
+                assertTrue(case, saves.single().stop.isCompleted)
+                assertTrue(case, waiting.saving())
+                assertFalse(case, waiting.shows(R.string.editor_discard_title))
+                assertEquals(case, 0, closed)
+                saves.single().answer.complete(first)
                 val after = rendered()
-                assertEquals(1 to 1, saves.size to stopped)
-                if (!edited) {
-                    assertEquals(1, closed)
-                    return@steps
-                }
+                assertEquals(case, first == stopped && edited, after.shows(R.string.editor_discard_title))
+                assertEquals(case, first == unknown, after.shows(R.string.sync_err_unconfirmed))
+                assertFalse(case, after.shows(R.string.sync_err_storage))
+                assertEquals(case, if (first is SyncOutcome.Ok || first == stopped && !edited) 1 else 0, closed)
+                if (closed == 1) return@steps
                 // What was entered is still there, to be corrected and saved again.
-                after.tap(R.string.action_keep_editing)
+                if (first == stopped) after.tap(R.string.action_keep_editing)
                 val form = rendered()
-                assertEquals(0, closed)
-                assertFalse(form.saving())
-                assertTrue(form.any { it.config.getOrNull(SemanticsProperties.EditableText)?.text == "https://other.invalid" })
+                assertFalse(case, form.saving())
                 form.tap(R.string.action_save)
-                assertTrue(rendered().saving())
-                assertEquals("https://other.invalid", saves.last().first)
-                saves.last().second.complete(SyncOutcome.Ok(Unit))
+                assertTrue(case, rendered().saving())
+                assertEquals(case, if (edited) "https://other.invalid" else "https://example.invalid", saves.last().url)
+                assertFalse(case, saves.last().stop.isCompleted)
+                saves.last().answer.complete(SyncOutcome.Ok(Unit))
                 rendered()
-                assertEquals(Triple(2, 1, 1), Triple(saves.size, stopped, closed))
+                assertEquals(case, 2 to 1, saves.size to closed)
             }
         }
     }

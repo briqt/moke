@@ -218,7 +218,7 @@ class KernelSyncTest {
         }
     }
 
-    @Test fun aSaveThatIsStoppedChangesNothingAndTheNextOneIsTaken(): Unit = runBlocking {
+    @Test fun aSaveThatIsStoppedTellsWhatBecameOfItAndTheNextOneIsTaken(): Unit = runBlocking {
         withTimeout(20_000) {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             val host = app.kernelHost
@@ -243,25 +243,57 @@ class KernelSyncTest {
                 }
                 SyncReply.Done
             }
-            host.storeRequests = LegacyBlobs(files, app.knownHosts, { it }, { it })
+            /** Told when the settings are about to be written, which waits, and then whether its receipt arrives. */
+            var write: Pair<CompletableDeferred<Unit>, CompletableDeferred<Boolean>>? = null
+            val blobs = LegacyBlobs(files, app.knownHosts, { it }, { it })
+            host.storeRequests = object : KernelHost.StoreRequests {
+                override suspend fun answer(request: StoreCall, authorize: () -> Boolean): StoreReply {
+                    val held = write.takeIf { request is StoreCall.Write && request.name == Block.SYNC }
+                    held?.first?.complete(Unit)
+                    val arrives = held?.second?.await() != false
+                    return blobs.answer(request, authorize).also { check(arrives) { "The receipt is lost" } }
+                }
+            }
+            suspend fun stored() = saved.settings.first()?.let { it.webDav to it.syncPassword }
             try {
                 assertTrue(sync.testAndSave(old, "old-password") is SyncOutcome.Ok)
-                val before = saved.settings.first()
-                assertEquals(old, before?.webDav)
-                val saving = launch(Dispatchers.Default) { sync.testAndSave(new, "new-password") }
+                assertEquals(old to "old-password", stored())
+                val stop = Job()
+                val saving = async(Dispatchers.Default) { sync.testAndSave(new, "new-password", stop) }
                 asked.await()
-                saving.cancelAndJoin()
+                stop.complete()
+                // The server has not answered, and nothing was stored.
+                assertEquals(SyncOutcome.Failed(SyncError.Storage), saving.await())
                 interrupted.await()
                 // The page may save again before the host has given up the first request.
                 assertTrue(sync.testAndSave(old, null) is SyncOutcome.Ok)
                 // An answer that comes after all is not one to a save any more.
                 answer.complete(Unit)
                 assertTrue(sync.testAndSave(old, null) is SyncOutcome.Ok)
-                assertEquals(before, saved.settings.first())
-                assertTrue(sync.testAndSave(new, "new-password") is SyncOutcome.Ok)
-                assertEquals(new to "new-password", saved.settings.first()?.let { it.webDav to it.syncPassword })
+                assertEquals(old to "old-password", stored())
+
+                // Once the host has the settings, a stop changes nothing, not even what is reported.
+                for ((password, arrives) in listOf("new-password" to true, "newer-password" to false)) {
+                    val (taken, release) = CompletableDeferred<Unit>() to CompletableDeferred<Boolean>()
+                    write = taken to release
+                    val late = Job()
+                    val storing = async(Dispatchers.Default) { sync.testAndSave(old, password, late) }
+                    taken.await()
+                    late.complete()
+                    assertNull(withTimeoutOrNull(300) { storing.await() })
+                    release.complete(arrives)
+                    write = null
+                    val expected = if (arrives) SyncOutcome.Ok(Unit) else SyncOutcome.Failed(SyncError.Unconfirmed)
+                    assertEquals(expected, storing.await())
+                    assertEquals(old to password, stored())
+                }
+                // The kernel first finds out by itself what became of the lost one.
+                assertNotNull(app.kernelStores.view(Block.SYNC, wait = true))
+                assertEquals(SyncOutcome.Ok(Unit), sync.testAndSave(new, "new-password"))
+                assertEquals(new to "new-password", stored())
             } finally {
                 answer.complete(Unit)
+                write?.second?.complete(true)
                 try {
                     finishKernelHost(host)
                 } finally {

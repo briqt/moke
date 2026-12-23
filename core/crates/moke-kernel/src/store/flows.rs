@@ -89,6 +89,13 @@ impl StepWrite {
             Self::Document(doc) => doc.name == Block::Networks && !doc.cleaned.is_empty(),
         }
     }
+    /// Whoever asked for it learns how it ended, also after they gave it up.
+    /// The backup settings may have been stored by then, and a page that is
+    /// left must not say that they were discarded.
+    fn answers(&self) -> bool {
+        self.holds_removal()
+            || matches!(self, Self::Edit(edit) if matches!(**edit, StoreEdit::SyncPut { .. }))
+    }
 }
 impl From<StoreEdit> for StepWrite {
     fn from(value: StoreEdit) -> Self {
@@ -245,9 +252,9 @@ impl<B: Blobs> Flow<B> {
         edit: Option<impl Into<StepWrite>>,
     ) -> Result<StoreResult> {
         let step = Step::new(view, network, edit.map(Into::into), self.cancel.clone());
-        // Cancellation is checked again at the decision point. Once a removal
-        // is admitted, keep its caller until its physical result is known.
-        let result = if step.edit.as_ref().is_some_and(StepWrite::holds_removal) {
+        // Cancellation is checked again at the decision point. Once one of
+        // these is admitted, keep its caller until its physical result is known.
+        let result = if step.edit.as_ref().is_some_and(StepWrite::answers) {
             self.store.step(self.root, step).await
         } else {
             tokio::select! {

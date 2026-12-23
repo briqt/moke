@@ -24,6 +24,8 @@ sealed interface SyncError {
     data object NotConfigured : SyncError
     data object Unavailable : SyncError
     data object Storage : SyncError
+    /** The settings were handed over to be stored, and nothing came back. */
+    data object Unconfirmed : SyncError
 }
 
 sealed interface SyncOutcome<out T> {

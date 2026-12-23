@@ -84,6 +84,7 @@ import com.briqt.moke.sync.SyncSettings
 import com.briqt.moke.sync.WebDavConfig
 import com.briqt.moke.sync.WebDavFailure
 import com.briqt.moke.ui.theme.MokeDimens
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -99,6 +100,7 @@ fun syncErrorText(error: SyncError): String = when (error) {
     SyncError.NotConfigured -> stringResource(R.string.sync_err_not_configured)
     SyncError.Unavailable -> stringResource(R.string.sync_err_unavailable)
     SyncError.Storage -> stringResource(R.string.sync_err_storage)
+    SyncError.Unconfirmed -> stringResource(R.string.sync_err_unconfirmed)
     is SyncError.WebDav -> when (error.failure) {
         WebDavFailure.INVALID_URL -> stringResource(R.string.sync_err_invalid_url)
         WebDavFailure.AUTH -> stringResource(R.string.sync_err_auth)
@@ -315,11 +317,17 @@ private fun SyncEmpty(
     }
 }
 
+/** A save that may be asked to stop, and whether it then turned out to have stored nothing. */
+private class Saving {
+    val stop = Job()
+    val unsaved = CompletableDeferred<Boolean>()
+}
+
 /** WebDAV 服务与备份密码（草稿页：保存时先连上、建好目录才落盘）。 */
 @Composable
 fun WebDavEditScreen(
     initial: SyncSettings?,
-    onSave: suspend (WebDavConfig, String?) -> SyncOutcome<Unit>,
+    onSave: suspend (WebDavConfig, String?, Job) -> SyncOutcome<Unit>,
     onRemove: suspend () -> Boolean,
     onClose: () -> Unit,
 ) {
@@ -333,7 +341,7 @@ fun WebDavEditScreen(
     var showPassword by remember { mutableStateOf(false) }
     var submitted by remember { mutableStateOf(false) }
     var submitting by remember { mutableStateOf(false) }
-    var saving by remember { mutableStateOf<Job?>(null) }
+    var saving by remember { mutableStateOf<Saving?>(null) }
     var error by remember { mutableStateOf<SyncError?>(null) }
     var confirmRemove by remember { mutableStateOf(false) }
     val baseline = remember { listOf(url, username, password, directory, "", "") }
@@ -355,16 +363,16 @@ fun WebDavEditScreen(
         error = null
         if (listOf(urlError, userError, passError, syncError, confirmError).any { it != null }) return
         submitting = true
-        val stopped = saving
-        saving = scope.launch {
-            stopped?.join()
+        val save = Saving().also { saving = it }
+        scope.launch {
             val dir = directory.trim().ifEmpty { WebDavConfig.DEFAULT_DIRECTORY }
-            val result = onSave(WebDavConfig(url.trim(), username.trim(), password, dir), syncPassword.takeIf { needSync })
+            val result = onSave(WebDavConfig(url.trim(), username.trim(), password, dir), syncPassword.takeIf { needSync }, save.stop)
+            saving = null
             submitting = false
-            when (result) {
-                is SyncOutcome.Ok -> onClose()
-                is SyncOutcome.Failed -> error = result.error
-            }
+            val failure = (result as? SyncOutcome.Failed)?.error
+            val unsaved = failure != null && failure != SyncError.Unconfirmed
+            if (failure == null) onClose() else if (!unsaved || !save.stop.isCompleted) error = failure
+            save.unsaved.complete(unsaved)
         }
     }
 
@@ -375,8 +383,8 @@ fun WebDavEditScreen(
         onLeave = onClose,
         onSave = ::submit,
         submittingLabel = R.string.sync_connecting,
-        // The server may take long. The settings are stored in one write once it has answered, or not at all.
-        onStop = saving?.takeIf { it.isActive }?.let { job -> { job.cancel(); submitting = false } },
+        // The server may take long. Once it has answered, the settings are stored, and the page is left as after any save.
+        onStop = saving?.let { save -> { save.stop.complete(); save.unsaved.await() } },
     ) { padding ->
         CenteredScrollColumn(
             contentPadding = padding,

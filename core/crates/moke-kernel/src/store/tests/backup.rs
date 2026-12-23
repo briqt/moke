@@ -31,6 +31,9 @@ struct Disk {
     released_signal: Option<oneshot::Sender<()>>,
     lose_release: bool,
     busy_layout: bool,
+    /// Told once the host has taken the settings to store them, which then
+    /// waits for how that ends.
+    sync_taken: Option<oneshot::Sender<oneshot::Sender<Result<()>>>>,
     after_keys: Option<Box<dyn FnOnce() + Send>>,
     /// The login shown when the network's identity last advanced.
     login_when_revoked: Option<Option<crate::network::LoginView>>,
@@ -85,6 +88,14 @@ impl Blobs for Backend {
                 waiter,
                 ..
             } => {
+                if name == Block::Sync {
+                    let taken = self.disk.lock().unwrap().sync_taken.take();
+                    if let Some(taken) = taken {
+                        let (tx, rx) = oneshot::channel();
+                        taken.send(tx).unwrap();
+                        rx.await.unwrap()?;
+                    }
+                }
                 let mut d = self.disk.lock().unwrap();
                 d.writes.push(name);
                 if name == Block::Layout && d.fail_layout {
@@ -1312,6 +1323,61 @@ async fn looking_for_what_refused_a_deletion_takes_no_longer_than_deleting() {
         let value = json_value(&result.unwrap().value.unwrap()).unwrap();
         assert_eq!(value, json!({"error":"CHANGED","status":412}));
         f.finish().await;
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_save_that_is_stopped_tells_whether_it_was_stored() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        for (write, expected, url) in [
+            // The server is still being asked. That ends at once.
+            (None, Err(StoreStatus::Cancelled), "old"),
+            // The host has the settings already, and does with them what it does.
+            (Some(Ok(())), Ok(StoreStatus::Saved), "new"),
+            (
+                Some(Err(StoreStatus::Unknown)),
+                Err(StoreStatus::Unknown),
+                "old",
+            ),
+        ] {
+            let old = json!({"url":"https://old.invalid"});
+            let mut f = Fixture::new([(Block::Sync, old)], json!({}));
+            let disk = f.flow.backend.disk.clone();
+            let (gate, taken) = oneshot::channel();
+            disk.lock().unwrap().sync_taken = Some(gate);
+            let command = BackupCommand::Configure {
+                settings: bytes(json!({"url":"https://new.invalid"})),
+                reuse_password: false,
+            };
+            {
+                let save = f.flow.backup(command, &mut f.session, Serial::default());
+                tokio::pin!(save);
+                let (asked, storing) = tokio::select! {
+                    _ = &mut save => panic!("ended early"),
+                    held = async {
+                        let (_, asked) = f.calls.recv().await.unwrap();
+                        if write.is_none() {
+                            return (Some(asked), None);
+                        }
+                        assert!(asked.send(SyncReply::Done).is_ok());
+                        (None, Some(taken.await.unwrap()))
+                    } => held,
+                };
+                f.cancel.send_replace(true);
+                if let Some((storing, write)) = storing.zip(write) {
+                    let waited = tokio::time::timeout(Duration::from_secs(1), &mut save).await;
+                    assert!(waited.is_err(), "left before it was known");
+                    storing.send(write).unwrap();
+                }
+                assert_eq!(save.await.map(|r| r.status), expected);
+                drop(asked);
+            }
+            let stored = disk.lock().unwrap().docs[&Block::Sync]["url"].clone();
+            assert_eq!(stored, format!("https://{url}.invalid"));
+            f.finish().await;
+        }
     })
     .await
     .unwrap()

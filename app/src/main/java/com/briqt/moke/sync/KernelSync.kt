@@ -123,10 +123,36 @@ class KernelSync internal constructor(
         SyncOutcome.Failed(SyncError.Storage)
     }
 
-    suspend fun testAndSave(config: WebDavConfig, password: String?): SyncOutcome<Unit> {
+    /**
+     * Checks the server, which completing [stop] ends at once, and then stores the settings in one write. That takes no
+     * stop any more, so the outcome tells what became of it: any failure but [SyncError.Unconfirmed] stored nothing.
+     */
+    suspend fun testAndSave(config: WebDavConfig, password: String?, stop: Job = Job()): SyncOutcome<Unit> {
         val entry = SyncSettings(config, password.orEmpty()).configJson().encodeToByteArray()
+        val admitted = CompletableDeferred<ULong>()
         return try {
-            request(BackupCommand.Configure(entry, password == null)) {}
+            withContext(Dispatchers.Default) {
+                val root = host.storeBinding().second
+                val stopping = launch {
+                    stop.join()
+                    stores.stopBackup(root, admitted.await())
+                }
+                val result = try {
+                    stores.backup(BackupCommand.Configure(entry, password == null), root) { admitted.complete(it) }
+                } finally {
+                    stopping.cancel()
+                }
+                val lost = admitted.isCompleted && host.boundKernel(root) == null
+                when {
+                    result.status == StoreStatus.SAVED || result.status == StoreStatus.UNCHANGED -> SyncOutcome.Ok(Unit)
+                    result.status == StoreStatus.UNKNOWN || lost -> SyncOutcome.Failed(SyncError.Unconfirmed)
+                    else -> SyncOutcome.Failed(result.error())
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            SyncOutcome.Failed(if (admitted.isCompleted) SyncError.Unconfirmed else SyncError.Storage)
         } finally {
             // Reading ends when it fails, and would not notice what is stored now, whether or not that was confirmed.
             retryConfig()
