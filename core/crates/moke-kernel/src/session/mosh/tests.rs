@@ -544,6 +544,38 @@ mod bootstrap {
         );
     }
 
+    /// The command never came to its end: what the attempt hears tells a lost
+    /// connection and a refused command from a server that took too long.
+    #[tokio::test(start_paused = true)]
+    async fn a_bootstrap_that_breaks_off_does_not_end_as_a_timeout() {
+        use moke_ssh::IoKind;
+        let refused = SshError::Protocol {
+            reason: "exec request refused".into(),
+        };
+        let lost = SshError::Io {
+            kind: IoKind::Reset,
+        };
+        for (error, expected) in [
+            (lost, "lost"),
+            (SshError::Cancelled, "lost"),
+            (refused, "failed"),
+        ] {
+            let mut waiting = Some(oneshot::channel().0);
+            let run = |_| async {
+                sleep(Duration::from_secs(3)).await;
+                Err(error)
+            };
+            let capture = |_, _| async { unreachable!("there is no server to prove") };
+            let (result, identity, _) = conclude(run, capture, NONCE, &mut waiting, None).await;
+            let heard = match result {
+                Booted::Lost => "lost",
+                Booted::Failed(None) => "failed",
+                _ => "something else",
+            };
+            assert_eq!((heard, identity), (expected, None));
+        }
+    }
+
     /// The bootstrap connection as the cleanup sees it, with a slow shell
     /// before every command.
     #[derive(Default)]

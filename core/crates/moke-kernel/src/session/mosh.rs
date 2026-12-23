@@ -408,6 +408,8 @@ enum Booted {
     Server(remote::Connect),
     Missing,
     Timeout,
+    /// The connection went before the command came to its end.
+    Lost,
     Failed(Option<u32>),
 }
 
@@ -466,9 +468,12 @@ where
     };
     let now = tokio::time::Instant::now();
     let budget = now + PROOF;
-    let Ok(Some((result, pid))) = outcome
-    else {
-        return (Booted::Timeout, None, budget);
+    let (result, pid) = match outcome {
+        Ok(Some(ended)) => ended,
+        Ok(None) => return (Booted::Timeout, None, budget),
+        // The server refused to run a command at all.
+        Err(SshError::Protocol { .. }) => return (Booted::Failed(None), None, budget),
+        Err(_) => return (Booted::Lost, None, budget),
     };
     let waited = waiting.as_ref().is_some_and(|reply| !reply.is_closed());
     let by = if waited { now + slot::COMMAND } else { budget };
@@ -673,6 +678,13 @@ impl Start {
             }
             Booted::Timeout => {
                 return Err(failed("MoshTimeout", text.bootstrap_timeout.clone()).await);
+            }
+            // As when any other step loses it.
+            Booted::Lost => {
+                return Err(SshError::Io {
+                    kind: IoKind::Reset,
+                }
+                .into());
             }
             Booted::Failed(status) => {
                 return Err(failed("MoshUnparsed", text.unparsed("", status)).await);
