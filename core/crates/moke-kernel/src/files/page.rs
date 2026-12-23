@@ -8,7 +8,7 @@
 //! starts, a running change is driven to its classified end and its result
 //! kept by serial, and the connection is aborted.
 use super::{
-    fault::{Dialed, FileError},
+    fault::{Dialed, FileError, refused},
     local::{CreateKind, Lane, Local, Opened},
     registry::{Claim, Retained},
     remote::{Connection, Connector, Remote, RemoteFile, Stop, connect_expecting},
@@ -16,8 +16,8 @@ use super::{
 use crate::executor::{Owner, Phase, Pools, Rejection, Work};
 use moke_domain::{
     EntryKind, PreviewFormat, PreviewRead, TransferDigest, entry_kind, join_remote_path,
-    permissions_text, plan_preview, remote_name, remote_parent, safe_entry_name, trim_entry_name,
-    valid_entry_name,
+    normalize_remote_path, permissions_text, plan_preview, remote_name, safe_entry_name,
+    stands_for_directory, trim_entry_name, valid_entry_name,
 };
 use moke_ssh::{
     HostKeys, IoKind, SftpAttrs, SshError,
@@ -67,9 +67,66 @@ pub struct Entry {
     pub mode: Option<u32>,
 }
 
+/// A directory as it was listed. A link on the way to it that is pointed
+/// elsewhere, before or during a change, takes nothing along.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Directory {
+    /// The path it was asked for by, which it is shown with.
+    pub path: String,
+    /// The path what it holds is changed below: its own, free of links, where
+    /// that surely names the same directory, otherwise `path`.
+    pub own: String,
+    /// Where its server says that `path` leads, or `None` if it does not say.
+    /// Nothing is changed once it says another place.
+    pub leads: Option<String>,
+}
+impl Directory {
+    /// Where the entry `name` is changed.
+    fn entry(&self, name: &str) -> String {
+        join_remote_path(&self.own, name)
+    }
+    /// The path the entry `name` is shown with.
+    fn shown(&self, name: &str) -> String {
+        join_remote_path(&self.path, name)
+    }
+
+    /// The answer to `question` about something in it, if its path still
+    /// leads to it. Both are asked at once.
+    async fn look<R: Remote, T>(
+        &self,
+        remote: &R,
+        question: impl Future<Output = Result<T, FileError>>,
+    ) -> Result<T, FileError> {
+        let Some(leads) = &self.leads else {
+            return question.await;
+        };
+        let (now, answer) = tokio::join!(remote.canonicalize(&self.path), question);
+        match now {
+            Ok(now) if now == *leads => answer,
+            Err(error) if !refused(&error) => Err(operation(error)),
+            // It leads elsewhere, or its server does not tell any more.
+            Ok(_) | Err(_) => Err(FileError::Stale),
+        }
+    }
+
+    /// Asked before each step of a deletion that takes many: whether it still
+    /// goes on in here. Below its own path it does. Where `path` has to do, a
+    /// link on the way may be pointed elsewhere at any time, and this costs a
+    /// round trip. One that is turned after the answer is not noticed, nor is
+    /// anything on a server that does not say where a path leads.
+    async fn hold<R: Remote>(&self, remote: &R) -> Result<(), FileError> {
+        if self.leads.as_ref() == Some(&self.own) {
+            return Ok(());
+        }
+        let held = self.look(remote, async { Ok(()) }).await;
+        held.map_err(partly_deleted)
+    }
+}
+
 /// What a directory holds and who said so.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Listing {
+    pub directory: Directory,
     pub entries: Vec<Entry>,
     pub server: HostKeys,
 }
@@ -154,23 +211,26 @@ pub struct Progress {
     pub total: i64,
 }
 
-/// A change to the remote file system, kept by the caller's serial.
+/// A change to the remote file system, kept by the caller's serial. All but a
+/// save are made in a directory that was listed, while its path leads there.
 pub enum Change {
     Mkdir {
-        path: String,
+        dir: Directory,
+        name: String,
     },
     Create {
-        dir: String,
+        dir: Directory,
         name: String,
     },
     Rename {
-        parent: String,
+        dir: Directory,
         current: String,
         name: String,
     },
     /// Deletes the entry itself, a real directory with all it holds.
     Delete {
-        path: String,
+        dir: Directory,
+        name: String,
         /// What it was listed with.
         mode: Option<u32>,
     },
@@ -211,7 +271,7 @@ enum Job {
     Canonicalize(String, Reply<String>),
     List(String, Reply<Listing>),
     Stat(String, Reply<Option<Stat>>),
-    Inspect(String, HostKeys, Reply<Option<SftpAttrs>>),
+    Inspect(Directory, String, HostKeys, Reply<Option<SftpAttrs>>),
     Snapshot(String, Reply<Snapshot>),
     Preview {
         path: String,
@@ -245,7 +305,7 @@ impl Job {
             Self::Canonicalize(_, r) => r.is_closed(),
             Self::List(_, r) => r.is_closed(),
             Self::Stat(_, r) => r.is_closed(),
-            Self::Inspect(_, _, r) => r.is_closed(),
+            Self::Inspect(_, _, _, r) => r.is_closed(),
             Self::Snapshot(_, r) => r.is_closed(),
             Self::Preview { reply, .. } => reply.is_closed(),
             Self::Tail(_, r) => r.is_closed(),
@@ -369,14 +429,15 @@ impl Page {
     pub async fn stat(&self, path: String) -> Result<Option<Stat>, FileError> {
         self.ask(|r| Job::Stat(path, r)).await
     }
-    /// The entry itself, not a link's target, or `None` when missing. Only
-    /// `server` is asked, where a file is about to be put.
+    /// The entry `name` of `dir` itself, not a link's target, or `None` when
+    /// missing. Only `server` is asked, where a file is about to be put.
     pub async fn inspect(
         &self,
-        path: String,
+        dir: Directory,
+        name: String,
         server: HostKeys,
     ) -> Result<Option<SftpAttrs>, FileError> {
-        self.ask(|r| Job::Inspect(path, server, r)).await
+        self.ask(|r| Job::Inspect(dir, name, server, r)).await
     }
     pub async fn snapshot(&self, path: String) -> Result<Snapshot, FileError> {
         self.ask(|r| Job::Snapshot(path, r)).await
@@ -734,12 +795,13 @@ impl<C: Connector, L: Local> Actor<C, L> {
                     .await;
                 let _ = reply.send(result);
             }
-            Job::Inspect(path, server, reply) => {
+            Job::Inspect(dir, name, server, reply) => {
                 let active = || !reply.is_closed();
+                let path = dir.entry(&name);
+                let (dir, path) = (&dir, &path);
                 let result = self
-                    .browse_of(Some(&server), &active, &Stop::default(), |r| {
-                        let path = path.clone();
-                        async move { lstat_or_none(&*r, &path).await }
+                    .browse_of(Some(&server), &active, &Stop::default(), |r| async move {
+                        dir.look(&*r, lstat_or_none(&*r, path)).await
                     })
                     .await;
                 let _ = reply.send(result);
@@ -808,18 +870,17 @@ impl<C: Connector, L: Local> Actor<C, L> {
 
     async fn apply(&self, server: &HostKeys, change: Change) -> Result<Changed, FileError> {
         match change {
-            Change::Mkdir { path } => {
-                let parent = if path.starts_with('/') {
-                    remote_parent(&path)
-                } else {
-                    ".".into()
-                };
+            Change::Mkdir { dir, name } => {
+                if !valid_entry_name(&name) {
+                    return Ok(Changed::Invalid);
+                }
+                let path = dir.entry(trim_entry_name(&name));
                 self.change(
                     None,
                     server,
                     |r| {
-                        let parent = parent.clone();
-                        async move { r.lstat(&parent).await.map(|_| ()).map_err(operation) }
+                        let dir = dir.clone();
+                        async move { dir.look(&*r, lstat(&*r, &dir.own)).await }
                     },
                     |r, _| async move {
                         r.mkdir(&path, None).await.map_err(operation)?;
@@ -832,23 +893,20 @@ impl<C: Connector, L: Local> Actor<C, L> {
                 if !valid_entry_name(&name) {
                     return Ok(Changed::Invalid);
                 }
-                let name = trim_entry_name(&name).to_owned();
+                let name = trim_entry_name(&name);
+                let (path, shown) = (dir.entry(name), dir.shown(name));
                 self.change(
                     None,
                     server,
                     |r| {
                         let dir = dir.clone();
-                        async move { r.lstat(&dir).await.map(|_| ()).map_err(operation) }
+                        async move { dir.look(&*r, lstat(&*r, &dir.own)).await }
                     },
-                    |r, _| create(r, join_remote_path(&dir, &name)),
+                    |r, _| create(r, path, shown),
                 )
                 .await
             }
-            Change::Rename {
-                parent,
-                current,
-                name,
-            } => {
+            Change::Rename { dir, current, name } => {
                 // The name arrives trimmed, as the rename dialog checked it.
                 if !safe_entry_name(&current)
                     || !valid_entry_name(&name)
@@ -856,35 +914,38 @@ impl<C: Connector, L: Local> Actor<C, L> {
                 {
                     return Ok(Changed::Invalid);
                 }
-                let old = join_remote_path(&parent, &current);
-                let new = join_remote_path(&parent, &name);
+                let (old, new, shown) = (dir.entry(&current), dir.entry(&name), dir.shown(&name));
                 if old == new {
-                    return Ok(Changed::Path(new));
+                    return Ok(Changed::Path(shown));
                 }
                 let source = old.clone();
                 self.change(
                     None,
                     server,
                     move |r| {
-                        let old = source.clone();
-                        async move { r.lstat(&old).await.map(|_| ()).map_err(operation) }
+                        let (dir, old) = (dir.clone(), source.clone());
+                        async move { dir.look(&*r, lstat(&*r, &old)).await }
                     },
                     |r, _| async move {
                         r.rename(&old, &new, false).await.map_err(operation)?;
-                        Ok(Changed::Path(new))
+                        Ok(Changed::Path(shown))
                     },
                 )
                 .await
             }
-            Change::Delete { path, mode } => {
-                let target = path.clone();
+            Change::Delete { dir, name, mode } => {
+                if !safe_entry_name(&name) {
+                    return Ok(Changed::Invalid);
+                }
+                let path = dir.entry(&name);
+                let (listed, target) = (dir.clone(), path.clone());
                 self.change(
                     None,
                     server,
                     move |r| {
-                        let path = target.clone();
+                        let (dir, path) = (listed.clone(), target.clone());
                         async move {
-                            let now = r.lstat(&path).await.map_err(operation)?;
+                            let now = dir.look(&*r, lstat(&*r, &path)).await?;
                             // The user was asked about the type that was listed.
                             if same_type(mode, now.mode) {
                                 Ok(())
@@ -895,7 +956,7 @@ impl<C: Connector, L: Local> Actor<C, L> {
                     },
                     |r, ()| async move {
                         if entry_kind(mode) == EntryKind::Directory {
-                            delete_tree(&*r, path, 0).await?;
+                            delete_tree(&*r, &dir, path, 0).await?;
                         } else {
                             r.remove(&path).await.map_err(operation)?;
                         }
@@ -1352,7 +1413,22 @@ async fn tail<R: Remote>(
 const YIELD_EVERY: usize = 1024;
 
 async fn list<R: Remote>(remote: Arc<R>, path: String) -> Result<Listing, FileError> {
-    let raw = remote.list(&path).await.map_err(operation)?;
+    // Asked in one go, for where it leads first. Most servers answer in order:
+    // if a link is pointed elsewhere in between, that is then found out of date
+    // before anything is changed. One pointed there and back is not noticed.
+    let (told, raw) = tokio::join!(remote.canonicalize(&path), remote.list(&path));
+    let raw = raw.map_err(operation)?;
+    let leads = match told {
+        Ok(leads) => Some(leads),
+        // A path that is not text says as little as none.
+        Err(SshError::Protocol { .. }) => None,
+        Err(error) if refused(&error) => None,
+        Err(error) => return Err(operation(error)),
+    };
+    let own = match &leads {
+        Some(real) if stands_for(&*remote, real, &path).await? => real.clone(),
+        _ => path.clone(),
+    };
     let mut entries = Vec::new();
     for (index, item) in raw.into_iter().enumerate() {
         if index > 0 && index % YIELD_EVERY == 0 {
@@ -1382,26 +1458,53 @@ async fn list<R: Remote>(remote: Arc<R>, path: String) -> Result<Listing, FileEr
         });
     }
     Ok(Listing {
+        directory: Directory { path, own, leads },
         entries,
         server: remote.host_keys(),
     })
 }
 
+/// Whether `real` surely names the directory `path`, which it was resolved
+/// from. Not every server resolves a path the way it opens it.
+async fn stands_for<R: Remote>(remote: &R, real: &str, path: &str) -> Result<bool, FileError> {
+    if !stands_for_directory(path, real) {
+        return Ok(false);
+    }
+    if real == normalize_remote_path(path) {
+        return Ok(true);
+    }
+    match tokio::join!(remote.stat(path), remote.stat(real)) {
+        (Ok(shown), Ok(own)) => {
+            Ok(shown == own && own.mtime.is_some() && entry_kind(own.mode) == EntryKind::Directory)
+        }
+        (Err(error), _) | (_, Err(error)) if !refused(&error) => Err(operation(error)),
+        _ => Ok(false),
+    }
+}
+
 /// Whether an entry still has the type it was `listed` with. A server that
 /// tells no types when it lists gives nothing to compare: such an entry is
-/// shown as a file, and removing it never takes a directory along.
+/// shown as a file, and what is there now is removed by itself. If that is a
+/// link, it goes and its target stays, as with one that was listed as such.
 fn same_type(listed: Option<u32>, now: Option<u32>) -> bool {
     const TYPE: u32 = 0o170000;
     listed.is_none_or(|listed| now.is_some_and(|now| (listed ^ now) & TYPE == 0))
 }
 
-/// An entry changed while the directory that holds it was being deleted.
-fn replaced() -> FileError {
-    operation(SshError::Sftp { status: FAILURE })
+/// What is reported once some of a directory may be gone already.
+fn partly_deleted(error: FileError) -> FileError {
+    match error {
+        FileError::Stale => FileError::PartlyDeleted,
+        error => error,
+    }
 }
 
 fn missing(error: &SshError) -> bool {
     matches!(error, SshError::Sftp { status } if *status == NO_SUCH_FILE)
+}
+
+async fn lstat<R: Remote>(remote: &R, path: &str) -> Result<SftpAttrs, FileError> {
+    remote.lstat(path).await.map_err(operation)
 }
 
 async fn lstat_or_none<R: Remote>(remote: &R, path: &str) -> Result<Option<SftpAttrs>, FileError> {
@@ -1462,8 +1565,13 @@ async fn snapshot<R: Remote>(remote: Arc<R>, path: String) -> Result<Snapshot, F
     })
 }
 
-/// Creates an empty file exclusively, failing on any existing entry.
-async fn create<R: Remote>(remote: Arc<R>, path: String) -> Result<Changed, FileError> {
+/// Creates an empty file exclusively, failing on any existing entry. It is
+/// known by the path it is `shown` with from then on.
+async fn create<R: Remote>(
+    remote: Arc<R>,
+    path: String,
+    shown: String,
+) -> Result<Changed, FileError> {
     if lstat_or_none(&*remote, &path).await?.is_some() {
         return Ok(Changed::Exists);
     }
@@ -1486,12 +1594,22 @@ async fn create<R: Remote>(remote: Arc<R>, path: String) -> Result<Changed, File
         }
         Err(error) => return Err(operation(error)),
     }
-    Ok(Changed::Created(snapshot(remote, path).await?))
+    let mut created = snapshot(remote, path).await?;
+    if let Some(evidence) = &mut created.evidence {
+        evidence.path.clone_from(&shown);
+    }
+    created.path = shown;
+    Ok(Changed::Created(created))
 }
 
 /// Deletes a real directory post-order. Children are typed by the listing
 /// itself, so a link is removed and never followed.
-async fn delete_tree<R: Remote>(remote: &R, dir: String, depth: usize) -> Result<(), FileError> {
+async fn delete_tree<R: Remote>(
+    remote: &R,
+    listed: &Directory,
+    dir: String,
+    depth: usize,
+) -> Result<(), FileError> {
     if depth >= MAX_DELETE_DEPTH {
         return Err(operation(SshError::Protocol {
             reason: "maximum directory depth exceeded".into(),
@@ -1508,18 +1626,20 @@ async fn delete_tree<R: Remote>(remote: &R, dir: String, depth: usize) -> Result
             }));
         }
         let path = join_remote_path(&dir, &child.name);
+        listed.hold(remote).await?;
         if entry_kind(child.attrs.mode) == EntryKind::Directory {
             // The listing may be older than the entry: enter only a directory
             // that is still real, without following a link.
             let now = remote.lstat(&path).await.map_err(operation)?;
             if entry_kind(now.mode) != EntryKind::Directory {
-                return Err(replaced());
+                return Err(FileError::PartlyDeleted);
             }
-            Box::pin(delete_tree(remote, path, depth + 1)).await?;
+            Box::pin(delete_tree(remote, listed, path, depth + 1)).await?;
         } else {
             remote.remove(&path).await.map_err(operation)?;
         }
     }
+    listed.hold(remote).await?;
     remote.rmdir(&dir).await.map_err(operation)
 }
 
@@ -1635,6 +1755,28 @@ mod tests {
             jump: None,
         }
     }
+    /// A directory whose server does not say where its path leads.
+    fn unresolved(path: &str) -> Directory {
+        Directory {
+            path: path.into(),
+            own: path.into(),
+            leads: None,
+        }
+    }
+    fn split(path: &str) -> (Directory, String) {
+        (
+            unresolved(&moke_domain::remote_parent(path)),
+            remote_name(path),
+        )
+    }
+    fn mkdir_at(path: &str) -> Change {
+        let (dir, name) = split(path);
+        Change::Mkdir { dir, name }
+    }
+    fn delete_at(path: &str, mode: Option<u32>) -> Change {
+        let (dir, name) = split(path);
+        Change::Delete { dir, name, mode }
+    }
     fn save(request: SaveRequest) -> Change {
         Change::Save {
             request,
@@ -1732,39 +1874,21 @@ mod tests {
         fs.fail("lstat", reset());
         fs.fail("mkdir", reset());
         let kept = page
-            .change(
-                1,
-                server("first"),
-                Change::Mkdir {
-                    path: "/home/u/d".into(),
-                },
-            )
+            .change(1, server("first"), mkdir_at("/home/u/d"))
             .await
             .unwrap();
         assert!(matches!(*kept, Err(FileError::Operation { .. })));
         assert_eq!((fs.calls("mkdir"), fs.connections()), (1, connections + 1));
         // The same serial returns the kept result and never runs again.
         let again = page
-            .change(
-                1,
-                server("first"),
-                Change::Mkdir {
-                    path: "/home/u/d".into(),
-                },
-            )
+            .change(1, server("first"), mkdir_at("/home/u/d"))
             .await
             .unwrap();
         assert!(Arc::ptr_eq(&kept, &again));
         assert_eq!(fs.calls("mkdir"), 1);
         assert!(page.ack(1));
         let kept = page
-            .change(
-                2,
-                server("first"),
-                Change::Mkdir {
-                    path: "/home/u/d".into(),
-                },
-            )
+            .change(2, server("first"), mkdir_at("/home/u/d"))
             .await
             .unwrap();
         assert!(matches!(*kept, Ok(Changed::Done)));
@@ -1780,7 +1904,7 @@ mod tests {
         let change = |serial| {
             let page = page.clone();
             let path = format!("/home/u/d{serial}");
-            tokio::spawn(async move { page.change(serial, server("first"), Change::Mkdir { path }).await })
+            tokio::spawn(async move { page.change(serial, server("first"), mkdir_at(&path)).await })
         };
         let long = REUSED_CHECK * 2;
         // A connection just made has shown that it works.
@@ -1935,16 +2059,7 @@ mod tests {
             fs.entered("save", 1).await;
             let queued = tokio::spawn({
                 let page = page.clone();
-                async move {
-                    page.change(
-                        2,
-                        server("first"),
-                        Change::Mkdir {
-                            path: "/home/u/q".into(),
-                        },
-                    )
-                    .await
-                }
+                async move { page.change(2, server("first"), mkdir_at("/home/u/q")).await }
             });
             tokio::task::yield_now().await;
             // Closing aborts the connection under the running save.
@@ -2142,25 +2257,22 @@ mod tests {
         fs.file("/home/u/a", b"a");
         // An empty directory tells as well who it is of.
         let listed = page.list("/home/u/empty".into()).await.unwrap();
-        assert_eq!((listed.entries.len(), &listed.server), (0, &server("first")));
-        let path = || "/home/u/a".to_owned();
-        let changes: [fn(String) -> Change; 4] = [
-            |path| Change::Delete {
-                path,
-                mode: Some(0o100644),
-            },
-            |_| Change::Rename {
-                parent: HOME.into(),
+        assert_eq!(
+            (listed.entries.len(), &listed.server),
+            (0, &server("first"))
+        );
+        let changes: [fn() -> Change; 4] = [
+            || delete_at("/home/u/a", Some(0o100644)),
+            || Change::Rename {
+                dir: unresolved(HOME),
                 current: "a".into(),
                 name: "b".into(),
             },
-            |_| Change::Create {
-                dir: HOME.into(),
+            || Change::Create {
+                dir: unresolved(HOME),
                 name: "new".into(),
             },
-            |_| Change::Mkdir {
-                path: "/home/u/made".into(),
-            },
+            || mkdir_at("/home/u/made"),
         ];
         let asked = |fs: &Fs| ["lstat", "remove", "rename", "open", "mkdir"].map(|op| fs.calls(op));
         let before = asked(&fs);
@@ -2171,7 +2283,10 @@ mod tests {
                 // The address leads to another machine. Either the change has
                 // to dial, or a listing was let on to that machine before.
                 fs.fail("opendir", reset());
-                assert_eq!(page.list(HOME.into()).await.unwrap().server, server("second"));
+                assert_eq!(
+                    page.list(HOME.into()).await.unwrap().server,
+                    server("second")
+                );
                 if !connected {
                     fs.fail("opendir", reset());
                     fs.fail("opendir", reset());
@@ -2180,31 +2295,39 @@ mod tests {
                 let dialed = fs.connections();
                 serial += 1;
                 let kept = page
-                    .change(serial, listed.server.clone(), change(path()))
+                    .change(serial, listed.server.clone(), change())
                     .await
                     .unwrap();
                 assert!(matches!(*kept, Err(FileError::OtherServer)), "{kept:?}");
                 assert_eq!(fs.connections(), dialed);
                 page.list(HOME.into()).await.unwrap();
-                let upload = page.inspect(path(), listed.server.clone()).await;
+                let upload = page
+                    .inspect(unresolved(HOME), "a".into(), listed.server.clone())
+                    .await;
                 assert!(matches!(upload, Err(FileError::OtherServer)));
             }
         }
         // Nor is one made for a listing whose server is not known.
         page.list(HOME.into()).await.unwrap();
         serial += 1;
-        let unknown = page.change(serial, server(""), changes[0](path()));
-        assert!(matches!(*unknown.await.unwrap(), Err(FileError::OtherServer)));
+        let unknown = page.change(serial, server(""), changes[0]());
+        assert!(matches!(
+            *unknown.await.unwrap(),
+            Err(FileError::OtherServer)
+        ));
         assert_eq!(asked(&fs), before);
         // The machine that listed it is back.
         fs.host_keys(server("first"));
         for change in changes.into_iter().rev() {
             serial += 1;
-            let kept = page.change(serial, listed.server.clone(), change(path()));
+            let kept = page.change(serial, listed.server.clone(), change());
             let kept = kept.await.unwrap();
-            if matches!(change(path()), Change::Delete { .. }) {
+            if matches!(change(), Change::Delete { .. }) {
                 // It was renamed just now.
-                assert!(matches!(*kept, Err(FileError::Operation { .. })), "{kept:?}");
+                assert!(
+                    matches!(*kept, Err(FileError::Operation { .. })),
+                    "{kept:?}"
+                );
             } else {
                 assert!(kept.is_ok(), "{kept:?}");
             }
@@ -2307,7 +2430,10 @@ mod tests {
                 review_only,
             };
             let serial = serial.fetch_add(1, Ordering::AcqRel) + 1;
-            let kept = page.change(serial, server("first"), save(request)).await.unwrap();
+            let kept = page
+                .change(serial, server("first"), save(request))
+                .await
+                .unwrap();
             let Ok(Changed::Saved {
                 result: SaveResult::Conflict { .. },
                 content,
@@ -2359,13 +2485,8 @@ mod tests {
         const DIR: u32 = 0o040755;
         let delete = |serial, path: &str, mode| {
             let page = page.clone();
-            let path = path.to_owned();
-            async move {
-                let mode = Some(mode);
-                page.change(serial, server("first"), Change::Delete { path, mode })
-                    .await
-                    .unwrap()
-            }
+            let change = delete_at(path, Some(mode));
+            async move { page.change(serial, server("first"), change).await.unwrap() }
         };
         assert!(matches!(
             *delete(1, "/home/u/t", DIR).await,
@@ -2409,7 +2530,7 @@ mod tests {
         fs.release("lstat");
         assert!(matches!(
             *deleting.await.unwrap(),
-            Err(FileError::Operation { .. })
+            Err(FileError::PartlyDeleted)
         ));
         assert_eq!(fs.calls("opendir"), opened + 1);
         assert!(fs.node("/etc/passwd").is_some());
@@ -2458,7 +2579,7 @@ mod tests {
                     serial,
                     server("first"),
                     Change::Create {
-                        dir: HOME.into(),
+                        dir: unresolved(HOME),
                         name,
                     },
                 )
@@ -2478,7 +2599,7 @@ mod tests {
                 9,
                 server("first"),
                 Change::Rename {
-                    parent: HOME.into(),
+                    dir: unresolved(HOME),
                     current: "n".into(),
                     name: "m".into(),
                 },
@@ -2517,10 +2638,7 @@ mod tests {
                 let looks = fs.calls("lstat");
                 let log = fs.log().len();
                 serial += 1;
-                let delete = Change::Delete {
-                    path: entry.path,
-                    mode: entry.mode,
-                };
+                let delete = delete_at(&entry.path, entry.mode);
                 let kept = page.change(serial, server("first"), delete).await.unwrap();
                 assert_eq!(fs.calls("lstat"), looks + 1);
                 let case = format!("{listed} {now}: {kept:?}");
@@ -2535,11 +2653,283 @@ mod tests {
             }
         }
         assert!(fs.node("/etc").is_some());
+        // A listing without types shows a link as a file. It goes by itself.
+        fs.link(path, "/etc");
+        let kept = page
+            .change(100, server("first"), delete_at(path, None))
+            .await
+            .unwrap();
+        assert!(matches!(*kept, Ok(Changed::Done)), "{kept:?}");
+        assert_eq!(fs.log().last().unwrap(), "remove /home/u/e");
+        assert!(fs.node("/etc").is_some());
         // Types nobody told are no reason to refuse what always worked; one
         // that was told and is not any more leaves nothing to go by.
         assert!(same_type(None, None) && same_type(None, Some(0o100600)));
         assert!(!same_type(Some(0o100600), None));
         assert!(!same_type(Some(0o010600), Some(0o140600)));
+    }
+
+    /// Two directories that hold the same names, and a link to the first.
+    fn releases(fs: &Fs) {
+        for name in ["a", "b"] {
+            let dir = format!("/srv/{name}");
+            fs.dir(&dir);
+            fs.file(&format!("{dir}/notes"), b"x");
+            fs.dir(&format!("{dir}/cache"));
+            fs.file(&format!("{dir}/cache/{name}1"), b"x");
+            fs.file(&format!("{dir}/cache/{name}2"), b"x");
+        }
+        fs.link("/srv/current", "/srv/a");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_change_stays_in_the_directory_that_was_listed() {
+        crate::files::fake::bounded(change_below_a_link()).await;
+    }
+
+    async fn change_below_a_link() {
+        let Harness { fs, page, .. } = harness();
+        releases(&fs);
+        let shown = "/srv/current";
+        let serial = AtomicU64::new(0);
+        let send = |change| {
+            let page = page.clone();
+            let serial = serial.fetch_add(1, Ordering::AcqRel) + 1;
+            tokio::spawn(async move { page.change(serial, server("first"), change).await.unwrap() })
+        };
+        let list = async || {
+            let listed = page.list(shown.into()).await.unwrap();
+            assert_eq!(listed.directory.path, shown);
+            assert!(
+                listed
+                    .entries
+                    .iter()
+                    .any(|e| e.path == "/srv/current/cache")
+            );
+            listed.directory
+        };
+        let changes: [fn(Directory) -> Change; 4] = [
+            |dir| Change::Mkdir {
+                dir,
+                name: "made".into(),
+            },
+            |dir| Change::Create {
+                dir,
+                name: "new".into(),
+            },
+            |dir| Change::Rename {
+                dir,
+                current: "notes".into(),
+                name: "old".into(),
+            },
+            |dir| Change::Delete {
+                dir,
+                name: "cache".into(),
+                mode: Some(0o040755),
+            },
+        ];
+        let first = list().await;
+        assert_eq!(first.own, "/srv/a");
+
+        // The link is pointed elsewhere while the user is asked, or the
+        // server does not tell any more where it leads.
+        fs.link(shown, "/srv/b");
+        let (paths, log) = (fs.paths(), fs.log());
+        for change in changes {
+            let kept = send(change(first.clone())).await.unwrap();
+            assert!(matches!(*kept, Err(FileError::Stale)), "{kept:?}");
+        }
+        let upload = page.inspect(first.clone(), "notes".into(), server("first"));
+        assert_eq!(upload.await, Err(FileError::Stale));
+        fs.link(shown, "/srv/a");
+        for told in [NO_SUCH_FILE, 3, FAILURE, 8] {
+            fs.fail("canonicalize", status(told));
+            let kept = send(changes[3](first.clone())).await.unwrap();
+            assert!(matches!(*kept, Err(FileError::Stale)), "{told}: {kept:?}");
+        }
+        assert_eq!((fs.paths(), fs.log()), (paths, log));
+
+        // Listed again it is the second one, still shown by the same paths.
+        fs.link(shown, "/srv/b");
+        let second = list().await;
+        assert_eq!(second.own, "/srv/b");
+        let upload = page.inspect(second.clone(), "notes".into(), server("first"));
+        assert!(upload.await.unwrap().is_some());
+        for change in changes {
+            let kept = send(change(second.clone())).await.unwrap();
+            match &*kept {
+                Ok(Changed::Done) => {}
+                Ok(Changed::Path(path)) => assert_eq!(path, "/srv/current/old"),
+                Ok(Changed::Created(new)) => {
+                    let evidence = new.evidence.as_ref().unwrap();
+                    assert_eq!(
+                        (&*new.path, &*evidence.path),
+                        ("/srv/current/new", &*new.path)
+                    );
+                }
+                _ => panic!("{kept:?}"),
+            }
+        }
+        let holds = |dir: &str| {
+            let below = format!("{dir}/");
+            let paths = fs.paths();
+            let names = paths.iter().filter_map(|p| p.strip_prefix(&below));
+            names.collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(holds("/srv/a"), "cache cache/a1 cache/a2 notes");
+        assert_eq!(holds("/srv/b"), "made new old");
+
+        // Pointed elsewhere in the middle of a deletion.
+        releases(&fs);
+        let first = list().await;
+        let removed = fs.calls("remove");
+        fs.hold("remove");
+        let deleting = send(changes[3](first));
+        fs.entered("remove", removed + 1).await;
+        fs.link(shown, "/srv/b");
+        fs.release("remove");
+        assert!(matches!(*deleting.await.unwrap(), Ok(Changed::Done)));
+        assert_eq!(holds("/srv/a"), "notes");
+        assert_eq!(
+            holds("/srv/b"),
+            "cache cache/b1 cache/b2 made new notes old"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_that_cannot_tell_where_a_path_leads_loses_nothing() {
+        crate::files::fake::bounded(change_without_real_paths()).await;
+    }
+
+    async fn change_without_real_paths() {
+        let Harness { fs, page, .. } = harness();
+        fs.dir("/srv");
+        fs.link("/proc/7/root", "/srv/a");
+        let whole = |dir| Change::Delete {
+            dir,
+            name: "cache".into(),
+            mode: Some(0o040755),
+        };
+        let mut serial = 0;
+        let mut delete = async |dir: &Directory| {
+            serial += 1;
+            let change = whole(dir.clone());
+            let kept = page.change(serial, server("first"), change).await.unwrap();
+            assert!(matches!(*kept, Ok(Changed::Done)), "{dir:?}: {kept:?}");
+            assert!(fs.node("/srv/a/cache").is_none());
+        };
+        let not_text = SshError::Protocol { reason: "x".into() };
+        // No such request, not allowed, or not text. Nothing can be compared.
+        for (path, told) in [
+            ("/srv/a", status(8)),
+            ("/srv/a", status(3)),
+            ("/srv/current", not_text),
+        ] {
+            releases(&fs);
+            fs.fail("canonicalize", told);
+            let listed = page.list(path.into()).await.unwrap().directory;
+            assert_eq!(listed, unresolved(path));
+            let asked = fs.calls("canonicalize");
+            delete(&listed).await;
+            assert_eq!(fs.calls("canonicalize"), asked);
+        }
+        // What it tells may be another directory, or a name of no use. It
+        // still shows when the path leads elsewhere.
+        for path in ["/srv/current", "/proc/7/root"] {
+            releases(&fs);
+            if path == "/srv/current" {
+                fs.fail("stat", status(NO_SUCH_FILE));
+            }
+            let listed = page.list(path.into()).await.unwrap().directory;
+            assert_eq!(listed.own, path);
+            assert_eq!(listed.leads.as_deref(), Some("/srv/a"));
+            let name = "notes".to_owned();
+            fs.link(path, "/srv/b");
+            let elsewhere = page.inspect(listed.clone(), name.clone(), server("first"));
+            assert_eq!(elsewhere.await, Err(FileError::Stale));
+            fs.link(path, "/srv/a");
+            let back = page.inspect(listed.clone(), name, server("first"));
+            assert!(back.await.unwrap().is_some());
+            // Pointed elsewhere after the first of two files is gone.
+            let removed = fs.calls("remove");
+            fs.hold("remove");
+            let deleting = tokio::spawn({
+                let (page, dir) = (page.clone(), listed.clone());
+                async move {
+                    page.change(100 + removed as u64, server("first"), whole(dir))
+                        .await
+                }
+            });
+            fs.entered("remove", removed + 1).await;
+            fs.hold("canonicalize");
+            let asked = fs.calls("canonicalize");
+            fs.release("remove");
+            fs.entered("canonicalize", asked + 1).await;
+            fs.link(path, "/srv/b");
+            fs.release("canonicalize");
+            let kept = deleting.await.unwrap().unwrap();
+            assert!(matches!(*kept, Err(FileError::PartlyDeleted)), "{kept:?}");
+            assert_eq!(fs.calls("remove"), removed + 1);
+            for (path, left) in [
+                ("a/cache/a1", false),
+                ("a/cache/a2", true),
+                ("b/cache/b1", true),
+            ] {
+                assert_eq!(fs.node(&format!("/srv/{path}")).is_some(), left, "{path}");
+            }
+            fs.link(path, "/srv/a");
+            delete(&listed).await;
+        }
+        // A connection that broke says nothing about the server.
+        releases(&fs);
+        let connections = fs.connections();
+        fs.fail("canonicalize", reset());
+        let listed = page.list("/srv/current".into()).await.unwrap().directory;
+        assert_eq!(listed.own, "/srv/a");
+        assert_eq!(fs.connections(), connections + 1);
+        fs.fail("canonicalize", reset());
+        delete(&listed).await;
+        assert_eq!(fs.connections(), connections + 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn where_a_path_leads_is_asked_along_with_the_rest() {
+        crate::files::fake::bounded(ask_together()).await;
+    }
+
+    async fn ask_together() {
+        let Harness { fs, page, .. } = harness();
+        fs.dir("/srv");
+        releases(&fs);
+        for (path, more) in [("/srv/a", 0), ("/srv/current", 2)] {
+            let (opened, stats) = (fs.calls("opendir"), fs.calls("stat"));
+            fs.hold("canonicalize");
+            let listing = tokio::spawn({
+                let page = page.clone();
+                async move { page.list(path.into()).await.unwrap().directory }
+            });
+            fs.entered("opendir", opened + 1).await;
+            fs.release("canonicalize");
+            let dir = listing.await.unwrap();
+            assert_eq!(fs.calls("stat") - stats, more);
+
+            let (looked, renamed) = (fs.calls("lstat"), fs.calls("rename"));
+            fs.hold("canonicalize");
+            let renaming = tokio::spawn({
+                let page = page.clone();
+                let change = Change::Rename {
+                    dir,
+                    current: "notes".into(),
+                    name: format!("notes{more}"),
+                };
+                async move { page.change(more as u64, server("first"), change).await }
+            });
+            fs.entered("lstat", looked + 1).await;
+            assert_eq!(fs.calls("rename"), renamed);
+            fs.release("canonicalize");
+            assert!(renaming.await.unwrap().unwrap().is_ok());
+            fs.file("/srv/a/notes", b"x");
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -2553,13 +2943,7 @@ mod tests {
         } = harness();
         page.connect().await.unwrap();
         let kept = page
-            .change(
-                1,
-                server("first"),
-                Change::Mkdir {
-                    path: "/home/u/a".into(),
-                },
-            )
+            .change(1, server("first"), mkdir_at("/home/u/a"))
             .await
             .unwrap();
         // A sender holds a slot across the close, as an interrupted caller would.
@@ -2568,14 +2952,7 @@ mod tests {
         owner.revoke();
         // The entry refuses new work at once, even before the page drains.
         assert!(matches!(
-            page.change(
-                3,
-                server("first"),
-                Change::Mkdir {
-                    path: "/home/u/c".into()
-                }
-            )
-            .await,
+            page.change(3, server("first"), mkdir_at("/home/u/c")).await,
             Err(FileError::Gone)
         ));
         assert_eq!(page.home().await, Err(FileError::Gone));
@@ -2587,9 +2964,7 @@ mod tests {
         slot.send(Job::Change {
             serial: 2,
             server: server("first"),
-            change: Change::Mkdir {
-                path: "/home/u/b".into(),
-            },
+            change: mkdir_at("/home/u/b"),
         });
         let late = tokio::time::timeout(Duration::from_secs(60), page.outcome(2))
             .await
@@ -2600,13 +2975,7 @@ mod tests {
         assert_eq!(fs.calls("mkdir"), 1);
         // Kept results stay readable after the close.
         let again = page
-            .change(
-                1,
-                server("first"),
-                Change::Mkdir {
-                    path: "/home/u/a".into(),
-                },
-            )
+            .change(1, server("first"), mkdir_at("/home/u/a"))
             .await
             .unwrap();
         assert!(Arc::ptr_eq(&kept, &again));

@@ -99,6 +99,24 @@ pub fn remote_name(path: &str) -> String {
     }
 }
 
+/// Whether `real`, which a server gave as the path of the directory `shown`,
+/// can take its place in the paths of what is in there.
+///
+/// Not below the process file system: a link there leads to a directory that
+/// its text does not name, perhaps in another root, and it is resolved by its
+/// text. Nor where a name added to `real` could be too long for a server,
+/// some of which take no path over 1 KiB, while the way through a link is not.
+pub fn stands_for_directory(shown: &str, real: &str) -> bool {
+    const LONGEST: usize = 1023 - "/".len() - 255;
+    let shown = normalize_remote_path(shown);
+    real.starts_with('/')
+        && !real.contains('\0')
+        && normalize_remote_path(real) == real
+        && shown != "/proc"
+        && !shown.starts_with("/proc/")
+        && (real == shown || real.len() <= LONGEST)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntryKind {
     Regular,
@@ -139,6 +157,32 @@ pub fn permissions_text(mode: Option<u32>, link: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_real_path_stands_for_a_directory_only_where_it_can_be_used() {
+        let long = |length: usize| format!("/{}", "d".repeat(length - 1));
+        for (shown, real, stands) in [
+            ("/srv/current", "/srv/releases/a", true),
+            ("/srv/current/", "/srv/current", true),
+            ("/", "/", true),
+            (".", "/home/u", true),
+            ("/procedures", "/procedures", true),
+            ("/srv/current", "", false),
+            ("/srv/current", "releases/a", false),
+            ("/srv/current", "C:/releases/a", false),
+            ("/srv/current", "//server/share", false),
+            ("/srv/current", "/srv/releases/../a", false),
+            ("/srv/current", "/srv/\0", false),
+            ("/proc", "/proc", false),
+            ("/proc/7/root/etc", "/etc", false),
+            ("/x/../proc/7/cwd", "/home/u", false),
+            ("/srv/current", &long(767), true),
+            ("/srv/current", &long(768), false),
+            (&long(2000), &long(2000), true),
+        ] {
+            assert_eq!(stands_for_directory(shown, real), stands, "{shown} {real}");
+        }
+    }
 
     #[test]
     fn entry_names_and_paths_follow_posix_rules() {

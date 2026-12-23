@@ -668,6 +668,7 @@
     <string name="files_listing_key_cleared">The saved host fingerprint was cleared, so the file list was closed. Refresh to open it again.</string>
     <string name="files_listing_elsewhere">The connection settings or the network login changed, so the file list was loaded again.</string>
     <string name="files_listing_stale">This item or its folder has changed since it was listed. Nothing was changed. Refresh and try again.</string>
+    <string name="files_delete_stopped">The folder changed while it was being deleted, so deleting stopped. Some of it may already be gone. Refresh to see what is left.</string>
     <string name="files_upload_location_changed">The upload location or connection settings changed. Select the files again.</string>
     <string name="files_upload_duplicate_name">Selected files have the same name. Upload them separately or rename them.</string>
     <string name="transfer_download_destination_changed">Connection settings changed. Start a new download.</string>

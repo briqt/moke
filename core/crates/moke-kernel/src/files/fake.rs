@@ -240,12 +240,29 @@ impl Fs {
             mode: Some(mode),
         }
     }
-    fn resolve(&self, path: &str) -> Result<(String, Node), SshError> {
+    /// `path` with the links on the way to its last name followed.
+    fn locate(&self, path: &str) -> String {
         let s = self.state.lock().unwrap();
         let mut path = path.to_owned();
         for _ in 0..8 {
-            match s.nodes.get(&path) {
-                Some(Node::Link { target }) => path = target.clone(),
+            let followed = path.match_indices('/').skip(1).find_map(|(i, _)| {
+                let Some(Node::Link { target }) = s.nodes.get(&path[..i]) else {
+                    return None;
+                };
+                Some(format!("{}{}", target.trim_end_matches('/'), &path[i..]))
+            });
+            match followed {
+                Some(next) => path = next,
+                None => break,
+            }
+        }
+        path
+    }
+    fn resolve(&self, path: &str) -> Result<(String, Node), SshError> {
+        let mut path = self.locate(path);
+        for _ in 0..8 {
+            match self.node(&path) {
+                Some(Node::Link { target }) => path = self.locate(&target),
                 Some(node) => return Ok((path, node.clone())),
                 None => return Err(status(NO_SUCH_FILE)),
             }
@@ -324,7 +341,7 @@ impl Remote for FakeRemote {
     async fn lstat(&self, path: &str) -> Result<SftpAttrs, SshError> {
         self.step("lstat").await?;
         self.fs
-            .node(path)
+            .node(&self.fs.locate(path))
             .map(|n| Fs::attrs(&n))
             .ok_or(status(NO_SUCH_FILE))
     }
@@ -373,6 +390,7 @@ impl Remote for FakeRemote {
     }
     async fn open(&self, path: &str, flags: u32, mode: Option<u32>) -> Result<FakeFile, SshError> {
         self.step("open").await?;
+        let path = &self.fs.locate(path);
         const WRITE: u32 = 2;
         const CREAT: u32 = 8;
         const TRUNC: u32 = 16;
@@ -472,6 +490,7 @@ impl Remote for FakeRemote {
     }
     async fn mkdir(&self, path: &str, mode: Option<u32>) -> Result<(), SshError> {
         self.step("mkdir").await?;
+        let path = &self.fs.locate(path);
         if self.fs.node(path).is_some() {
             return Err(status(FAILURE));
         }
@@ -487,6 +506,7 @@ impl Remote for FakeRemote {
     }
     async fn rmdir(&self, path: &str) -> Result<(), SshError> {
         self.step("rmdir").await?;
+        let path = &self.fs.locate(path);
         match self.fs.node(path) {
             Some(Node::Dir { .. }) => {}
             Some(_) => return Err(status(FAILURE)),
@@ -502,6 +522,7 @@ impl Remote for FakeRemote {
     }
     async fn remove(&self, path: &str) -> Result<(), SshError> {
         self.step("remove").await?;
+        let path = &self.fs.locate(path);
         match self.fs.node(path) {
             Some(Node::Dir { .. }) => return Err(status(FAILURE)),
             Some(_) => {}
@@ -513,6 +534,7 @@ impl Remote for FakeRemote {
     }
     async fn chmod(&self, path: &str, mode: u32) -> Result<(), SshError> {
         self.step("chmod").await?;
+        let path = &self.fs.locate(path);
         self.fs.record(format!("chmod {path} {mode:o}"));
         let mut s = self.fs.state.lock().unwrap();
         match s.nodes.get_mut(path) {
@@ -523,6 +545,7 @@ impl Remote for FakeRemote {
     }
     async fn rename(&self, old: &str, new: &str, overwrite: bool) -> Result<(), SshError> {
         self.step("rename").await?;
+        let (old, new) = (&self.fs.locate(old), &self.fs.locate(new));
         let node = self.fs.node(old).ok_or(status(NO_SUCH_FILE))?;
         if self.fs.node(new).is_some() && !overwrite {
             return Err(status(FAILURE));
@@ -535,7 +558,7 @@ impl Remote for FakeRemote {
     }
     async fn save_evidence(&self, path: &str) -> Result<SaveEvidence, SshError> {
         self.step("evidence").await?;
-        let link = match self.fs.node(path) {
+        let link = match self.fs.node(&self.fs.locate(path)) {
             Some(Node::Link { target }) => Some(SaveLink {
                 raw: target.clone(),
                 resolved: target,

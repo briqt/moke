@@ -1,15 +1,20 @@
 package com.briqt.moke.ui
 
+import android.content.pm.ProviderInfo
 import android.os.Looper
 import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.CheckpointStorage
 import com.briqt.moke.core.uniffi.EffectiveTarget
 import com.briqt.moke.core.uniffi.HostKeys
+import com.briqt.moke.core.uniffi.PageDirectory
 import com.briqt.moke.core.uniffi.SaveEvidence
 import com.briqt.moke.core.uniffi.SaveResult
 import com.briqt.moke.core.uniffi.SftpAttrs
+import com.briqt.moke.core.uniffi.TransferCompletion
+import com.briqt.moke.core.uniffi.TransferUpdate
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.StoreResult.Saved
@@ -27,9 +32,11 @@ import com.briqt.moke.terminal.sftp.RemoteEntry
 import com.briqt.moke.terminal.sftp.RemoteFileContent
 import com.briqt.moke.terminal.sftp.RemoteFileSnapshot
 import com.briqt.moke.terminal.sftp.RemoteListing
+import com.briqt.moke.terminal.sftp.RemotePath
 import com.briqt.moke.terminal.sftp.SaveReply
 import com.briqt.moke.terminal.sftp.SftpAttributes
 import com.briqt.moke.terminal.sftp.TextCharset
+import com.briqt.moke.terminal.sftp.TransferCommands
 import com.briqt.moke.terminal.sftp.ViewerFormat
 import com.briqt.moke.terminal.sftp.fileRoute
 import java.io.File
@@ -75,6 +82,8 @@ internal class NotedFiles {
         /** The host key of whatever is at the address now. */
         @Volatile var key = "SHA256:first"
         @Volatile var size = 2L
+        /** What the server says where a path leads. */
+        @Volatile var leads: (String) -> String = { it }
     }
     @RealObject private lateinit var page: KernelFiles
     private val target: EffectiveTarget get() = ReflectionHelpers.getField(page, "target")
@@ -84,6 +93,8 @@ internal class NotedFiles {
         if (server != origin.server) throw OtherServerException("another server")
         note(what)
     }
+    /** As it names the path in what it was [asked]. */
+    private fun FileOrigin.path(name: String) = RemotePath.join(checkNotNull(directory).own, name)
     private fun note(what: String) {
         asked += "${target.host.endpoint.address} $what"
         failing?.let { throw it }
@@ -94,31 +105,32 @@ internal class NotedFiles {
     @Implementation suspend fun list(path: String): RemoteListing {
         note("list $path")
         gate?.await()
-        val origin = origin
+        val origin = origin.copy(directory = leads(path).let { PageDirectory(path, it, it) })
         return RemoteListing(listOf(
             RemoteEntry("sub", "/sub", true, false, 0, 1, "", origin), RemoteEntry("doc", "/doc", false, false, size, 1, "", origin),
         ), origin)
     }
-    @Implementation suspend fun createEmptyFile(dirPath: String, rawName: String, server: HostKeys): Pair<RemoteFileSnapshot, FileOrigin> {
-        change(server, "create $rawName")
-        return RemoteFileSnapshot("/$rawName", rawName, 0, 1, false, false, 0, "") to origin
+    @Implementation suspend fun createEmptyFile(origin: FileOrigin, rawName: String): Pair<RemoteFileSnapshot, FileOrigin> {
+        change(origin.server, "create ${origin.path(rawName)}")
+        return RemoteFileSnapshot("/$rawName", rawName, 0, 1, false, false, 0, "") to this.origin
     }
     @Implementation suspend fun canonicalize(path: String): String {
         note("resolve $path")
         return path
     }
-    @Implementation suspend fun mkdir(path: String, server: HostKeys) = change(server, "mkdir $path")
+    @Implementation suspend fun mkdir(origin: FileOrigin, name: String) = change(origin.server, "mkdir ${origin.path(name)}")
     @Implementation suspend fun exportShared(path: String, name: String): File {
         note("export $path")
         return File.createTempFile("shared", name)
     }
-    @Implementation suspend fun deleteEntry(entry: RemoteEntry) = change(checkNotNull(entry.origin).server, "delete ${entry.path}")
-    @Implementation suspend fun renameEntry(parentDir: String, currentName: String, newName: String, server: HostKeys): String {
-        change(server, "rename $currentName $newName")
+    @Implementation suspend fun deleteEntry(entry: RemoteEntry) =
+        with(checkNotNull(entry.origin)) { change(server, "delete ${path(entry.name)}") }
+    @Implementation suspend fun renameEntry(entry: RemoteEntry, newName: String): String {
+        with(checkNotNull(entry.origin)) { change(server, "rename ${path(entry.name)} $newName") }
         return newName
     }
-    @Implementation(methodName = "inspectUpload\$app") suspend fun inspectUpload(path: String, server: HostKeys): SftpAttributes? {
-        change(server, "inspect $path")
+    @Implementation(methodName = "inspectUpload\$app") suspend fun inspectUpload(origin: FileOrigin, name: String): SftpAttributes? {
+        change(origin.server, "inspect ${origin.path(name)}")
         return SftpAttributes(2, 1, null, 0x8180u, null)
     }
     @Implementation suspend fun inspectAndRead(path: String, confirmed: Boolean, onProgress: (Long, Long) -> Unit, server: HostKeys?): RemoteFileContent {
@@ -146,7 +158,8 @@ internal class NotedFiles {
 @Config(sdk = [36], application = MokeApplication::class, shadows = [PreviewTestStorage::class, NotedFiles::class])
 class ListingTargetTest {
     private val app = ApplicationProvider.getApplicationContext<MokeApplication>()
-    private val proxy = NetworkEntry(name = "n-" + UUID.randomUUID(), proxyHost = "proxy.example")
+    /** Nobody answers there, so an upload that is queued ends at once. */
+    private val proxy = NetworkEntry(name = "n-" + UUID.randomUUID(), proxyHost = "127.0.0.1", proxyPort = 1)
     private val host = Host(host = "old", username = "u", networkId = proxy.id)
     private lateinit var vm: MokeViewModel
     private val state get() = vm.filesState.value
@@ -157,6 +170,7 @@ class ListingTargetTest {
         NotedFiles.gate = null
         NotedFiles.key = "SHA256:first"
         NotedFiles.size = 2
+        NotedFiles.leads = { it }
     }
     @After fun finish() = finishTerminalApplication()
 
@@ -457,6 +471,47 @@ class ListingTargetTest {
         assertEquals(listOf("new list /"), NotedFiles.asked.toList())
     }
 
+    /** The path leads through a link. What is shown keeps it, and what is changed or uploaded goes to the directory itself. */
+    @Test(timeout = 60_000)
+    fun whatIsListedThroughALinkIsChangedWhereItLed() = listing {
+        NotedFiles.leads = { "/real$it" }
+        refreshed()
+        NotedFiles.asked.clear()
+        assertTrue(ended { vm.filesDelete(entry("doc")) })
+        assertTrue(ended { vm.filesRename(entry("doc"), "other") })
+        assertTrue(ended { vm.filesMkdir("made", state.origin) })
+        assertTrue(ended { vm.filesCreateFile("made.txt", state.origin) })
+        vm.closeFileViewer()
+        assertEquals("/sub", state.path)
+        assertEquals(
+            listOf("delete /real/sub/doc", "rename /real/sub/doc other", "mkdir /real/sub/made", "create /real/sub/made.txt")
+                .flatMap { listOf("old $it", "old list /sub") }, NotedFiles.asked.toList(),
+        )
+
+        NotedFiles.asked.clear()
+        shadowOf(app.packageManager).addOrUpdateProvider(ProviderInfo().apply {
+            authority = "picked"
+            packageName = "picked"
+            name = "picked.Provider"
+        })
+        assertTrue(vm.prepareUpload(state.path, state.origin))
+        vm.uploadHere(listOf(android.net.Uri.parse("content://picked/doc")))
+        until { vm.uploadConflict.value != null }
+        assertEquals(listOf("old inspect /real/sub/doc"), NotedFiles.asked.toList())
+        // Wherever the link is pointed while the files wait to be sent.
+        NotedFiles.leads = { "/other$it" }
+        vm.confirmUploadOverwrite(checkNotNull(vm.uploadConflict.value))
+        until { vm.transfers.tasks.value.isNotEmpty() }
+        assertEquals("/real/sub/doc", vm.transfers.tasks.value.single().remotePath)
+
+        // Once they arrived, the list that shows their directory by the other path is read again.
+        val commands = ReflectionHelpers.getField<TransferCommands>(vm.transfers, "commands")
+        commands.publish(TransferUpdate(ULong.MAX_VALUE, CheckpointStorage.Loading, emptyList(), emptyMap(), null, false,
+            1u, listOf(TransferCompletion(1u, host.id, "/real/sub")), emptyList()))
+        until { "old list /sub" in NotedFiles.asked && !state.loading }
+        assertEquals("/other/sub", state.origin?.directory?.own)
+    }
+
     @Test(timeout = 60_000)
     fun aListingStaysWhenItsHostLeadsToTheSamePlace() = listing {
         val shown = state.entries
@@ -469,7 +524,7 @@ class ListingTargetTest {
         assertNull(vm.networkNotice.value)
         assertEquals(emptyList<String>(), NotedFiles.asked.toList())
         assertTrue(ended { vm.filesDelete(entry("doc")) })
-        assertEquals(listOf("old delete /doc", "old list /sub"), NotedFiles.asked.toList())
+        assertEquals(listOf("old delete /sub/doc", "old list /sub"), NotedFiles.asked.toList())
 
         // Nor is it taken away while the host leads nowhere, where nothing can be done to it either.
         store(host.copy(networkId = "gone"))
@@ -482,6 +537,6 @@ class ListingTargetTest {
         ended { vm.filesResumeForRecovery(host.id) }
         assertEquals("", state.error)
         assertEquals(shown, state.entries)
-        assertEquals(listOf("old delete /doc", "old list /sub"), NotedFiles.asked.toList())
+        assertEquals(listOf("old delete /sub/doc", "old list /sub"), NotedFiles.asked.toList())
     }
 }

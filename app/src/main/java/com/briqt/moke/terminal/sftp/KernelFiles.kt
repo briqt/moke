@@ -133,6 +133,7 @@ internal class KernelFiles(
         if (failure is FileException.OtherServer) return OtherServerException(app.localized(R.string.sftp_save_other_key))
         if (failure is FileException.OtherConnection) return IOException(app.localized(R.string.sftp_save_answer_stale))
         if (failure is FileException.Stale) return IOException(app.localized(R.string.files_listing_stale))
+        if (failure is FileException.PartlyDeleted) return IOException(app.localized(R.string.files_delete_stopped))
         val recorded = (failure as? FileException.Connect)?.dial?.let { attempt.dialRecord(it) }
         return fileFailure(failure, recorded, app.localized(R.string.sftp_operation_failed)) {
             app.sshFailure(it, binding.route.network)
@@ -153,7 +154,7 @@ internal class KernelFiles(
 
     suspend fun list(path: String): RemoteListing {
         val listing = call { it.list(path) }
-        val origin = FileOrigin(target, listing.server)
+        val origin = FileOrigin(target, listing.server, listing.directory)
         return RemoteListing(listing.entries.map {
             RemoteEntry(it.name, it.path, it.isDir, it.isLink, it.size, it.mtime, it.permissions, origin, it.mode)
         }, origin)
@@ -162,6 +163,9 @@ internal class KernelFiles(
     suspend fun stat(path: String): RemoteStat? = call { it.stat(path) }?.let { RemoteStat(it.size, it.mtime, it.isDir) }
 
     suspend fun inspectSnapshot(path: String): RemoteFileSnapshot = call { it.snapshot(path) }.remote(target)
+
+    /** The directory a change is made in. Only what a listing showed is changed by its name. */
+    private fun FileOrigin?.listed() = checkNotNull(this?.directory)
 
     /** Every change says which [server] showed what it changes, and is made there or nowhere. */
     private suspend fun change(server: HostKeys, change: PageChange): PageChanged {
@@ -173,28 +177,29 @@ internal class KernelFiles(
         }
     }
 
-    suspend fun mkdir(path: String, server: HostKeys) {
-        change(server, PageChange.Mkdir(path))
+    /** Makes [name] in the directory listed at [origin]. */
+    suspend fun mkdir(origin: FileOrigin, name: String) {
+        require(change(origin.server, PageChange.Mkdir(origin.listed(), name)) != PageChanged.Invalid) { "Invalid entry name" }
     }
 
-    /** Creates an empty file exclusively, failing on any existing entry. */
-    suspend fun createEmptyFile(dirPath: String, rawName: String, server: HostKeys): Pair<RemoteFileSnapshot, FileOrigin> =
-        when (val created = change(server, PageChange.Create(dirPath, rawName))) {
+    /** Creates an empty file in the directory listed at [origin] exclusively, failing on any existing entry. */
+    suspend fun createEmptyFile(origin: FileOrigin, rawName: String): Pair<RemoteFileSnapshot, FileOrigin> =
+        when (val created = change(origin.server, PageChange.Create(origin.listed(), rawName))) {
             is PageChanged.Created -> created.snapshot.remote(target) to FileOrigin(target, created.snapshot.server)
             PageChanged.Exists -> throw SftpEntryExistsException(app.localized(R.string.files_create_exists))
             else -> throw IllegalArgumentException("Invalid entry name")
         }
 
     /** Renames without replacing an existing entry; returns the new path. */
-    suspend fun renameEntry(parentDir: String, currentName: String, newName: String, server: HostKeys): String =
-        when (val renamed = change(server, PageChange.Rename(parentDir, currentName, newName))) {
+    suspend fun renameEntry(entry: RemoteEntry, newName: String): String =
+        when (val renamed = change(checkNotNull(entry.origin).server, PageChange.Rename(entry.origin.listed(), entry.name, newName))) {
             is PageChanged.Path -> renamed.path
             else -> throw IllegalArgumentException("Invalid entry name")
         }
 
     /** Deletes a file, a link itself, or a real directory post-order, if [entry] still is what it was listed as. */
     suspend fun deleteEntry(entry: RemoteEntry) {
-        change(checkNotNull(entry.origin).server, PageChange.Delete(entry.path, entry.mode))
+        change(checkNotNull(entry.origin).server, PageChange.Delete(entry.origin.listed(), entry.name, entry.mode))
     }
 
     /**
@@ -311,12 +316,13 @@ internal class KernelFiles(
         }
     }
 
-    /** The upload target's attributes on [server], or null when missing; anything but a regular file is unverified. */
-    internal suspend fun inspectUpload(path: String, server: HostKeys): SftpAttributes? = call { it.inspect(path, server) }?.attributes()?.also {
-        if (it.type != SftpFileType.REGULAR || it.size == null || it.mtime == null) {
-            throw IOException(app.localized(R.string.transfer_unverified))
+    /** The attributes of [name] in the directory listed at [origin], or null when missing; anything but a regular file is unverified. */
+    internal suspend fun inspectUpload(origin: FileOrigin, name: String): SftpAttributes? =
+        call { it.inspect(origin.listed(), name, origin.server) }?.attributes()?.also {
+            if (it.type != SftpFileType.REGULAR || it.size == null || it.mtime == null) {
+                throw IOException(app.localized(R.string.transfer_unverified))
+            }
         }
-    }
 
     internal suspend fun probe(command: String): String? = call { it.probe(command) }
 
@@ -385,7 +391,7 @@ internal fun fileFailure(
     is FileException.Directory -> DirectoryPreviewException()
     is FileException.Cancelled -> CancellationException()
     is FileException.Local, is FileException.Busy, is FileException.Gone, is FileException.OtherServer,
-    is FileException.OtherConnection, is FileException.Stale -> IOException(localMessage)
+    is FileException.OtherConnection, is FileException.Stale, is FileException.PartlyDeleted -> IOException(localMessage)
 }
 
 /** A link its server cannot resolve for saving still previews, without evidence. */

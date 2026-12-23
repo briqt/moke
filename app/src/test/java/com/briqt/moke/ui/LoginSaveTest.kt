@@ -333,7 +333,7 @@ class LoginSaveTest {
             assertTrue(app.kernelStores.putHost(other, false) is Saved)
             withTrustedHostKey(KnownHosts.idOf(other.host, other.port)) {
                 KernelFiles(other.summary(), null, app).use { there ->
-                    val created = ended { there.homePath().let { there.createEmptyFile(it, name, there.list(it).origin.server) } }.first
+                    val created = ended { there.createEmptyFile(there.list(there.homePath()).origin, name) }.first
                     val made = created.path
                     try {
                         val asked = CountedAccess.asked.get()
@@ -415,7 +415,7 @@ class LoginSaveTest {
                     val name = "next-${UUID.randomUUID()}.txt"
                     relay.server = servers[0]
                     app.knownHosts.stored(id)?.let { assertTrue(vm.clearFingerprint(host.summary(), it)) }
-                    for ((page, home) in pages.zip(homes)) ended { page.createEmptyFile(home, name, page.list(home).origin.server) }
+                    for ((page, home) in pages.zip(homes)) ended { page.createEmptyFile(page.list(home).origin, name) }
                     suspend fun held(by: Int) = ended { pages[by].list(homes[by]) }.entries.map { it.name }.filter { it.startsWith(name) }
                     if (!opened) { open(host); opened = true } else { vm.openFiles(host.summary()) }
                     until { list.path.isNotEmpty() && !list.loading }
@@ -510,7 +510,7 @@ class LoginSaveTest {
             for (body in listOf("text", "\u0000binary")) {
                 val name = "shown-${UUID.randomUUID()}"
                 for ((at, page) in pages.withIndex()) {
-                    val file = ended { page.createEmptyFile(home, name, keys[at]) }.first
+                    val file = ended { page.createEmptyFile(page.list(home).origin, name) }.first
                     made += at to file.path
                     ended { page.saveTextFile(file.path, checkNotNull(file.evidence), body, DecodedText("", TextCharset.UTF_8, false, LineEnding.LF), false, keys[at]) }
                 }

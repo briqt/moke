@@ -219,7 +219,7 @@ class TransferServerTest {
     private suspend fun Machines.put(text: String): RemoteEntry {
         page { page ->
             val server = checkNotNull(page.list(home).origin).server
-            val made = page.createEmptyFile(home, name, server).first
+            val made = page.createEmptyFile(page.list(home).origin, name).first
             page.saveTextFile(made.path, checkNotNull(made.evidence), text, DecodedText("", TextCharset.UTF_8, false, LineEnding.LF), false, server)
         }
         return listing().entries.single { it.name == name }

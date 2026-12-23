@@ -54,7 +54,6 @@ import com.briqt.moke.terminal.sftp.OtherServerException
 import com.briqt.moke.terminal.sftp.RemoteFileContent
 import com.briqt.moke.terminal.sftp.RemoteFileSnapshot
 import com.briqt.moke.terminal.sftp.RemoteListing
-import com.briqt.moke.terminal.sftp.RemotePath
 import com.briqt.moke.terminal.sftp.RenameValidation
 import com.briqt.moke.terminal.sftp.SaveReply
 import com.briqt.moke.terminal.sftp.KernelFiles
@@ -93,11 +92,17 @@ import kotlinx.coroutines.withTimeoutOrNull
 /** Captured before the document picker opens. No generated toString may expose connection secrets. */
 class UploadTarget internal constructor(
     val hostId: String,
-    val directory: String,
     val destination: UploadDestination,
     internal val operation: Long,
-    internal val server: HostKeys,
-)
+    /** The listing the files were to go to. */
+    internal val origin: FileOrigin,
+) {
+    private val listed get() = checkNotNull(origin.directory)
+    /** As it was shown. */
+    val directory: String get() = listed.path
+    /** Where the files go, however long that takes: a link on the way to [directory] may lead elsewhere by then. */
+    val place: String get() = listed.own
+}
 
 class UploadInspection internal constructor(
     val target: UploadTarget,
@@ -375,20 +380,20 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
     suspend fun mkdir(name: String, origin: FileOrigin?): Boolean {
         val cleaned = name.trim()
         if (!validDirectoryName(name)) return false
-        val dir = _state.value.path.ifBlank { return false }
-        return mutateAndRefreshDir(dir, origin) { s, server -> s.mkdir(RemotePath.join(dir, cleaned), server) }
+        return mutateAndRefreshDir(origin) { s, from -> s.mkdir(from, cleaned) }
     }
 
     suspend fun createFile(rawName: String, origin: FileOrigin?): Boolean {
         if (!isValidEntryName(rawName)) return false
         val cleaned = rawName.trim()
-        val dir = _state.value.path.ifBlank { return false }
-        val ticket = beginOperation(origin) ?: return false
+        val ticket = beginChange(origin) ?: return false
+        val from = checkNotNull(origin)
+        val dir = checkNotNull(from.directory).path
         return try {
-            val (snapshot, from, listing) = withContext(Dispatchers.IO) {
+            val (snapshot, place, listing) = withContext(Dispatchers.IO) {
                 work.execute(ticket) { s ->
-                    val (created, from) = s.createEmptyFile(dir, cleaned, checkNotNull(origin).server)
-                    Triple(created, from, runCatching { s.list(dir) })
+                    val (created, place) = s.createEmptyFile(from, cleaned)
+                    Triple(created, place, runCatching { s.list(dir) })
                 }
             }
             val editableFormat = editableFormatForNewFile(cleaned)
@@ -416,13 +421,13 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
                             snapshot = snapshot,
                             format = editableFormat,
                             decoded = DecodedText("", TextCharset.UTF_8, hasBom = false, lineEnding = LineEnding.LF),
-                            origin = from,
+                            origin = place,
                         )
                         _viewerState.value = FileViewerUiState(
                             active = true,
                             path = snapshot.path,
                             name = snapshot.name,
-                            origin = from.target,
+                            origin = place.target,
                             loading = false,
                             content = content,
                             docMode = DocViewMode.EDIT,
@@ -446,25 +451,24 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
         return when (val v = validateEntryRename(entry.name, rawNewName)) {
             RenameValidation.Invalid -> false
             RenameValidation.NoOp -> true
-            is RenameValidation.Valid -> {
-                val dir = _state.value.path.ifBlank { return false }
-                mutateAndRefreshDir(dir, entry.origin) { s, server -> s.renameEntry(dir, entry.name, v.newName, server) }
-            }
+            is RenameValidation.Valid -> mutateAndRefreshDir(entry.origin) { s, _ -> s.renameEntry(entry, v.newName) }
         }
     }
 
-    suspend fun delete(entry: RemoteEntry): Boolean {
-        val dir = _state.value.path.ifBlank { return false }
-        return mutateAndRefreshDir(dir, entry.origin) { s, _ -> s.deleteEntry(entry) }
-    }
+    suspend fun delete(entry: RemoteEntry): Boolean = mutateAndRefreshDir(entry.origin) { s, _ -> s.deleteEntry(entry) }
 
-    /** The place may be the same by its settings and another machine by now, so a change goes to the server of [origin] only. */
-    private suspend fun mutateAndRefreshDir(dir: String, origin: FileOrigin?, mutate: suspend (KernelFiles, HostKeys) -> Unit): Boolean {
-        val ticket = beginOperation(origin) ?: return false
+    /**
+     * The place may be the same by its settings and another machine by now, so a change goes to the server of [origin]
+     * only, and there to the directory that was listed.
+     */
+    private suspend fun mutateAndRefreshDir(origin: FileOrigin?, mutate: suspend (KernelFiles, FileOrigin) -> Unit): Boolean {
+        val ticket = beginChange(origin) ?: return false
+        val from = checkNotNull(origin)
+        val dir = checkNotNull(from.directory).path
         return try {
             val listing = withContext(Dispatchers.IO) {
                 work.execute(ticket) { s ->
-                    mutate(s, checkNotNull(origin).server)
+                    mutate(s, from)
                     // The mutation succeeded. A failed refresh must not invite a duplicate mutation.
                     runCatching { s.list(dir) }
                 }
@@ -1053,6 +1057,10 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
         }) { state, (target, listing) -> state.listed(target, listing) }
     }
 
+    /** For a change to what [origin] lists. Where nothing is listed yet, nothing can be changed. */
+    private fun beginChange(origin: FileOrigin?): FilesWork.Ticket<KernelFiles>? =
+        if (origin != null && origin.directory == null) null else beginOperation(origin)
+
     private fun beginOperation(origin: FileOrigin?): FilesWork.Ticket<KernelFiles>? {
         val ticket = begin(origin?.target) ?: return null
         job?.cancel()
@@ -1128,9 +1136,9 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
     fun captureUploadTarget(directory: String, origin: FileOrigin?): UploadTarget? {
         val state = _state.value
         val config = configuration?.takeIf { it.refusal == null && it.host.id == state.host?.id } ?: return null
-        if (!admits(origin?.target) || origin == null || !state.canUpload || state.path != directory) return null
+        if (!admits(origin?.target) || origin?.directory == null || !state.canUpload || state.path != directory) return null
         val ticket = begin(origin.target) ?: return null
-        return UploadTarget(config.host.id, directory, config.destination, ticket.operation, origin.server)
+        return UploadTarget(config.host.id, config.destination, ticket.operation, origin)
     }
 
     fun isUploadTargetCurrent(target: UploadTarget): Boolean {
@@ -1153,7 +1161,7 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
         val captured = names.toList()
         return try {
             val observed = withContext(Dispatchers.IO) {
-                work.inspectEntries(ticket, captured) { s, name -> s.inspectUpload(RemotePath.join(target.directory, name), target.server) }
+                work.inspectEntries(ticket, captured) { s, name -> s.inspectUpload(target.origin, name) }
             } ?: return null
             if (!isUploadTargetCurrent(target)) null else UploadInspection(target, captured, observed)
         } catch (t: CancellationException) { throw t }

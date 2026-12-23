@@ -48,6 +48,9 @@ pub enum FileError {
     /// What was listed is no longer what it was, or that cannot be told.
     /// Nothing was changed.
     Stale,
+    /// A directory changed while it was being deleted. Some of what it held
+    /// may be gone.
+    PartlyDeleted,
 }
 
 /// One failed dial: its error, whether the host reported its own failure
@@ -108,6 +111,11 @@ pub fn network_lost(error: &SshError) -> bool {
     }
 }
 
+/// Whether a live server answered with a refusal. Without one nothing is known.
+pub fn refused(error: &SshError) -> bool {
+    matches!(error, SshError::Sftp { status } if !matches!(*status, NO_CONNECTION | CONNECTION_LOST))
+}
+
 impl FileError {
     /// See [browse_retry]. A local failure inside a pass restarts that pass.
     pub fn browse_retry(&self, host_reported: bool) -> bool {
@@ -121,7 +129,8 @@ impl FileError {
             | Self::OtherServer
             | Self::OtherConnection
             | Self::Cancelled
-            | Self::Stale => false,
+            | Self::Stale
+            | Self::PartlyDeleted => false,
         }
     }
     pub fn operation(error: SshError) -> Self {
