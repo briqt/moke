@@ -21,6 +21,6 @@
 - `MokeScroll` 定义滚动模式与动作常量，`ScrollMotion` 与 `ScrollViewport` 负责惯性与本地历史位置。手势和逐帧取消仍由视图负责。
 - `TextSelectionCursorController`：去掉文本选择工具条中的“More…”项（本项目未注册上下文菜单，该项无作用）。
 
-其余定制应在 `app/` 完成，经上述接口接入，以便跟进上游。详见根目录 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
+其余定制应在 `app/` 完成，经上述接口接入，以便跟进上游。详见根目录 [THIRD_PARTY_NOTICES](../THIRD_PARTY_NOTICES.zh-CN.md)。
 
 宿主侧绘制调用比对见 [renderer-check](renderer-check/README.md)。

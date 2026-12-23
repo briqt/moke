@@ -39,7 +39,7 @@ Crates in `core/crates/`:
 
 ## Build requirements
 
-Run the commands below from the repository root in a Bash environment with GNU coreutils, Python 3.9+, Git, curl, tar with xz support and unzip.
+Run the commands below from the repository root with Bash 4 or newer, GNU coreutils, Python 3.9+, Git, curl, tar with xz support and unzip. macOS ships Bash 3.2, so install a newer one and put it before `/bin` in `PATH`.
 
 - **JDK 25**, matching CI; use the checked-in Gradle wrapper. Gradle, Android Gradle Plugin and Kotlin versions are locked in `gradle/wrapper/gradle-wrapper.properties` and `gradle/libs.versions.toml`.
 - **Android SDK platform 37.2**, with the Build-Tools required by the locked Android Gradle Plugin, and **NDK r30 (`30.0.16248370`)**. The app requires Android 11 or newer and packages only `arm64-v8a`.
@@ -81,7 +81,7 @@ Zig uses a local package directory with `--system`. macOS blocks network access 
 
 ## Core engine, network bridge and debug build
 
-Every app build requires the Rust core engine and the Go network bridge:
+Every app build requires the Rust core engine and the Go network bridge. Fetch the [terminal engine inputs](#terminal-engine-inputs) first, then run:
 
 ```bash
 bash scripts/build-rust-core.sh
@@ -108,11 +108,12 @@ The debug APK is written to `app/build/outputs/apk/debug/`. The primary font and
 ./gradlew assembleRelease
 bash scripts/verify-bundled-fonts.sh apk app/build/outputs/apk/release/app-release.apk
 bash scripts/verify-core-distribution.sh apk app/build/outputs/apk/release/app-release.apk
+bash scripts/verify-elf-alignment.sh apk app/build/outputs/apk/release/app-release.apk
 ```
 
-The font verifier checks packaged font contents and rejects missing, extra or mismatched resources. The release APK is written to `app/build/outputs/apk/release/`. Configure `MOKE_KEYSTORE`, `MOKE_KEYSTORE_PASSWORD`, `MOKE_KEY_ALIAS` and `MOKE_KEY_PASSWORD` for release signing. Without signing configuration, a local release build uses the debug key and is not a replacement for the published stable-signature APK.
+The font verifier checks packaged font contents and rejects missing, extra or mismatched resources. The other two check the core library and license texts, and the 16 KB alignment of all native libraries. The release APK is written to `app/build/outputs/apk/release/`. Configure `MOKE_KEYSTORE`, `MOKE_KEYSTORE_PASSWORD`, `MOKE_KEY_ALIAS` and `MOKE_KEY_PASSWORD` for release signing. Without signing configuration, a local release build uses the debug key and is not a replacement for the published stable-signature APK.
 
-Redistribution must meet the license and corresponding-source obligations in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), including those of the native components and linked dependencies.
+Redistribution must meet the license and corresponding-source obligations in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md#distribution), including those of the native components and linked dependencies.
 
 ## Tests and checks
 
@@ -142,9 +143,9 @@ The release workflow runs the Rust tests again, signs the APK, verifies the pack
 
 ## Code conventions
 
-- Protocols, connection rules, transfers and stored data belong in `core/`. `app/` holds the interface and Android system services, and implements the `TerminalSession` and `TerminalEngine` interfaces of `terminal-view/`.
+- Protocols, connection rules, transfers and stored data belong in `core/`. `app/` holds the interface and Android system services, and implements the `TerminalSession`, `TerminalEngine` and `DrawSource` interfaces of `terminal-view/`.
 - Minimize changes to the vendored Apache-2.0 module `terminal-view/` and document necessary modifications in its README.
-- Builds reject GPL, AGPL and LGPL dependencies in `core/` and `netbridge/`, unless a permissive license can be chosen for a Rust crate. Update [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) when dependencies change.
+- Builds reject GPL, AGPL and LGPL dependencies in `core/` and `netbridge/`, unless a permissive license can be chosen for a Rust crate. When a change affects a component listed in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md), update both language versions.
 - The build scripts collect the license texts that ship in the APK from the locked sources of Rust, Go and web viewer dependencies. For Android libraries, fonts and `terminal-view/`, edit `app/src/main/assets/notices/app.txt`, check the text against the upstream licenses, and update `scripts/app-notices.sha256`. The build fails when it finds no license for a component itself, when a component names no copyright holder and `scripts/notices.py` does not say so, when a file or copyright line listed there is gone, or when an Android library group is not listed. These checks do not find every missing file or upstream attribution, nor other terms in a new component of a listed group, so review the sources of new and updated dependencies by hand.
 - Write the commit title as a short English sentence in the imperative that says what changes, and give the reason in the body. Releases and documentation may use the `chore:` and `docs:` prefixes.
 - Follow the official Kotlin code style (`kotlin.code.style=official`).

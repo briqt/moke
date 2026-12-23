@@ -39,7 +39,7 @@
 
 ## 构建条件
 
-以下命令在仓库根目录执行，需要 Bash、GNU coreutils、Python 3.9 及以上、Git、curl、支持 xz 的 tar 与 unzip。
+以下命令在仓库根目录执行，需要 Bash 4 及以上、GNU coreutils、Python 3.9 及以上、Git、curl、支持 xz 的 tar 与 unzip。macOS 自带 Bash 3.2，须另装新版，并在 `PATH` 中排在 `/bin` 之前。
 
 - **JDK 25**，与 CI 一致；使用仓库自带的 Gradle wrapper。Gradle、Android Gradle Plugin 与 Kotlin 版本锁定在 `gradle/wrapper/gradle-wrapper.properties` 和 `gradle/libs.versions.toml`。
 - **Android SDK 平台 37.2**、锁定的 Android Gradle Plugin 所需的 Build-Tools，以及 **NDK r30（`30.0.16248370`）**。应用支持 Android 11 及以上，仅打包 `arm64-v8a`。
@@ -81,7 +81,7 @@ Zig 通过 `--system` 从本地目录解析依赖。macOS 使用 `sandbox-exec` 
 
 ## 核心模块、网络桥接与 Debug 构建
 
-每次应用构建都需要 Rust 核心模块与 Go 网络桥接产物：
+每次应用构建都需要 Rust 核心模块与 Go 网络桥接产物。先按[上文](#终端引擎构建输入)获取终端引擎输入，再执行：
 
 ```bash
 bash scripts/build-rust-core.sh
@@ -108,11 +108,12 @@ Debug APK 位于 `app/build/outputs/apk/debug/`。主字体与符号兜底资源
 ./gradlew assembleRelease
 bash scripts/verify-bundled-fonts.sh apk app/build/outputs/apk/release/app-release.apk
 bash scripts/verify-core-distribution.sh apk app/build/outputs/apk/release/app-release.apk
+bash scripts/verify-elf-alignment.sh apk app/build/outputs/apk/release/app-release.apk
 ```
 
-APK 字体校验按内容核对随包资源，拒绝缺失、额外或内容不符的字体。Release APK 位于 `app/build/outputs/apk/release/`。发布签名通过 `MOKE_KEYSTORE`、`MOKE_KEYSTORE_PASSWORD`、`MOKE_KEY_ALIAS`、`MOKE_KEY_PASSWORD` 配置；本地未配置签名时会使用 debug 密钥，不能替代固定签名的公开发布包。
+APK 字体校验按内容核对随包资源，拒绝缺失、额外或内容不符的字体。另两项分别校验核心库与许可文本，以及全部原生库的 16 KB 对齐。Release APK 位于 `app/build/outputs/apk/release/`。发布签名通过 `MOKE_KEYSTORE`、`MOKE_KEYSTORE_PASSWORD`、`MOKE_KEY_ALIAS`、`MOKE_KEY_PASSWORD` 配置；本地未配置签名时会使用 debug 密钥，不能替代固定签名的公开发布包。
 
-分发时须遵守 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 中的许可与对应源码义务，包括 native 组件及其链接依赖。
+分发时须遵守 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.zh-CN.md#分发义务) 中的许可与对应源码义务，包括 native 组件及其链接依赖。
 
 ## 测试与检查
 
@@ -142,9 +143,9 @@ Android 仪器测试工作流每周在模拟器上运行一次，也可手动启
 
 ## 代码约定
 
-- 协议、连接规则、传输与存储数据放在 `core/`。`app/` 负责界面与 Android 系统能力，并实现 `terminal-view/` 的 `TerminalSession` 与 `TerminalEngine` 接口。
+- 协议、连接规则、传输与存储数据放在 `core/`。`app/` 负责界面与 Android 系统能力，并实现 `terminal-view/` 的 `TerminalSession`、`TerminalEngine` 与 `DrawSource` 接口。
 - 尽量减少对内置 Apache-2.0 模块 `terminal-view/` 的修改，必要改动在模块 README 中说明。
-- 构建时会拒绝 `core/` 与 `netbridge/` 引入 GPL、AGPL 或 LGPL 依赖，可选用宽松许可的 Rust crate 除外。依赖变化时更新 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- 构建时会拒绝 `core/` 与 `netbridge/` 引入 GPL、AGPL 或 LGPL 依赖，可选用宽松许可的 Rust crate 除外。改动涉及 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.zh-CN.md) 所列组件时，同步更新中英两版。
 - 随 APK 提供的许可文本由构建脚本从 Rust、Go 与文件查看器依赖的锁定源码中收集。Android 库、字体与 `terminal-view/` 的文本在 `app/src/main/assets/notices/app.txt` 中维护，修改后须对照上游许可核对，并更新 `scripts/app-notices.sha256`。以下情况构建会失败：找不到组件自身的许可；组件没有版权行且未在 `scripts/notices.py` 中注明；其中登记的文件或版权行不见了；没有列出某个 Android 库的组名。这些检查不能发现缺少的每一份文件和上游的全部署名，也看不出已列出的组中新增组件的许可是否不同，新增和升级依赖时须人工核对源码。
 - 提交标题用一句简短的英文祈使句说明改动，正文写原因。发版与文档可用 `chore:`、`docs:` 前缀。
 - Kotlin 遵循官方代码风格（`kotlin.code.style=official`）。

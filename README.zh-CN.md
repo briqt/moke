@@ -14,13 +14,13 @@
 
 ## 功能
 
-- **连接**：支持 SSH、mosh 和 Telnet，可用密码、SSH 密钥或 Tailscale SSH 登录，确认主机密钥指纹，支持 SSH 跳板机，可按主机设置启动命令。Telnet 也可经代理、内置 Tailscale 和 SSH 跳板机连接，编码可选 `UTF-8` 或 `GB18030`。
+- **连接**：SSH 和 mosh 可用密码、SSH 密钥或 Tailscale SSH 登录，确认主机密钥指纹，支持 SSH 跳板机，可按主机设置启动命令。Telnet 编码可选 `UTF-8` 或 `GB18030`，也可经代理、内置 Tailscale 和 SSH 跳板机连接；它不加密，也没有文件、端口转发和 tmux 功能。
 - **SSH 密钥**：可在本机生成 Ed25519 或 RSA 4096 密钥，也可导入 OpenSSH、PEM、PKCS#8 和 PPK 密钥。多台主机可共用一把密钥。
 - **mosh**：客户端已内置。切换网络后会话可以继续，连不上服务器时会显示原因。网络较慢时，输入的文字可先于服务器回显显示。
 - **内置 Tailscale**：可在应用内选择设备，也可用 Tailscale IP 地址或 MagicDNS 名称连接，支持官方与自建控制服务器。不占用系统 VPN。
 - **代理**：支持 HTTP、HTTPS、SOCKS4 和 SOCKS5，可按主机选择。
 - **会话与 tmux**：多个会话可在后台保持连接，可管理远端 tmux 会话，端口转发只监听本机回环接口。
-- **文件**：通过 SFTP 从会话的工作目录开始浏览，可新建、重命名和删除。上传和下载可断点续传，续传前核对已传内容。可预览代码、Markdown、HTML、图片和 PDF。
+- **文件**：通过 SFTP 从会话的工作目录开始浏览，可新建、重命名和删除文件与文件夹。上传和下载可断点续传，续传前核对已传内容。可预览代码、Markdown、HTML、图片和 PDF。
 - **文本编辑**：可编辑 5 MB 以内的远端文本文件。断线后可原地重连并保存，草稿不会丢失。
 - **终端**：滚屏历史查找、自定义快捷键与组合键、输入法、长文本输入框、剪贴板与通知、字体和配色。
 - **链接与附件**：可打开或复制网址和终端超链接（OSC 8），也可从远端路径预览文件。粘贴、分享或选择图片和文件，上传后会插入远端路径。
@@ -38,7 +38,7 @@
 
 ## 安装
 
-需要 **Android 11 及以上**、**arm64-v8a** 设备。从 [Releases](https://github.com/briqt/moke/releases) 下载 APK，按系统提示允许安装。发布包使用固定签名，可覆盖升级。应用内默认检查正式版，可在设置中开启包含预览版。
+需要 **Android 11 及以上**、**arm64-v8a** 设备。从 [Releases](https://github.com/briqt/moke/releases) 下载 APK，按系统提示允许安装。发布包使用固定签名，可覆盖升级。应用内默认检查正式版，可在「设置 → 关于」中开启包含预览版。本页按当前源码编写，部分功能可能只在预览版中提供。
 
 发布的 APK 附有构建来源证明，可用 GitHub CLI 核对：
 
@@ -63,7 +63,9 @@ gh attestation verify moke-<tag>.apk --repo briqt/moke
 - **SSH 跳板机**：跳板机只承载启动 mosh 的 SSH 连接。UDP 数据由设备直接发往目标，目标须能直达。
 - **滚屏历史**：mosh 只同步当前屏幕，快速滚过的输出可能不在本地历史中。需要完整历史时，请在远端使用 tmux。
 
-会话能保持多久，还取决于网络状况与 Android 后台限制。
+## 后台保持连接
+
+会话能保持多久，取决于网络状况与 Android 后台限制。如果切到后台或息屏后断线，请在「设置 → 终端与输入」中确认「忽略电池优化」和「后台保持唤醒」已开启。
 
 ## 项目构成
 
@@ -79,4 +81,4 @@ gh attestation verify moke-<tag>.apk --repo briqt/moke
 
 ## 许可
 
-Moke 采用 **GPL-3.0-or-later**，见 [LICENSE](LICENSE)。内置的 `terminal-view/` 模块采用 Apache-2.0。各目录适用的许可见 [COPYRIGHT.md](COPYRIGHT.md)，第三方组件、字体及其许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。分发时须遵守各组件许可及对应源码提供义务。
+Moke 采用 **GPL-3.0-or-later**，见 [LICENSE](LICENSE)。内置的 `terminal-view/` 模块采用 Apache-2.0。各目录适用的许可见 [COPYRIGHT.md](COPYRIGHT.md)，第三方组件、字体及其许可见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.zh-CN.md)。分发时须遵守各组件许可及对应源码提供义务。
