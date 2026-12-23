@@ -586,11 +586,12 @@ impl Terminal {
             .candidate
             .as_ref()
             .is_some_and(|c| c.request.binding == binding);
+        // Its first request may still be on its way.
+        f.detached_through = f.detached_through.max(binding);
         if binding <= 0 || (!pending && binding != f.binding) {
             return Err(Error::Stale);
         }
         f.frozen = None;
-        f.detached_through = f.detached_through.max(binding);
         if pending {
             f.candidate = None;
             f.full_required = true;
