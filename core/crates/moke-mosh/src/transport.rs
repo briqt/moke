@@ -7,13 +7,12 @@
 use crate::{Error, Instruction, Result, Time, Visibility};
 use aes::Aes128;
 use base64ct::{Base64Unpadded, Encoding};
-use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
+use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
 use ocb3::{KeyInit, Ocb3, aead::Aead};
 use std::{
     collections::{BTreeMap, VecDeque},
-    io::Write,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -256,6 +255,30 @@ fn nonce(wire: u64) -> [u8; 12] {
     bytes
 }
 
+/// A compressor is some 300 KB. Making one for every datagram costs more than
+/// what it then does, so one is kept, empty, for all sessions together.
+static SPARE: Mutex<Option<Compress>> = Mutex::new(None);
+
+fn pack(plain: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    let spare = SPARE.lock().unwrap().take();
+    let mut tool = spare.unwrap_or_else(|| Compress::new(Compression::fast(), true));
+    let mut packed = Zeroizing::new(Vec::new());
+    loop {
+        packed.reserve(plain.len() / 2 + 64);
+        let rest = &plain[tool.total_in() as usize..];
+        let status = tool
+            .compress_vec(rest, &mut packed, FlushCompress::Finish)
+            .map_err(|_| Error::Malformed)?;
+        if status == Status::StreamEnd {
+            break;
+        }
+    }
+    // This also clears what was typed from it.
+    tool.reset();
+    *SPARE.lock().unwrap() = Some(tool);
+    Ok(packed)
+}
+
 impl Transport {
     /// Consume a canonical unpadded session key from a new bootstrap.
     pub fn new(key: Zeroizing<Vec<u8>>, now: Time) -> Result<Self> {
@@ -314,9 +337,7 @@ impl Transport {
         if plain.len() > MAX_BYTES {
             return Err(Error::Limit);
         }
-        let mut compressor = ZlibEncoder::new(Vec::new(), Compression::fast());
-        compressor.write_all(&plain).map_err(|_| Error::Malformed)?;
-        let packed = Zeroizing::new(compressor.finish().map_err(|_| Error::Malformed)?);
+        let packed = pack(&plain)?;
         if packed.len() > MAX_BYTES {
             return Err(Error::Limit);
         }
@@ -473,6 +494,8 @@ impl Transport {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use flate2::write::ZlibEncoder;
+    use std::io::Write;
 
     fn transport() -> Transport {
         Transport::new(Zeroizing::new(vec![b'A'; 22]), Time::default()).unwrap()
@@ -520,6 +543,26 @@ pub(crate) mod tests {
         assert_eq!(w.record(2), None);
         assert_eq!(w.record(90000), Some(true));
         assert_eq!(w.record(89999), Some(false));
+    }
+
+    #[test]
+    fn a_kept_compressor_packs_like_a_new_one() {
+        let mut x = 1u32;
+        let noise: Vec<u8> = (0..200_000)
+            .map(|_| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (x >> 24) as u8
+            })
+            .collect();
+        let text = b"What was typed before does not matter. ".repeat(3000);
+        for size in [0, 1, 40, 700, 5000, 33_000, 70_000, 117_000, 200_000] {
+            for source in [&noise, &text] {
+                let plain = &source[..size.min(source.len())];
+                let mut new = ZlibEncoder::new(Vec::new(), Compression::fast());
+                new.write_all(plain).unwrap();
+                assert_eq!(*pack(plain).unwrap(), new.finish().unwrap(), "{size}");
+            }
+        }
     }
 
     pub(crate) fn from_server(t: &Transport, packet: &[u8]) -> Vec<u8> {
