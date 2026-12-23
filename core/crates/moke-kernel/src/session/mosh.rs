@@ -19,11 +19,11 @@ use crate::platform::{DialApproval, Progress};
 use client::{ClientError, Launch, Launcher, Lifecycle, Reclaim};
 use guard::{Effect, Event, Guard};
 use moke_domain::{tmux_capability, tmux_machine::TmuxReady, tmux_plan};
-use moke_ssh::{ConnectOptions, ExecOutcome, IoKind, SshConnect};
+use moke_ssh::{ConnectOptions, ExecOutcome, IoKind, SshConnect, hooks::Expecting};
 pub use remote::MoshText;
 use slot::Slot;
 use std::net::SocketAddr;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 /// How a mosh terminal starts, besides its seed.
 pub struct MoshOptions {
@@ -152,7 +152,9 @@ impl Drop for Attempt {
 }
 
 /// Dials the target with one authentication root. Every dial has its own
-/// progress, its own approval and its own cancellation.
+/// progress, its own approval and its own cancellation. It reaches the server
+/// the bootstrap ran on or none: the terminal stays there, while the name may
+/// lead to another machine by now that the host trusts as well.
 #[derive(Clone)]
 struct Dialer {
     session: OperationId,
@@ -163,6 +165,8 @@ struct Dialer {
     executor: SshExecutor,
     /// The literal target address a network resolved for this session.
     dial: Arc<Mutex<Option<String>>>,
+    /// The keys the bootstrap connection showed. No dial comes before it.
+    server: Arc<OnceLock<HostKeys>>,
     /// One dial of this root at a time may show a prompt.
     prompts: Arc<tokio::sync::Mutex<()>>,
 }
@@ -199,7 +203,8 @@ impl Drop for Withdraw {
 }
 
 impl Dialer {
-    async fn connect(&self, keepalive: bool) -> Option<Arc<SshSession>> {
+    async fn connect(&self, keepalive: bool) -> Result<Arc<SshSession>, Unreached> {
+        let server = self.server.get().cloned().ok_or(Unreached::Failed)?;
         let turn = self.prompts.clone().lock_owned().await;
         let (notices, mut progress) = mpsc::channel(4);
         let platform = Arc::new(Platform {
@@ -216,41 +221,45 @@ impl Dialer {
             turn: Some(turn),
         };
         let mut dismissed = platform.approval.dismissed();
-        let mut address = ssh::address(&self.target.host).ok()?;
+        let mut address = ssh::address(&self.target.host)?;
         if let Some(dial) = self.dial.lock().unwrap().clone() {
             address.host = dial;
         }
-        let jump = self.target.jump.as_ref().map(ssh::address).transpose().ok()?;
+        let jump = self.target.jump.as_ref().map(ssh::address).transpose()?;
         let executor = self.executor.clone();
         let dialing = platform.clone();
         let dial = async move {
             let HostAnswer::Commands { trust_wait, .. } =
-                dialing.ask(HostRequest::Prepare).await.ok()?
+                dialing.ask(HostRequest::Prepare).await?
             else {
-                return None;
+                return Err(SshError::Callback);
             };
             let options = ConnectOptions {
                 keepalive,
                 trust_wait,
             };
-            let connect = SshConnect::with_provider(address, jump, options, dialing.clone());
-            let route = connect.connect(executor).await.ok()?;
-            dialing.ask(dialing.authenticated()).await.ok()?;
-            Some(route)
+            let hooks = Arc::new(Expecting {
+                server,
+                hooks: dialing.clone(),
+            });
+            let connect = SshConnect::with_provider(address, jump, options, hooks);
+            let route = connect.connect(executor).await?;
+            dialing.ask(dialing.authenticated()).await?;
+            Ok(route)
         };
         tokio::pin!(dial);
         let route = loop {
             tokio::select! {
-                _ = dismissed.wait_for(|v| *v) => break None,
+                _ = dismissed.wait_for(|v| *v) => break Err(SshError::Cancelled),
                 route = &mut dial => break route,
                 Some(_) = progress.recv() => {}
             }
         };
         // A dial that did not end authenticated leaves its prompt to the guard.
-        if route.is_some() {
+        if route.is_ok() {
             withdraw.finish();
         }
-        route.map(Arc::new)
+        Ok(Arc::new(route?))
     }
 }
 
@@ -299,11 +308,13 @@ impl Port {
             epoch: seed.epoch,
             executor: executor.clone(),
             dial: Arc::default(),
+            server: Arc::default(),
             prompts: Arc::default(),
         };
         let session = dialer(op);
         let mut cleanup = dialer(guard);
         cleanup.dial = session.dial.clone();
+        cleanup.server = session.server.clone();
         let control = session.clone();
         let slot: Arc<Slot<SshSession>> = Slot::new(
             Box::new(move || {
@@ -336,6 +347,7 @@ impl Port {
             slot,
             launcher,
             dial: session.dial,
+            server: session.server,
             hooks,
         };
         let connector: Connector =
@@ -366,7 +378,9 @@ async fn settle(
                 let by = cell.budget.lock().unwrap().unwrap_or_else(tokio::time::Instant::now);
                 // Prefer a connection that is still authenticated; otherwise
                 // this guard's own root can still authenticate after the session.
-                slot::clean(slot.take(), || dialer.connect(false), script, by).await;
+                // Another server than the one it ran on has nothing to clean up.
+                let dial = async || dialer.connect(false).await.ok();
+                slot::clean(slot.take(), dial, script, by).await;
                 cell.report(Event::CleanedUp);
             }
             Effect::Settle => break,
@@ -399,6 +413,7 @@ struct Start {
     slot: Arc<Slot<SshSession>>,
     launcher: Arc<dyn Launcher>,
     dial: Arc<Mutex<Option<String>>>,
+    server: Arc<OnceLock<HostKeys>>,
     #[cfg_attr(not(test), allow(dead_code))]
     hooks: Arc<Hooks>,
 }
@@ -562,6 +577,7 @@ impl Start {
             platform.clone(),
         );
         let route = Arc::new(connect.connect(self.executor.clone()).await?);
+        let _ = self.server.set(route.host_keys());
         platform.ask(platform.authenticated()).await?;
         // Directly, datagrams go to the address this connection reached, which
         // the server binds to; through a jump host, to the target as this
@@ -720,6 +736,7 @@ impl Start {
             }),
             lend: Some(Lender::Pool(self.slot.clone())),
             dial: self.dial.lock().unwrap().clone(),
+            server: self.server.get().cloned(),
             exit_notice: None,
             extension: None,
         })

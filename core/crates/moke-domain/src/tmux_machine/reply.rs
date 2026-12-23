@@ -26,6 +26,7 @@ pub struct TmuxPrepared {
 
 pub(super) enum Reply {
     None,
+    OtherServer,
     Invalid,
     Observation {
         frame: TmuxWireObservation,
@@ -65,6 +66,15 @@ impl TmuxHub {
 }
 
 impl TmuxDecoder {
+    /// The step never ran, as another server than the terminal's answered.
+    pub fn other_server(&self) -> TmuxPrepared {
+        TmuxPrepared {
+            hub: self.hub.clone(),
+            step: self.step.clone(),
+            reply: Some(Reply::OtherServer),
+        }
+    }
+
     /// Pure worker-side decoding. Does not hold or access the hub.
     pub fn prepare(&self, frame: Option<&str>) -> TmuxPrepared {
         let reply = match (&self.kind, frame) {

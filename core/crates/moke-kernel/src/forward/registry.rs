@@ -8,7 +8,7 @@ use super::listen::{Acceptor, Binder, Local, Loopback};
 use super::table::{Launch, Out, Settled, Table};
 use super::{Conclusion, Target, View, pipe};
 use crate::control::Admission;
-use crate::session::Lender;
+use crate::session::{Lender, Unreached};
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
@@ -394,7 +394,7 @@ impl Registry {
             let source = inner.source.as_ref()?;
             (source.provider.clone(), source.openings.clone())
         };
-        let (tunnel, hold) = provider.borrow().await?;
+        let (tunnel, hold) = provider.borrow().await.ok()?;
         Some(Lease {
             tunnel,
             openings,
@@ -553,9 +553,16 @@ async fn attempt(
     if !registry.claim(generation) {
         return;
     }
-    let Some((tunnel, hold)) = provider.borrow().await else {
-        registry.settle(generation, Settled::Failed);
-        return;
+    let (tunnel, hold) = match provider.borrow().await {
+        Ok(borrowed) => borrowed,
+        Err(why) => {
+            let settled = match why {
+                Unreached::OtherServer => Settled::OtherServer,
+                Unreached::Failed => Settled::Failed,
+            };
+            registry.settle(generation, settled);
+            return;
+        }
     };
     let lease = Lease {
         tunnel,

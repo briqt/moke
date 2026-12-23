@@ -173,14 +173,16 @@ class KernelForwardBackendTest {
         val started = async { backend.start(target, null) }
         session.submitted.first { it == listOf(1uL) }
         // An older generation, then this one at an older revision, do not answer the start.
-        session.views.send(view(1u, entry(1u, 5000u, ForwardState.FAILED)))
+        session.views.send(view(1u, entry(1u, 5000u, ForwardState.OTHER_SERVER)))
         backend.entries.first { it.singleOrNull()?.gen == 1L }
+        assertTrue(PortForwards(backend).elsewhere(target))
         session.views.send(view(2u, entry(2u, 5000u)))
         backend.entries.first { it.singleOrNull()?.gen == 2L }
         assertFalse(started.isCompleted)
         session.views.send(view(3u, entry(2u, 5000u)))
         assertEquals(5000, started.await())
         assertEquals(PortForwards.Entry(target, 5000, PortForwards.State.ACTIVE, 2), backend.entries.value.single())
+        assertFalse(PortForwards(backend).elsewhere(target))
         assertEquals(listOf(1uL), session.forgotten.value)
 
         // The panel shows a view before a start waiting for that view returns.

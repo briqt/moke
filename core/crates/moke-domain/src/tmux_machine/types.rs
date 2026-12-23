@@ -69,6 +69,8 @@ pub enum TmuxProblem {
     RememberEncryption,
     RememberInvalid,
     RememberIo,
+    /// What answers now is not the server the terminal is on.
+    OtherServer,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

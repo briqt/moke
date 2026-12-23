@@ -4,7 +4,7 @@
 //! Scripted connections, channels, listeners and local sockets.
 use super::lease::{Borrowed, Channel, Op, Provider, Tunnel};
 use super::listen::{Acceptor, Binder, Halves, Socket};
-use crate::session::Hold;
+use crate::session::{Hold, Unreached};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -246,6 +246,8 @@ impl Drop for Holding {
 /// Lends one tunnel, or nothing. A borrow can be held after its hold exists.
 pub(super) struct FakeProvider {
     pub(super) tunnel: Mutex<Option<Arc<FakeTunnel>>>,
+    /// Why there is no tunnel, when there is none.
+    pub(super) refusal: Mutex<Unreached>,
     pub(super) holds: Arc<AtomicUsize>,
     pub(super) borrows: watch::Sender<usize>,
     gate: watch::Sender<bool>,
@@ -254,6 +256,7 @@ impl FakeProvider {
     pub(super) fn new(tunnel: Option<Arc<FakeTunnel>>) -> Arc<Self> {
         Arc::new(Self {
             tunnel: Mutex::new(tunnel),
+            refusal: Mutex::new(Unreached::Failed),
             holds: Arc::default(),
             borrows: watch::Sender::new(0),
             gate: watch::Sender::new(true),
@@ -271,15 +274,16 @@ impl FakeProvider {
     }
 }
 impl Provider for FakeProvider {
-    fn borrow(&self) -> Op<'_, Option<Borrowed>> {
+    fn borrow(&self) -> Op<'_, Result<Borrowed, Unreached>> {
         self.borrows.send_modify(|n| *n += 1);
         self.holds.fetch_add(1, Ordering::AcqRel);
         let hold = Holding(self.holds.clone());
         let mut gate = self.gate.subscribe();
         Box::pin(async move {
             let _ = gate.wait_for(|open| *open).await;
-            let tunnel = self.tunnel.lock().unwrap().clone()?;
-            Some((tunnel as Arc<dyn Tunnel>, Some(Box::new(hold) as Hold)))
+            let tunnel = self.tunnel.lock().unwrap().clone();
+            let tunnel = tunnel.ok_or(*self.refusal.lock().unwrap())?;
+            Ok((tunnel as Arc<dyn Tunnel>, Some(Box::new(hold) as Hold)))
         })
     }
 }

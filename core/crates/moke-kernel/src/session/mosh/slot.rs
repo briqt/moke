@@ -3,7 +3,7 @@
 
 //! The control connection of one mosh session: connected on demand, shared
 //! by commands and forwards, retired when idle or unresponsive.
-use crate::session::{Hold, Io, Lend};
+use crate::session::{Hold, Io, Lend, Unreached};
 use moke_ssh::{ExecOutcome, SshError, SshSession};
 use std::{
     future::Future,
@@ -15,6 +15,10 @@ use tokio::time::{Instant, timeout_at};
 
 /// How long a command may take on a responsive connection.
 pub(crate) const COMMAND: Duration = Duration::from_secs(10);
+
+/// Commands, which are repeated for as long as a screen shows their results,
+/// look for the server again only this long after another one answered.
+const LOOK_AGAIN: Duration = Duration::from_secs(60);
 
 /// A connection as the slot sees it.
 pub(crate) trait Conn: Send + Sync + 'static {
@@ -107,7 +111,7 @@ pub(crate) async fn clean<C: Conn, D: Future<Output = Option<Arc<C>>>>(
     }
 }
 
-pub(crate) type Dial<C> = Box<dyn Fn() -> Io<Option<Arc<C>>> + Send + Sync>;
+pub(crate) type Dial<C> = Box<dyn Fn() -> Io<Result<Arc<C>, Unreached>> + Send + Sync>;
 
 struct State<C> {
     current: Option<Arc<C>>,
@@ -115,6 +119,8 @@ struct State<C> {
     busy: usize,
     closed: bool,
     timer: u64,
+    /// Another server answered the latest dial, at this time.
+    elsewhere: Option<Instant>,
 }
 
 pub(crate) struct Slot<C: Conn> {
@@ -143,6 +149,7 @@ impl<C: Conn> Slot<C> {
                 busy: 0,
                 closed: false,
                 timer: 0,
+                elsewhere: None,
             }),
             dialing: tokio::sync::Mutex::new(()),
             dial,
@@ -186,7 +193,9 @@ impl<C: Conn> Slot<C> {
         }
     }
 
-    async fn connection(&self) -> Option<Arc<C>> {
+    /// `repeated` work does not dial for a while after another server
+    /// answered. It is told so again instead.
+    async fn connection(&self, repeated: bool) -> Result<Arc<C>, Unreached> {
         let live = |state: &State<C>| {
             state
                 .current
@@ -197,20 +206,23 @@ impl<C: Conn> Slot<C> {
         {
             let state = self.state.lock().unwrap();
             if state.closed {
-                return None;
+                return Err(Unreached::Failed);
             }
             if let Some(conn) = live(&state) {
-                return Some(conn);
+                return Ok(conn);
             }
         }
         let _dialing = self.dialing.lock().await;
         let stale = {
             let mut state = self.state.lock().unwrap();
             if state.closed {
-                return None;
+                return Err(Unreached::Failed);
             }
             if let Some(conn) = live(&state) {
-                return Some(conn);
+                return Ok(conn);
+            }
+            if repeated && state.elsewhere.is_some_and(|at| at.elapsed() < LOOK_AGAIN) {
+                return Err(Unreached::OtherServer);
             }
             state.holds = 0;
             state.current.take()
@@ -218,15 +230,18 @@ impl<C: Conn> Slot<C> {
         if let Some(conn) = stale {
             conn.close();
         }
-        let fresh = (self.dial)().await?;
+        let dialed = (self.dial)().await;
         let mut state = self.state.lock().unwrap();
+        let other = matches!(dialed, Err(Unreached::OtherServer));
+        state.elsewhere = other.then(Instant::now);
+        let fresh = dialed?;
         if state.closed {
             drop(state);
             fresh.close();
-            return None;
+            return Err(Unreached::Failed);
         }
         state.current = Some(fresh.clone());
-        Some(fresh)
+        Ok(fresh)
     }
 
     /// Starts the idle timer once nothing uses the connection.
@@ -295,8 +310,8 @@ impl<C: Conn> Slot<C> {
     /// more is released there.
     async fn on_runtime<T: Send + 'static>(
         &self,
-        work: impl Future<Output = Option<T>> + Send + 'static,
-    ) -> Option<T> {
+        work: impl Future<Output = Result<T, Unreached>> + Send + 'static,
+    ) -> Result<T, Unreached> {
         struct Abort<T>(tokio::task::JoinHandle<T>);
         impl<T> Drop for Abort<T> {
             fn drop(&mut self) {
@@ -304,23 +319,23 @@ impl<C: Conn> Slot<C> {
             }
         }
         let mut task = Abort(self.handle.spawn(work));
-        (&mut task.0).await.ok().flatten()
+        (&mut task.0).await.unwrap_or(Err(Unreached::Failed))
     }
 
     /// Runs one command, connecting first when needed.
-    pub(crate) async fn run(self: &Arc<Self>, script: String) -> Option<String> {
+    pub(crate) async fn run(self: &Arc<Self>, script: String) -> Result<String, Unreached> {
         let me = self.clone();
         self.on_runtime(async move { me.run_here(script).await })
             .await
     }
 
     /// A connection to forward through, connecting first when needed.
-    pub(crate) async fn borrow(self: &Arc<Self>) -> Option<(Arc<C>, Hold)> {
+    pub(crate) async fn borrow(self: &Arc<Self>) -> Result<(Arc<C>, Hold), Unreached> {
         let me = self.clone();
         self.on_runtime(async move { me.borrow_here().await }).await
     }
 
-    async fn run_here(&self, script: String) -> Option<String> {
+    async fn run_here(&self, script: String) -> Result<String, Unreached> {
         struct Busy<'a, C: Conn>(&'a Slot<C>);
         impl<C: Conn> Drop for Busy<'_, C> {
             fn drop(&mut self) {
@@ -332,25 +347,26 @@ impl<C: Conn> Slot<C> {
         // Commands and forwards share the opens; when all are taken the
         // command is refused instead of waiting, and leaves the idle timer
         // as it was.
-        let permit = self.openings.clone().try_acquire_owned().ok()?;
+        let permit = self.openings.clone().try_acquire_owned();
+        let permit = permit.map_err(|_| Unreached::Failed)?;
         {
             let mut state = self.state.lock().unwrap();
             state.busy += 1;
             state.timer += 1;
         }
         let _busy = Busy(self);
-        let conn = self.connection().await?;
+        let conn = self.connection(true).await?;
         let before = conn.received();
         match conn.clone().run(script, permit).await {
-            Ok(output) => output,
+            Ok(output) => output.ok_or(Unreached::Failed),
             Err(()) => {
                 self.check(&conn, before).await;
-                None
+                Err(Unreached::Failed)
             }
         }
     }
 
-    async fn borrow_here(&self) -> Option<(Arc<C>, Hold)> {
+    async fn borrow_here(&self) -> Result<(Arc<C>, Hold), Unreached> {
         struct Holding<C: Conn> {
             slot: Weak<Slot<C>>,
             conn: Arc<C>,
@@ -372,7 +388,7 @@ impl<C: Conn> Slot<C> {
                 }
             }
         }
-        let conn = self.connection().await?;
+        let conn = self.connection(false).await?;
         let mut state = self.state.lock().unwrap();
         if state.closed
             || !state
@@ -380,7 +396,7 @@ impl<C: Conn> Slot<C> {
                 .as_ref()
                 .is_some_and(|c| Arc::ptr_eq(c, &conn))
         {
-            return None;
+            return Err(Unreached::Failed);
         }
         state.holds += 1;
         state.timer += 1;
@@ -388,7 +404,7 @@ impl<C: Conn> Slot<C> {
             slot: self.me.clone(),
             conn: conn.clone(),
         });
-        Some((conn, hold))
+        Ok((conn, hold))
     }
 
     /// Channel opens shared by commands and forwards on this connection.
@@ -403,16 +419,16 @@ impl<C: Conn> Slot<C> {
 }
 
 impl Lend for Slot<SshSession> {
-    fn command(&self, script: String) -> Io<Option<String>> {
-        let slot = self.me.upgrade();
+    fn command(&self, script: String) -> Io<Result<String, Unreached>> {
+        let slot = self.me.upgrade().ok_or(Unreached::Failed);
         Box::pin(async move { slot?.run(script).await })
     }
-    fn hold(&self) -> Io<Option<(Arc<SshSession>, Hold)>> {
-        let slot = self.me.upgrade();
+    fn hold(&self) -> Io<Result<(Arc<SshSession>, Hold), Unreached>> {
+        let slot = self.me.upgrade().ok_or(Unreached::Failed);
         Box::pin(async move { slot?.borrow().await })
     }
-    fn hold_here(&self) -> Io<Option<(Arc<SshSession>, Hold)>> {
-        let slot = self.me.upgrade();
+    fn hold_here(&self) -> Io<Result<(Arc<SshSession>, Hold), Unreached>> {
+        let slot = self.me.upgrade().ok_or(Unreached::Failed);
         Box::pin(async move { slot?.borrow_here().await })
     }
     fn openings(&self) -> Option<Arc<Semaphore>> {

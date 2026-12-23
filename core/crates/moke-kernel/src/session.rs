@@ -23,11 +23,11 @@ pub use display::{Display, Input, Snapshot};
 use link::Closer;
 pub use link::{
     Chunk, Connector, Failure, Hold, Io, Lend, Lender, Link, Live, Membership, Opening, Origin,
-    Received, Setting, WriteError,
+    Received, Setting, Unreached, WriteError,
 };
 pub use local::{Local, PREVIEW_LIMIT};
 use moke_domain::{EffectiveTarget, RouteHost, TmuxCapability};
-use moke_ssh::{Pty, SshError, SshSession, runtime::SshExecutor};
+use moke_ssh::{HostKeys, Pty, SshError, SshSession, runtime::SshExecutor};
 use moke_vt::{Size, Terminal, engine::Mutation};
 pub use mosh::{MoshOptions, MoshText};
 pub use ssh::{SshOptions, Start};
@@ -102,9 +102,12 @@ impl Drop for Sound {
         let _ = self.0.set(Gone::Closed);
     }
 }
+/// Set once, when the session is ready.
+type Server = Arc<std::sync::OnceLock<HostKeys>>;
 #[derive(Clone)]
 pub struct Session {
     pane: Arc<Mutex<u64>>,
+    server: Server,
     tx: mpsc::Sender<Job>,
     end: End,
     stop: watch::Sender<bool>,
@@ -163,6 +166,14 @@ impl Session {
     }
     pub(crate) fn publish_pane(&self, sample: u64) {
         *self.pane.lock().unwrap() = sample;
+    }
+    /// The server this terminal is on, by the key that each hop of its own
+    /// connection showed, whatever the host trusts by now. Every further
+    /// connection made for it has to reach the same one. `None` before the
+    /// terminal is ready and for one without a secure shell connection to
+    /// its host. Stays after the end.
+    pub(crate) fn server(&self) -> Option<HostKeys> {
+        self.server.get().cloned()
     }
     #[cfg(test)]
     pub(crate) fn pane_sample(&self) -> u64 {
@@ -350,6 +361,7 @@ impl Port {
             let (resume, review) = watch::channel((0, Some(true)));
             let (settings, configured) = watch::channel(None);
             let pane = Arc::new(Mutex::new(0));
+            let server = Server::default();
             let end = End::default();
             // Ready may follow at once, so the automatic forwards are in place first.
             let forwards =
@@ -358,6 +370,7 @@ impl Port {
                 op,
                 Session {
                     pane: pane.clone(),
+                    server: server.clone(),
                     tx,
                     end: end.clone(),
                     stop,
@@ -389,6 +402,7 @@ impl Port {
                     cancel,
                     review,
                     pane,
+                    server,
                     settings: configured,
                     forwards,
                 },
@@ -460,6 +474,7 @@ async fn run_screen(
 
 struct Inbox {
     pane: Arc<Mutex<u64>>,
+    server: Server,
     rx: mpsc::Receiver<Job>,
     end: End,
     cancel: watch::Receiver<bool>,
@@ -686,6 +701,9 @@ async fn serve(
     d.capability = ready.as_ref().and_then(|r| r.capability);
     d.ready = ready.clone();
     let dial = live.dial.take();
+    if let Some(server) = live.server.take() {
+        let _ = inbox.server.set(server);
+    }
     d.queue.resize(pty(d.size), false);
     d.access = live.lend.take().map(|lender| {
         let openings = Arc::new(tokio::sync::Semaphore::new(64));

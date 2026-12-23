@@ -130,6 +130,7 @@ async fn start(
         tmux: None,
         lend: None,
         dial: None,
+        server: None,
         exit_notice: None,
         extension: None,
     })

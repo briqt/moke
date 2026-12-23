@@ -70,6 +70,7 @@ pub enum TmuxAnswer {
     Output {
         text: Option<String>,
     },
+    OtherServer,
     Temporary {
         connection: TmuxRegistration,
     },

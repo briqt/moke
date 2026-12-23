@@ -53,7 +53,12 @@ pub(crate) struct Launch {
 /// What a bound listener or a failed attempt reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Settled {
-    Bound { local: u16, alive: bool },
+    Bound {
+        local: u16,
+        alive: bool,
+    },
+    /// Another server than the session's answered.
+    OtherServer,
     Failed,
 }
 
@@ -322,8 +327,12 @@ impl Table {
                 }
                 true
             }
-            Settled::Bound { alive: false, .. } | Settled::Failed => {
-                row.shown = Some((generation, attempt.local.unwrap_or(0), State::Failed));
+            Settled::Bound { alive: false, .. } | Settled::Failed | Settled::OtherServer => {
+                let state = match settled {
+                    Settled::OtherServer => State::OtherServer,
+                    _ => State::Failed,
+                };
+                row.shown = Some((generation, attempt.local.unwrap_or(0), state));
                 self.fail(attempt.requests);
                 false
             }

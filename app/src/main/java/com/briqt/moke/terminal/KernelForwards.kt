@@ -102,7 +102,11 @@ internal class KernelForwardBackend(private val source: KernelForwardSource) : F
     private fun publish(next: Applied) {
         val panel = next.entries.map { entry ->
             val target = PortForwards.Target(entry.target.port.toInt(), entry.target.host)
-            val state = if (entry.state == ForwardState.ACTIVE) PortForwards.State.ACTIVE else PortForwards.State.FAILED
+            val state = when (entry.state) {
+                ForwardState.ACTIVE -> PortForwards.State.ACTIVE
+                ForwardState.FAILED -> PortForwards.State.FAILED
+                ForwardState.OTHER_SERVER -> PortForwards.State.OTHER_SERVER
+            }
             PortForwards.Entry(target, entry.localPort.toInt(), state, entry.generation.toLong())
         }
         synchronized(lock) {

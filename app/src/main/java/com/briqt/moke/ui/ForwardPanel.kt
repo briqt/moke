@@ -136,6 +136,7 @@ fun ForwardPanel(
                 if (success) adding = false
                 success
             },
+            elsewhere = { forwards.elsewhere(PortForwards.Target(it)) },
             onDismiss = { adding = false },
         )
     }
@@ -162,8 +163,12 @@ private fun ForwardRow(
                 fontWeight = FontWeight.Medium,
             )
             Text(
-                if (active) "→ 127.0.0.1:${entry.localPort}" else stringResource(R.string.fwd_failed),
-                fontFamily = MokeMono,
+                when (entry.state) {
+                    PortForwards.State.ACTIVE -> "→ 127.0.0.1:${entry.localPort}"
+                    PortForwards.State.FAILED -> stringResource(R.string.fwd_failed)
+                    PortForwards.State.OTHER_SERVER -> stringResource(R.string.session_other_server)
+                },
+                fontFamily = MokeMono.takeIf { entry.state != PortForwards.State.OTHER_SERVER },
                 style = MaterialTheme.typography.bodySmall,
                 color = if (active) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
             )
@@ -183,7 +188,7 @@ private fun ForwardRow(
 }
 
 @Composable
-private fun AddForwardDialog(onConfirm: suspend (Int, Int?) -> Boolean, onDismiss: () -> Unit) {
+private fun AddForwardDialog(onConfirm: suspend (Int, Int?) -> Boolean, elsewhere: (Int) -> Boolean, onDismiss: () -> Unit) {
     var remote by remember { mutableStateOf("") }
     var local by remember { mutableStateOf("") }
     var submitted by remember { mutableStateOf(false) }
@@ -225,7 +230,11 @@ private fun AddForwardDialog(onConfirm: suspend (Int, Int?) -> Boolean, onDismis
                     hint = stringResource(R.string.fwd_local_port_hint), enabled = !submitting,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { submit() }), modifier = Modifier.editorTarget(localTarget))
-                if (failed) InfoNote(stringResource(R.string.fwd_open_failed, remotePort ?: 0), error = true)
+                if (failed) InfoNote(
+                    if (remotePort != null && elsewhere(remotePort)) stringResource(R.string.session_other_server)
+                    else stringResource(R.string.fwd_open_failed, remotePort ?: 0),
+                    error = true,
+                )
             }
         },
         confirmButton = {

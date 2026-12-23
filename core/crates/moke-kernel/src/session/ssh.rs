@@ -204,6 +204,7 @@ async fn connect_shell(
             capability,
             require_owner: false,
         }),
+        server: Some(route.host_keys()),
         lend: Some(Lender::Route(route)),
         dial: None,
         exit_notice: original.filter(|_| options.startup.is_none()),

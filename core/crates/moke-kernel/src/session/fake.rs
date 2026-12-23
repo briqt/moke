@@ -85,6 +85,7 @@ impl Fake {
             tmux: None,
             lend: None,
             dial: None,
+            server: None,
             exit_notice: None,
             extension: None,
         }
@@ -1144,12 +1145,12 @@ pub(super) struct Lending {
     pub(super) holds: AtomicUsize,
 }
 impl Lend for Lending {
-    fn command(&self, _: String) -> Io<Option<String>> {
-        Box::pin(async { None })
+    fn command(&self, _: String) -> Io<Result<String, Unreached>> {
+        Box::pin(async { Err(Unreached::Failed) })
     }
-    fn hold(&self) -> Io<Option<(Arc<SshSession>, Hold)>> {
+    fn hold(&self) -> Io<Result<(Arc<SshSession>, Hold), Unreached>> {
         self.holds.fetch_add(1, Ordering::AcqRel);
-        Box::pin(async { None })
+        Box::pin(async { Err(Unreached::Failed) })
     }
 }
 

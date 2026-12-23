@@ -17,6 +17,7 @@ use moke_kernel::{
 use moke_vt::Size;
 use std::{env, time::Duration};
 include!("support/ssh.rs");
+include!("support/front.rs");
 
 #[test]
 #[ignore = "requires a local secure shell fixture"]
@@ -30,7 +31,12 @@ fn borrowed_observation_and_independent_mutations() {
                 serial,
             };
             let mut start = spec(1);
-            start.startup = Some("while read line; do :; done".into());
+            let (name_of_host, leads) =
+                tokio::sync::watch::channel(env::var("MOKE_SSH_IT").unwrap());
+            start.target.host.endpoint.address = "127.0.0.1".into();
+            start.target.host.endpoint.port = front(leads).await.into();
+            let route_to = start.target.clone();
+            start.startup = Some(format!("{OTHER_SERVER}; while read line; do :; done"));
             start.observer = Some("a".repeat(32));
             start.suppress_login = true;
             let stamp = tmux_target_stamp(&start.target.host, None, None);
@@ -75,6 +81,8 @@ fn borrowed_observation_and_independent_mutations() {
             let mut created: Option<moke_domain::TmuxSessionRef> = None;
             let mut started = false;
             let mut killed = false;
+            let mut moved = false;
+            let mut refused = false;
             let mut ended = false;
             loop {
                 let batch = port.next_control().await.unwrap();
@@ -90,7 +98,7 @@ fn borrowed_observation_and_independent_mutations() {
                                 },
                                 HostRequest::Route { jump: false, .. } => HostAnswer::Route {
                                     lineage: 0,
-                                    target: target(),
+                                    target: route_to.clone(),
                                     epoch: 0,
                                 },
                                 HostRequest::Verify { jump: false, .. } => HostAnswer::Verified {
@@ -116,6 +124,7 @@ fn borrowed_observation_and_independent_mutations() {
                         Notice::Tmux { sequence } => {
                             let delivery = port.tmux_delivery(sequence).await.unwrap().unwrap();
                             for v in delivery.views {
+                                refused |= v.problem == Some(TmuxProblem::OtherServer);
                                 if v.refreshing {
                                     continue;
                                 }
@@ -227,12 +236,46 @@ fn borrowed_observation_and_independent_mutations() {
                     }
                 }
                 port.ack(batch.instance, batch.sequence).await.unwrap();
-                if finished == 2 {
+                if finished == 2 && !moved {
+                    moved = true;
                     assert!(matches!(
                         port.tmux_result(op(4)).await.unwrap(),
                         Some(TmuxOutcome::Success { value: true })
                     ));
-                    for id in 2..=4 {
+                    // The name leads to another server now, which the host
+                    // trusts as well. The terminal stays where it is, and
+                    // nothing is changed on the other one.
+                    let other = moke_kernel::forward::Target {
+                        host: "127.0.0.1".into(),
+                        port: 2222,
+                    };
+                    let session = port.session(op(1)).await.unwrap().unwrap();
+                    assert_eq!(session.forward_start(1, other, None), Admission::Accepted);
+                    let Some(moke_kernel::forward::Conclusion::Started { local_port, .. }) =
+                        session.forward_outcome(1).await
+                    else {
+                        panic!("the other server is not reachable")
+                    };
+                    while !banner(local_port).await {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                    name_of_host.send_replace(format!("127.0.0.1:{local_port}"));
+                    let create = TmuxAction::Create {
+                        name: format!("{name}-other"),
+                    };
+                    assert_eq!(
+                        port.tmux_submit(op(5), scope.clone(), create)
+                            .await
+                            .unwrap(),
+                        Admission::Accepted
+                    );
+                }
+                if finished == 3 && refused {
+                    assert!(!matches!(
+                        port.tmux_result(op(5)).await.unwrap(),
+                        None | Some(TmuxOutcome::Success { .. })
+                    ));
+                    for id in 2..=5 {
                         port.tmux_retire(op(id), false).await.unwrap();
                     }
                     port.tmux_fact(TmuxInput::Close {
@@ -247,7 +290,7 @@ fn borrowed_observation_and_independent_mutations() {
                     break;
                 }
             }
-            assert_eq!((logins, writes, finished), (3, 2, 3));
+            assert_eq!((logins, writes, finished), (3, 3, 4));
             assert!(port.dispose(op(1)).await.unwrap());
         })
         .await

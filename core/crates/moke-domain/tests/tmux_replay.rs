@@ -119,6 +119,19 @@ fn cancel_waiter_read_or_write_separately() {
 }
 
 #[test]
+fn a_step_that_met_another_server_says_so_without_an_unknown_result() {
+    for line in [5, 17] {
+        let mut r = prefix(END, line);
+        let (step, decoder) = r.io.remove(&("a".into(), false)).unwrap();
+        assert!(r.hub.apply(&mut decoder.other_server()).accepted);
+        let (_, view) = r.hub.snapshot(&step.scope).unwrap();
+        assert_eq!(view.problem, Some(TmuxProblem::OtherServer));
+        assert!(!view.busy && !view.refreshing && !view.target_changed);
+        assert!(!r.hub.apply(&mut decoder.other_server()).accepted);
+    }
+}
+
+#[test]
 fn withdrawn_source_or_timeout_releases_the_temporary_owner_once() {
     for line in [13, 28] {
         let mut r = prefix(CREATE, line);
