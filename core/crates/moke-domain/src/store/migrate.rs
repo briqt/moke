@@ -170,16 +170,39 @@ fn legacy_login(command: &str) -> bool {
             .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
 }
 
-pub fn maintain_hosts(hosts: &mut [Stored<RestoreHost>], clear_jumps: bool) {
-    if clear_jumps {
-        let profiles = hosts
-            .iter()
-            .map(|h| route_host(&h.record))
-            .collect::<Vec<_>>();
-        for index in dangling_jump_rows(&profiles) {
-            hosts[index as usize].record.jump_host_id.clear();
+/// The stored list, read the way its writer meant it.
+///
+/// Until `networkId` was added, a host whose jump host was gone connected directly. Since then it
+/// is refused, and every write puts that field on every record. So a missing jump host may be
+/// dropped only from a record without the field. In any other the reference stays, whatever else
+/// was lost: dropping it could lead to another machine at the same address.
+///
+/// Such a record stays without the field here, unlike the ones that are written, so that
+/// maintenance finds it has something to write.
+pub fn host_document(raw: &[u8], key_id: KeyId, new_id: NewId) -> Result<Vec<u8>, Error> {
+    let mut hosts = rows::<RestoreHost>(raw, key_id, new_id)?;
+    let profiles = hosts
+        .iter()
+        .map(|h| route_host(&h.record))
+        .collect::<Vec<_>>();
+    let mut direct = dangling_jump_rows(&profiles);
+    if !direct.is_empty() {
+        let stored = parse(raw)?;
+        direct.retain(|index| stored[*index as usize].get("networkId").is_none());
+    }
+    for index in &direct {
+        hosts[*index as usize].record.jump_host_id.clear();
+    }
+    let mut document = Value::Array(hosts.iter().map(Stored::value).collect());
+    for index in direct {
+        if let Some(fields) = document[index as usize].as_object_mut() {
+            fields.remove("networkId");
         }
     }
+    Ok(document.to_string().into_bytes())
+}
+
+pub fn maintain_hosts(hosts: &mut [Stored<RestoreHost>]) {
     for row in hosts {
         if legacy_login(&row.record.login_command) {
             row.record.login_command.clear();

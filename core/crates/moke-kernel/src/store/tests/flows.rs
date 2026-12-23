@@ -3,7 +3,10 @@
 
 use super::*;
 use crate::platform::{HostAnswer, HostRequest};
-use moke_domain::{RouteNetwork, RouteNetworkConfig};
+use moke_domain::{
+    RouteNetwork, RouteNetworkConfig,
+    store::{json, parse},
+};
 
 fn present(version: u64, bytes: &[u8]) -> StoreReply {
     StoreReply::Present {
@@ -798,4 +801,108 @@ async fn deletion_forgets_only_the_last_secure_host_in_the_same_namespace() {
         assert_eq!(view.raw(Block::Trust),br#"{"entry:22":"two"}"#);
         finish(&store,root,&mut rx).await;
     }).await.unwrap()
+}
+
+/// Answers every request from `disk` until `work` is done, and names the blocks it was asked to
+/// write. With `fail` no write reaches the disk.
+async fn serve<T>(
+    rx: &mut mpsc::UnboundedReceiver<Job>,
+    disk: &mut std::collections::HashMap<Block, (u64, Vec<u8>)>,
+    fail: bool,
+    work: impl Future<Output = T>,
+) -> (T, Vec<Block>) {
+    tokio::pin!(work);
+    let mut writes = Vec::new();
+    loop {
+        let (call, tx) = tokio::select! {
+            biased;
+            done = &mut work => return (done, writes),
+            job = next(rx) => job,
+        };
+        answer(
+            tx,
+            match call {
+                StoreCall::Read { name, .. } => match disk.get(&name) {
+                    Some((version, raw)) => present(*version, raw),
+                    None => StoreReply::Missing { version: 0 },
+                },
+                StoreCall::Write { name, .. } if fail => {
+                    writes.push(name);
+                    StoreReply::Io
+                }
+                StoreCall::Write {
+                    name,
+                    bytes,
+                    expected,
+                    ..
+                } => {
+                    writes.push(name);
+                    let version = expected + 1;
+                    disk.insert(name, (version, bytes.unwrap().as_ref().to_vec()));
+                    StoreReply::Durable { version }
+                }
+                _ => panic!("unexpected request"),
+            },
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_deleted_jump_host_is_not_replaced_by_a_direct_connection() {
+    use moke_domain::{MissingReference, RouteDecision};
+    use std::collections::HashMap;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        // Every start: whether its writes fail, and how many it makes. Nothing but the hosts is
+        // left on disk, as after the settings were damaged and reset.
+        let current: &[(bool, usize)] = &[(false, 0)];
+        let predating_refusal: &[(bool, usize)] = &[(true, 1), (false, 1), (false, 0)];
+        for (field, starts) in [(r#","networkId":"""#, current), ("", predating_refusal)] {
+            let raw =
+                format!(r#"[{{"id":"h","hostProtocol":"TELNET","jumpHostId":"gone"{field}}}]"#);
+            let mut disk = HashMap::from([(Block::Hosts, (1, raw.into_bytes()))]);
+            for (serial, &(fail, expected)) in (1..).zip(starts) {
+                let before = disk.clone();
+                let (store, p, root) = (Storage::default(), port(), id(serial));
+                let mut rx = start(&store, &p, root);
+                let catalog = store.network_catalog(&p).unwrap();
+                let (route, _) = serve(&mut rx, &mut disk, fail, catalog.route("h")).await;
+                if field.is_empty() {
+                    assert!(
+                        matches!(route, RouteDecision::Ready { target } if target.jump.is_none())
+                    );
+                } else {
+                    assert!(matches!(
+                        route,
+                        RouteDecision::Missing {
+                            kind: MissingReference::JumpHost,
+                            ..
+                        }
+                    ));
+                }
+                let edit = StoreEdit::Maintain { now: 1 };
+                assert_eq!(store.submit(root, id(9), edit), Admission::Accepted);
+                let (result, writes) =
+                    serve(&mut rx, &mut disk, fail, store.result(root, id(9))).await;
+                let status = if fail {
+                    StoreStatus::Io
+                } else {
+                    StoreStatus::Saved
+                };
+                assert_eq!(result.unwrap().status, status);
+                assert_eq!(writes, vec![Block::Hosts; expected]);
+                if fail || expected == 0 {
+                    assert!(disk == before);
+                } else {
+                    let row = parse(&disk[&Block::Hosts].1).unwrap();
+                    assert_eq!(
+                        (&row[0]["jumpHostId"], &row[0]["networkId"]),
+                        (&json!(""), &json!(""))
+                    );
+                }
+                finish(&store, root, &mut rx).await;
+            }
+        }
+    })
+    .await
+    .unwrap()
 }

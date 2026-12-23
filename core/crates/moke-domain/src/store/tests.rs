@@ -167,23 +167,50 @@ fn migration_selects_once_and_does_not_recreate_removed_or_rotated_keys() {
 }
 
 #[test]
-fn maintenance_only_clears_legacy_commands_and_once_only_jump_references() {
+fn maintenance_only_clears_legacy_commands() {
     let mut rows: Vec<Stored<RestoreHost>> = vec![
         sample(
             json!({"id":"a","loginCommand":" tmux attach-session -t '$42' ","jumpHostId":"gone"}),
         ),
-        sample(json!({"id":"b","loginCommand":"tmux attach-session -t name","jumpHostId":"a"})),
-        sample(json!({"id":"c","loginCommand":"tmux attach-session -t $4; exit","jumpHostId":"c"})),
+        sample(json!({"id":"b","loginCommand":"tmux attach-session -t name"})),
+        sample(json!({"id":"c","loginCommand":"tmux attach-session -t $4; exit"})),
     ];
-    maintain_hosts(&mut rows, false);
+    maintain_hosts(&mut rows);
     assert!(rows[0].record.login_command.is_empty());
     assert_eq!(rows[0].record.jump_host_id, "gone");
-    maintain_hosts(&mut rows, true);
-    assert!(rows[0].record.jump_host_id.is_empty());
-    assert_eq!(rows[1].record.jump_host_id, "a");
-    assert!(rows[2].record.jump_host_id.is_empty());
     assert_eq!(rows[1].record.login_command, "tmux attach-session -t name");
     assert!(rows[2].record.login_command.ends_with("exit"));
+}
+
+#[test]
+fn a_missing_jump_host_is_dropped_only_from_records_that_predate_its_refusal() {
+    let read = |rows: Value| {
+        let raw = rows.to_string();
+        parse(&host_document(raw.as_bytes(), |_, _| panic!(), || Err(Error::Invalid)).unwrap())
+            .unwrap()
+    };
+    let old = read(json!([
+        {"id":"a","jumpHostId":"gone"},
+        {"id":"b","jumpHostId":"a"},
+        {"id":"c","jumpHostId":"c","future":1},
+        {"id":"d","jumpHostId":"gone","networkId":""},
+        {"id":"e","jumpHostId":"gone","networkId":null},
+    ]));
+    let jumps = |rows: &Value| {
+        let rows = rows.as_array().unwrap().iter();
+        rows.map(|h| h["jumpHostId"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(jumps(&old), ["", "a", "", "gone", "gone"]);
+    assert_eq!(old[2]["future"], 1);
+    // Only what is still to be written shows as such.
+    let written = |rows: &Value| {
+        let rows = rows.as_array().unwrap().iter();
+        rows.map(|h| h.get("networkId").is_some())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(written(&old), [false, true, false, true, true]);
+    assert_eq!(jumps(&read(old.clone())), jumps(&old));
 }
 
 #[test]
