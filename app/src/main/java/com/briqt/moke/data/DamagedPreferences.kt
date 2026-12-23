@@ -64,10 +64,12 @@ private fun keepCopy(bytes: ByteArray, directory: Path, name: String) {
     replaceDurably(if (Files.exists(first)) directory.resolve("$name.latest") else first, bytes)
 }
 
-/** Removes the copies of a store the user has cleared. */
+/** Removes the copies of a store the user clears, with anything left of an unfinished one, or fails. */
 internal fun Context.discardDamaged(name: String) {
     val file = preferencesDataStoreFile(name).name
-    for (copy in listOf("first", "latest")) damagedFiles.resolve("$file.$copy").delete()
+    for (copy in listOf("first", "latest")) for (part in listOf("", ".tmp")) {
+        Files.deleteIfExists(damagedFiles.resolve("$file.$copy$part").toPath())
+    }
 }
 
 /** Replaces [target] only after the entire new content is durable. */

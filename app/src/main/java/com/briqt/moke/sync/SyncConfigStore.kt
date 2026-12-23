@@ -80,7 +80,7 @@ class SyncConfigStore internal constructor(
     }
 }
 
-/** 用户移除配置后，损坏时另存的文件也不再留着。 */
+/** 用户移除配置时，损坏时另存的文件也不再留着；删不掉就抛出。 */
 internal fun Context.discardDamagedSync() = discardDamaged(FILE)
 
 internal fun SyncSettings.configJson(): String = JSONObject().apply {
