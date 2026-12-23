@@ -417,16 +417,7 @@ impl Checkpoint {
         };
         let before = previous.map(|old| modes(old.controls));
         let current = modes(self.controls);
-        if before.is_none_or(|old| {
-            Controls {
-                cursor: current.cursor,
-                pending: current.pending,
-                pen: current.pen,
-                ..old
-            } != current
-        }) {
-            current.write_modes(out);
-        }
+        current.write_modes(before.as_ref(), out);
         if before != Some(current) || out.len != 0 {
             cursor(out, self, cols, rows)?;
         }
@@ -507,6 +498,55 @@ mod tests {
         assert!(grid.rows[3].cells[6].text.is_empty());
         assert_eq!(grid.cursor.col, 6);
         assert_eq!(grid.history, 0);
+    }
+
+    #[test]
+    fn a_mode_reaches_the_input_only_when_it_changes() {
+        // The same bytes to a terminal of their own are what a direct
+        // connection makes of them.
+        let start = b"\x1b[?1h\x1b[?1002;1006;1004h";
+        let mut src = Replica::new(8, 4).unwrap();
+        let (mut dst, mut direct) = (display(8, 4), display(8, 4));
+        src.draw(start).unwrap();
+        direct.feed(start).unwrap();
+        let mut prev = src.freeze(None).unwrap();
+        dst.feed(&prev.paint(None, Scroll::None, 8, 4).unwrap())
+            .unwrap();
+        let revisions = |t: &mut Terminal| {
+            let r = t.native.as_mut().unwrap().frame_revisions();
+            [r[0], r[1]]
+        };
+        for (bytes, input, encoding) in [
+            // Neither the cursor nor the colors have to do with input.
+            ("\x1b[?25l", 0, 0),
+            ("\x1b[?25h\x1b[3;1Htext", 0, 0),
+            ("\x1b[?5h", 0, 0),
+            ("\x1b[?5l", 0, 0),
+            // How a paste is encoded, but not where input goes.
+            ("\x1b[?2004h", 0, 1),
+            ("\x1b[?2004l", 0, 1),
+            // Input goes elsewhere.
+            ("\x1b[?1004l", 1, 1),
+            ("\x1b[?1004h", 1, 1),
+            ("\x1b[?1003h", 1, 1),
+            ("\x1b[?1002;1015h", 1, 1),
+            ("\x1b[?1002;1015l", 1, 1),
+            ("\x1b[?1000h", 1, 1),
+        ] {
+            let (before, other) = (revisions(&mut dst), revisions(&mut direct));
+            src.draw(bytes.as_bytes()).unwrap();
+            direct.feed(bytes.as_bytes()).unwrap();
+            let next = src.freeze(Some(&prev)).unwrap();
+            let data = next.paint(Some(&prev), Scroll::None, 8, 4).unwrap();
+            dst.feed(&data).unwrap();
+            verify(&mut dst, &next);
+            let grown = |now: [u64; 2], old: [u64; 2]| [now[0] - old[0], now[1] - old[1]];
+            let got = grown(revisions(&mut dst), before).map(|n| n.min(1));
+            let same = grown(revisions(&mut direct), other).map(|n| n.min(1));
+            assert_eq!(got, [input, encoding], "{bytes:?}");
+            assert_eq!(got, same, "{bytes:?}");
+            prev = next;
+        }
     }
 
     fn confirm(t: &mut Terminal) -> crate::engine::VtFrameStamp {

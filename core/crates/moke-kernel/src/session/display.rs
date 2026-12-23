@@ -1189,6 +1189,62 @@ mod tests {
             .unwrap();
     }
 
+    async fn paint(d: &mut Display, surface: &mut moke_vt::replica::Surface, last: bool) {
+        let layout = d.layout();
+        let offer = surface.prepare(layout, last).unwrap().unwrap();
+        let (control, offer, receipt) = crate::udp::offered(offer, layout, 0);
+        d.presentation = Some(control);
+        d.paint(offer).unwrap();
+        surface.confirm(receipt.await.unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_scroll_goes_on_while_only_other_modes_are_drawn() {
+        use moke_vt::replica::{Operation::Draw, Surface};
+        let port = super::fake::port();
+        let mut d = Display::new(&super::fake::seed(), port, watch::channel(0).0).unwrap();
+        d.stage = Stage::Ready;
+        d.enter_drawn_mode().unwrap();
+        let mut surface = Surface::new(Default::default(), 80, 24).unwrap();
+        let mut states = 0;
+        let mut commit = |surface: &mut Surface, bytes: &[u8]| {
+            surface
+                .commit(states, states + 1, states, None, [Draw(bytes)])
+                .unwrap();
+            states += 1;
+        };
+        let exercise = async {
+            commit(&mut surface, b"\x1b[?1002;1006;2004h$ ");
+            paint(&mut d, &mut surface, false).await;
+            while d.queue.take(d.context).is_some() {}
+            let wheel = Source::Scroll(d.token, d.update.input_generation);
+            let turn = |d: &mut Display, notch: u8| d.input(Input::Bytes(vec![notch]), wheel);
+            assert_eq!(turn(&mut d, 1), InputResult::Accepted);
+            // The program shows its history and is back at its prompt.
+            for (notch, bytes) in [
+                (2, &b"\x1b[?2004l\x1b[?25l\x1b[Hhistory"[..]),
+                (3, b"\x1b[?2004h\x1b[?25h\x1b[H$      "),
+            ] {
+                commit(&mut surface, bytes);
+                paint(&mut d, &mut surface, false).await;
+                assert_eq!(turn(&mut d, notch), InputResult::Accepted);
+            }
+            for notch in 1..=3 {
+                let next = d.queue.take(d.context);
+                assert_eq!(next, Some(Write::Data(vec![notch], wheel)));
+            }
+            // Without the mouse the wheel means something else.
+            assert_eq!(turn(&mut d, 4), InputResult::Accepted);
+            commit(&mut surface, b"\x1b[?1002l");
+            paint(&mut d, &mut surface, false).await;
+            assert_eq!(d.queue.take(d.context), None);
+            assert_eq!(turn(&mut d, 5), InputResult::Stale);
+        };
+        tokio::time::timeout(Duration::from_secs(5), exercise)
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn a_drawn_screen_keeps_history_apart_until_its_peer_is_gone() {
         use moke_vt::replica::{Operation::Draw, Surface};
@@ -1198,14 +1254,6 @@ mod tests {
         d.stage = Stage::Ready;
         d.enter_drawn_mode().unwrap();
         let mut surface = Surface::new(Default::default(), 80, 24).unwrap();
-        async fn paint(d: &mut Display, surface: &mut Surface, last: bool) {
-            let layout = d.layout();
-            let offer = surface.prepare(layout, last).unwrap().unwrap();
-            let (control, offer, receipt) = crate::udp::offered(offer, layout, 0);
-            d.presentation = Some(control);
-            d.paint(offer).unwrap();
-            surface.confirm(receipt.await.unwrap()).unwrap();
-        }
         let commit = |surface: &mut Surface, base, bytes: &[u8]| {
             surface
                 .commit(base, base + 1, base, None, [Draw(bytes)])

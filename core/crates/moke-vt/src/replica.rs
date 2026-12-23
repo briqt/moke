@@ -62,19 +62,30 @@ impl Controls {
 
     /// Restore effective modes, independent of the prior mouse mode bits.
     pub fn modes(&self, out: &mut Vec<u8>) {
-        self.write_modes(out);
+        self.write_modes(None, out);
     }
 
-    fn write_modes(&self, out: &mut impl Write) {
-        for (id, enabled) in [
-            (1, self.application_cursor),
-            (66, self.keypad),
-            (1004, self.focus),
-            (2004, self.paste),
-            (5, self.reverse),
-            (25, self.visible),
-        ] {
-            write!(out, "\x1b[?{id}{}", if enabled { 'h' } else { 'l' }).unwrap();
+    /// Write every mode, or only those that `before` has otherwise. The mouse
+    /// goes off before it changes, which ends a gesture that is under way.
+    fn write_modes(&self, before: Option<&Self>, out: &mut impl Write) {
+        let modes = |c: &Self| {
+            [
+                (1, c.application_cursor),
+                (66, c.keypad),
+                (1004, c.focus),
+                (2004, c.paste),
+                (5, c.reverse),
+                (25, c.visible),
+            ]
+        };
+        let old = before.map(modes);
+        for (i, (id, enabled)) in modes(self).into_iter().enumerate() {
+            if old.is_none_or(|old| old[i].1 != enabled) {
+                write!(out, "\x1b[?{id}{}", if enabled { 'h' } else { 'l' }).unwrap();
+            }
+        }
+        if before.is_some_and(|b| (b.mouse, b.encoding) == (self.mouse, self.encoding)) {
+            return;
         }
         out.write_all(b"\x1b[?9;1000;1002;1003;1005;1006;1015;1016l")
             .unwrap();
