@@ -135,6 +135,27 @@ class LegacyBlobsTest {
         }
     }
 
+    @Test fun aBlankListIsNeitherAbsentNorReplaced(): Unit = runBlocking {
+        withTimeout(10_000) {
+            files { adapter ->
+                for (name in listOf(Block.HOSTS, Block.NETWORKS, Block.KEYS)) {
+                    val store = adapter.stores.getValue(name)
+                    val key = stringPreferencesKey(name.name.lowercase() + "_json")
+                    val read = StoreCall.Read(name, 1u)
+                    store.edit { it[key] = " " }
+                    assertEquals(StoreReply.Unreadable, adapter.answer(read))
+                    val version = physicalVersion(" ")
+                    val write = StoreCall.Write(name, 1u, 1u, version, "[]".encodeToByteArray(), null)
+                    assertEquals(StoreReply.Unreadable, adapter.answer(write))
+                    assertEquals(" ", store.data.first()[key])
+                    store.edit { it.remove(key) }
+                    val absent = adapter.answer(read) as StoreReply.Missing
+                    assertTrue(adapter.answer(write.copy(commit = 2u, expected = absent.version)) is StoreReply.Durable)
+                }
+            }
+        }
+    }
+
     @Test fun resolutionOrdersLateWritesAndSealingDrainsTheOwner(): Unit = runBlocking {
         withTimeout(15_000) {
             files { fixture ->

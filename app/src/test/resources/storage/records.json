@@ -17,7 +17,7 @@
   {
     "kind": "hosts",
     "raw": " ",
-    "expected": "[]"
+    "expected": "unreadable"
   },
   {
     "kind": "hosts",
