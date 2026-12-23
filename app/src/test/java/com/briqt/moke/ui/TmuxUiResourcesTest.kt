@@ -95,8 +95,8 @@ class TmuxUiResourcesTest {
             titleKeys.forEach { assertTrue("$locale/$it", texts.getValue(it).getValue("value").isNotBlank()) }
         }
         for ((locale, expected) in mapOf(
-            "values" to listOf("Project (current directory)", "Connection group", "Not enough space. Keyboard hidden."),
-            "values-zh" to listOf("项目（当前目录）", "连接分组", "空间不足，已收起软键盘。"),
+            "values" to listOf("Project (current directory)", "Host group", "Not enough space. Keyboard hidden."),
+            "values-zh" to listOf("项目（当前目录）", "主机分组", "空间不足，已收起软键盘。"),
         )) {
             val texts = resources(locale)
             val actual = listOf("group_current_directory", "group_connection", "terminal_keyboard_space_hidden")

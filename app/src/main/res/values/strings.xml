@@ -128,7 +128,7 @@
     <!-- 分组维度选项 -->
     <string name="group_none">None</string>
     <string name="group_current_directory">Project (current directory)</string>
-    <string name="group_connection">Connection group</string>
+    <string name="group_connection">Host group</string>
     <string name="group_host">Host</string>
 
     <!-- 设置菜单 -->
@@ -348,7 +348,7 @@
     <string name="sftp_permission_denied">Permission denied by the server.</string>
     <string name="sftp_unsupported">The server does not support this file operation.</string>
     <string name="viewer_is_directory">Can\'t preview a folder.</string>
-    <string name="files_recovery_pending">The previous file connection hasn’t closed yet. Try again.</string>
+    <string name="files_recovery_pending">The previous file connection hasn\'t closed yet. Try again.</string>
     <string name="sftp_operation_failed">The remote file operation failed.</string>
     <string name="ssh_auth_failed">SSH authentication failed. Check your credentials.</string>
     <string name="ssh_unknown_host">Could not resolve the host name.</string>
@@ -480,7 +480,6 @@
     <string name="host_delete_also">Also removed: %1$s.</string>
     <string name="host_delete_password">saved password</string>
     <string name="host_delete_private_key">private key</string>
-    <string name="host_delete_fingerprint">host fingerprint</string>
     <string name="host_delete_key_kept">The SSH key is kept.</string>
     <string name="sessions_clear_ended_title">Clear ended sessions</string>
     <plurals name="sessions_clear_ended_confirm">
@@ -627,6 +626,9 @@
     <string name="network_delete_tailnet">This device also leaves the tailnet.</string>
     <string name="network_delete_plain">This can\'t be undone.</string>
     <string name="network_logout_offline">This device\'s login to “%1$s” was removed, but the control server could not be told. Remove this device in its admin console.</string>
+    <string name="network_logout_unconfirmed">Couldn\'t confirm the logout. Go back, open this network again, and check its login.</string>
+    <string name="network_delete_unconfirmed">Couldn\'t confirm that the network was deleted. Go back and see whether it is still in the list.</string>
+    <string name="network_delete_check_login">If it is, open it and check its login. This device may already be logged out.</string>
     <string name="network_saved_sessions_unaffected">Saved. Connected sessions keep their settings; new connections use the new ones.</string>
     <string name="network_saved_device_name_next_start">The device name takes effect the next time this network starts. Existing connections are unaffected.</string>
     <string name="field_network">Network</string>

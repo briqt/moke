@@ -369,7 +369,7 @@ class RecoveryUiTest {
 
     private val tailnet = NetworkEntry(name = "net", kind = NetworkKind.TAILSCALE, controlUrl = "https://a.example")
     private var phase by mutableStateOf(TailnetPhase.NOT_LOGGED_IN)
-    /** The network cannot be saved, so nothing is sent. */
+    /** The network cannot be saved, logged out of or deleted, and nothing is sent. */
     private var refused = false
     /** What each login sent: the key and the control server. */
     private val sent = mutableListOf<Pair<String, String>>()
@@ -383,8 +383,10 @@ class RecoveryUiTest {
             onLogin = { saved, key, _ ->
                 if (refused) StoreResult.Failed(StoreFailure.IO) else { sent += key to saved.controlUrl; StoreResult.Saved(saved) }
             },
-            onReopenLogin = {}, onCancelLogin = {}, onLogout = { phase = TailnetPhase.NOT_LOGGED_IN; StoreResult.Saved(Unit) },
-            onDelete = { error("Unexpected delete") }, onClose = { error("Unexpected close") },
+            onReopenLogin = {}, onCancelLogin = {}, onLogout = {
+                if (refused) StoreResult.Failed(StoreFailure.CONFLICT) else { phase = TailnetPhase.NOT_LOGGED_IN; StoreResult.Saved(Unit) }
+            },
+            onDelete = { if (refused) StoreResult.Failed(StoreFailure.IO) else error("Unexpected delete") }, onClose = { error("Unexpected close") },
         )
     }, script)
 
@@ -393,6 +395,25 @@ class RecoveryUiTest {
     private fun List<SemanticsNode>.typeKey(text: String) = fields().last().type(text)
     /** The field below the name. */
     private fun List<SemanticsNode>.typeServer(text: String) = fields()[1].type(text)
+
+    /** The login may be gone by then, so neither the form nor the storage is what to look at. */
+    @Test fun aNetworkThatWasNotRemovedForSureIsToBeLookedAtAgain() {
+        phase = TailnetPhase.LOGGED_IN
+        refused = true
+        loginForm { rendered ->
+            for ((button, confirm, said) in listOf(
+                Triple(R.string.action_logout, R.string.action_logout, listOf(R.string.network_logout_unconfirmed)),
+                Triple(R.string.network_delete, R.string.action_delete, listOf(R.string.network_delete_unconfirmed, R.string.network_delete_check_login)),
+            )) {
+                rendered().tap(button)
+                rendered().tap(confirm)
+                val labels = rendered().mapNotNull { it.text() }
+                assertEquals("$labels", 1, labels.count { it == said.joinToString("\n", transform = app::getString) })
+                val saving = listOf(R.string.store_save_failed, R.string.store_failure_conflict, R.string.store_failure_io).map(app::getString)
+                assertTrue("$labels", labels.none { label -> saving.any { it in label } })
+            }
+        }
+    }
 
     @Test fun aKeyThatDidNotLogInYetIsKeptForTheNextTry() {
         phase = TailnetPhase.EXPIRED
@@ -462,6 +483,18 @@ class RecoveryUiTest {
         rendered().tap(R.string.control_self_hosted)
         login()
         assertEquals(4, sent.size)
+    }
+
+    /** A saved fingerprint outlives its network, whose ID means nothing to the user. */
+    @Test fun aFingerprintOfADeletedNetworkIsNamedByItsAddress() {
+        val host = Host(host = "server", username = "me", networkId = "gone-id")
+        steps({
+            HostEditScreen(initial = host, allHosts = emptyList(), onSave = { error("Unexpected save") }, onCancel = {}, savedFingerprint = { "SHA256:saved" })
+        }) { rendered ->
+            rendered().tap(R.string.hostkey_clear)
+            val question = app.getString(R.string.hostkey_clear_confirm, "server:22 · " + app.getString(R.string.network_missing_option))
+            assertTrue(rendered().any { it.text() == question })
+        }
     }
 
     @Test fun aTapStillBeingCheckedEndsWithItsTab() {
