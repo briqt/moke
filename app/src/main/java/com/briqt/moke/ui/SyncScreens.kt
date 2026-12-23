@@ -826,7 +826,7 @@ private fun RestoreResultView(
             StepOutcome.Failed -> InfoNote(stringResource(R.string.sync_result_line_failed, name), error = true)
         }
     }
-    if (result.stale || result.abortedAt != null || StepOutcome.NotStarted in result.outcomes.values) {
+    if (result.stale || result.abortedAt != null || result.networkListCommitConfirmed == false || StepOutcome.NotStarted in result.outcomes.values) {
         OutlinedButton(onClick = onRepreview, modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 48.dp)) {
             Text(stringResource(R.string.sync_result_repreview))
         }

@@ -61,6 +61,7 @@ data class ApplyResult(
     val needsLogin: List<NetworkSummary>,
     val languageChanged: Boolean,
     val abortedAt: String? = null,
+    /** Networks whose sign-in on this device is gone, if the list may still name them ([networkListCommitConfirmed] is false). */
     val clearedNames: List<String> = emptyList(),
     val clearedIdentities: List<String> = emptyList(),
     val networkListCommitConfirmed: Boolean? = null,

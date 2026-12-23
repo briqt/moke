@@ -477,7 +477,7 @@ impl<B: Blobs> Flow<B> {
     }
 
     async fn network(&self, expected: RouteNetwork, intent: Intent) -> Result<StoreResult> {
-        self.network_with_cleanup(expected, intent, |_| {}, &mut Vec::new())
+        self.network_with_cleanup(expected, intent, |_, _| {}, &mut Vec::new())
             .await
     }
 
@@ -485,7 +485,8 @@ impl<B: Blobs> Flow<B> {
         &self,
         expected: RouteNetwork,
         intent: Intent,
-        on_cleared: impl FnOnce(&str),
+        // The network, and whether an identity of it was on this device.
+        on_cleared: impl FnOnce(&str, bool),
         fences: &mut Vec<crate::network::Fence>,
     ) -> Result<StoreResult> {
         let id = expected.id.as_str();
@@ -600,7 +601,7 @@ impl<B: Blobs> Flow<B> {
         // The identity is gone even if the next check cannot run. This
         // notification is not authority to change the network list.
         if cleared {
-            on_cleared(id);
+            on_cleared(id, tailnet && reply != NetworkCleanupResult::Absent);
         }
         let current = self.check(&row, epoch).await?;
         result.cleanup = Some(reply);

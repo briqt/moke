@@ -590,29 +590,58 @@ struct RestoreProgress {
     steps: Value,
     at: &'static str,
     language_changed: bool,
+    /// The use of a network has ended for the restore.
+    ended: bool,
+    /// Networks this device was logged in to, or had an identity of, until now.
     cleared_identities: Vec<String>,
 }
 
 impl RestoreProgress {
+    /// The network step ended before its list was known to be stored. The identities cleared
+    /// before that are gone from this device either way, so they are reported by name.
+    fn cleared_only(&self, reason: StepReason, local: &RestoreSnapshot) -> Option<Value> {
+        if self.cleared_identities.is_empty() {
+            return None;
+        }
+        let names = self
+            .cleared_identities
+            .iter()
+            .filter_map(|id| local.networks.iter().find(|n| n.id == *id).map(|n| &n.name))
+            .collect::<Vec<_>>();
+        Some(json!({
+            "step":"Partial", "reason":format!("{reason:?}"),
+            "clearedIdentities":self.cleared_identities, "clearedNames":names,
+            "listCommitConfirmed":false
+        }))
+    }
     fn busy(mut self, local: &RestoreSnapshot) -> StoreResult {
         // Once the network step returns normally its final grade takes precedence.
-        if self.at == "networks" && !self.cleared_identities.is_empty() {
-            let names = self
-                .cleared_identities
-                .iter()
-                .filter_map(|id| local.networks.iter().find(|n| n.id == *id).map(|n| &n.name))
-                .collect::<Vec<_>>();
-            self.steps["networks"] = json!({
-                "step":"Partial", "reason":"Cleanup",
-                "clearedIdentities":self.cleared_identities, "clearedNames":names,
-                "listCommitConfirmed":false
-            });
+        if self.at == "networks"
+            && let Some(step) = self.cleared_only(StepReason::Cleanup, local)
+        {
+            self.steps["networks"] = step;
         }
         StoreResult {
             status: StoreStatus::Busy,
             ..output(json!({"steps":self.steps,"abortedAt":self.at,
                 "languageChanged":self.language_changed,"needsLogin":[]}))
         }
+    }
+    fn record_networks(&mut self, result: Result<Outcome>, local: &RestoreSnapshot) -> Result<()> {
+        let (reason, result) = match result {
+            // Busy ends the whole restore and is reported by its caller.
+            Ok(_) | Err(StoreStatus::Busy | StoreStatus::Cancelled) => (None, result),
+            Err(StoreStatus::Conflict) => {
+                let stale = Some(StepReason::Stale);
+                (stale, Ok(grade(self.ended, stale)))
+            }
+            Err(_) => (Some(StepReason::Cleanup), result),
+        };
+        if let Some(step) = reason.and_then(|reason| self.cleared_only(reason, local)) {
+            self.steps["networks"] = step;
+            return Ok(());
+        }
+        self.record("networks", result)
     }
     fn record(&mut self, name: &str, result: Result<Outcome>) -> Result<()> {
         let (step, reason) = match result {
@@ -649,6 +678,7 @@ impl<B: Blobs> Flow<B> {
             steps: json!({}),
             at: "preflight",
             language_changed: false,
+            ended: false,
             cleared_identities: Vec::new(),
         };
         let stale = match self.apply_steps(file, plan, gates, &mut progress).await {
@@ -709,19 +739,13 @@ impl<B: Blobs> Flow<B> {
                     ..Default::default()
                 };
                 let result = self
-                    .restore_networks(
-                        plan,
-                        p,
-                        gates,
-                        &mut progress.cleared_identities,
-                        &mut pending,
-                    )
+                    .restore_networks(plan, p, gates, progress, &mut pending)
                     .await;
                 // Early abandonment must not leave starts waiting on an unrelated category.
                 self.finish_removals(&mut pending).await?;
                 result
             };
-            progress.record(progress.at, outcome)?;
+            progress.record_networks(outcome, &plan.local)?;
         }
         if let Some(p) = &plan.changes.keys {
             progress.at = "keys";
@@ -846,13 +870,12 @@ impl<B: Blobs> Flow<B> {
         plan: &Preview,
         p: &RestoreNetworkPlan,
         gates: Serial,
-        cleared: &mut Vec<String>,
+        progress: &mut RestoreProgress,
         pending: &mut Removals,
     ) -> Result<Outcome> {
         let removed = p.removed.iter().map(|n| n.id.clone()).collect::<Vec<_>>();
         let mut proofs = HashMap::new();
         let mut failed = vec![];
-        let stale = |ids: &[String]| Ok(grade(!ids.is_empty(), Some(StepReason::Stale)));
         for n in p.ended() {
             let gate = gates.gate(&n.id);
             let result = {
@@ -864,7 +887,12 @@ impl<B: Blobs> Flow<B> {
                     } else {
                         Intent::Logout(Some(bytes(json!(fields_of(n)))))
                     },
-                    |id| cleared.push(id.to_owned()),
+                    |id, identity| {
+                        progress.ended = true;
+                        if identity {
+                            progress.cleared_identities.push(id.to_owned());
+                        }
+                    },
                     &mut pending.fences,
                 )
                 .await
@@ -881,10 +909,10 @@ impl<B: Blobs> Flow<B> {
                     proofs.insert(n.id.clone(), r.prepared.ok_or(StoreStatus::Io)?);
                 }
                 Err(StoreStatus::Missing) if removed.contains(&n.id) => {}
-                Err(StoreStatus::Missing | StoreStatus::Conflict) => {
-                    return stale(cleared);
+                Err(StoreStatus::Missing) => return Err(StoreStatus::Conflict),
+                Err(e @ (StoreStatus::Conflict | StoreStatus::Busy | StoreStatus::Cancelled)) => {
+                    return Err(e);
                 }
-                Err(e @ (StoreStatus::Busy | StoreStatus::Cancelled)) => return Err(e),
                 Err(StoreStatus::Unknown) => {
                     self.finish_removals(pending).await?;
                     self.read_backup(&[Block::Networks, Block::Hosts], false)
@@ -902,27 +930,27 @@ impl<B: Blobs> Flow<B> {
                 if removed.contains(&old.id) {
                     continue;
                 }
-                return stale(cleared);
+                return Err(StoreStatus::Conflict);
             };
             let mut expected = old.clone();
             if let Some(proof) = proofs.get(&old.id) {
                 if proof.epoch != v.epoch(&old.id) {
-                    return stale(cleared);
+                    return Err(StoreStatus::Conflict);
                 }
                 expected.revision = proof.revision;
                 checked.push(proof.clone());
             } else if removed.contains(&old.id) && !failed.contains(&old.id) {
-                return stale(cleared);
+                return Err(StoreStatus::Conflict);
             }
             if *now != expected {
-                return stale(cleared);
+                return Err(StoreStatus::Conflict);
             }
         }
         if current
             .iter()
             .any(|n| !plan.local.networks.iter().any(|x| x.id == n.id))
         {
-            return stale(cleared);
+            return Err(StoreStatus::Conflict);
         }
         // A restored ID can name files left by a previous installation.
         // Only add it after local cleanup, without starting the old node.
@@ -955,19 +983,15 @@ impl<B: Blobs> Flow<B> {
         } else {
             None
         };
-        match self
+        let written = self
             .write_restore(
                 &v,
                 Block::Networks,
                 rows_value(&next),
                 Some((checked, pending)),
             )
-            .await
-        {
-            Ok(written) => Ok(grade(written || !cleared.is_empty(), reason)),
-            Err(StoreStatus::Conflict) => stale(cleared),
-            Err(e) => Err(e),
-        }
+            .await?;
+        Ok(grade(written || progress.ended, reason))
     }
 
     async fn restore_keys(&self, plan: &Preview, p: &RestoreKeyPlan) -> Result<Outcome> {

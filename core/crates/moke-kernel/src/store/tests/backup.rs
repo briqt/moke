@@ -22,6 +22,8 @@ struct Disk {
     unreadable: bool,
     sync_locked: bool,
     lose_network: bool,
+    /// Answers the write that takes networks off the list.
+    refuse_removal: Option<StoreReply>,
     fail_layout: bool,
     lose_layout: bool,
     layout_reload: Option<oneshot::Sender<oneshot::Sender<()>>>,
@@ -92,6 +94,15 @@ impl Blobs for Backend {
                     return Err(StoreStatus::Busy);
                 }
                 let mut saved = json_value(&doc)?;
+                let rows = |doc: &Value| doc.as_array().map_or(0, Vec::len);
+                if name == Block::Networks
+                    && d.docs
+                        .get(&name)
+                        .is_some_and(|old| rows(&saved) < rows(old))
+                    && let Some(reply) = d.refuse_removal.clone()
+                {
+                    return Ok(reply);
+                }
                 if name == Block::Layout {
                     let map = saved.as_object_mut().unwrap();
                     map.entry("groupOrder").or_insert(json!([]));
@@ -1174,6 +1185,72 @@ async fn busy_keeps_each_confirmed_cleanup_before_the_network_list_commit() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_network_list_names_what_was_logged_out_before_it() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        use StoreReply::*;
+        for (reply, reason) in [
+            (Io, "Cleanup"),
+            (SealFailed, "Cleanup"),
+            (Unreadable, "Cleanup"),
+            (Conflict, "Stale"),
+        ] {
+            // Whether this device had an identity of the first network to clear.
+            for identity in [true, false] {
+                let rows = json!([
+                    {"id":"a","name":"A","kind":"TAILSCALE"},
+                    {"id":"b","name":"B","kind":"PROXY"}
+                ]);
+                let mut f = Fixture::new(
+                    [(Block::Networks, rows)],
+                    json!({"keys":[{"id":"k","name":"K","privateKeyPem":"material"}]}),
+                );
+                f.preview().await;
+                let disk = f.flow.backend.disk.clone();
+                disk.lock().unwrap().refuse_removal = Some(reply.clone());
+                let (result, ()) = tokio::join!(
+                    f.flow.backup(apply(), &mut f.session, Serial::default()),
+                    async {
+                        // A running proxy is stopped, which clears nothing either.
+                        for (expected, cleared) in [("a", identity), ("b", true)] {
+                            let (network, tx) = f.cleanup.recv().await.unwrap();
+                            assert_eq!(network, expected);
+                            tx.send(if cleared {
+                                NetworkCleanupResult::Cleared { logged_out: true }
+                            } else {
+                                NetworkCleanupResult::Absent
+                            })
+                            .unwrap();
+                        }
+                    }
+                );
+                let steps = steps(result);
+                let step = &steps["networks"];
+                let partly = identity || reason == "Stale";
+                assert_eq!(step["step"], if partly { "Partial" } else { "Failed" });
+                assert_eq!(
+                    step["reason"],
+                    if partly { json!(reason) } else { Value::Null }
+                );
+                if identity {
+                    assert_eq!(step["listCommitConfirmed"], false);
+                    assert_eq!(step["clearedIdentities"], json!(["a"]));
+                    assert_eq!(step["clearedNames"], json!(["A"]));
+                } else {
+                    assert!(step.get("clearedNames").is_none());
+                }
+                // The list is still there, and the other categories go on.
+                let saved = disk.lock().unwrap().docs[&Block::Networks].clone();
+                assert_eq!(saved.as_array().unwrap().len(), 2);
+                assert_eq!(steps["keys"]["step"], "Committed");
+                f.finish().await;
+            }
+        }
+    })
+    .await
+    .unwrap()
 }
 
 // Inspect fields at the end of zeroization while the allocation is still live.
