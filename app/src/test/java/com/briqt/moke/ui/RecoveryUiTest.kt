@@ -401,7 +401,7 @@ class RecoveryUiTest {
                     onSetDocMode = { taken += "mode" }, onSavedShown = { taken += "shown" }, onEditorLost = { state = state.editorLost() },
                     onEditorState = { count, dirty, undo, redo -> state = state.editorChanged(count, dirty, undo, redo) }, onSave = {},
                     onConfirmConflictOverwrite = {}, onDismissConflict = {}, onClearSaveError = {}, onDownload = {},
-                    onDownloadExternal = { _, _ -> null }, onRecover = {}, onBack = { taken += "back" },
+                    onDownloadExternal = { null }, onRecover = {}, onBack = { taken += "back" },
                 )
             }) { rendered ->
                 rendered()

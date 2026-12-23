@@ -1,6 +1,5 @@
 package com.briqt.moke.ui
 
-import com.briqt.moke.core.uniffi.EffectiveTarget
 import com.briqt.moke.core.uniffi.Prepared
 import com.briqt.moke.core.uniffi.TransferDiscard
 import android.app.Application
@@ -1128,7 +1127,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     fun dismissFileViewerConflict(requestId: Long) = filesController.dismissViewerConflict(requestId)
     fun clearFileViewerSaveError() = filesController.clearViewerSaveError()
     fun fileViewerRecoveryClosed() = filesController.viewerRecoveryClosed()
-    suspend fun downloadFileForExternalApp(remotePath: String, fileName: String, origin: EffectiveTarget?): java.io.File? =
+    suspend fun downloadFileForExternalApp(remotePath: String, fileName: String, origin: FileOrigin?): java.io.File? =
         filesController.downloadForExternalApp(remotePath, fileName, origin)
     fun filesClearError() = filesController.clearError()
     fun setFilesSort(s: FilesSort) = viewModelScope.launch { settings.setFilesSort(s) }

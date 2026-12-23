@@ -130,7 +130,7 @@ fun FileViewerScreen(
     onClearSaveError: () -> Unit,
     /** Given all that is shown, so that the file and where it is from belong together. */
     onDownload: (RemoteFileContent) -> Unit,
-    onDownloadExternal: suspend (remotePath: String, fileName: String) -> File?,
+    onDownloadExternal: suspend (RemoteFileContent) -> File?,
     onRecover: (NetworkRecovery) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -219,11 +219,11 @@ fun FileViewerScreen(
         }
     }
 
-    fun triggerOpenExternal(remotePath: String, fileName: String) {
+    fun triggerOpenExternal(shown: RemoteFileContent) {
         if (state.sharingExternal || state.loading || state.refreshing || state.saving) return
         scope.launch {
-            val cached = onDownloadExternal(remotePath, fileName) ?: return@launch
-            openReadOnlyExternalFile(context, cached, fileName)
+            val cached = onDownloadExternal(shown) ?: return@launch
+            openReadOnlyExternalFile(context, cached, shown.snapshot.name)
         }
     }
 
@@ -390,7 +390,7 @@ fun FileViewerScreen(
                                         enabled = !state.sharingExternal && !state.loading && !state.refreshing && !state.saving,
                                         onClick = {
                                             menuOpen = false
-                                            triggerOpenExternal(content.snapshot.path, content.snapshot.name)
+                                            triggerOpenExternal(content)
                                         },
                                     )
                                 }
@@ -503,7 +503,7 @@ fun FileViewerScreen(
                             others = listOfNotNull(
                                 if (canShowSource) download else null,
                                 InfoAction(stringResource(R.string.files_open_external), enabled = !state.sharingExternal) {
-                                    triggerOpenExternal(content.snapshot.path, content.snapshot.name)
+                                    triggerOpenExternal(content)
                                 },
                             ),
                         )
@@ -615,7 +615,7 @@ fun FileViewerScreen(
                             file = content.localCacheFile,
                             description = content.snapshot.name,
                             onDownload = { onDownload(content) },
-                            onOpenExternal = { triggerOpenExternal(content.snapshot.path, content.snapshot.name) },
+                            onOpenExternal = { triggerOpenExternal(content) },
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -632,7 +632,7 @@ fun FileViewerScreen(
                         PdfDocumentViewer(
                             file = content.localCacheFile,
                             onDownload = { onDownload(content) },
-                            onOpenExternal = { triggerOpenExternal(content.snapshot.path, content.snapshot.name) },
+                            onOpenExternal = { triggerOpenExternal(content) },
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -641,7 +641,7 @@ fun FileViewerScreen(
                         message = stringResource(R.string.viewer_binary_message),
                         primary = InfoAction(stringResource(R.string.files_download)) { onDownload(content) },
                         secondary = InfoAction(stringResource(R.string.files_open_external), enabled = !state.sharingExternal) {
-                            triggerOpenExternal(content.snapshot.path, content.snapshot.name)
+                            triggerOpenExternal(content)
                         },
                     )
                     content is RemoteFileContent.ConfirmLargePreview -> FileMetadataInfoCard(
@@ -661,7 +661,7 @@ fun FileViewerScreen(
                                 InfoAction(stringResource(R.string.files_download)) { onDownload(content) }
                             } else null,
                             InfoAction(stringResource(R.string.files_open_external), enabled = !state.sharingExternal) {
-                                triggerOpenExternal(content.snapshot.path, content.snapshot.name)
+                                triggerOpenExternal(content)
                             },
                         ),
                     )
@@ -675,7 +675,7 @@ fun FileViewerScreen(
                         secondary = InfoAction(stringResource(R.string.files_download)) { onDownload(content) },
                         others = listOf(
                             InfoAction(stringResource(R.string.files_open_external), enabled = !state.sharingExternal) {
-                                triggerOpenExternal(content.snapshot.path, content.snapshot.name)
+                                triggerOpenExternal(content)
                             },
                         ),
                     )
@@ -687,7 +687,7 @@ fun FileViewerScreen(
                         ),
                         primary = InfoAction(stringResource(R.string.files_download)) { onDownload(content) },
                         secondary = InfoAction(stringResource(R.string.files_open_external), enabled = !state.sharingExternal) {
-                            triggerOpenExternal(content.snapshot.path, content.snapshot.name)
+                            triggerOpenExternal(content)
                         },
                     )
                 }

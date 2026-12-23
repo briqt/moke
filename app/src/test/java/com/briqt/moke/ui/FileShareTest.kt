@@ -1,5 +1,8 @@
 package com.briqt.moke.ui
 
+import android.content.ActivityNotFoundException
+import android.content.ContextWrapper
+import android.content.Intent
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
@@ -7,9 +10,11 @@ import com.briqt.moke.core.uniffi.CreateKind
 import com.briqt.moke.core.uniffi.HostKeys
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.summary
+import com.briqt.moke.terminal.sftp.FileOrigin
 import com.briqt.moke.terminal.sftp.KernelFiles
 import com.briqt.moke.terminal.sftp.RemoteFileContent
 import com.briqt.moke.terminal.sftp.RemoteFileSnapshot
+import com.briqt.moke.terminal.sftp.RemoteListing
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -25,7 +30,9 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
+import org.robolectric.annotation.RealObject
 import org.robolectric.shadow.api.Shadow
+import org.robolectric.util.ReflectionHelpers
 
 @Implements(KernelFiles::class, isInAndroidSdk = false)
 internal class HeldShare {
@@ -33,16 +40,23 @@ internal class HeldShare {
     val accepted = CompletableDeferred<File>()
     val resume = CompletableDeferred<Unit>()
     private var nextRead = 0uL
+    @RealObject private lateinit var page: KernelFiles
+    private val origin get() = FileOrigin(ReflectionHelpers.getField(page, "target"), HostKeys("SHA256:first", null))
+
+    @Implementation suspend fun ensureConnected() = Unit
+    @Implementation suspend fun homePath() = "/"
+    @Implementation suspend fun list(path: String) = RemoteListing(emptyList(), origin)
 
     @Implementation
     suspend fun inspectAndRead(
         path: String, confirmed: Boolean, onProgress: (Long, Long) -> Unit, server: HostKeys?,
     ): RemoteFileContent = RemoteFileContent.Binary(
-        RemoteFileSnapshot(path, path.substringAfterLast('/'), 1, 1, false, false, 0, ""),
+        RemoteFileSnapshot(path, path.substringAfterLast('/'), 1, 1, false, false, 0, "", origin = origin),
     )
 
     @Implementation
-    suspend fun exportShared(path: String, name: String): File {
+    suspend fun exportShared(path: String, name: String, server: HostKeys): File {
+        assertEquals(origin.server, server)
         val viewer = ApplicationProvider.getApplicationContext<MokeApplication>().viewerFiles
         val read = ++nextRead
         val (token, copy) = checkNotNull(viewer.create(root, read, CreateKind.Shared(name)))
@@ -62,17 +76,30 @@ class FileShareTest {
     fun leavingAfterAcceptanceDiscardsTheCopyWithoutDeliveringIt() = checkShare(refresh = false)
 
     @Test(timeout = 30_000)
+    fun aCopyThatNoApplicationCanTakeIsDeletedAtOnce(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        fun copy() = checkNotNull(app.viewerFiles.create(9u, 1u, CreateKind.Shared("report"))).second.apply { writeText("report") }
+        try {
+            val taken = copy()
+            openReadOnlyExternalFile(object : ContextWrapper(app) {
+                override fun startActivity(intent: Intent) = Unit
+            }, taken, "report")
+            val refused = copy()
+            openReadOnlyExternalFile(object : ContextWrapper(app) {
+                override fun startActivity(intent: Intent) = throw ActivityNotFoundException()
+            }, refused, "report")
+            withTimeout(10_000) { while (refused.exists()) yield() }
+            assertTrue(taken.exists())
+        } finally { finishTerminalApplication() }
+    }
+
+    @Test(timeout = 30_000)
     fun refreshingDuringShareDiscardsTheOldCopyAndAllowsAnotherShare() = checkShare(refresh = true)
 
     private fun checkShare(refresh: Boolean): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         val controller = FilesController(app, this)
-        val page = KernelFiles(Host().summary(), null, app)
-        val field = FilesController::class.java.getDeclaredField("work").apply { isAccessible = true }
-        @Suppress("UNCHECKED_CAST")
-        val work = field.get(controller) as FilesWork<KernelFiles>
-        work.attach(page)
-        val held = Shadow.extract<HeldShare>(page)
+        val work = ReflectionHelpers.getField<FilesWork<KernelFiles>>(controller, "work")
         val viewer = controller.viewerState
         var replacement: HeldShare? = null
         val main = shadowOf(Looper.getMainLooper())
@@ -80,11 +107,18 @@ class FileShareTest {
             while (!ready()) { main.idle(); yield() }
         }
         fun share() = async(start = CoroutineStart.UNDISPATCHED) {
-            controller.downloadForExternalApp("/report", "report", null)
+            controller.downloadForExternalApp("/report", "report", viewer.value.content?.origin)
         }
-        try {
-            controller.openViewerPath("/report", "report", null)
+        /** A page with the report open. */
+        suspend fun opened(): HeldShare {
+            controller.open(Host().summary(), null, null, null)
+            until { controller.state.value.path.isNotEmpty() }
+            controller.openViewerPath("/report", "report", controller.state.value.origin?.target)
             until { viewer.value.content != null }
+            return Shadow.extract(checkNotNull(work.snapshot()).page.connection)
+        }
+        val held = opened()
+        try {
             val first = share()
             until { held.accepted.isCompleted }
             val file = held.accepted.await()
@@ -95,13 +129,9 @@ class FileShareTest {
                 null
             } else {
                 controller.close()
-                val nextPage = KernelFiles(Host().summary(), null, app)
-                work.attach(nextPage)
-                val next = Shadow.extract<HeldShare>(nextPage)
+                val next = opened()
                 next.root = 2u
                 replacement = next
-                controller.openViewerPath("/report", "report", null)
-                until { viewer.value.content != null }
                 val sharing = share()
                 until { next.accepted.isCompleted }
                 sharing

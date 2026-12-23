@@ -285,6 +285,7 @@ enum Job {
         path: String,
         name: String,
         read: u64,
+        server: HostKeys,
         reply: Reply<u64>,
     },
     Probe(String, Reply<Option<String>>),
@@ -462,12 +463,20 @@ impl Page {
     pub async fn tail(&self, path: String) -> Result<Tail, FileError> {
         self.ask(|r| Job::Tail(path, r)).await
     }
-    /// Copies a file into a private copy named `name`; returns its token.
-    pub async fn export(&self, path: String, name: String, read: u64) -> Result<u64, FileError> {
+    /// Copies a file into a private copy named `name`; returns its token. It
+    /// is read from `server`, where it was found, and nobody else.
+    pub async fn export(
+        &self,
+        path: String,
+        name: String,
+        read: u64,
+        server: HostKeys,
+    ) -> Result<u64, FileError> {
         self.ask(|reply| Job::Export {
             path,
             name,
             read,
+            server,
             reply,
         })
         .await
@@ -841,12 +850,13 @@ impl<C: Connector, L: Local> Actor<C, L> {
                 path,
                 name,
                 read,
+                server,
                 reply,
             } => {
                 let reply = Mutex::new(reply);
                 let gone = || reply.lock().unwrap().is_closed();
                 let leave = Leave::new(&gone);
-                let work = self.export(&path, name, read, &leave);
+                let work = self.export(&path, name, read, &server, &leave);
                 let result = self.streaming(&reply, &leave, work).await;
                 self.deliver(reply, result);
             }
@@ -1117,11 +1127,12 @@ impl<C: Connector, L: Local> Actor<C, L> {
         path: &str,
         name: String,
         read: u64,
+        server: &HostKeys,
         leave: &Leave<'_>,
     ) -> Result<u64, FileError> {
         let (active, stop) = (|| leave.active(), leave.stop());
         // As for a preview, each pass writes a new private copy.
-        self.browse(&active, &stop, |r| {
+        self.browse_of(Some(server), &active, &stop, |r| {
             let kind = CreateKind::Shared { name: name.clone() };
             async move {
                 let reservation = self.lane.reserve(&self.owner)?;
@@ -1855,7 +1866,7 @@ mod tests {
         // An export is replayed once as well, into a copy of its own. A
         // server that answers has the last word.
         fs.file("/home/u/f", b"abc");
-        let export = |read| page.export("/home/u/f".into(), "f".into(), read);
+        let export = |read| page.export("/home/u/f".into(), "f".into(), read, server("first"));
         let connections = fs.connections();
         fs.fail("read", reset());
         let token = export(1).await.unwrap();
@@ -2168,18 +2179,38 @@ mod tests {
             assert_eq!((fs.connections(), fs.calls("save")), (4, 0));
             // Nor is the text read again anywhere else, over a connection
             // made for it or one that is there.
+            // Nor is it handed to another application from there.
             let read = |id| page.preview(path.into(), false, id, Some(server.clone()));
+            let hand = |id| page.export(path.into(), "t.txt".into(), id, server.clone());
             let seen = fs.calls("open");
-            assert!(matches!(read(2).await, Err(FileError::OtherServer)));
+            for id in [2, 3] {
+                assert!(matches!(read(id).await, Err(FileError::OtherServer)));
+                page.list(HOME.into()).await.unwrap();
+                assert!(matches!(hand(id + 10).await, Err(FileError::OtherServer)));
+            }
             page.list(HOME.into()).await.unwrap();
-            assert!(matches!(read(3).await, Err(FileError::OtherServer)));
+            assert!(matches!(read(4).await, Err(FileError::OtherServer)));
             assert_eq!(fs.calls("open"), seen);
             // The right servers are back.
             fs.host_keys(keys("first", "gateway"));
             let kept = send(4).await.unwrap().unwrap();
             assert!(matches!(*kept, Ok(Changed::Saved { .. })), "{kept:?}");
             assert_eq!(fs.calls("save"), 1);
-            assert!(matches!(read(4).await, Ok(Preview::Text { .. })));
+            assert!(matches!(read(5).await, Ok(Preview::Text { .. })));
+            // The connection breaks while the file is handed on, and the next
+            // one may lead elsewhere again.
+            hand(15).await.unwrap();
+            fs.fail("read", reset());
+            hand(16).await.unwrap();
+            fs.fail("read", reset());
+            fs.hold("read");
+            let begun = fs.calls("read");
+            let (handed, ()) = tokio::join!(hand(17), async {
+                fs.entered("read", begun + 1).await;
+                fs.host_keys(keys("second", "gateway"));
+                fs.release("read");
+            });
+            assert!(matches!(handed, Err(FileError::OtherServer)));
         }
         assert!(!HostKeys::default().same_servers(&HostKeys::default()));
         // Known are all hops there are, or it is not enough to go by.
@@ -3006,7 +3037,10 @@ mod tests {
         fs.hold("connect");
         let export = tokio::spawn({
             let page = page.clone();
-            async move { page.export("/home/u/f".into(), "f".into(), 1).await }
+            async move {
+                page.export("/home/u/f".into(), "f".into(), 1, server("first"))
+                    .await
+            }
         });
         fs.entered("connect", 1).await;
         export.abort();
@@ -3030,7 +3064,10 @@ mod tests {
         ];
         let export = tokio::spawn({
             let page = page.clone();
-            async move { page.export("/home/u/f".into(), "f".into(), 2).await }
+            async move {
+                page.export("/home/u/f".into(), "f".into(), 2, server("first"))
+                    .await
+            }
         });
         fs.entered("open", 1).await;
         assert_eq!(local.next.load(Ordering::Acquire), 1);

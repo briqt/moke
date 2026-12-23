@@ -994,7 +994,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                     vm.openFileViewer(entry)
                     screen = Screen.FileViewer.FromFiles(s)
                 },
-                onOpenExternal = { entry -> vm.downloadFileForExternalApp(entry.path, entry.name, entry.origin?.target) },
+                onOpenExternal = { entry -> vm.downloadFileForExternalApp(entry.path, entry.name, entry.origin) },
                 onSort = { vm.setFilesSort(it) },
                 onShowHidden = { vm.setFilesShowHidden(it) },
                 onUpload = { vm.uploadHere(it) },
@@ -1113,7 +1113,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                 onDismissConflict = { vm.dismissFileViewerConflict(it) },
                 onClearSaveError = { vm.clearFileViewerSaveError() },
                 onDownload = { vm.downloadViewed(it, treeUri.takeIf(String::isNotBlank)?.toUri()) },
-                onDownloadExternal = { path, name -> vm.downloadFileForExternalApp(path, name, fileViewerState.origin) },
+                onDownloadExternal = { vm.downloadFileForExternalApp(it.snapshot.path, it.snapshot.name, it.origin) },
                 onRecover = recoverFromViewer,
                 onBack = {
                     if (direct == null) {

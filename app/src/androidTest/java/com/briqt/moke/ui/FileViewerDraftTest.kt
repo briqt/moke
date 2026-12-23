@@ -166,7 +166,7 @@ class FileViewerDraftTest {
             },
             onSavedShown = { update { savedShown(it, "") } }, onEditorLost = { update { editorLost() } },
             onSave = { submitted = it }, onConfirmConflictOverwrite = {}, onDismissConflict = {}, onClearSaveError = {},
-            onDownload = {}, onDownloadExternal = { _, _ -> null }, onRecover = {}, onBack = {},
+            onDownload = {}, onDownloadExternal = { null }, onRecover = {}, onBack = {},
         )
     }
 }

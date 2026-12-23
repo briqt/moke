@@ -285,9 +285,16 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
     }
 
     /** A use of the page that may have come through a login since, and is turned away from any server but [server]. */
-    private inner class Verified(ticket: FilesWork.Ticket<KernelFiles>, private val server: HostKeys) : Reading(ticket, server) {
+    private inner class Verified(private val ticket: FilesWork.Ticket<KernelFiles>, private val server: HostKeys) : Reading(ticket, server) {
+        /** Tells this use of the page from any other. */
+        val operation = ticket.operation
         suspend fun save(request: EditorSave, text: DecodedText, answers: ULong?): SaveReply =
             use { it.saveTextFile(request.path, request.expected, request.body, text, request.reviewOnly, server, answers) }
+        suspend fun export(path: String, name: String, made: (File) -> Unit): File =
+            use { it.exportShared(path, name, server).also(made) }
+        /** Takes over a copy it made, which goes with the page. Returns whether the page still is the current one. */
+        fun keep(copy: File): Boolean = commit { synchronized(sharedCopies) { sharedCopies.add(ticket.page.connection to copy) } }
+        fun fail(failure: Throwable) = fail(ticket, failure)
     }
 
     /**
@@ -968,37 +975,35 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
         null
     }
 
-    suspend fun downloadForExternalApp(remotePath: String, fileName: String, origin: EffectiveTarget?): File? =
+    /** A copy of what was found at [origin], from the server it was found on, whoever is at the address by now. */
+    suspend fun downloadForExternalApp(remotePath: String, fileName: String, origin: FileOrigin?): File? =
         withContext(Dispatchers.Main.immediate) {
             if (_viewerState.value.let { it.active && (it.loading || it.refreshing || it.saving) }) return@withContext null
-            val ticket = again(origin) ?: return@withContext null
+            if (origin == null) return@withContext null.also { refused() }
+            val page = again(origin) ?: return@withContext null
             job?.cancel()
             job = null
-            _viewerState.update { if (it.active) it.copy(sharingId = ticket.operation) else it }
+            _viewerState.update { if (it.active) it.copy(sharingId = page.operation) else it }
             // Keep ownership across the return from IO. Only the current page can take the copy.
             val accepted = AtomicReference<File?>(null)
             try {
-                val file = withContext(Dispatchers.IO) {
-                    work.execute(ticket) { it.exportShared(remotePath, fileName).also(accepted::set) }
-                }
-                val delivered = work.commit(ticket) {
-                    synchronized(sharedCopies) { sharedCopies.add(ticket.page.connection to file) }
-                    accepted.set(null)
-                }
+                val file = withContext(Dispatchers.IO) { page.export(remotePath, fileName, accepted::set) }
+                val delivered = page.keep(file)
+                if (delivered) accepted.set(null)
                 file.takeIf { delivered }
             } catch (t: CancellationException) {
                 throw t
             } catch (t: Throwable) {
                 if (_viewerState.value.active) {
                     val base = t.connectFailureText(appContext).ifBlank { t.javaClass.simpleName }
-                    work.commit(ticket) { _viewerState.update { it.copy(saveError = base, recovery = t.networkRecovery()) } }
+                    page.commit { _viewerState.update { it.copy(saveError = base, recovery = t.networkRecovery()) } }
                 } else {
-                    fail(ticket, t)
+                    page.fail(t)
                 }
                 null
             } finally {
                 // Refresh can invalidate delivery while the same viewer still owns this share.
-                _viewerState.update { if (it.sharingId == ticket.operation) it.copy(sharingId = null) else it }
+                _viewerState.update { if (it.sharingId == page.operation) it.copy(sharingId = null) else it }
                 accepted.getAndSet(null)?.let { file ->
                     withContext(NonCancellable + Dispatchers.IO) { (appContext as MokeApplication).viewerFiles.discard(file) }
                 }

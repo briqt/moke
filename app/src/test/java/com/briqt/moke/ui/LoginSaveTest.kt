@@ -29,6 +29,9 @@ import com.briqt.moke.net.NetHost
 import com.briqt.moke.net.NetHostTest
 import com.briqt.moke.terminal.KnownHosts
 import com.briqt.moke.terminal.sftp.DecodedText
+import com.briqt.moke.terminal.sftp.Descriptors
+import com.briqt.moke.terminal.sftp.FileHost
+import com.briqt.moke.terminal.sftp.FileOrigin
 import com.briqt.moke.terminal.sftp.KernelFiles
 import com.briqt.moke.terminal.sftp.LineEnding
 import com.briqt.moke.terminal.sftp.RemoteEntry
@@ -81,6 +84,7 @@ import org.robolectric.annotation.Implements
 import org.robolectric.annotation.RealObject
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.util.ReflectionHelpers
+import com.sun.jna.NativeLibrary
 import org.robolectric.util.ReflectionHelpers.ClassParameter
 
 /** Counts what a connection is given to log in with. */
@@ -215,8 +219,11 @@ class LoginSaveTest {
         assertEquals(1, state.savedCount)
         vm.fileViewerSavedShown(1)
 
-        // What is not known to come from that server is not taken there: the login may be to another account.
-        assertNull(ended { vm.downloadFileForExternalApp("/doc", "doc", state.origin) })
+        // The login may be to another account, so what is handed on is taken from its server only as well.
+        val shown = checkNotNull(state.content?.origin)
+        assertNotNull(ended { vm.downloadFileForExternalApp("/doc", "doc", shown) })
+        assertEquals(shown.server, HeldSave.server)
+        assertNull(ended { vm.downloadFileForExternalApp("/doc", "doc", FileOrigin(shown.target)) })
         assertEquals(app.localized(R.string.viewer_other_target), state.error)
         vm.clearFileViewerSaveError()
         // The text is read again from its server only. What is read is from where the page leads now.
@@ -247,24 +254,20 @@ class LoginSaveTest {
         val shown = state.content
         loginAgain()
         until { vm.filesPaused }
-        for (read in listOf<suspend () -> Any?>(
-            { vm.loadFileViewerTail() }, { vm.downloadFileForExternalApp("/doc", "doc", state.origin) },
-        )) {
-            HeldSave.reader = null
-            ended { read() }
-            until { !state.loading && !state.refreshing }
-            assertEquals(app.localized(R.string.viewer_other_target), state.saveError)
-            assertSame(shown, state.content)
-            assertNull(HeldSave.reader)
-            vm.clearFileViewerSaveError()
-        }
+        HeldSave.reader = null
+        vm.loadFileViewerTail()
+        until { !state.loading && !state.refreshing }
+        assertEquals(app.localized(R.string.viewer_other_target), state.saveError)
+        assertSame(shown, state.content)
+        assertNull(HeldSave.reader)
+        vm.clearFileViewerSaveError()
         vm.refreshFileViewer()
         until { !state.refreshing }
         assertEquals("" to "", state.saveError to state.error)
         assertNotSame(shown, state.content)
         assertEquals(HostKeys("SHA256:first", null), HeldSave.server)
         // What was read just now can be handed on from there.
-        assertNotNull(ended { vm.downloadFileForExternalApp("/doc", "doc", state.origin) })
+        assertNotNull(ended { vm.downloadFileForExternalApp("/doc", "doc", state.content?.origin) })
     }
 
     @Test(timeout = 90_000)
@@ -471,7 +474,10 @@ class LoginSaveTest {
         }
     }
 
-    /** What is on show stays there while another machine takes the address over. It is downloaded from where it was read. */
+    /**
+     * What is on show stays there while another machine takes the address over. It is downloaded, and handed to other
+     * applications, from where it was read.
+     */
     @Test(timeout = 120_000)
     fun aFileOnShowIsDownloadedFromItsServerOnly(): Unit = runBlocking {
         val servers = listOf("MOKE_SSH_IT", "MOKE_SSH_IT_JUMP").map { System.getenv(it) }
@@ -503,7 +509,11 @@ class LoginSaveTest {
             return app.transfers.tasks.value.last().error
         }
         suspend fun download(content: RemoteFileContent = shown()) = added { vm.downloadViewed(content, null) }
+        suspend fun handed(path: String, origin: FileOrigin?) = ended { vm.downloadFileForExternalApp(path, "copy", origin) }
+        suspend fun handed(content: RemoteFileContent = shown()) = handed(content.snapshot.path, content.origin)
         val made = mutableListOf<Pair<Int, String>>()
+        val requests = app.kernelHost.fileRequests
+        app.kernelHost.fileRequests = FileHost(app.viewerFiles, live = { true }, descriptors = NativeDescriptors)
         try {
             val keys = pages.map { page -> ended { page.list(page.homePath()).origin.server } }
             val home = ended { pages[0].homePath() }
@@ -512,24 +522,46 @@ class LoginSaveTest {
                 for ((at, page) in pages.withIndex()) {
                     val file = ended { page.createEmptyFile(page.list(home).origin, name) }.first
                     made += at to file.path
-                    ended { page.saveTextFile(file.path, checkNotNull(file.evidence), body, DecodedText("", TextCharset.UTF_8, false, LineEnding.LF), false, keys[at]) }
+                    ended { page.saveTextFile(file.path, checkNotNull(file.evidence), "$body $at", DecodedText("", TextCharset.UTF_8, false, LineEnding.LF), false, keys[at]) }
                 }
                 lead(0)
                 opened()
                 read { vm.openFileViewer(list.entries.single { it.name == name }) }
                 assertEquals(body == "text", shown() is RemoteFileContent.Text)
                 assertEquals(keys[0], shown().origin?.server)
+                val copy = checkNotNull(handed())
+                val entry = list.entries.single { it.name == name }
                 lead(1)
                 val first = shown()
                 assertEquals(elsewhere, download())
+                assertNull(handed())
+                assertEquals(app.localized(R.string.sftp_save_other_key), state.saveError)
+                vm.clearFileViewerSaveError()
+                assertSame(first, shown())
+                assertEquals("the other application has a file of its own", "$body 0", copy.readText())
                 // Its text is read again from there only. Anything else is read from the next machine, and is of that one then.
                 if (body == "text") read { vm.loadFileViewerTail() } else read { vm.refreshFileViewer() }
                 assertEquals(keys[1], shown().origin?.server)
                 assertNotEquals(elsewhere, download())
                 // A button that was drawn before is still about what was there then.
                 assertEquals(elsewhere, download(first))
+                assertNull(handed(first))
+                vm.clearFileViewerSaveError()
+                assertEquals("$body 1", handed()?.readText())
                 lead(0)
                 assertEquals(elsewhere, download())
+                // The first one is back. The page is still with the other one, and lets go of it.
+                assertNull(handed(first))
+                assertEquals("$body 0", handed(first)?.readText())
+                // The same goes for what a list shows, and what is open about a list of the other machine goes with it.
+                vm.closeFileViewer()
+                assertEquals("$body 0", handed(entry.path, entry.origin)?.readText())
+                opened()
+                relay.lead(servers[1])
+                app.knownHosts.stored(id)?.let { assertEquals(KnownHosts.Commit.Written, ended { app.kernelStores.fingerprint(id, it) }) }
+                assertNull(handed(entry.path, entry.origin))
+                assertEquals(app.localized(R.string.files_listing_other_key), list.error)
+                assertEquals("", list.path)
                 vm.closeFiles()
             }
             // There are no documents on this side. Whatever gets as far as that was let on to its server.
@@ -556,10 +588,21 @@ class LoginSaveTest {
             vm.downloadViewed(RemoteFileContent.Binary(RemoteFileSnapshot("/a", "a", 1, 1, false, false, 0, "")), null)
             assertEquals(app.localized(R.string.files_listing_elsewhere), vm.networkNotice.value)
         } finally {
+            app.kernelHost.fileRequests = requests
             for ((at, path) in made) runCatching { ended { pages[at].deleteListed(path) } }
             pages.forEach { it.close() }
             answering.cancel()
         }
+    }
+
+    /** Descriptors of this process for the kernel to write to: those of the framework are not real here. */
+    private object NativeDescriptors : Descriptors {
+        private val lib = NativeLibrary.getProcess()
+        override fun create(file: File): Int {
+            check(file.createNewFile())
+            return lib.getFunction("open").invokeInt(arrayOf<Any>(file.path, 1)).also { check(it >= 0) }
+        }
+        override fun close(fd: Int) { lib.getFunction("close").invokeInt(arrayOf(fd)) }
     }
 
     /** The local end of a dial: a SOCKS server that leads to [server], whatever address is asked for. */

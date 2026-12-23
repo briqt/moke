@@ -119,8 +119,8 @@ internal class NotedFiles {
         return path
     }
     @Implementation suspend fun mkdir(origin: FileOrigin, name: String) = change(origin.server, "mkdir ${origin.path(name)}")
-    @Implementation suspend fun exportShared(path: String, name: String): File {
-        note("export $path")
+    @Implementation suspend fun exportShared(path: String, name: String, server: HostKeys): File {
+        change(server, "export $path")
         return File.createTempFile("shared", name)
     }
     @Implementation suspend fun deleteEntry(entry: RemoteEntry) =
@@ -216,7 +216,7 @@ class ListingTargetTest {
         { vm.filesDelete(held) }, { vm.filesRename(held, "other") },
         { vm.filesCreateFile("made.txt", held.origin) }, { vm.filesMkdir("made", held.origin) },
         { vm.filesNavigate("/sub", held.origin) }, { vm.filesGoto("/sub", held.origin) },
-        { vm.downloadFileForExternalApp(held.path, held.name, held.origin?.target) }, { vm.download(held, null) },
+        { vm.downloadFileForExternalApp(held.path, held.name, held.origin) }, { vm.download(held, null) },
         { vm.prepareUpload("/sub", held.origin) },
     )
 
@@ -253,7 +253,7 @@ class ListingTargetTest {
         // Nor does an old entry bring back a page of its own under what is listed now.
         ended { vm.filesPauseForRecovery() }
         store(host)
-        assertNull(ended { vm.downloadFileForExternalApp(held.path, held.name, held.origin?.target) })
+        assertNull(ended { vm.downloadFileForExternalApp(held.path, held.name, held.origin) })
         assertTrue(vm.filesPaused)
         store(host.copy(host = "new"))
         ended { vm.filesResumeForRecovery(host.id) }
@@ -273,6 +273,7 @@ class ListingTargetTest {
         for (use in listOf<suspend (RemoteEntry) -> Any?>(
             { ended { vm.filesDelete(it) } }, { ended { vm.filesRename(it, "other") } },
             { ended { vm.filesCreateFile("made.txt", it.origin) } }, { ended { vm.filesMkdir("made", it.origin) } },
+            { ended { vm.downloadFileForExternalApp(it.path, it.name, it.origin) } },
             { vm.prepareUpload(state.path, it.origin).also { _ -> vm.uploadHere(listOf(uri)) } },
         )) {
             NotedFiles.key = "SHA256:first"

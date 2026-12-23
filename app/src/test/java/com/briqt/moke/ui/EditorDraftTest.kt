@@ -4,7 +4,6 @@ import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
-import com.briqt.moke.core.uniffi.EffectiveTarget
 import com.briqt.moke.core.uniffi.HostKeys
 import com.briqt.moke.core.uniffi.OperationId
 import com.briqt.moke.core.uniffi.SaveEvidence
@@ -26,6 +25,7 @@ import com.briqt.moke.terminal.sftp.DecodedText
 import com.briqt.moke.terminal.sftp.FileEvidence
 import com.briqt.moke.terminal.sftp.EnqueueResult
 import com.briqt.moke.terminal.sftp.FileOrigin
+import com.briqt.moke.terminal.sftp.OtherServerException
 import com.briqt.moke.terminal.sftp.KernelFiles
 import com.briqt.moke.terminal.sftp.LineEnding
 import com.briqt.moke.terminal.sftp.RemoteEntry
@@ -145,8 +145,11 @@ internal class HeldSave {
         return RemoteFileContent.TailText(opened.freeze().snapshot(), "A\n", 0)
     }
 
-    @Implementation suspend fun exportShared(path: String, name: String): java.io.File {
+    @Implementation suspend fun exportShared(path: String, name: String, server: HostKeys): java.io.File {
         reader = page
+        HeldSave.server = server
+        // As the kernel does before it logs in.
+        if (server != HostKeys(key, null)) throw OtherServerException("another server")
         return java.io.File.createTempFile("shared", name)
     }
 
@@ -389,7 +392,7 @@ class EditorDraftTest {
     private val readings: Map<String, suspend () -> Unit> = mapOf(
         "refresh" to { controller.refreshViewer() },
         "tail" to { controller.loadViewerTail() },
-        "share" to { share(state.origin) },
+        "share" to { share(state.content?.origin) },
     )
 
     /** Back from the settings: a page reaches what they say now, and an open document stays. */
@@ -400,7 +403,7 @@ class EditorDraftTest {
         }
     }
 
-    private suspend fun share(origin: EffectiveTarget?) = ended { controller.downloadForExternalApp("/doc", "doc", origin) }
+    private suspend fun share(origin: FileOrigin?) = ended { controller.downloadForExternalApp("/doc", "doc", origin) }
     private val listedDoc get() = controller.state.value.entries.single { it.name == "doc" }
     private fun download() = controller.captureDownloadTarget(state.origin)
 
@@ -454,6 +457,11 @@ class EditorDraftTest {
         until { !state.refreshing }
         assertEquals("another server", state.saveError)
         assertSame(shown, state.content)
+        // Nor is what that one holds handed on in its place.
+        controller.clearViewerSaveError()
+        assertNull(share(shown?.origin))
+        assertEquals("another server", state.saveError)
+        assertFalse(state.sharingExternal)
     }
 
     @Test(timeout = 30_000)
@@ -462,7 +470,7 @@ class EditorDraftTest {
         val held = listedDoc
         val destination = checkNotNull(controller.captureDownloadTarget(held.origin?.target))
         revokeNetwork()
-        assertNotNull(share(held.origin?.target))
+        assertNotNull(share(held.origin))
         assertTrue(app.kernelStores.putHost(host.copy(port = 2222), true) is Saved)
         // The settings change under the listing, and then the listing with them.
         assertEquals(destination, controller.captureDownloadTarget(held.origin?.target))
@@ -471,10 +479,10 @@ class EditorDraftTest {
         until { !controller.state.value.loading }
         assertNull(controller.captureDownloadTarget(held.origin?.target))
         HeldSave.reader = null
-        assertNull(share(held.origin?.target))
+        assertNull(share(held.origin))
         assertNull(HeldSave.reader)
         assertTrue(checkNotNull(controller.captureDownloadTarget(listedDoc.origin?.target)).matches(route))
-        assertNotNull(share(listedDoc.origin?.target))
+        assertNotNull(share(listedDoc.origin))
     }
 
     @Test(timeout = 30_000)
@@ -483,7 +491,7 @@ class EditorDraftTest {
         coroutineScope {
             lateinit var copy: Deferred<java.io.File?>
             app.withRoutesHeld {
-                copy = async(start = CoroutineStart.UNDISPATCHED) { controller.downloadForExternalApp("/doc", "doc", state.origin) }
+                copy = async(start = CoroutineStart.UNDISPATCHED) { share(state.content?.origin) }
                 assertFalse(copy.isCompleted)
                 controller.close()
             }

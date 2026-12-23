@@ -447,7 +447,7 @@ fn page_lists_previews_renames_and_deletes() {
         for read in [3, 4] {
             let _ = page.probe("kill -9 $PPID".into()).await;
             let token = page
-                .export(renamed.clone(), "c.txt".into(), read)
+                .export(renamed.clone(), "c.txt".into(), read, server.clone())
                 .await
                 .unwrap();
             let copy = fixture.copies.lock().unwrap()[&token].clone();

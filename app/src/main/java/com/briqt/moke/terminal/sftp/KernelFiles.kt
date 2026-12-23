@@ -304,12 +304,15 @@ internal class KernelFiles(
         )
     }
 
-    /** A private copy of a file another application may read, named [name]; the caller [discard]s it. */
-    suspend fun exportShared(path: String, name: String): File {
+    /**
+     * A private copy of a file another application may read, named [name]; the caller [discard]s it. It is read from
+     * [server], where the file was found, and nobody else.
+     */
+    suspend fun exportShared(path: String, name: String, server: HostKeys): File {
         val read = reads.incrementAndGet().toULong()
         val viewer = app.viewerFiles
         try {
-            val token = call { it.export(path, name, read) }
+            val token = call { it.export(path, name, read, server) }
             return checkNotNull(viewer.accept(checkNotNull(root).serial, read, token))
         } finally {
             root?.let { viewer.release(it.serial, read) }

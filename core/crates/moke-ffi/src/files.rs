@@ -486,9 +486,16 @@ impl FilePage {
             bytes: tail.bytes,
         })
     }
-    /// Copies a file into a private copy named `name`; returns its token.
-    pub async fn export(&self, path: String, name: String, read: u64) -> Result<u64, FileError> {
-        Ok(self.0.export(path, name, read).await?)
+    /// Copies a file into a private copy named `name`; returns its token. It
+    /// is read from `server`, where it was found, and nobody else.
+    pub async fn export(
+        &self,
+        path: String,
+        name: String,
+        read: u64,
+        server: HostKeys,
+    ) -> Result<u64, FileError> {
+        Ok(self.0.export(path, name, read, server).await?)
     }
     /// Standard output of `command` on this page's connection, if it
     /// succeeded.

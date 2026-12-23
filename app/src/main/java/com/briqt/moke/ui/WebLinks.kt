@@ -7,9 +7,12 @@ import android.content.Intent
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
+import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
 import com.briqt.moke.terminal.sftp.RemotePath
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 internal tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -41,7 +44,7 @@ fun openWebUrl(context: Context, url: String) {
 
 /**
  * Shares a temporary cached remote file as strictly read-only (`FLAG_GRANT_READ_URI_PERMISSION`)
- * to another installed viewer app via [FileProvider].
+ * to another installed viewer app via [FileProvider]. It is deleted if no application can be asked.
  */
 fun openReadOnlyExternalFile(context: Context, localFile: File, displayName: String) {
     val launched = runCatching {
@@ -57,6 +60,8 @@ fun openReadOnlyExternalFile(context: Context, localFile: File, displayName: Str
         (activity ?: context).startActivity(chooser)
     }.isSuccess
     if (!launched) {
+        val app = context.applicationContext as MokeApplication
+        app.kernelHost.scope.launch(Dispatchers.IO) { app.viewerFiles.discard(localFile) }
         Toast.makeText(context, context.getString(R.string.files_open_external_failed), Toast.LENGTH_SHORT).show()
     }
 }
