@@ -23,9 +23,9 @@ use crate::{
     store::{StoreReply, TransferBlock, TransferBlocks},
 };
 use moke_domain::{
-    EffectiveTarget, TransferAction, TransferDigest, TransferEffect, TransferFacts, TransferInput,
-    TransferPlan, TransferResult as ResultKind, TransferSource, TransferStage, UPLOAD_BATCH_BYTES,
-    finish_transfer, plan_transfer, transfer_authorized,
+    EffectiveTarget, RouteNetworkConfig, TransferAction, TransferDigest, TransferEffect,
+    TransferFacts, TransferInput, TransferPlan, TransferResult as ResultKind, TransferSource,
+    TransferStage, UPLOAD_BATCH_BYTES, finish_transfer, plan_transfer, transfer_authorized,
 };
 use moke_ssh::{HostKeys, SftpAttrs, SshError};
 use std::{
@@ -108,9 +108,18 @@ pub fn stamp(binding: OperationId, target: &EffectiveTarget, epoch: u64) -> Opti
 }
 
 fn authorized(row: &Row, target: &EffectiveTarget) -> bool {
+    let mut destination = row.destination.clone();
+    // A login to the tailnet raises its revision and may lead to another
+    // account. A task that turns away from any other server is let pass.
+    if row.server.is_some()
+        && let (Some(d), Some(n)) = (&mut destination, &target.network)
+        && matches!(n.config, RouteNetworkConfig::Tailscale { .. })
+    {
+        d.network_revision = Some(n.revision);
+    }
     row.host == target.host.id
         && transfer_authorized(
-            row.destination.as_ref(),
+            destination.as_ref(),
             target.host.telnet,
             target.host.endpoint.clone(),
             target.jump.as_ref().map(|j| j.endpoint.clone()),

@@ -978,6 +978,62 @@ async fn a_task_stays_with_the_server_it_was_made_for() {
     .await;
 }
 
+#[test]
+fn a_login_is_let_pass_only_for_a_known_server() {
+    let to = |id: &str, revision, config: RouteNetworkConfig| EffectiveTarget {
+        network: Some(moke_domain::RouteNetwork {
+            id: id.into(),
+            revision,
+            config,
+        }),
+        ..target()
+    };
+    let tailnet = |control_url: &str| RouteNetworkConfig::Tailscale {
+        control_url: control_url.into(),
+    };
+    let proxy = || RouteNetworkConfig::Proxy {
+        proxy_type: "HTTP".into(),
+        host: "proxy".into(),
+        port: 80,
+    };
+    let made = |target: &EffectiveTarget, server| Row {
+        destination: Some(transfer_destination(
+            target.host.endpoint.clone(),
+            None,
+            target.network.as_ref(),
+        )),
+        server,
+        ..row("id")
+    };
+    let known = || Some(server("first"));
+    let before = to("net", 1, tailnet(""));
+    assert!(authorized(
+        &made(&before, known()),
+        &to("net", 2, tailnet(""))
+    ));
+    assert!(!authorized(
+        &made(&before, None),
+        &to("net", 2, tailnet(""))
+    ));
+    assert!(authorized(&made(&before, None), &before));
+    let mut port = to("net", 2, tailnet(""));
+    port.host.endpoint.port = 23;
+    for other in [
+        to("other", 1, tailnet("")),
+        to("net", 2, tailnet("https://control.example")),
+        to("net", 1, proxy()),
+        target(),
+        port,
+    ] {
+        assert!(!authorized(&made(&before, known()), &other), "{other:?}");
+    }
+    let changed = to("net", 2, proxy());
+    assert!(!authorized(
+        &made(&to("net", 1, proxy()), known()),
+        &changed
+    ));
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_old_record_takes_the_first_server_it_reaches() {
     bounded(async {

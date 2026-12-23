@@ -14,7 +14,11 @@ pub enum Key {
     Local(String),
 }
 impl Key {
-    pub fn remote(destination: TransferDestination, server: String, path: &str) -> Self {
+    pub fn remote(mut destination: TransferDestination, server: String, path: &str) -> Self {
+        // Logged in to again, a tailnet leads to the same places.
+        if destination.network_kind.as_deref() == Some("TAILSCALE") {
+            destination.network_revision = None;
+        }
         Self::Remote(Box::new(destination), server, normalize_remote_path(path))
     }
     /// Whether only one of the two may be written at a time. Which machine
@@ -386,14 +390,38 @@ mod tests {
     }
     #[test]
     fn machines_at_one_address_take_turns_but_keep_what_is_unsettled_apart() {
-        use moke_domain::{RouteEndpoint, transfer_destination};
+        use moke_domain::{RouteEndpoint, RouteNetwork, RouteNetworkConfig, transfer_destination};
         let endpoint = RouteEndpoint {
             address: "server".into(),
             port: 22,
             username: "u".into(),
         };
-        let destination = transfer_destination(endpoint, None, None);
-        let key = |server: &str| Key::remote(destination.clone(), server.into(), "/item");
+        let network = |config, revision| RouteNetwork {
+            id: "net".into(),
+            revision,
+            config,
+        };
+        let to =
+            |network: RouteNetwork| transfer_destination(endpoint.clone(), None, Some(&network));
+        let tailnet = |revision| {
+            let control_url = String::new();
+            to(network(
+                RouteNetworkConfig::Tailscale { control_url },
+                revision,
+            ))
+        };
+        let proxy = |revision| {
+            let config = RouteNetworkConfig::Proxy {
+                proxy_type: "HTTP".into(),
+                host: "proxy".into(),
+                port: 80,
+            };
+            to(network(config, revision))
+        };
+        let at = |d: TransferDestination| Key::remote(d, "first".into(), "/item");
+        assert_eq!(at(tailnet(1)), at(tailnet(2)));
+        assert_ne!(at(proxy(1)), at(proxy(2)));
+        let key = |server: &str| Key::remote(tailnet(1), server.into(), "/item");
         let mut targets = Targets::default();
         let (a, b) = (ticket(1), ticket(2));
         targets.claim(&key("first"), &a).unwrap();

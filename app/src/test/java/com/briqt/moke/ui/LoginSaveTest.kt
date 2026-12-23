@@ -531,9 +531,15 @@ class LoginSaveTest {
                 assertEquals(elsewhere, download())
                 vm.closeFiles()
             }
-            // What is uploaded into a list goes to the server of the list. There are no documents on this side, and what
-            // gets as far as that was let on.
+            // There are no documents on this side. Whatever gets as far as that was let on to its server.
+            // That one is back, and is still the same after a login to the tailnet.
+            val waiting = app.transfers.tasks.value.last().id
+            loginAgain()
             lead(1)
+            ended { app.transfers.retry(waiting) }
+            until { app.transfers.tasks.value.none { it.active } }
+            assertEquals(app.localized(R.string.transfer_local_unwritable), app.transfers.tasks.value.single { it.id == waiting }.error.lines().last())
+            // What is uploaded into a list goes to the server of the list.
             shadowOf(app.packageManager).addOrUpdateProvider(ProviderInfo().apply {
                 authority = "documents"
                 packageName = "documents"
