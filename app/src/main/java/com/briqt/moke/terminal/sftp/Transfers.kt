@@ -20,6 +20,8 @@ data class UploadCompletion(val hostId: String, val remoteDir: String)
 internal interface Transfers {
     val onTreeUnusable: () -> Unit
     val tasks: StateFlow<List<TransferTask>>
+    /** Commands on their way that may start a task. Whoever sent one may be gone before it ends. */
+    val starting: StateFlow<Int>
     /** Networks that file work in the kernel uses now, attachments included. A task's own destination may be out of date. */
     val networks: StateFlow<Set<String>>
     val storage: StateFlow<TransferStorage>
@@ -34,6 +36,8 @@ internal interface Transfers {
     suspend fun enqueueDownload(host: HostSummary, entry: RemoteEntry, treeUri: Uri?, destination: UploadDestination): EnqueueResult
     suspend fun retry(id: String, restartId: Long? = null)
     fun retryStorage()
+    /** Asks for the service that keeps running tasks alive, which the system may have refused before. */
+    fun ensureService()
     fun cancel(id: String)
     fun interruptActive()
     fun remove(id: String)
@@ -44,3 +48,6 @@ internal interface Transfers {
     suspend fun fileName(task: TransferTask): String?
     fun clearFinished()
 }
+
+/** Whether there is something to keep alive. A command counts until the tasks show what it started, so it is read first. */
+internal val Transfers.busy: Boolean get() = starting.value > 0 || tasks.value.any { it.active }

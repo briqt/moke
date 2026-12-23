@@ -125,6 +125,7 @@ class MainActivity : ComponentActivity() {
         TerminalAlerts.onAppStarted()
         (application as MokeApplication).kernelHost.resume()
         MokeSessionService.ensureRunning(this)
+        (application as MokeApplication).transfers.ensureService()
         // 从后台切回来时终端页并未重新进入组合，"进入会话即收起提醒"要在这里补上。
         TerminalAlerts.visibleSessionId?.let { TerminalAlerts.cancel(this, it) }
     }
