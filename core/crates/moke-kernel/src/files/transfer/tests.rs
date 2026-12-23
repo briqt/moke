@@ -2220,6 +2220,8 @@ async fn a_download_goes_on_only_with_the_file_it_left() {
         /// The same after all of it was there, but closing it had failed.
         Finished,
         During,
+        /// Something was added to it between two writes.
+        Longer,
         /// It is shorter, but what is left is right.
         Shorter,
         /// The app was killed while it wrote more, after it had noted this.
@@ -2236,6 +2238,7 @@ async fn a_download_goes_on_only_with_the_file_it_left() {
             Between::Changed,
             Between::Finished,
             Between::During,
+            Between::Longer,
             Between::Shorter,
             Between::Killed,
             Between::Rounded,
@@ -2282,10 +2285,19 @@ async fn a_download_goes_on_only_with_the_file_it_left() {
             if between == Between::Unknown {
                 f.files.book.lock().unwrap().queue.entries[0].row.left = None;
             }
+            // The sample is read first, and then the next block.
+            let path = f.path.clone();
             if between == Between::During {
-                // The sample is read first, and then the next block.
-                let path = f.path.clone();
                 f.fs.after("read", 2, move || touch(&path));
+            } else if between == Between::Longer {
+                // What is added is right, so the end of the file does not tell.
+                let more = source[..3 * BLOCK].to_vec();
+                f.fs.after("read", 2, move || {
+                    touch(&path);
+                    let mut bytes = fs::read(&path).unwrap();
+                    bytes.extend_from_slice(&more[bytes.len()..]);
+                    fs::write(&path, bytes).unwrap();
+                });
             }
             f.files.retry(1, "id", None, None);
             let before = fs::read(&f.path).unwrap();
@@ -2293,14 +2305,23 @@ async fn a_download_goes_on_only_with_the_file_it_left() {
             let now = fs::read(&f.path).unwrap();
             if matches!(
                 between,
-                Between::Changed | Between::Finished | Between::During | Between::Shorter
+                Between::Changed
+                    | Between::Finished
+                    | Between::During
+                    | Between::Longer
+                    | Between::Shorter
             ) {
                 assert!(next.restart.is_some(), "{case}");
                 // Removing the task is not to say that the file goes with it.
                 assert_eq!((next.left, next.verified), (None, Some(false)), "{case}");
                 assert_eq!(next.state, moke_domain::CheckpointState::Failed, "{case}");
-                if between == Between::During {
-                    assert_eq!((now[0], now.len()), (source[0] ^ 1, 2 * BLOCK), "{case}");
+                if matches!(between, Between::During | Between::Longer) {
+                    let blocks = if between == Between::During { 2 } else { 3 };
+                    assert_eq!(
+                        (now[0], now.len()),
+                        (source[0] ^ 1, blocks * BLOCK),
+                        "{case}"
+                    );
                 } else {
                     assert_eq!(now, before, "{case}");
                 }

@@ -1944,13 +1944,15 @@ impl Attempt<'_> {
                 .blocking(move || {
                     let mut fd = output.descriptor.file();
                     let mut written = written.lock().unwrap();
+                    // Between two writes only something else can change its length.
+                    if output.seekable && fd.metadata().map_err(|_| confirm())?.len() != pos as u64
+                    {
+                        written.changed = true;
+                        return Err(confirm());
+                    }
                     let known = written.left.is_some();
                     if known {
                         written.check(version(fd))?;
-                    }
-                    if output.seekable && fd.metadata().map_err(|_| confirm())?.len() != pos as u64
-                    {
-                        return Err(confirm());
                     }
                     if owner.phase() != Phase::Open {
                         return Err(interrupted());

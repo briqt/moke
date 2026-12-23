@@ -78,8 +78,9 @@ impl Version {
     /// systems keep the time in steps of 10 ms, 1 s or 2 s, and round it down
     /// only once the file was closed.
     pub fn holds(self, now: Self) -> bool {
-        let rounded = now.modified % 10_000_000 == 0
-            && (0..2_000_000_000).contains(&self.modified.saturating_sub(now.modified));
+        let rounded = [10_000_000, 1_000_000_000, 2_000_000_000]
+            .iter()
+            .any(|step| self.modified - self.modified.rem_euclid(*step) == now.modified);
         self.length == now.length && (self.modified == now.modified || rounded)
     }
 }
@@ -1340,8 +1341,9 @@ mod tests {
             (left, true),
             (at(5_000 * MS), true),
             (at(4_000 * MS), true),
-            // Neither a step of a file system, nor that far, nor later.
-            (at(4_999 * MS), false),
+            // Neither what a file system makes of it, nor that far, nor later.
+            (at(4_990 * MS), false),
+            (at(3_000 * MS), false),
             (at(2_000 * MS), false),
             (at(5_010 * MS), false),
             (at(left.modified + 1), false),
