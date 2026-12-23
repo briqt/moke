@@ -12,6 +12,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.briqt.moke.core.uniffi.HostAnswer
 import com.briqt.moke.core.uniffi.LocalRefusal
+import java.io.File
 import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
@@ -127,8 +128,8 @@ class DownloadFilesTest {
         val root = 1uL
         val copies = CopyResults()
         download("download-${UUID.randomUUID()}.log") { uri ->
-            val files = DownloadFiles(resolver, copies, root) { target, mode ->
-                val asset = checkNotNull(resolver.openAssetFileDescriptor(target, mode))
+            val files = DownloadFiles(resolver, copies, root) { _, mode ->
+                val asset = checkNotNull(resolver.openAssetFileDescriptor(uri, mode))
                 // Exercise the error path even on systems that omit close notifications.
                 val descriptor = asset.parcelFileDescriptor
                 val monitored = if (descriptor.canDetectErrors()) descriptor else
@@ -142,20 +143,70 @@ class DownloadFilesTest {
             }
             copies.register(root, setOf(uri.toString()))
             try {
-                val answer = files.output(uri, 1u, append = false) {}
-                check(answer is HostAnswer.File)
-                ParcelFileDescriptor.adoptFd(answer.fd).use {
-                    assertTrue(answer.seekable)
-                    assertTrue(answer.syncable)
-                    assertTrue(answer.adapted)
-                }
-                withTimeout(5_000) {
-                    assertEquals(HostAnswer.Refused(LocalRefusal.UNREADABLE), copies.finish(root, 1u, false))
-                    assertEquals(HostAnswer.Done, copies.finish(root, 1u, true))
+                for ((id, target) in listOf(uri, documentOf("com.android.externalstorage.documents")).withIndex()) {
+                    val answer = files.output(target, id.toULong(), append = false) {}
+                    check(answer is HostAnswer.File)
+                    ParcelFileDescriptor.adoptFd(answer.fd).use {
+                        assertTrue(answer.seekable)
+                        assertTrue(answer.syncable)
+                        assertTrue(answer.adapted)
+                    }
+                    withTimeout(5_000) {
+                        assertEquals(HostAnswer.Refused(LocalRefusal.UNREADABLE), copies.finish(root, id.toULong(), false))
+                        assertEquals(HostAnswer.Done, copies.finish(root, id.toULong(), true))
+                    }
                 }
             } finally {
                 copies.forget(root).forEach { it.close() }
             }
         }
     }
+
+    @Test(timeout = 15_000)
+    fun onlyFoldersOnThisDeviceContinueAMonitoredFile(): Unit = runBlocking {
+        val copies = CopyResults()
+        for ((root, authority) in listOf("com.android.externalstorage.documents", "com.example.documents").withIndex()) {
+            val local = root == 0
+            val file = File.createTempFile("download", null, context.cacheDir)
+            try {
+                val target = documentOf(authority)
+                val files = DownloadFiles(resolver, copies, root.toULong()) { _, mode ->
+                    val flags = ParcelFileDescriptor.parseMode(mode)
+                    AssetFileDescriptor(ParcelFileDescriptor.open(file, flags, Handler(Looper.getMainLooper())) {}, 0, -1)
+                }
+                copies.register(root.toULong(), setOf(target.toString()))
+                try {
+                    val created = files.output(target, 1u, append = false) {}
+                    check(created is HostAnswer.File)
+                    ParcelFileDescriptor.adoptFd(created.fd).use {
+                        assertTrue(created.adapted)
+                        assertEquals(local, created.seekable)
+                        assertEquals(local, created.syncable)
+                        assertEquals(4, Os.write(it.fileDescriptor, "data".toByteArray(), 0, 4))
+                    }
+                    withTimeout(5_000) { assertEquals(HostAnswer.Done, copies.finish(root.toULong(), 1u, false)) }
+                    val reopened = files.output(target, 2u, append = true) {}
+                    if (local) {
+                        check(reopened is HostAnswer.File)
+                        ParcelFileDescriptor.adoptFd(reopened.fd).use {
+                            assertTrue(reopened.seekable && reopened.syncable)
+                            assertEquals(4L, Os.lseek(it.fileDescriptor, 0, OsConstants.SEEK_END))
+                            assertEquals(1, Os.write(it.fileDescriptor, "+".toByteArray(), 0, 1))
+                        }
+                        withTimeout(5_000) { assertEquals(HostAnswer.Done, copies.finish(root.toULong(), 2u, false)) }
+                        assertEquals("data+", file.readText())
+                    } else {
+                        assertEquals(HostAnswer.Refused(LocalRefusal.UNREADABLE), reopened)
+                        assertEquals("data", file.readText())
+                    }
+                } finally {
+                    copies.forget(root.toULong()).forEach { it.close() }
+                }
+            } finally {
+                file.delete()
+            }
+        }
+    }
+
+    private fun documentOf(authority: String): Uri = Uri.parse("content://$authority/tree/a/document/a%2Fitem")
 }

@@ -121,7 +121,7 @@ internal class DownloadFiles(
         try {
             val descriptor = asset.parcelFileDescriptor
             val monitored = descriptor.canDetectErrors()
-            val regular = (!monitored || target.authority == MediaStore.AUTHORITY) &&
+            val regular = (!monitored || target.authority in LOCAL_PROVIDERS) &&
                 asset.startOffset == 0L && asset.declaredLength < 0 &&
                 OsConstants.S_ISREG(Os.fstat(descriptor.fileDescriptor).st_mode)
             val fd = if (regular && monitored) {
@@ -156,5 +156,10 @@ internal class DownloadFiles(
         } finally {
             if (!transferred) asset.close()
         }
+    }
+
+    private companion object {
+        /** System downloads and folders on this device: they monitor the file itself, not a stand-in for it. */
+        val LOCAL_PROVIDERS = setOf(MediaStore.AUTHORITY, "com.android.externalstorage.documents")
     }
 }
