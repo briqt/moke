@@ -819,6 +819,7 @@
     <string name="attach_session_gone">Session disconnected</string>
     <string name="attach_insert">Insert path</string>
     <string name="terminal_copy_failed">Could not copy the selection. Try again.</string>
+    <string name="terminal_selection_missed">The text changed too fast to select.</string>
     <string name="terminal_frame_too_large">This terminal frame is too large to display.</string>
     <string name="terminal_input_rejected">Input could not be sent.</string>
     <string name="attach_insert_failed">Could not insert the path. Try again or copy it.</string>

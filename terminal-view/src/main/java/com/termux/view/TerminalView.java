@@ -2137,17 +2137,33 @@ public final class TerminalView extends View {
         }
     }
 
-    /** Show a selection the engine holds, once a drawn [frame] carries it. Rows are that frame's rows. */
-    public void startHeldSelection(SelectionContent content, DrawSource frame, int y1, int x1, int y2, int x2) {
+    /** The last viewport action before a selection took the screen off the output it followed, or -1. */
+    private long mHeldFrom = -1;
+
+    /**
+     * Show a selection the engine holds, once a drawn [frame] carries it. Rows are that frame's rows. [origin] is the
+     * content at the top of the frame that was pressed, as its first row plus fraction plus history shift.
+     */
+    public void startHeldSelection(SelectionContent content, DrawSource frame, double origin,
+                                   int y1, int x1, int y2, int x2) {
         if (isSelectingText() || !requestFocus()) return;
         cancelScrollMotion();
         mGestureRecognizer.claimSelection();
         syncViewport();
+        boolean following = mViewport.isFollowing();
         mViewport.hold();
         refreshViewportAnchor();
         getTextSelectionCursorController().showHeld(content, frame.firstRow() + frame.fraction(), y1, x1, y2, x2);
+        // Output since the press has moved a followed screen on: go back to the rows under the finger.
+        if (following) setViewportPosition(origin - mEmulator.getScreen().getHistoryShift());
+        mHeldFrom = following ? mViewportActionSerial : -1;
         mClient.copyModeChanged(isSelectingText());
         invalidate();
+    }
+
+    /** Follows the output again if only a selection that is gone now had stopped that. */
+    public void followAfterSelection() {
+        if (!isSelectingText() && mHeldFrom >= 0 && mHeldFrom == mViewportActionSerial) followCurrentScreen();
     }
 
     /** Move the handles of an engine-held selection to the record of the drawn [frame], in its rows. */

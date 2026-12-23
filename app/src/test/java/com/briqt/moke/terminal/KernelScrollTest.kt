@@ -568,6 +568,67 @@ class KernelScrollTest {
         }
     }
 
+    /** Output goes on while a finger rests: what it pressed stays under it as long as the history has it. */
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test(timeout = 60_000) fun aLongPressKeepsItsRowsOrSaysThatTheyAreGone() = terminal(400) { window {
+        press()
+        until("a selection") { draw(); view.isSelectingText }
+        assertEquals(0, ShadowToast.shownToastCount())
+        view.dismissTextSelectionMode()
+        view.mokeScrollToBottom()
+        until("no selection") { draw(); screen.drawn?.selectionId() == 0L && settled() }
+
+        // The rows under the finger stay there, however many come before the selection is drawn.
+        press()
+        val pressed = checkNotNull(screen.drawn).run { line(3).text() }
+        unseen(100, "next")
+        seen = true
+        until("a selection of what was pressed") { draw(); view.isSelectingText && settled() }
+        until("its rows") { exact() }
+        checkNotNull(screen.drawn).run {
+            assertEquals(pressed, line(selectionStartRow()).text())
+            assertEquals(firstRow() + 3, selectionStartRow())
+        }
+        view.dismissTextSelectionMode()
+        view.mokeScrollToBottom()
+        until("the last line again") { draw(); screen.visibleText(0).contains("next 100") && settled() }
+
+        // A tap ends it at once. Nothing was too fast then, and what is read stays where it is.
+        press()
+        soon("a selection to end") { draw(); view.isSelectingText }
+        unseen(5, "few")
+        seen = true
+        soon("its rows with more below") { exact() && view.topRow == -5 }
+        assertTrue(view.isSelectingText)
+        touch(MotionEvent.ACTION_DOWN, 300f)
+        touch(MotionEvent.ACTION_UP, 300f)
+        soon("the end of it") { draw(); !view.isSelectingText }
+        repeat(5) { settle(); draw() }
+        assertEquals(0, ShadowToast.shownToastCount())
+        assertEquals(-5, view.topRow)
+        view.mokeScrollToBottom()
+        until("the last of the few") { draw(); screen.visibleText(0).contains("few 5") && settled() }
+
+        // More rows than there is history for, before the finger is there.
+        unseen(3000, "more")
+        press()
+        seen = true
+        until("a word about it") { ShadowToast.shownToastCount() > 0 }
+        assertEquals(app.getString(R.string.terminal_selection_missed), ShadowToast.getTextOfLatestToast())
+        assertFalse(view.isSelectingText)
+
+        // The same when it is gone as soon as it was shown, and the output is followed as before.
+        until("the last line of those") { draw(); screen.visibleText(0).contains("more 3000") && settled() }
+        ShadowToast.reset()
+        press()
+        soon("another selection") { draw(); view.isSelectingText }
+        unseen(3000, "late")
+        seen = true
+        soon("a word about that") { draw(); ShadowToast.shownToastCount() > 0 }
+        until("the output again") { draw(); screen.visibleText(0).contains("late 3000") && screen.drawnRow == 0 }
+        assertFalse(view.isSelectingText)
+    } }
+
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test(timeout = 60_000) fun aHandlePastTheEdgeSelectsWhatItWasLetGoOnAndNothingAfter() = terminal(400) { window {
         fun drawn() = checkNotNull(screen.drawn)
