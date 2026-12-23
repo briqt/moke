@@ -207,23 +207,36 @@ class KernelScrollTest {
 
     /**
      * Output comes in [batches], and what is drawn stays the same rows. Those that went out of a full history may
-     * stay until the next ones are here.
+     * stay until the next ones are here, however long that takes, but never go back.
      */
     private suspend fun Hand.read(batches: Int, move: (Int) -> Double?) {
         var last = number()
         assertTrue(right())
         for (batch in 1..batches) {
-            feed("more $batch\r\n".repeat(batch % 4 + 1))
-            val moved = move(batch)?.also { drag(it) }
-            repeat(6) {
-                val frame = checkNotNull(draw())
-                if (moved != null) assertTrue("batch $batch", exact(frame))
-                val shown = first().removePrefix("line ").toLong()
-                if (top > ROWS - 2000) assertEquals("batch $batch", number(), shown)
-                else assertTrue("batch $batch: $shown", shown in last..number())
-                last = shown
-                settle()
+            val moved = move(batch)
+            if (moved != null) {
+                // A finger that rests between two moves has the rows around the screen.
+                touch()
+                until("rows around the screen") { roomy() }
             }
+            val title = mark("more $batch\r\n".repeat(batch % 4 + 1))
+            if (moved != null) {
+                drag(moved)
+                last = minOf(last, number())
+            }
+            fun look(): Boolean {
+                val frame = checkNotNull(draw())
+                val there = exact(frame)
+                val shown = first().removePrefix("line ").toLong()
+                if (top > ROWS - 2000) {
+                    if (moved != null) assertTrue("batch $batch", there)
+                    assertEquals("batch $batch", number(), shown)
+                } else assertTrue("batch $batch: $shown", shown in last..number())
+                last = shown
+                return there && right()
+            }
+            repeat(6) { look(); settle() }
+            until("the rows of batch $batch") { look() && screen.title == title }
         }
         all()
         assertTrue(exact(draw()) && right())
