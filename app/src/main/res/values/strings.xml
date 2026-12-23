@@ -176,7 +176,7 @@
     <string name="label_protocol">Protocol</string>
     <string name="field_jump_host">Jump host</string>
     <string name="jump_none">None</string>
-    <string name="mosh_jump_hint">The jump host only starts mosh; mosh traffic then goes straight from the phone to this host. If the phone can\'t reach it directly, use SSH.</string>
+    <string name="mosh_jump_hint">The jump host only starts mosh; mosh traffic then goes straight from this device to the host. If this device can\'t reach it directly, use SSH.</string>
     <string name="field_startup_command">Startup command</string>
     <string name="startup_command_hint">e.g. powershell.exe, wsl, zsh -l</string>
     <string name="startup_command_tmux_note">Unavailable when terminal multiplexing is tmux</string>
@@ -249,7 +249,7 @@
     <string name="fonts_title">Fonts</string>
     <string name="font_upload">Import font (TTF / OTF)</string>
     <string name="font_importing">Importing…</string>
-    <string name="font_imported">Imported \"%1$s\"</string>
+    <string name="font_imported">Imported “%1$s”</string>
     <string name="role_primary">Primary</string>
     <string name="role_fallback">Fallback</string>
     <string name="font_download">Download</string>
@@ -326,8 +326,14 @@
     <string name="files_goto_hint">/var/log</string>
     <string name="files_from_terminal">Terminal\'s current folder</string>
     <string name="files_upload_here">Upload here</string>
-    <string name="files_overwrite_title">Overwrite files on the server?</string>
-    <string name="files_overwrite_message">These files already exist in this folder and will be replaced:\n\n%1$s</string>
+    <plurals name="files_overwrite_title">
+        <item quantity="one">Overwrite the file on the server?</item>
+        <item quantity="other">Overwrite files on the server?</item>
+    </plurals>
+    <plurals name="files_overwrite_message">
+        <item quantity="one">This file already exists in this folder and will be replaced:\n\n%1$s</item>
+        <item quantity="other">These files already exist in this folder and will be replaced:\n\n%1$s</item>
+    </plurals>
     <string name="files_overwrite_confirm">Overwrite</string>
     <string name="files_download">Download</string>
     <string name="files_copy_path">Copy path</string>
@@ -356,7 +362,7 @@
     <string name="ssh_via_jump">[moke] Connecting via jump host %1$s…</string>
     <string name="sftp_permission_denied">Permission denied by the server.</string>
     <string name="sftp_unsupported">The server does not support this file operation.</string>
-    <string name="viewer_is_directory">Can\'t preview a directory.</string>
+    <string name="viewer_is_directory">Can\'t preview a folder.</string>
     <string name="files_recovery_pending">The previous file connection hasn’t closed yet. Try again.</string>
     <string name="sftp_operation_failed">The remote file operation failed.</string>
     <string name="ssh_auth_failed">SSH authentication failed. Check your credentials.</string>
@@ -497,7 +503,10 @@
     <string name="host_delete_fingerprint">host fingerprint</string>
     <string name="host_delete_key_kept">The SSH key is kept.</string>
     <string name="sessions_clear_ended_title">Clear ended sessions</string>
-    <string name="sessions_clear_ended_confirm">Clear %1$d ended sessions? Their terminal output is discarded.</string>
+    <plurals name="sessions_clear_ended_confirm">
+        <item quantity="one">Clear %1$d ended session? Its terminal output is discarded.</item>
+        <item quantity="other">Clear %1$d ended sessions? Their terminal output is discarded.</item>
+    </plurals>
     <string name="action_clear">Clear</string>
     <string name="font_delete_title">Delete font</string>
     <string name="font_delete_confirm">Delete “%1$s”? You\'ll need to download or import it again to use it.</string>
@@ -528,7 +537,7 @@
     <string name="link_cut_hint">Address may be incomplete</string>
     <string name="link_incomplete_copy_hint">Host or port may be incomplete. Copy only.</string>
     <string name="path_directory_unknown">Can\'t resolve path. Copy only.</string>
-    <string name="path_directory_changed">Directory changed. Select the path again.</string>
+    <string name="path_directory_changed">Folder changed. Select the path again.</string>
     <string name="viewer_file_missing">File not found: %1$s</string>
     <string name="menu_port_forward">Port forwarding</string>
     <string name="field_forward_ports">Forward ports</string>
@@ -589,7 +598,7 @@
     <string name="net_state_waiting_browser">Awaiting authorization</string>
     <string name="net_state_waiting_approval">Awaiting approval</string>
     <string name="net_state_expired">Login expired</string>
-    <string name="network_login_paused">Network saved. Sign-in is temporarily unavailable. Try again later.</string>
+    <string name="network_login_paused">Network saved. Logging in is temporarily unavailable. Try again later.</string>
     <string name="net_state_connecting">Preparing login…</string>
     <plurals name="net_connections">
         <item quantity="one">%1$d connection</item>
@@ -612,7 +621,7 @@
     <string name="action_reopen_login">Open authorization page</string>
     <string name="action_logout">Log out</string>
     <string name="logout_title">Log out of “%1$s”?</string>
-    <string name="logout_message">This phone leaves the tailnet and needs to log in again to use it.</string>
+    <string name="logout_message">This device leaves the tailnet and needs to log in again to use it.</string>
     <string name="network_name_duplicate">A network with this name already exists</string>
     <string name="field_proxy_type">Type</string>
     <string name="field_proxy_host">Proxy address *</string>
@@ -635,9 +644,9 @@
         <item quantity="other">%1$d sessions connected through it will be closed.</item>
     </plurals>
     <string name="network_stops_files">File pages and transfers using the affected network will stop.</string>
-    <string name="network_delete_tailnet">This phone also leaves the tailnet.</string>
+    <string name="network_delete_tailnet">This device also leaves the tailnet.</string>
     <string name="network_delete_plain">This can\'t be undone.</string>
-    <string name="network_logout_offline">This phone\'s login to “%1$s” was removed, but the control server could not be told. Remove this device in its admin console.</string>
+    <string name="network_logout_offline">This device\'s login to “%1$s” was removed, but the control server could not be told. Remove this device in its admin console.</string>
     <string name="network_saved_sessions_unaffected">Saved. Connected sessions keep their settings; new connections use the new ones.</string>
     <string name="network_saved_device_name_next_start">The device name takes effect the next time this network starts. Existing connections are unaffected.</string>
     <string name="field_network">Network</string>
@@ -767,6 +776,7 @@
     <string name="viewer_tail_banner">Showing last 512 KB (read-only)</string>
     <string name="viewer_oversized_media_message">Files larger than %1$s cannot be previewed directly. Download the file to view it.</string>
     <string name="viewer_lossy_readonly_notice">Contains unrecognized byte sequences · Read-only</string>
+    <string name="viewer_charset_lossy">UTF-8 (lossy)</string>
     <string name="viewer_other_target">This host\'s connection settings or network login changed. Open the file again.</string>
     <string name="viewer_conflict_title">Remote file changed</string>
     <string name="viewer_conflict_message">This file was modified on the server after you opened it. Overwrite the remote file?</string>
@@ -841,7 +851,7 @@
         <item quantity="other">Upload and insert paths</item>
     </plurals>
     <string name="share_no_session">No sessions available. Connect, then select the files again.</string>
-    <string name="share_connect">Go to connections</string>
+    <string name="share_connect">Go to hosts</string>
     <string name="attach_upload_in_progress">Uploading</string>
     <string name="attach_connecting">Connecting</string>
     <string name="attach_missing_user">Missing remote username</string>

@@ -94,6 +94,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.toClipEntry
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.text
@@ -630,10 +631,10 @@ fun FilesScreen(
     overwrite?.let { conflict ->
         AlertDialog(
             onDismissRequest = { onOverwriteCancel(conflict) },
-            title = { Text(stringResource(R.string.files_overwrite_title)) },
+            title = { Text(pluralStringResource(R.plurals.files_overwrite_title, conflict.names.size)) },
             text = {
                 Text(
-                    stringResource(R.string.files_overwrite_message, conflict.names.joinToString("\n")),
+                    pluralStringResource(R.plurals.files_overwrite_message, conflict.names.size, conflict.names.joinToString("\n")),
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
                 )

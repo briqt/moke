@@ -10,7 +10,7 @@
     <string name="sync_uploaded">Uploaded: %1$s</string>
     <string name="sync_backups">Backups</string>
     <string name="sync_loading">Loading…</string>
-    <string name="sync_no_backups">No backups yet. Tap \"Upload this device\'s setup\" to create one.</string>
+    <string name="sync_no_backups">No backups yet. Tap “Upload this device\'s setup” to create one.</string>
 
     <string name="webdav_url">Server URL</string>
     <string name="webdav_url_hint">Starts with https://, for example https://dav.example.com/remote.php/dav/files/me/</string>
@@ -75,8 +75,8 @@
     <string name="sync_mode_replace">Replace</string>
     <string name="sync_mode_merge_hint">Adds or updates what is in the backup and keeps what only this device has.</string>
     <string name="sync_mode_replace_hint">Makes the selected items match the backup exactly. Items that exist only on this device are removed.</string>
-    <string name="sync_auto_keys">\"SSH keys\" was selected too, because some hosts use keys from this backup.</string>
-    <string name="sync_auto_networks">\"Networks\" was selected too, because some hosts use networks from this backup.</string>
+    <string name="sync_auto_keys">“SSH keys” was selected too, because some hosts use keys from this backup.</string>
+    <string name="sync_auto_networks">“Networks” was selected too, because some hosts use networks from this backup.</string>
     <string name="sync_preview">Changes</string>
     <!-- 一句里有三个计数，不适合拆成复数资源；英文用「2 added」这种不变形写法。 -->
     <string name="sync_preview_counts" tools:ignore="PluralsCandidate">%1$s: %2$d added · %3$d updated · %4$d removed</string>
@@ -87,7 +87,7 @@
     <string name="sync_preview_removed">Will remove: %1$s</string>
     <string name="sync_preview_more" tools:ignore="PluralsCandidate">%1$s and %2$d more</string>
     <string name="sync_preview_none">Nothing to change</string>
-    <string name="sync_preview_relogin">%1$s will use a different control server and must sign in again on this device</string>
+    <string name="sync_preview_relogin">%1$s will use a different control server and must log in again on this device</string>
     <string name="sync_preview_skipped">Over the Tailscale network limit, not restored: %1$s</string>
     <plurals name="sync_preview_dangling_keys">
         <item quantity="one">%d host uses a key that is not on this device. Choose a key for it after restoring.</item>
@@ -116,12 +116,12 @@
     <string name="sync_reason_stale">local data changed after the preview</string>
     <string name="sync_reason_dependency">a network or key it relies on differs from the preview</string>
     <string name="sync_reason_capacity">the tailnet limit was reached</string>
-    <string name="sync_reason_cleanup">some networks could not be signed out and were kept</string>
+    <string name="sync_reason_cleanup">some networks could not be logged out and were kept</string>
     <string name="sync_reason_layout">the group layout could not be saved</string>
     <string name="sync_reason_busy">this device\'s storage was busy, so the restore stopped</string>
     <string name="sync_reason_network_list">logged out of %1$s, but the network list may not have been updated</string>
     <string name="sync_result_repreview">Preview again</string>
-    <string name="sync_result_login">Networks that need to sign in on this device</string>
-    <string name="sync_result_login_hint">Each device joins Tailscale as its own device and signs in once.</string>
+    <string name="sync_result_login">Networks that need to log in on this device</string>
+    <string name="sync_result_login_hint">Each device joins Tailscale as its own device and logs in once.</string>
     <string name="sync_done">Done</string>
 </resources>

@@ -763,23 +763,27 @@ private sealed interface DiscardTarget {
     data class SwitchMode(val mode: DocViewMode) : DiscardTarget
 }
 
+@Composable
+private fun charsetLabel(charset: TextCharset, bom: Boolean = false): String = when {
+    charset == TextCharset.LOSSY_UTF8 -> stringResource(R.string.viewer_charset_lossy)
+    charset == TextCharset.UTF_8 && bom -> "UTF-8 BOM"
+    else -> charset.displayName
+}
+
+@Composable
 private fun viewerSubtitle(content: RemoteFileContent?): String {
     return when (content) {
         is RemoteFileContent.Text -> {
             val parts = mutableListOf<String>()
             parts += RemotePath.formatSize(content.snapshot.size)
-            val enc = when (content.decoded.charset) {
-                TextCharset.UTF_8 -> if (content.decoded.hasBom) "UTF-8 BOM" else "UTF-8"
-                else -> content.decoded.charset.displayName
-            }
-            parts += enc
+            parts += charsetLabel(content.decoded.charset, content.decoded.hasBom)
             if (content.decoded.lineEnding == LineEnding.CRLF) {
                 parts += "CRLF"
             }
             parts.joinToString(" · ")
         }
         is RemoteFileContent.LargeText -> {
-            val parts = mutableListOf(RemotePath.formatSize(content.snapshot.size), content.charset.displayName)
+            val parts = mutableListOf(RemotePath.formatSize(content.snapshot.size), charsetLabel(content.charset))
             if (content.lineEnding == LineEnding.CRLF) parts += "CRLF"
             parts.joinToString(" · ")
         }

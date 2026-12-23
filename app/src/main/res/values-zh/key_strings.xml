@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="menu_keys">SSH 密钥</string>
-    <string name="menu_keys_empty">生成或导入私钥</string>
+    <string name="menu_keys_empty">生成或导入密钥</string>
     <plurals name="menu_keys_summary">
         <item quantity="other">%1$d 把密钥</item>
     </plurals>
@@ -13,7 +13,7 @@
     <string name="badge_key_deleted">密钥已删除</string>
 
     <string name="keys_empty_title">还没有 SSH 密钥</string>
-    <string name="keys_empty_hint">在本机生成或导入私钥，可在多台主机间共用。</string>
+    <string name="keys_empty_hint">在本机生成或导入 SSH 密钥，可在多台主机间共用。</string>
     <string name="key_action_generate">生成新密钥</string>
     <string name="key_action_import">导入已有密钥</string>
     <string name="key_copy_public">复制公钥</string>

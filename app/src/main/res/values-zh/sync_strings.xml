@@ -82,7 +82,7 @@
     <string name="sync_preview_settings">偏好设置：按备份恢复，备份里没设过的项回到默认。</string>
     <string name="sync_preview_added">将新增：%1$s</string>
     <string name="sync_preview_removed">将移除：%1$s</string>
-    <string name="sync_preview_more">%1$s 等 %2$d 个</string>
+    <string name="sync_preview_more">%1$s，另有 %2$d 个</string>
     <string name="sync_preview_none">没有需要改变的内容</string>
     <string name="sync_preview_relogin">%1$s 的控制服务器会改变，需要在本机重新登录</string>
     <string name="sync_preview_skipped">超出 Tailscale 网络数量上限，未恢复：%1$s</string>
