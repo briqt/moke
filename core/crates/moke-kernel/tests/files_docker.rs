@@ -336,14 +336,10 @@ fn page_lists_previews_renames_and_deletes() {
             )
             .await
             .unwrap();
-        let Changed::Created {
-            snapshot: created,
-            server: made_by,
-        } = done(&kept)
-        else {
+        let Changed::Created(created) = done(&kept) else {
             panic!("not created")
         };
-        assert_eq!(made_by, &server);
+        assert_eq!(created.server, server);
         let path = created.path.clone();
         let kept = page
             .change(
@@ -474,14 +470,10 @@ fn a_conflicting_save_is_not_written() {
             )
             .await
             .unwrap();
-        let Changed::Created {
-            snapshot: created,
-            server: made_by,
-        } = done(&kept)
-        else {
+        let Changed::Created(created) = done(&kept) else {
             panic!("not created")
         };
-        assert_eq!(made_by, &server);
+        assert_eq!(created.server, server);
         let path = created.path.clone();
         let stale = created.evidence.clone().unwrap();
         let save = |serial, bytes: &[u8]| {

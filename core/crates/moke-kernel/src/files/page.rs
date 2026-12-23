@@ -88,6 +88,8 @@ pub struct Snapshot {
     pub attrs: SftpAttrs,
     pub link: bool,
     pub evidence: Option<SaveEvidence>,
+    /// Who said so. What is read of the file comes from there as well.
+    pub server: HostKeys,
 }
 impl Snapshot {
     pub fn size(&self) -> i64 {
@@ -118,14 +120,12 @@ pub enum Preview {
     Binary {
         snapshot: Snapshot,
     },
-    /// Editable text, read into memory; `size` is the length read and
-    /// `server` who it was read from.
+    /// Editable text, read into memory; `size` is the length read.
     Text {
         snapshot: Snapshot,
         format: PreviewFormat,
         size: i64,
         bytes: Vec<u8>,
-        server: HostKeys,
     },
     /// A private copy the host receives by `token`.
     Stored {
@@ -184,10 +184,7 @@ pub enum Changed {
     Done,
     /// The entry's path after a rename.
     Path(String),
-    Created {
-        snapshot: Snapshot,
-        server: HostKeys,
-    },
+    Created(Snapshot),
     Exists,
     /// A typed name failed validation before any request.
     Invalid,
@@ -960,6 +957,8 @@ impl<C: Connector, L: Local> Actor<C, L> {
         if snapshot.is_dir() {
             return Err(FileError::Directory);
         }
+        // Each step may connect again. All of it is of one file, though.
+        let server = Some(&snapshot.server);
         let name = remote_name(path);
         let size = snapshot.size();
         let plan = plan_preview(&name, size, confirmed, None);
@@ -984,10 +983,9 @@ impl<C: Connector, L: Local> Actor<C, L> {
                 let probed = self
                     .browse_of(server, &active, &stop, |r| {
                         let snapshot = snapshot.clone();
-                        let server = r.host_keys();
                         async move {
                             with_file(&*r, path, |file| {
-                                probe_text(file, server, snapshot, confirmed, read, self, leave)
+                                probe_text(file, snapshot, confirmed, read, self, leave)
                             })
                             .await
                         }
@@ -1219,7 +1217,6 @@ async fn content_digest<R: Remote>(remote: &R, observed: &SaveEvidence) -> Optio
 /// `None` switches to a private copy, also when the file grew meanwhile.
 async fn probe_text<F: RemoteFile, C: Connector, L: Local>(
     file: Arc<F>,
-    server: HostKeys,
     snapshot: Snapshot,
     confirmed: bool,
     read: u64,
@@ -1297,7 +1294,6 @@ async fn probe_text<F: RemoteFile, C: Connector, L: Local>(
         format: plan.format,
         size: position,
         bytes,
-        server,
     }))
 }
 
@@ -1437,6 +1433,7 @@ async fn snapshot<R: Remote>(remote: Arc<R>, path: String) -> Result<Snapshot, F
                 attrs,
                 link: true,
                 evidence: None,
+                server: remote.host_keys(),
             });
         }
     };
@@ -1450,6 +1447,7 @@ async fn snapshot<R: Remote>(remote: Arc<R>, path: String) -> Result<Snapshot, F
         attrs,
         link: evidence.link.is_some(),
         evidence: Some(evidence),
+        server: remote.host_keys(),
     })
 }
 
@@ -1477,10 +1475,7 @@ async fn create<R: Remote>(remote: Arc<R>, path: String) -> Result<Changed, File
         }
         Err(error) => return Err(operation(error)),
     }
-    Ok(Changed::Created {
-        server: remote.host_keys(),
-        snapshot: snapshot(remote, path).await?,
-    })
+    Ok(Changed::Created(snapshot(remote, path).await?))
 }
 
 /// Deletes a real directory post-order. Children are typed by the listing
@@ -1995,11 +1990,12 @@ mod tests {
             let path = "/home/u/t.txt";
             fs.file(path, b"text");
             fs.host_keys(keys("first", "gateway"));
-            let Preview::Text { server, .. } =
+            let Preview::Text { snapshot, .. } =
                 page.preview(path.into(), false, 1, None).await.unwrap()
             else {
                 panic!("not text")
             };
+            let server = snapshot.server;
             // The connection breaks under a listing. Its requester leaves
             // while the address is dialed again, where other keys are shown
             // by now, and the save is asked for before anybody knows.
@@ -2071,6 +2067,56 @@ mod tests {
             (keys("", "gateway"), true),
         ] {
             assert!(!partial.complete(jump), "{partial:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_is_shown_of_a_file_is_of_the_server_it_names() {
+        crate::files::fake::bounded(show_one_server()).await;
+    }
+
+    async fn show_one_server() {
+        let Harness { fs, page, .. } = harness();
+        fs.file("/home/u/t.txt", b"text");
+        fs.file("/home/u/t.bin", b"\0\x01\x02\x03");
+        fs.file("/home/u/a.png", &[7u8; 100]);
+        let shown = |name: &'static str| {
+            let page = page.clone();
+            async move {
+                let path = format!("/home/u/{name}");
+                if name == "tail" {
+                    let tail = page.tail("/home/u/t.txt".into()).await?;
+                    return Ok(tail.snapshot);
+                }
+                Ok(match page.preview(path, false, 1, None).await? {
+                    Preview::Text { snapshot, .. }
+                    | Preview::Binary { snapshot }
+                    | Preview::Stored { snapshot, .. } => snapshot,
+                    other => panic!("{other:?}"),
+                })
+            }
+        };
+        for name in ["t.txt", "t.bin", "a.png", "tail"] {
+            for key in ["first", "second"] {
+                // Every connection may be to another machine.
+                fs.host_keys(server(key));
+                fs.fail("opendir", reset());
+                page.list(HOME.into()).await.unwrap();
+                assert_eq!(shown(name).await.unwrap().server, server(key), "{name}");
+            }
+            // The machine changes after the file was looked at and before it
+            // is read. A tail does both again on the new connection.
+            fs.host_keys(server("first"));
+            fs.fail("open", reset());
+            let read: Result<Snapshot, FileError> = shown(name).await;
+            if name == "tail" {
+                assert_eq!(read.unwrap().server, server("first"));
+            } else {
+                assert!(
+                    matches!(read, Err(FileError::OtherServer)),
+                    "{name}: {read:?}"
+                );
+            }
         }
     }
 
@@ -2419,7 +2465,7 @@ mod tests {
         assert!(matches!(*create(6, "a/b").await, Ok(Changed::Invalid)));
         fs.file("/home/u/e", b"");
         assert!(matches!(*create(7, "e").await, Ok(Changed::Exists)));
-        let Ok(Changed::Created { snapshot, .. }) = &*create(8, " n ").await else {
+        let Ok(Changed::Created(snapshot)) = &*create(8, " n ").await else {
             panic!()
         };
         assert_eq!(snapshot.path, "/home/u/n");

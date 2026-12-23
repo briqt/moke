@@ -160,7 +160,7 @@ internal class KernelFiles(
 
     suspend fun stat(path: String): RemoteStat? = call { it.stat(path) }?.let { RemoteStat(it.size, it.mtime, it.isDir) }
 
-    suspend fun inspectSnapshot(path: String): RemoteFileSnapshot = call { it.snapshot(path) }.remote()
+    suspend fun inspectSnapshot(path: String): RemoteFileSnapshot = call { it.snapshot(path) }.remote(target)
 
     /** Every change says which [server] showed what it changes, and is made there or nowhere. */
     private suspend fun change(server: HostKeys, change: PageChange): PageChanged {
@@ -179,7 +179,7 @@ internal class KernelFiles(
     /** Creates an empty file exclusively, failing on any existing entry. */
     suspend fun createEmptyFile(dirPath: String, rawName: String, server: HostKeys): Pair<RemoteFileSnapshot, FileOrigin> =
         when (val created = change(server, PageChange.Create(dirPath, rawName))) {
-            is PageChanged.Created -> created.snapshot.remote() to FileOrigin(target, created.server)
+            is PageChanged.Created -> created.snapshot.remote(target) to FileOrigin(target, created.snapshot.server)
             PageChanged.Exists -> throw SftpEntryExistsException(app.localized(R.string.files_create_exists))
             else -> throw IllegalArgumentException("Invalid entry name")
         }
@@ -240,20 +240,20 @@ internal class KernelFiles(
         try {
             return when (val preview = withProgress(read, onProgress) { call { it.preview(path, confirmed, read, server) } }) {
                 is PagePreview.Confirm ->
-                    RemoteFileContent.ConfirmLargePreview(preview.snapshot.remote(), preview.format, preview.soft, preview.text)
-                is PagePreview.OversizedText -> RemoteFileContent.OversizedText(preview.snapshot.remote(), preview.hard)
+                    RemoteFileContent.ConfirmLargePreview(preview.snapshot.remote(target), preview.format, preview.soft, preview.text)
+                is PagePreview.OversizedText -> RemoteFileContent.OversizedText(preview.snapshot.remote(target), preview.hard)
                 is PagePreview.OversizedMedia ->
-                    RemoteFileContent.OversizedMedia(preview.snapshot.remote(), preview.format, preview.hard)
-                is PagePreview.Binary -> RemoteFileContent.Binary(preview.snapshot.remote())
+                    RemoteFileContent.OversizedMedia(preview.snapshot.remote(target), preview.format, preview.hard)
+                is PagePreview.Binary -> RemoteFileContent.Binary(preview.snapshot.remote(target))
                 is PagePreview.Text -> RemoteFileContent.Text(
-                    preview.snapshot.remote().copy(size = preview.size), preview.format, TextCodec.decodeText(preview.bytes),
-                    FileOrigin(target, preview.server),
+                    preview.snapshot.remote(target).copy(size = preview.size), preview.format, TextCodec.decodeText(preview.bytes),
+                    FileOrigin(target, preview.snapshot.server),
                 )
                 is PagePreview.Stored -> {
                     val file = checkNotNull(viewer.accept(checkNotNull(root).serial, read, preview.token))
                     // Until the content is returned the copy is still this read's to delete.
                     try {
-                        val sized = preview.snapshot.remote().copy(size = preview.size)
+                        val sized = preview.snapshot.remote(target).copy(size = preview.size)
                         when (preview.format) {
                             PreviewFormat.PDF -> RemoteFileContent.PdfDocument(sized, file)
                             PreviewFormat.SVG -> RemoteFileContent.SvgImage(sized, file)
@@ -294,7 +294,7 @@ internal class KernelFiles(
     suspend fun readTail(path: String): RemoteFileContent.TailText {
         val tail = call { it.tail(path) }
         return RemoteFileContent.TailText(
-            tail.snapshot.remote(), TextCodec.sliceTailText(tail.bytes, tail.offset > 0), tail.offset,
+            tail.snapshot.remote(target), TextCodec.sliceTailText(tail.bytes, tail.offset > 0), tail.offset,
         )
     }
 
@@ -388,11 +388,12 @@ internal fun fileFailure(
 }
 
 /** A link its server cannot resolve for saving still previews, without evidence. */
-private fun PageSnapshot.remote(): RemoteFileSnapshot {
-    evidence?.let { return it.freeze().snapshot() }
+private fun PageSnapshot.remote(target: EffectiveTarget): RemoteFileSnapshot {
+    val origin = FileOrigin(target, server)
+    evidence?.let { return it.freeze().snapshot().copy(origin = origin) }
     val attributes = attrs.attributes()
     return RemoteFileSnapshot(
         path, RemotePath.name(path), attributes.size ?: -1, attributes.mtime ?: -1,
-        attributes.type == SftpFileType.DIRECTORY, link, attributes.permissionsMask, permissionsOf(attributes, link),
+        attributes.type == SftpFileType.DIRECTORY, link, attributes.permissionsMask, permissionsOf(attributes, link), origin = origin,
     )
 }

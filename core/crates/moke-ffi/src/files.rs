@@ -107,6 +107,8 @@ pub struct PageSnapshot {
     pub attrs: SftpAttrs,
     pub link: bool,
     pub evidence: Option<SaveEvidence>,
+    /// Who said so, and who what is read of the file comes from.
+    pub server: HostKeys,
 }
 impl From<kernel_page::Snapshot> for PageSnapshot {
     fn from(s: kernel_page::Snapshot) -> Self {
@@ -115,6 +117,7 @@ impl From<kernel_page::Snapshot> for PageSnapshot {
             attrs: s.attrs,
             link: s.link,
             evidence: s.evidence,
+            server: s.server,
         }
     }
 }
@@ -144,8 +147,6 @@ pub enum PagePreview {
         format: PreviewFormat,
         size: i64,
         bytes: Vec<u8>,
-        /// Who the text was read from.
-        server: HostKeys,
     },
     /// A private copy the host receives by `token`.
     Stored {
@@ -202,10 +203,7 @@ pub enum PageChange {
 pub enum PageChanged {
     Done,
     Path { path: String },
-    Created {
-        snapshot: PageSnapshot,
-        server: HostKeys,
-    },
+    Created { snapshot: PageSnapshot },
     Exists,
     Invalid,
     Saved {
@@ -257,9 +255,8 @@ fn kept(kept: &kernel_page::Kept) -> Result<PageChanged, FileError> {
     match kept.as_ref() {
         Ok(C::Done) => Ok(PageChanged::Done),
         Ok(C::Path(path)) => Ok(PageChanged::Path { path: path.clone() }),
-        Ok(C::Created { snapshot, server }) => Ok(PageChanged::Created {
+        Ok(C::Created(snapshot)) => Ok(PageChanged::Created {
             snapshot: snapshot.clone().into(),
-            server: server.clone(),
         }),
         Ok(C::Exists) => Ok(PageChanged::Exists),
         Ok(C::Invalid) => Ok(PageChanged::Invalid),
@@ -419,13 +416,11 @@ impl FilePage {
                 format,
                 size,
                 bytes,
-                server,
             } => PagePreview::Text {
                 snapshot: snapshot.into(),
                 format,
                 size,
                 bytes,
-                server,
             },
             P::Stored {
                 snapshot,

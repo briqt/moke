@@ -19,6 +19,8 @@ data class RemoteFileSnapshot(
     val permissions: String,
     /** Unmodified metadata. Display size may reflect the actual preview length. */
     val evidence: FileEvidence? = null,
+    /** The connection it was read over. */
+    val origin: FileOrigin? = null,
 )
 
 typealias ViewerFormat = PreviewFormat
@@ -47,13 +49,15 @@ data class DecodedText(
 
 sealed interface RemoteFileContent {
     val snapshot: RemoteFileSnapshot
+    /** Where all of this is from. */
+    val origin: FileOrigin? get() = snapshot.origin
 
     data class Text(
         override val snapshot: RemoteFileSnapshot,
         val format: ViewerFormat,
         val decoded: DecodedText,
         /** The only place the text may be saved to. */
-        val origin: FileOrigin? = null,
+        override val origin: FileOrigin? = null,
     ) : RemoteFileContent
 
     data class TailText(
