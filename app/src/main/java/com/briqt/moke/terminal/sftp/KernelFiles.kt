@@ -296,9 +296,9 @@ internal class KernelFiles(
             try { work() } finally { reporting.cancel() }
         }
 
-    /** The end of a file as text, from a whole line on. */
-    suspend fun readTail(path: String): RemoteFileContent.TailText {
-        val tail = call { it.tail(path) }
+    /** The end of a file as text, from a whole line on. With [server] the file is read from it and nobody else. */
+    suspend fun readTail(path: String, server: HostKeys?): RemoteFileContent.TailText {
+        val tail = call { it.tail(path, server) }
         return RemoteFileContent.TailText(
             tail.snapshot.remote(target), TextCodec.sliceTailText(tail.bytes, tail.offset > 0), tail.offset,
         )

@@ -280,7 +280,7 @@ enum Job {
         server: Option<HostKeys>,
         reply: Reply<Preview>,
     },
-    Tail(String, Reply<Tail>),
+    Tail(String, Option<HostKeys>, Reply<Tail>),
     Export {
         path: String,
         name: String,
@@ -309,7 +309,7 @@ impl Job {
             Self::Inspect(_, _, _, r) => r.is_closed(),
             Self::Snapshot(_, r) => r.is_closed(),
             Self::Preview { reply, .. } => reply.is_closed(),
-            Self::Tail(_, r) => r.is_closed(),
+            Self::Tail(_, _, r) => r.is_closed(),
             Self::Export { reply, .. } => reply.is_closed(),
             Self::Change { .. } => false,
         }
@@ -460,8 +460,8 @@ impl Page {
         })
         .await
     }
-    pub async fn tail(&self, path: String) -> Result<Tail, FileError> {
-        self.ask(|r| Job::Tail(path, r)).await
+    pub async fn tail(&self, path: String, server: Option<HostKeys>) -> Result<Tail, FileError> {
+        self.ask(|r| Job::Tail(path, server, r)).await
     }
     /// Copies a file into a private copy named `name`; returns its token. It
     /// is read from `server`, where it was found, and nobody else.
@@ -836,13 +836,15 @@ impl<C: Connector, L: Local> Actor<C, L> {
                 let result = self.streaming(&reply, &leave, work).await;
                 self.deliver(reply, result);
             }
-            Job::Tail(path, reply) => {
+            Job::Tail(path, server, reply) => {
                 let reply = Mutex::new(reply);
                 let gone = || reply.lock().unwrap().is_closed();
                 let leave = Leave::new(&gone);
                 let active = || leave.active();
                 let stop = leave.stop();
-                let work = self.browse(&active, &stop, |r| tail(r, path.clone(), &leave));
+                let work = self.browse_of(server.as_ref(), &active, &stop, |r| {
+                    tail(r, path.clone(), &leave)
+                });
                 let result = self.streaming(&reply, &leave, work).await;
                 self.deliver(reply, result);
             }
@@ -2181,12 +2183,15 @@ mod tests {
             // made for it or one that is there.
             // Nor is it handed to another application from there.
             let read = |id| page.preview(path.into(), false, id, Some(server.clone()));
+            let end = || page.tail(path.into(), Some(server.clone()));
             let hand = |id| page.export(path.into(), "t.txt".into(), id, server.clone());
             let seen = fs.calls("open");
             for id in [2, 3] {
                 assert!(matches!(read(id).await, Err(FileError::OtherServer)));
                 page.list(HOME.into()).await.unwrap();
                 assert!(matches!(hand(id + 10).await, Err(FileError::OtherServer)));
+                page.list(HOME.into()).await.unwrap();
+                assert!(matches!(end().await, Err(FileError::OtherServer)));
             }
             page.list(HOME.into()).await.unwrap();
             assert!(matches!(read(4).await, Err(FileError::OtherServer)));
@@ -2197,6 +2202,7 @@ mod tests {
             assert!(matches!(*kept, Ok(Changed::Saved { .. })), "{kept:?}");
             assert_eq!(fs.calls("save"), 1);
             assert!(matches!(read(5).await, Ok(Preview::Text { .. })));
+            assert_eq!(end().await.unwrap().bytes, b"draft");
             // The connection breaks while the file is handed on, and the next
             // one may lead elsewhere again.
             hand(15).await.unwrap();
@@ -2245,7 +2251,7 @@ mod tests {
             async move {
                 let path = format!("/home/u/{name}");
                 if name == "tail" {
-                    let tail = page.tail("/home/u/t.txt".into()).await?;
+                    let tail = page.tail("/home/u/t.txt".into(), None).await?;
                     return Ok(tail.snapshot);
                 }
                 Ok(match page.preview(path, false, 1, None).await? {
@@ -3244,7 +3250,7 @@ mod tests {
         // the failed delivery sees the departure.
         leave_inside(&fs, "close", {
             let page = page.clone();
-            async move { page.tail("/home/u/t.log".into()).await }
+            async move { page.tail("/home/u/t.log".into(), None).await }
         });
         tokio::time::timeout(Duration::from_secs(10), page.stat(HOME.into()))
             .await
@@ -3267,7 +3273,7 @@ mod tests {
         fs.fail("evidence", reset());
         leave_inside(&fs, "evidence", {
             let page = page.clone();
-            async move { page.tail("/home/u/t.log".into()).await }
+            async move { page.tail("/home/u/t.log".into(), None).await }
         });
         tokio::time::timeout(Duration::from_secs(10), page.stat(HOME.into()))
             .await

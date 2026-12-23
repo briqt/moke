@@ -232,7 +232,7 @@ class LoginSaveTest {
         until { !state.refreshing }
         assertEquals("" to "", state.saveError to state.error)
         assertEquals(HostKeys("SHA256:first", null), HeldSave.server)
-        assertTrue(sameConnectionTarget(checkNotNull(state.origin), target()))
+        assertTrue(sameConnectionTarget(checkNotNull(state.origin).target, target()))
 
         // The listing is of the login before. Coming back to it loads it again.
         vm.closeFileViewer()
@@ -247,27 +247,99 @@ class LoginSaveTest {
 
     @Test(timeout = 90_000)
     @Config(shadows = [PreviewTestStorage::class, HeldSave::class])
-    fun onlyATextIsReadAgainAfterALogin(): Unit = runBlocking {
+    fun anOpenDocumentIsReadAgainAfterALogin(): Unit = runBlocking {
         login(first = true)
         document(host)
         vm.setFileViewerDocMode(DocViewMode.SOURCE)
-        val shown = state.content
-        loginAgain()
-        until { vm.filesPaused }
-        HeldSave.reader = null
-        vm.loadFileViewerTail()
-        until { !state.loading && !state.refreshing }
-        assertEquals(app.localized(R.string.viewer_other_target), state.saveError)
-        assertSame(shown, state.content)
-        assertNull(HeldSave.reader)
-        vm.clearFileViewerSaveError()
-        vm.refreshFileViewer()
-        until { !state.refreshing }
-        assertEquals("" to "", state.saveError to state.error)
-        assertNotSame(shown, state.content)
-        assertEquals(HostKeys("SHA256:first", null), HeldSave.server)
-        // What was read just now can be handed on from there.
+        // As a text, and as the end of one.
+        for (read in listOf({ vm.refreshFileViewer() }, { vm.loadFileViewerTail() }, { vm.refreshFileViewer() })) {
+            val shown = state.content
+            loginAgain()
+            until { vm.filesPaused }
+            HeldSave.server = null
+            read()
+            until { !state.loading && !state.refreshing }
+            assertEquals("" to "", state.saveError to state.error)
+            assertNotSame(shown, state.content)
+            assertEquals(HostKeys("SHA256:first", null), HeldSave.server)
+            assertTrue(sameConnectionTarget(checkNotNull(state.origin).target, target()))
+        }
         assertNotNull(ended { vm.downloadFileForExternalApp("/doc", "doc", state.content?.origin) })
+    }
+
+    /** The page of a large file ended with the login before, while the user was asked whether to read it. */
+    @Test(timeout = 90_000)
+    @Config(shadows = [PreviewTestStorage::class, HeldSave::class])
+    fun aLargeFileThatWasAskedAboutIsReadAfterALogin(): Unit = runBlocking {
+        login(first = true)
+        open(host)
+        suspend fun answered(expected: String) {
+            HeldSave.large = true
+            HeldSave.key = "SHA256:first"
+            vm.closeFiles()
+            vm.openFiles(host.summary())
+            until { vm.filesState.value.let { it.path.isNotEmpty() && !it.loading } }
+            vm.openFileViewer(vm.filesState.value.entries.single { it.name == "doc" })
+            until { state.content != null }
+            assertTrue(state.content is RemoteFileContent.ConfirmLargePreview)
+            loginAgain()
+            until { vm.filesPaused }
+            when (expected) {
+                "another server" -> HeldSave.key = "SHA256:second"
+                elsewhere -> assertTrue(app.kernelStores.putHost(host.copy(port = 2222), true) is Saved)
+            }
+            HeldSave.server = null
+            vm.continueFileViewerPreview()
+            until { !state.loading }
+        }
+        answered("")
+        assertEquals("" to "", state.saveError to state.error)
+        assertTrue(state.content is RemoteFileContent.Text)
+        assertEquals(HostKeys("SHA256:first", null), HeldSave.server)
+        // Not from another machine, which only the dial tells.
+        answered("another server")
+        assertNull(state.content)
+        assertEquals("another server", state.error)
+        assertEquals(HostKeys("SHA256:first", null), HeldSave.server)
+        // Without a page to read on, the question stays with what is wrong, and can be answered again.
+        answered(elsewhere)
+        assertTrue(state.content is RemoteFileContent.ConfirmLargePreview)
+        assertEquals("" to app.localized(R.string.viewer_other_target), state.saveError to state.error)
+        assertNull(HeldSave.server)
+        assertTrue(app.kernelStores.putHost(host, true) is Saved)
+        vm.clearFileViewerSaveError()
+        vm.continueFileViewerPreview()
+        until { !state.loading }
+        assertEquals("" to "", state.saveError to state.error)
+        assertTrue(state.content is RemoteFileContent.Text)
+    }
+
+    /** A document is tried again after a login. The listing under it is of the login before, and waits until it is shown. */
+    @Test(timeout = 90_000)
+    @Config(shadows = [PreviewTestStorage::class, HeldSave::class])
+    fun tryingADocumentAgainAfterALoginLeavesTheListingToItsReturn(): Unit = runBlocking {
+        login(first = true)
+        document(host)
+        vm.setFileViewerDocMode(DocViewMode.SOURCE)
+        val before = vm.filesState.value
+        for (retries in 1..2) {
+            loginAgain()
+            until { vm.filesPaused }
+            ended { vm.retryFileViewer(host.id) }
+            until { !state.loading }
+            assertEquals("" to "", state.saveError to state.error)
+            assertTrue(state.content is RemoteFileContent.Text)
+            val under = vm.filesState.value
+            assertEquals(before.path to before.entries, under.path to under.entries)
+            assertFalse(under.loading)
+        }
+        vm.closeFileViewer()
+        assertTrue("the listing is not taken for one of now", vm.filesPaused)
+        assertTrue(ended { vm.filesResumeForRecovery(host.id) })
+        until { vm.filesState.value.let { it.path.isNotEmpty() && !it.loading } }
+        assertEquals("", vm.filesState.value.error)
+        assertTrue(sameConnectionTarget(checkNotNull(vm.filesState.value.origin).target, target()))
+        assertFalse(vm.filesPaused)
     }
 
     @Test(timeout = 90_000)
@@ -539,8 +611,16 @@ class LoginSaveTest {
                 vm.clearFileViewerSaveError()
                 assertSame(first, shown())
                 assertEquals("the other application has a file of its own", "$body 0", copy.readText())
-                // Its text is read again from there only. Anything else is read from the next machine, and is of that one then.
-                if (body == "text") read { vm.loadFileViewerTail() } else read { vm.refreshFileViewer() }
+                // It is not read again from there either, not even its end.
+                for (again in listOf(vm::refreshFileViewer, vm::loadFileViewerTail)) {
+                    read { again() }
+                    assertEquals(app.localized(R.string.sftp_save_other_key), state.saveError + state.error)
+                    assertSame(first, shown())
+                    vm.clearFileViewerSaveError()
+                }
+                // Once it is opened again it is of the next machine.
+                opened()
+                read { vm.openFileViewer(list.entries.single { it.name == name }) }
                 assertEquals(keys[1], shown().origin?.server)
                 assertNotEquals(elsewhere, download())
                 // A button that was drawn before is still about what was there then.
@@ -553,6 +633,10 @@ class LoginSaveTest {
                 // The first one is back. The page is still with the other one, and lets go of it.
                 assertNull(handed(first))
                 assertEquals("$body 0", handed(first)?.readText())
+                // What is on show is of the other one, and stays.
+                read { vm.refreshFileViewer() }
+                assertTrue(state.saveError, state.saveError.endsWith(app.localized(R.string.sftp_save_other_key)))
+                assertEquals(keys[1], shown().origin?.server)
                 // The same goes for what a list shows, and what is open about a list of the other machine goes with it.
                 vm.closeFileViewer()
                 assertEquals("$body 0", handed(entry.path, entry.origin)?.readText())

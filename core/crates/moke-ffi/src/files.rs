@@ -478,8 +478,13 @@ impl FilePage {
             },
         })
     }
-    pub async fn tail(&self, path: String) -> Result<PageTail, FileError> {
-        let tail = self.0.tail(path).await?;
+    /// With `server` the file is read from it and nobody else.
+    pub async fn tail(
+        &self,
+        path: String,
+        server: Option<HostKeys>,
+    ) -> Result<PageTail, FileError> {
+        let tail = self.0.tail(path, server).await?;
         Ok(PageTail {
             snapshot: tail.snapshot.into(),
             offset: tail.offset,

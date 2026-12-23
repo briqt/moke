@@ -139,7 +139,7 @@ internal class NotedFiles {
     }
     private fun snapshot(path: String) = RemoteFileSnapshot(path, path.substringAfterLast('/'), size, 1, false, false, 0, "",
         FileEvidence(path, SftpAttributes(size, 1, null, 0x8180u, null), null, null, null))
-    @Implementation suspend fun readTail(path: String): RemoteFileContent.TailText {
+    @Implementation suspend fun readTail(path: String, server: HostKeys?): RemoteFileContent.TailText {
         note("end of $path")
         return RemoteFileContent.TailText(snapshot(path), "A\n", 0)
     }

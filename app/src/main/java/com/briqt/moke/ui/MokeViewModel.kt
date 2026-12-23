@@ -1073,7 +1073,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         filesController.retry(ok?.host ?: host, ok?.jump, ok?.network, route.refusalText(getApplication()), route.recovery, epoch, saved.root)
     }
 
-    suspend fun filesResumeForRecovery(hostId: String): Boolean {
+    suspend fun filesResumeForRecovery(hostId: String, forDocument: Boolean = false): Boolean {
         if (filesController.terminalPreviewSessionId != null) return false
         val before = filesState.value
         val host = before.host?.takeIf { it.id == hostId } ?: return false
@@ -1083,7 +1083,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         if (filesState.value !== before) return false
         val ok = route as? Route.Ok
         val epoch = saved.epoch
-        filesController.resume(ok?.host ?: host, ok?.jump, ok?.network, route.refusalText(getApplication()), route.recovery, epoch, saved.root)
+        filesController.resume(ok?.host ?: host, ok?.jump, ok?.network, route.refusalText(getApplication()), route.recovery, epoch, saved.root, forDocument)
         return true
     }
 
@@ -1109,7 +1109,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun retryFileViewer(hostId: String) {
         val viewer = fileViewerState.value
         if (!viewer.active || viewer.loading || viewer.saving || filesController.terminalPreviewSessionId != null) return
-        if (filesResumeForRecovery(hostId) && fileViewerState.value === viewer) filesController.retryViewer()
+        if (filesResumeForRecovery(hostId, forDocument = filesController.documentHasServer) && fileViewerState.value === viewer) filesController.retryViewer()
     }
 
     fun refreshFileViewer() = filesController.refreshViewer()

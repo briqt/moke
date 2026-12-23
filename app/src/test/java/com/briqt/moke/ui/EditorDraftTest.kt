@@ -103,6 +103,8 @@ internal class HeldSave {
         var server: HostKeys? = null
         /** The page the document was read on. */
         var reader: KernelFiles? = null
+        /** Whether the document is so large that the user is asked before it is read. */
+        var large = false
         /** Reads wait for this once they are on their way. */
         @Volatile var gate: CompletableDeferred<Unit>? = null
         private var connections = 0uL
@@ -112,16 +114,23 @@ internal class HeldSave {
             key = "SHA256:first"
             server = null
             reader = null
+            large = false
             gate = null
         }
     }
     @RealObject private lateinit var page: KernelFiles
     private val connection = ++connections
+    private val origin get() = FileOrigin(ReflectionHelpers.getField(page, "target"), HostKeys(key, null))
+    private fun snapshot() = opened.freeze().snapshot().copy(origin = origin)
+    /** As the kernel does before it logs in. */
+    private fun reach(server: HostKeys?) {
+        HeldSave.server = server
+        if (server != null && server != HostKeys(key, null)) throw OtherServerException("another server")
+    }
 
     @Implementation suspend fun ensureConnected() = Unit
     @Implementation suspend fun homePath() = "/"
     @Implementation suspend fun list(path: String): RemoteListing {
-        val origin = FileOrigin(ReflectionHelpers.getField(page, "target"), HostKeys(key, null))
         return RemoteListing(listOf(
             RemoteEntry("sub", "/sub", true, false, 0, 1, "", origin), RemoteEntry("doc", "/doc", false, false, 2, 1, "", origin),
         ), origin)
@@ -133,23 +142,21 @@ internal class HeldSave {
         HeldSave.server = server
         gate?.await()
         unreadable?.let { throw it }
-        // As the kernel does before it logs in.
-        if (server != null && server != HostKeys(key, null)) throw java.io.IOException("another server")
-        return RemoteFileContent.Text(opened.freeze().snapshot(), ViewerFormat.CODE_OR_TEXT, DecodedText("A\n", TextCharset.UTF_8, false, LineEnding.LF),
-            FileOrigin(ReflectionHelpers.getField(page, "target"), HostKeys(key, null)))
+        reach(server)
+        if (large && !confirmed) return RemoteFileContent.ConfirmLargePreview(snapshot(), ViewerFormat.CODE_OR_TEXT, 1, isText = true)
+        return RemoteFileContent.Text(snapshot(), ViewerFormat.CODE_OR_TEXT, DecodedText("A\n", TextCharset.UTF_8, false, LineEnding.LF), origin)
     }
 
-    @Implementation suspend fun readTail(path: String): RemoteFileContent.TailText {
+    @Implementation suspend fun readTail(path: String, server: HostKeys?): RemoteFileContent.TailText {
         reader = page
         gate?.await()
-        return RemoteFileContent.TailText(opened.freeze().snapshot(), "A\n", 0)
+        reach(server)
+        return RemoteFileContent.TailText(snapshot(), "A\n", 0)
     }
 
     @Implementation suspend fun exportShared(path: String, name: String, server: HostKeys): java.io.File {
         reader = page
-        HeldSave.server = server
-        // As the kernel does before it logs in.
-        if (server != HostKeys(key, null)) throw OtherServerException("another server")
+        reach(server)
         return java.io.File.createTempFile("shared", name)
     }
 
@@ -405,7 +412,7 @@ class EditorDraftTest {
 
     private suspend fun share(origin: FileOrigin?) = ended { controller.downloadForExternalApp("/doc", "doc", origin) }
     private val listedDoc get() = controller.state.value.entries.single { it.name == "doc" }
-    private fun download() = controller.captureDownloadTarget(state.origin)
+    private fun download() = controller.captureDownloadTarget(state.origin?.target)
 
     private suspend fun <T> ended(run: suspend () -> T): T = coroutineScope {
         val running = async(start = CoroutineStart.UNDISPATCHED) { run() }
@@ -450,18 +457,51 @@ class EditorDraftTest {
     @Test(timeout = 30_000)
     fun aDocumentIsNotReplacedByWhatAnotherServerHolds() = document {
         controller.setViewerDocMode(DocViewMode.SOURCE)
-        val shown = state.content
-        revokeNetwork()
-        HeldSave.key = "SHA256:second"
+        for (tail in listOf(false, true)) {
+            HeldSave.key = "SHA256:first"
+            if (tail) controller.loadViewerTail() else controller.refreshViewer()
+            until { !state.refreshing && !state.loading }
+            assertEquals(tail, state.content is RemoteFileContent.TailText)
+            val shown = state.content
+            revokeNetwork()
+            HeldSave.key = "SHA256:second"
+            for ((name, read) in readings) {
+                // The end is shown in place of the text, which goes for that.
+                if (name == "tail" && !tail) continue
+                read()
+                until { !state.refreshing && !state.loading && (state.saveError + state.error).isNotEmpty() }
+                assertEquals(name, "another server", state.saveError + state.error)
+                assertSame(name, shown, state.content)
+                assertFalse(state.sharingExternal)
+                controller.clearViewerSaveError()
+            }
+        }
+    }
+
+    /** The user is asked about a large file on one server, and answers while another is at the address. */
+    @Test(timeout = 30_000)
+    fun aLargeFileIsReadFromTheServerItWasAskedAbout() = document {
+        controller.setViewerDocMode(DocViewMode.SOURCE)
+        HeldSave.large = true
         controller.refreshViewer()
-        until { !state.refreshing }
-        assertEquals("another server", state.saveError)
-        assertSame(shown, state.content)
-        // Nor is what that one holds handed on in its place.
-        controller.clearViewerSaveError()
-        assertNull(share(shown?.origin))
-        assertEquals("another server", state.saveError)
-        assertFalse(state.sharingExternal)
+        until { state.content is RemoteFileContent.ConfirmLargePreview }
+        HeldSave.key = "SHA256:second"
+        controller.continueLargePreview()
+        until { !state.loading }
+        assertNull(state.content)
+        assertTrue("another server" in state.error)
+        controller.retryViewer()
+        until { !state.loading }
+        assertNull(state.content)
+        HeldSave.key = "SHA256:first"
+        controller.retryViewer()
+        until { !state.loading }
+        assertTrue(state.content is RemoteFileContent.Text)
+        // Opened again, it is whose it is by now.
+        HeldSave.key = "SHA256:second"
+        controller.openViewerPath("/doc", "doc", controller.state.value.origin?.target)
+        until { !state.loading }
+        assertEquals("SHA256:second", state.content?.origin?.server?.target)
     }
 
     @Test(timeout = 30_000)
