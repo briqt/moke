@@ -402,9 +402,9 @@ fun AppearanceScreen(
             }
         } else {
             Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-                // 预览高度按样张 5 行估算：含中文回退时行高偏大（≈ 字号×行距×1.6dp）+ 上下 padding。
-                // 上限 190dp：大字号时不至于吃掉整块滚动区（超出部分终端内部滚动，色带仍在底部可见）。
-                val previewHeight = (fontSizeSp * lineSpacing * 1.6f * 5 + 28).dp.coerceAtMost(190.dp)
+                // 预览高度按样张 5 行估算：含中文回退时行高偏大（≈ 字号×行距×1.6dp）+ 上下留白。
+                // 上限 200dp：大字号时不至于吃掉整块滚动区（超出部分终端内部滚动，色带仍在底部可见）。
+                val previewHeight = (fontSizeSp * lineSpacing * 1.6f * 5 + 40).dp.coerceAtMost(200.dp)
                 // 顶部固定实时预览：字体/字号/配色/光标任一改动都即时反映
                 AppearancePreview(
                     // 预览必须跟"眼下真正生效"的那套一致，否则联动开启时改一个下拉、预览却不动。
@@ -466,6 +466,10 @@ private fun AppearancePreview(
     val preview = remember { PreviewTransport(context) }
     val session = remember { HostTerminalSession(preview, controller) }
     val density = LocalDensity.current.density
+    val background = remember(schemeId) {
+        runCatching { android.graphics.Color.parseColor(TerminalThemes.byId(schemeId).bg) }
+            .getOrDefault(android.graphics.Color.BLACK)
+    }
 
     DisposableEffect(Unit) {
         controller.view = view
@@ -512,12 +516,14 @@ private fun AppearancePreview(
         TerminalThemes.byId(schemeId).applyToTerminal()
         session.emulator?.resetPalette()
         // 与终端页同因：默认背景那片 renderer 不画，得由 View 自己铺，否则预览会露出应用底色。
-        view.setBackgroundColor(
-            runCatching { android.graphics.Color.parseColor(TerminalThemes.byId(schemeId).bg) }
-                .getOrDefault(android.graphics.Color.BLACK)
-        )
+        view.setBackgroundColor(background)
         view.onScreenUpdated()
     }
 
-    TerminalCanvas(view, controller, modifier)
+    // 留白与终端同底色，文字不被卡片圆角切到，左缘与下方各行标题对齐。
+    TerminalCanvas(
+        view,
+        controller,
+        modifier.background(Color(background)).padding(horizontal = 16.dp, vertical = 6.dp),
+    )
 }
