@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
@@ -38,12 +39,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -96,46 +97,55 @@ internal fun TailnetDevicePicker(
     val recovery = (failure as? NetworkException)?.recovery
     val canOpenNetwork = recovery?.kind in setOf(RecoveryKind.LOGIN_NETWORK, RecoveryKind.VIEW_NETWORK, RecoveryKind.EDIT_NETWORK)
     val available = !loading && failure == null
+    // A low window, more so under a keyboard, has no room for a fixed top above the list: all of it scrolls there.
+    val low = LocalWindowInfo.current.containerDpSize.height < 480.dp
+    val list = rememberLazyListState()
+    // The reason and the way out are above the devices, which may have been scrolled.
+    LaunchedEffect(failure) { if (failure != null) list.scrollToItem(if (low) 2 else 0) }
+    val title: @Composable () -> Unit = {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.tailnet_choose_device), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.semantics { heading() })
+                Text(network.name, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            val refresh = stringResource(R.string.action_refresh)
+            IconButton(onClick = { revision++ }, enabled = !loading, modifier = Modifier.semantics { contentDescription = refresh }) {
+                if (loading) CircularProgressIndicator(Modifier.size(20.dp).clearAndSetSemantics {}, strokeWidth = 2.dp)
+                else Icon(Icons.Default.Refresh, contentDescription = null)
+            }
+            IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_close)) }
+        }
+    }
+    val search: @Composable () -> Unit = {
+        OutlinedTextField(
+            colors = mokeTextFieldColors(),
+            value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+            label = { Text(stringResource(R.string.tailnet_search_devices)) },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            trailingIcon = if (query.isNotEmpty()) { {
+                IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, contentDescription = stringResource(R.string.tailnet_devices_clear_search)) }
+            } } else null,
+        )
+    }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(
             modifier = Modifier.fillMaxWidth().imePadding().heightIn(max = (LocalConfiguration.current.screenHeightDp * .82f).dp)
                 .padding(horizontal = 16.dp).padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.weight(1f)) {
-                    Text(stringResource(R.string.tailnet_choose_device), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.semantics { heading() })
-                    Text(network.name, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!low) { title(); search() }
+            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), state = list) {
+                if (low) {
+                    item("title") { title() }
+                    item("search") { Box(Modifier.padding(vertical = 12.dp)) { search() } }
                 }
-                val refresh = stringResource(R.string.action_refresh)
-                val working = if (loading) stringResource(R.string.tailnet_devices_loading) else ""
-                IconButton(onClick = { revision++ }, enabled = !loading, modifier = Modifier.semantics {
-                    contentDescription = refresh
-                    stateDescription = working
-                }) {
-                    if (loading) CircularProgressIndicator(Modifier.size(20.dp).clearAndSetSemantics {}, strokeWidth = 2.dp)
-                    else Icon(Icons.Default.Refresh, contentDescription = null)
-                }
-                IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_close)) }
-            }
-            OutlinedTextField(
-                colors = mokeTextFieldColors(),
-                value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
-                label = { Text(stringResource(R.string.tailnet_search_devices)) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                trailingIcon = if (query.isNotEmpty()) { {
-                    IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, contentDescription = stringResource(R.string.tailnet_devices_clear_search)) }
-                } } else null,
-            )
-            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                 item("state") {
                     Box(Modifier.padding(bottom = 12.dp)) {
                         when {
                             failure != null -> Column {
-                                Text((failure as? NetworkException)?.describe(context) ?: stringResource(R.string.tailnet_devices_error),
-                                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                                InfoNote((failure as? NetworkException)?.describe(context) ?: stringResource(R.string.tailnet_devices_error), error = true)
                                 if (!devices.isNullOrEmpty()) Text(stringResource(R.string.tailnet_devices_stale), style = MaterialTheme.typography.bodySmall)
                                 TextButton(onClick = { if (canOpenNetwork) onOpenNetwork() else revision++ }) {
                                     Text(stringResource(if (canOpenNetwork) recoveryActionLabel(recovery!!.kind) else R.string.action_retry))
@@ -154,7 +164,7 @@ internal fun TailnetDevicePicker(
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                items(filtered, key = { it.id }) { device ->
+                items(filtered, key = { "device:" + it.id }) { device ->
                     ListItem(
                         headlineContent = { Text(device.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         supportingContent = {
