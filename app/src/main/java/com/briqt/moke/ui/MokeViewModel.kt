@@ -658,12 +658,12 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         return true
     }
 
-    /** null：另一项恢复或删除正在进行。 */
-    suspend fun deleteBackup(name: String): com.briqt.moke.sync.SyncOutcome<Unit>? {
+    /** null：另一项恢复或删除正在进行。结果见 [com.briqt.moke.sync.KernelSync.delete]。 */
+    suspend fun deleteBackup(file: com.briqt.moke.sync.RemoteFile): com.briqt.moke.sync.SyncOutcome<com.briqt.moke.sync.RemoteBackup?>? {
         if (_backupOp.value != null) return null
         _backupOp.value = BackupOp.DELETE
         return viewModelScope.async {
-            try { sync.delete(name) } finally { _backupOp.value = null }
+            try { sync.delete(file) } finally { _backupOp.value = null }
         }.await()
     }
 

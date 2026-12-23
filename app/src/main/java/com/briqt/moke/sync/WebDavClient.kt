@@ -35,9 +35,10 @@ data class WebDavConfig(
     }
 }
 
-data class RemoteFile(val name: String, val size: Long, val modifiedMillis: Long?)
+/** [etag] names this very version of the file. It is null where the server gives none that can be relied on. */
+data class RemoteFile(val name: String, val size: Long, val modifiedMillis: Long?, val etag: String? = null)
 
-enum class WebDavFailure { INVALID_URL, AUTH, FORBIDDEN, NOT_FOUND, QUOTA, CERTIFICATE, NETWORK, SERVER, PROTOCOL, TOO_LARGE }
+enum class WebDavFailure { INVALID_URL, AUTH, FORBIDDEN, NOT_FOUND, QUOTA, CERTIFICATE, NETWORK, SERVER, PROTOCOL, TOO_LARGE, CHANGED }
 
 class WebDavException(val failure: WebDavFailure, val status: Int = 0, cause: Throwable? = null) : IOException(failure.name, cause)
 
@@ -166,8 +167,12 @@ class WebDavClient internal constructor(
         }
     }
 
-    suspend fun delete(name: String) = withContext(Dispatchers.IO) {
-        call(request(fileUrl(name)).delete()) { r ->
+    /** With [etag] only that version is deleted, and [WebDavFailure.CHANGED] means that it is not there any more. */
+    suspend fun delete(name: String, etag: String? = null) = withContext(Dispatchers.IO) {
+        val request = request(fileUrl(name)).delete()
+        if (etag != null) request.header("If-Match", etag)
+        call(request) { r ->
+            if (etag != null && r.code == 412) throw WebDavException(WebDavFailure.CHANGED, r.code)
             if (r.code !in setOf(200, 202, 204, 404)) throw failure(r.code)
         }
     }
@@ -196,7 +201,7 @@ class WebDavClient internal constructor(
         private val XML = "application/xml; charset=utf-8".toMediaType()
         private val OCTET = "application/octet-stream".toMediaType()
         private const val PROPFIND_BODY = """<?xml version="1.0" encoding="utf-8"?>
-<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/><d:getlastmodified/></d:prop></d:propfind>"""
+<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/><d:getlastmodified/><d:getetag/></d:prop></d:propfind>"""
 
         val sharedClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
@@ -254,12 +259,16 @@ class WebDavClient internal constructor(
                 if (!BackupName.isBackup(name)) continue
                 val size = okProps.firstNotNullOfOrNull { it.firstText("getcontentlength")?.trim()?.toLongOrNull() } ?: -1L
                 val modified = okProps.firstNotNullOfOrNull { it.firstText("getlastmodified") }?.let(::parseHttpDate)
-                out += RemoteFile(name, size, modified)
+                val etag = okProps.firstNotNullOfOrNull { it.firstText("getetag") }?.trim()?.takeIf(strongTag::matches)
+                out += RemoteFile(name, size, modified, etag)
             }
             return out
         }
 
         private const val DAV = "DAV:"
+
+        /** A weak tag (`W/"…"`) does not tell two versions apart for sure, and never matches in If-Match. */
+        private val strongTag = Regex("\"[\\x21\\x23-\\x7e]*\"")
 
         private fun Element.childrenNS(local: String): List<Element> {
             val nodes = childNodes

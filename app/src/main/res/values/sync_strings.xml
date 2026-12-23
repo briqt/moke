@@ -48,6 +48,7 @@
     <string name="sync_err_server">Server error (%1$d)</string>
     <string name="sync_err_protocol">The server returned an unexpected response</string>
     <string name="sync_err_too_large">The file is too large</string>
+    <string name="sync_err_changed">This backup was replaced on WebDAV and has not been deleted. Go back and refresh the list.</string>
     <string name="sync_err_local_unreadable">Couldn\'t read this device\'s configuration. Try again.</string>
     <string name="sync_err_unavailable">This device\'s storage is not responding. Try again in a moment.</string>
     <string name="sync_err_not_configured">WebDAV is not set up</string>
@@ -113,6 +114,9 @@
     <string name="sync_deleting">Deleting…</string>
     <string name="sync_delete_title">Delete this backup?</string>
     <string name="sync_delete_message">%1$s will be permanently deleted from WebDAV. Settings on this device are not affected.</string>
+    <string name="sync_delete_by_name">This server cannot delete one version of a file, only the file with this name. If another device has just replaced it, the new backup is the one deleted.</string>
+    <string name="sync_delete_replaced">Another device has replaced this backup, so it was not deleted. What is shown above is the current one. Check it before you decide.</string>
+    <string name="sync_delete_unverified">The server could not confirm whether this backup was replaced, so it was not deleted. Check what is shown above before you decide.</string>
     <string name="sync_result_title">Restored</string>
     <string name="sync_result_partial">Partly restored</string>
     <string name="sync_result_none">Nothing was restored</string>

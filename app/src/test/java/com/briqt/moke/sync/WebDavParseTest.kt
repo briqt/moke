@@ -44,6 +44,16 @@ class WebDavParseTest {
     }
 
     @Test
+    fun `只保留能认定版本的标签`() {
+        fun parsed(property: String) = WebDavClient.parseMultistatus("""<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">
+<d:response><d:href>/remote.php/dav/files/me/moke/a.mokesync</d:href><d:propstat><d:prop><d:resourcetype/>$property</d:prop>
+<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>""", dir).single().etag
+        assertEquals("\"5f-1\"", parsed("<d:getetag> &quot;5f-1&quot; </d:getetag>"))
+        for (unusable in listOf("", "<d:getetag/>", "<d:getetag>W/&quot;5f-1&quot;</d:getetag>", "<d:getetag>5f-1</d:getetag>",
+            "<d:getetag>&quot;5f&#10;1&quot;</d:getetag>")) assertEquals(unusable, null, parsed(unusable))
+    }
+
+    @Test
     fun `带 DTD 的响应被拒绝，不解析外部实体`() {
         val xml = """<?xml version="1.0"?><!DOCTYPE x [<!ENTITY e SYSTEM "file:///etc/passwd">]>
 <d:multistatus xmlns:d="DAV:"><d:response><d:href>&e;</d:href></d:response></d:multistatus>"""

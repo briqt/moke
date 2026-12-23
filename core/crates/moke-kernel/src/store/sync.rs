@@ -45,6 +45,7 @@ pub enum BackupCommand {
     },
     Delete {
         name: String,
+        etag: Option<String>,
     },
     Open {
         bytes: StoreBytes,
@@ -68,7 +69,7 @@ pub enum DavOp {
     List,
     Create { name: String, bytes: StoreBytes },
     Get { name: String },
-    Delete { name: String },
+    Delete { name: String, etag: Option<String> },
 }
 #[derive(Clone)]
 pub enum SyncCall {
@@ -394,17 +395,51 @@ impl<B: Blobs> Flow<B> {
                     .await
             }
             Upload => self.upload().await,
-            List | Download { .. } | Delete { .. } => {
+            List | Download { .. } => {
                 let cfg = self.settings().await?;
                 let op = match cmd {
                     List => DavOp::List,
                     Download { name } => DavOp::Get { name },
-                    Delete { name } => DavOp::Delete { name },
                     _ => unreachable!(),
                 };
                 dav_result(self.dav(&cfg, op).await?)
             }
+            Delete { name, etag } => {
+                let cfg = self.settings().await?;
+                self.delete_backup(&cfg, name, etag).await
+            }
         }
+    }
+    /// Deletes the version the user was shown, or tells what has its name now.
+    async fn delete_backup(
+        &self,
+        cfg: &Object,
+        name: String,
+        etag: Option<String>,
+    ) -> Result<StoreResult> {
+        let op = DavOp::Delete {
+            name: name.clone(),
+            etag: etag.clone(),
+        };
+        let reply = self.dav(cfg, op).await?;
+        if !matches!(&reply, SyncReply::DavFailed { failure, .. } if failure == "CHANGED") {
+            return dav_result(reply);
+        }
+        let SyncReply::Listed { files } = self.dav(cfg, DavOp::List).await? else {
+            return dav_result(reply);
+        };
+        let files = json_value(&files)?;
+        let mut rows = files.as_array().into_iter().flatten();
+        let Some(mut current) = rows.find(|row| row["name"] == name).cloned() else {
+            // Somebody else has deleted it.
+            return Ok(StoreStatus::Saved.into());
+        };
+        // Refused although it is the same version: this server cannot be asked for one. Without
+        // the tag the next attempt goes by name, or the file could never be deleted.
+        if current["etag"].as_str() == etag.as_deref() {
+            current["etag"] = Value::Null;
+        }
+        Ok(output(json!({"current":current})))
     }
     async fn dav(&self, cfg: &Object, op: DavOp) -> Result<SyncReply> {
         let url = cfg["url"].as_str().unwrap_or_default().trim();

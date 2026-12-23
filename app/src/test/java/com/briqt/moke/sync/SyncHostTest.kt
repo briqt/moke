@@ -44,7 +44,7 @@ class SyncHostTest {
         }
     }
 
-    private fun serve(status: Int, test: suspend (WebDavConfig, OkHttpClient, CountDownLatch) -> Unit): Int {
+    private fun serve(status: Int, headers: MutableList<String> = mutableListOf(), test: suspend (WebDavConfig, OkHttpClient, CountDownLatch) -> Unit): Int {
         val (context, trust) = tls
         val server = context.serverSocketFactory.createServerSocket(0, 4, address)
         val count = AtomicInteger()
@@ -60,6 +60,7 @@ class SyncHostTest {
                     while (true) {
                         val line = input.readLine() ?: return@use
                         if (line.isEmpty()) break
+                        synchronized(headers) { headers += line }
                         if (line.startsWith("Content-Length:", true)) size = line.substringAfter(':').trim().toInt()
                     }
                     repeat(size) { check(input.read() >= 0) }
@@ -112,6 +113,24 @@ class SyncHostTest {
                 }
                 assertEquals(1, count)
             }
+        }
+    }
+
+    @Test fun aDeletionNamesItsVersionOnlyWhereThereIsOne() {
+        for ((tag, status, expected) in listOf(
+            Triple("\"1\"", 204, null),
+            Triple("\"1\"", 404, null),
+            Triple("\"1\"", 412, WebDavFailure.CHANGED),
+            Triple(null, 204, null),
+            Triple(null, 412, WebDavFailure.PROTOCOL),
+        )) {
+            val headers = mutableListOf<String>()
+            assertEquals(1, serve(status, headers) { config, http, _ ->
+                val error = runCatching { WebDavClient(config, http).delete("one", tag) }.exceptionOrNull()
+                assertEquals(expected, (error as WebDavException?)?.failure)
+            })
+            val condition = headers.filter { it.startsWith("If-Match:", true) }.map { it.substringAfter(':').trim() }
+            assertEquals(listOfNotNull(tag), condition)
         }
     }
 

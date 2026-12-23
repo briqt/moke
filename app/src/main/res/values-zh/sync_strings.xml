@@ -48,6 +48,7 @@
     <string name="sync_err_server">服务器出错（%1$d）</string>
     <string name="sync_err_protocol">服务器返回了无法识别的响应</string>
     <string name="sync_err_too_large">文件过大</string>
+    <string name="sync_err_changed">WebDAV 上的这个备份已被替换，没有删除。请返回列表刷新后再看</string>
     <string name="sync_err_local_unreadable">暂时无法读取本机配置，请重试</string>
     <string name="sync_err_unavailable">本机存储暂时没有响应，请稍后重试</string>
     <string name="sync_err_not_configured">还没有设置 WebDAV</string>
@@ -108,6 +109,9 @@
     <string name="sync_deleting">正在删除…</string>
     <string name="sync_delete_title">删除这个备份？</string>
     <string name="sync_delete_message">将从 WebDAV 永久删除 %1$s，无法恢复。本机配置不受影响。</string>
+    <string name="sync_delete_by_name">这台服务器不能按版本删除，只能按文件名。如果其他设备刚换上了同名的新备份，删掉的会是新的那份。</string>
+    <string name="sync_delete_replaced">这个备份已被其他设备替换，没有删除。上面已换成现在的内容，请核对后再决定。</string>
+    <string name="sync_delete_unverified">服务器无法确认这个备份有没有被替换，没有删除。请核对上面的内容后再决定。</string>
     <string name="sync_result_title">已恢复</string>
     <string name="sync_result_partial">部分已恢复</string>
     <string name="sync_result_none">未能恢复</string>
