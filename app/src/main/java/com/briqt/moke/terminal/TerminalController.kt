@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.view.ViewTreeObserver
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -910,6 +911,7 @@ open class TerminalController(
     private fun press(v: TerminalView, screen: KernelScreen, e: MotionEvent, hold: Boolean): Boolean {
         val frame = screen.drawn ?: return false
         val (row, col) = cell(v, frame, e.x, e.y)
+        val origin = contentPosition(frame)
         val binding = v.bindingGeneration
         val capabilities = caps()
         val known = evidence(screen)
@@ -918,7 +920,7 @@ open class TerminalController(
             val selected = result as? VtPress.Selected
             val held = screen.held?.takeIf { selected != null && it.id == selected.held.id }
             val link = selected?.hit?.takeIf { held != null }?.let { ContentSelection(screen, it, known) }
-            val shown = held?.let { HeldSelection(v, screen, it, link, hold) }
+            val shown = held?.let { HeldSelection(v, screen, it, link, hold, origin) }
             if (shown != null) {
                 link?.held = shown
                 helds += shown
@@ -933,7 +935,10 @@ open class TerminalController(
                 }
                 return@press
             }
-            if (shown == null) return@press
+            if (shown == null) {
+                if (pressMissed(result)) toast(R.string.terminal_selection_missed)
+                return@press
+            }
             if (v.isSelectingText) return@press end(shown, release = true)
             handles?.let { end(it, release = false) }
             handles = shown
@@ -949,8 +954,12 @@ open class TerminalController(
             if (held.ended) continue
             val v = held.view
             val screen = held.screen
-            if (view !== v || v.mEmulator !== screen || v.bindingGeneration != held.binding || held.lost()) {
+            if (view !== v || v.mEmulator !== screen || v.bindingGeneration != held.binding) {
                 end(held, release = true)
+                continue
+            }
+            if (held.lost()) {
+                endLost(held)
                 continue
             }
             val frame = screen.drawnRecord(held.held) ?: continue
@@ -982,6 +991,7 @@ open class TerminalController(
                 held.free = true
                 v.post { if (!held.ended && handles === held) v.freeHeldSelection() }
             }
+            if (held.shownAt == 0L) held.shownAt = SystemClock.uptimeMillis()
             // The viewport moved under a handle: report it again once a frame is drawn at the viewport it moved to.
             val again = held.dragAgain ?: continue
             when {
@@ -1001,15 +1011,25 @@ open class TerminalController(
         val v = held.view
         val screen = held.screen
         if (held.ended || handles !== held || view !== v) return
-        if (v.bindingGeneration != held.binding || screen.lost(held.held) || v.isSelectingText) {
-            return end(held, release = true)
-        }
+        if (v.bindingGeneration != held.binding || v.isSelectingText) return end(held, release = true)
+        if (screen.lost(held.held)) return endLost(held)
         val frame = screen.drawnRecord(held.held)?.takeIf { it.selectionRevision() == held.held.revision } ?: return
         val content = selectionContent(v, held.link, held)
         held.content = content
-        v.startHeldSelection(content, frame, frame.selectionStartRow(), frame.selectionStartColumn(),
+        v.startHeldSelection(content, frame, held.origin, frame.selectionStartRow(), frame.selectionStartColumn(),
             frame.selectionEndRow(), frame.selectionEndColumn())
         if (!v.isSelectingText) end(held, release = true)
+    }
+
+    /** [held] is gone. If its text was replaced too soon to use a long press, it says so and changes nothing. */
+    private fun endLost(held: HeldSelection) {
+        val missed = held.hold && !held.clearing &&
+            (held.shownAt == 0L || SystemClock.uptimeMillis() - held.shownAt < BRIEF_MILLIS)
+        end(held, release = true)
+        if (!missed) return
+        toast(R.string.terminal_selection_missed)
+        // Not during the draw that found it gone.
+        held.view.post { held.view.followAfterSelection() }
     }
 
     private fun drag(held: HeldSelection, start: Boolean, x: Float, y: Float, scrolled: Boolean) {
@@ -1135,6 +1155,8 @@ open class TerminalController(
         internal val ITEM_PASTE_PLAIN: Int = TextAction.PASTE.ordinal + 1
         internal val ITEM_PASTE_UPLOAD: Int = TextAction.entries.size + 1
         private const val TAG = "moke"
+        /** A selection that lasts less was gone before anyone could use it. */
+        private const val BRIEF_MILLIS = 1_000L
         /** Directory reports kept for the rows on screen and in scrollback. */
         private const val MAX_REPORTS = 512
         // 与 SettingsStore 的字号范围/默认保持一致（避免耦合，此处复述常量）。
@@ -1154,10 +1176,14 @@ internal class HeldSelection(
     val link: ContentSelection?,
     /** A long press, shown with handles. */
     val hold: Boolean,
+    /** The content at the top of the frame that was pressed: its first row plus fraction plus history shift. */
+    val origin: Double,
 ) {
     val binding = view.bindingGeneration
     /** Handles and toolbar, once a drawn frame carried the selection. */
     var content: SelectionContent? = null
+    /** When those were first drawn, by the clock of the main thread. */
+    var shownAt = 0L
     var starting = false
     /** A drag made it a plain range; its entity card closed without ending it. */
     var free = false
@@ -1183,6 +1209,15 @@ internal data class DragAgain(
 /** The place of the first row drawn, counted like [TerminalView.contentPosition]. */
 private fun contentPosition(frame: DrawSource): Double =
     frame.firstRow() + frame.fraction() + frame.historyShift().toDouble()
+
+/**
+ * Whether a long press selected nothing because its text was gone or rewritten by the time it reached the engine.
+ * Output at full speed replaces all of the history between two frames on the screen.
+ */
+internal fun pressMissed(result: VtPress?): Boolean = when ((result as? VtPress.Rejected)?.reason) {
+    VtReject.GONE, VtReject.CHANGED, VtReject.UNKNOWN_FRAME -> true
+    VtReject.SUPERSEDED, VtReject.BOUNDS, null -> false
+}
 
 /** Where a copy or action on an engine-held selection goes. */
 internal enum class HeldRoute { NONE, RANGE, HIT }
