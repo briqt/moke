@@ -21,7 +21,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 ```
 
-Contributors keep the copyright in their contributions, which are licensed under the terms that applied when they were submitted.
+Contributors keep the copyright in their contributions, which are licensed under the terms that applied when they were submitted. See [CONTRIBUTING](CONTRIBUTING.md#license) for the terms of new contributions.
 
 These parts keep their own licenses:
 
@@ -40,7 +40,7 @@ These parts keep their own licenses:
 
 除下文注明的部分外，本仓库的代码与文档（包括 `app/`、`core/`、`netbridge/`、`webviewer/` 与 `scripts/`）版权归 briqt 及贡献者所有，以 **GNU General Public License v3.0 或更高版本**（GPL-3.0-or-later）发布。完整许可文本见 [LICENSE](LICENSE)，许可声明见上文英文部分。
 
-贡献者保留其贡献的版权，贡献按提交时适用的条款授权。
+贡献者保留其贡献的版权，贡献按提交时适用的条款授权。新贡献的条款见 [CONTRIBUTING](CONTRIBUTING.zh-CN.md#许可)。
 
 以下部分保留各自的许可：
 
