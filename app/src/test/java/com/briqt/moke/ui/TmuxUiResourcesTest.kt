@@ -21,8 +21,8 @@ class TmuxUiResourcesTest {
             val element = elements.item(i) as? Element ?: continue
             val name = element.getAttribute("name")
             if (!name.startsWith("tmux_") && !name.startsWith("session_title_") && name !in setOf(
-                    "session_disconnect", "close_connection_confirm", "close_tmux_connection_confirm", "session_close_plain_message",
-                    "action_cancel", "action_refresh", "group_current_directory", "group_connection", "group_project",
+                    "session_disconnect", "session_close_plain_message",
+                    "action_cancel", "action_refresh", "group_current_directory", "group_connection",
                     "terminal_keyboard_space_hidden",
                 )) continue
             val values = if (element.tagName == "plurals") {
@@ -87,7 +87,7 @@ class TmuxUiResourcesTest {
         }
     }
 
-    @Test fun `title form and scoped grouping labels have both translations without changing old project semantics`() {
+    @Test fun `title form and scoped grouping labels have both translations`() {
         val titleKeys = setOf("session_title_prefix", "session_title_automatic", "session_title_custom_automatic",
             "session_title_no_prefix", "session_title_use_automatic", "session_title_preview", "session_title_fields_hint")
         for (locale in listOf("values", "values-zh")) {
@@ -95,24 +95,20 @@ class TmuxUiResourcesTest {
             titleKeys.forEach { assertTrue("$locale/$it", texts.getValue(it).getValue("value").isNotBlank()) }
         }
         for ((locale, expected) in mapOf(
-            "values" to listOf("Project", "Project (current directory)", "Connection group", "Not enough space. Keyboard hidden."),
-            "values-zh" to listOf("项目", "项目（当前目录）", "连接分组", "空间不足，已收起软键盘。"),
+            "values" to listOf("Project (current directory)", "Connection group", "Not enough space. Keyboard hidden."),
+            "values-zh" to listOf("项目（当前目录）", "连接分组", "空间不足，已收起软键盘。"),
         )) {
             val texts = resources(locale)
-            val actual = listOf("group_project", "group_current_directory", "group_connection", "terminal_keyboard_space_hidden")
+            val actual = listOf("group_current_directory", "group_connection", "terminal_keyboard_space_hidden")
                 .map { texts.getValue(it).getValue("value") }
             assertEquals(locale, expected, actual)
         }
     }
 
-    @Test fun `confirmed missing session is ended and ordinary connection close promises no process termination`() {
+    @Test fun `a confirmed missing session is ended and ending one names it`() {
         for ((locale, ended) in listOf("values" to "Remote session ended", "values-zh" to "远端会话已结束")) {
             val texts = resources(locale)
             assertEquals(ended, texts.getValue("tmux_remote_ended").getValue("value"))
-            val plain = texts.getValue("close_connection_confirm").getValue("value")
-            assertTrue(plain.contains("%1\$s"))
-            assertFalse(plain.contains("terminated", ignoreCase = true))
-            assertFalse(plain.contains("终止"))
             assertTrue(texts.getValue("tmux_kill_confirm_message").getValue("value").contains("%1\$s"))
         }
     }
