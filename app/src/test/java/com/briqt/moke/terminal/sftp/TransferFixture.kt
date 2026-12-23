@@ -20,6 +20,12 @@ import org.json.JSONObject
 internal val anyServer = HostKeys("SHA256:any", null)
 
 /** The file at [path] as a listing of [host] shows it, whose server is [anyServer]. */
+/** Deletes what is listed at [path] now. */
+internal suspend fun KernelFiles.deleteListed(path: String) {
+    val entry = list(RemotePath.parent(path)).entries.first { it.path == path }
+    deleteEntry(entry.also { checkNotNull(it.mode) })
+}
+
 internal fun listed(host: Host, path: String, network: NetworkEntry? = null) = RemoteEntry(
     path.substringAfterLast('/'), path, false, false, 1, 1, "",
     FileOrigin(EffectiveTarget(host.summary().routeSpec(), null, network?.summary()?.routeSpec()), anyServer),

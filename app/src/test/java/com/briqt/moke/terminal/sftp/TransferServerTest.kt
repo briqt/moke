@@ -204,7 +204,7 @@ class TransferServerTest {
                         machines.lead(at)
                         machines.page { page ->
                             page.list(page.homePath()).let { list -> list.entries.filter { it.name == machines.name }.forEach {
-                                page.deleteEntry(it.path, isDir = false, isLink = false, checkNotNull(list.origin).server)
+                                page.deleteEntry(it)
                             } }
                         }
                     }

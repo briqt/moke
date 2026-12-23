@@ -132,6 +132,7 @@ internal class KernelFiles(
     private fun translate(failure: FileException): Throwable {
         if (failure is FileException.OtherServer) return OtherServerException(app.localized(R.string.sftp_save_other_key))
         if (failure is FileException.OtherConnection) return IOException(app.localized(R.string.sftp_save_answer_stale))
+        if (failure is FileException.Stale) return IOException(app.localized(R.string.files_listing_stale))
         val recorded = (failure as? FileException.Connect)?.dial?.let { attempt.dialRecord(it) }
         return fileFailure(failure, recorded, app.localized(R.string.sftp_operation_failed)) {
             app.sshFailure(it, binding.route.network)
@@ -154,7 +155,7 @@ internal class KernelFiles(
         val listing = call { it.list(path) }
         val origin = FileOrigin(target, listing.server)
         return RemoteListing(listing.entries.map {
-            RemoteEntry(it.name, it.path, it.isDir, it.isLink, it.size, it.mtime, it.permissions, origin)
+            RemoteEntry(it.name, it.path, it.isDir, it.isLink, it.size, it.mtime, it.permissions, origin, it.mode)
         }, origin)
     }
 
@@ -191,9 +192,9 @@ internal class KernelFiles(
             else -> throw IllegalArgumentException("Invalid entry name")
         }
 
-    /** Deletes a file, a link itself, or a real directory post-order. */
-    suspend fun deleteEntry(path: String, isDir: Boolean, isLink: Boolean, server: HostKeys) {
-        change(server, PageChange.Delete(path, isDir, isLink))
+    /** Deletes a file, a link itself, or a real directory post-order, if [entry] still is what it was listed as. */
+    suspend fun deleteEntry(entry: RemoteEntry) {
+        change(checkNotNull(entry.origin).server, PageChange.Delete(entry.path, entry.mode))
     }
 
     /**
@@ -384,7 +385,7 @@ internal fun fileFailure(
     is FileException.Directory -> DirectoryPreviewException()
     is FileException.Cancelled -> CancellationException()
     is FileException.Local, is FileException.Busy, is FileException.Gone, is FileException.OtherServer,
-    is FileException.OtherConnection -> IOException(localMessage)
+    is FileException.OtherConnection, is FileException.Stale -> IOException(localMessage)
 }
 
 /** A link its server cannot resolve for saving still previews, without evidence. */

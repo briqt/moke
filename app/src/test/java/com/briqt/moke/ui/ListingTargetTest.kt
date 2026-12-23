@@ -112,7 +112,7 @@ internal class NotedFiles {
         note("export $path")
         return File.createTempFile("shared", name)
     }
-    @Implementation suspend fun deleteEntry(path: String, isDir: Boolean, isLink: Boolean, server: HostKeys) = change(server, "delete $path")
+    @Implementation suspend fun deleteEntry(entry: RemoteEntry) = change(checkNotNull(entry.origin).server, "delete ${entry.path}")
     @Implementation suspend fun renameEntry(parentDir: String, currentName: String, newName: String, server: HostKeys): String {
         change(server, "rename $currentName $newName")
         return newName

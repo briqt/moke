@@ -656,6 +656,7 @@
     <string name="files_listing_other_key">服务器的主机密钥与列出文件时不同，可能不是同一台机器，没有在上面做任何改动。请刷新以重新打开。</string>
     <string name="files_listing_key_cleared">已清除保存的主机指纹，文件列表随之关闭。请刷新以重新打开。</string>
     <string name="files_listing_elsewhere">连接配置或网络登录已更改，已重新加载文件列表。</string>
+    <string name="files_listing_stale">此项或所在文件夹在列出后有变化，没有做任何改动。请刷新后重试。</string>
     <string name="files_upload_location_changed">上传位置或连接配置已更改，请重新选择文件。</string>
     <string name="files_upload_duplicate_name">所选文件重名，请分开上传或修改名称。</string>
     <string name="transfer_download_destination_changed">连接配置已更改，请重新开始下载。</string>

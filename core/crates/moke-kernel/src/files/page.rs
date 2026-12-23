@@ -63,6 +63,8 @@ pub struct Entry {
     pub size: i64,
     pub mtime: i64,
     pub permissions: String,
+    /// As the server told it, the entry's type included.
+    pub mode: Option<u32>,
 }
 
 /// What a directory holds and who said so.
@@ -166,10 +168,11 @@ pub enum Change {
         current: String,
         name: String,
     },
+    /// Deletes the entry itself, a real directory with all it holds.
     Delete {
         path: String,
-        is_dir: bool,
-        is_link: bool,
+        /// What it was listed with.
+        mode: Option<u32>,
     },
     Save {
         request: SaveRequest,
@@ -873,29 +876,28 @@ impl<C: Connector, L: Local> Actor<C, L> {
                 )
                 .await
             }
-            Change::Delete {
-                path,
-                is_dir,
-                is_link,
-            } => {
+            Change::Delete { path, mode } => {
                 let target = path.clone();
                 self.change(
                     None,
                     server,
                     move |r| {
                         let path = target.clone();
-                        async move { r.lstat(&path).await.map_err(operation) }
-                    },
-                    |r, entry: SftpAttrs| async move {
-                        if is_link || !is_dir {
-                            r.remove(&path).await.map_err(operation)?;
-                        } else {
-                            // Only the real directory the user confirmed is
-                            // traversed, never what replaced it since.
-                            if entry_kind(entry.mode) != EntryKind::Directory {
-                                return Err(replaced());
+                        async move {
+                            let now = r.lstat(&path).await.map_err(operation)?;
+                            // The user was asked about the type that was listed.
+                            if same_type(mode, now.mode) {
+                                Ok(())
+                            } else {
+                                Err(FileError::Stale)
                             }
+                        }
+                    },
+                    |r, ()| async move {
+                        if entry_kind(mode) == EntryKind::Directory {
                             delete_tree(&*r, path, 0).await?;
+                        } else {
+                            r.remove(&path).await.map_err(operation)?;
                         }
                         Ok(Changed::Done)
                     },
@@ -1376,6 +1378,7 @@ async fn list<R: Remote>(remote: Arc<R>, path: String) -> Result<Listing, FileEr
             is_link: link,
             size: item.attrs.size.map_or(-1, |s| s as i64),
             mtime: item.attrs.mtime.map_or(-1, i64::from),
+            mode: item.attrs.mode,
         });
     }
     Ok(Listing {
@@ -1384,7 +1387,15 @@ async fn list<R: Remote>(remote: Arc<R>, path: String) -> Result<Listing, FileEr
     })
 }
 
-/// An entry is no longer what the user confirmed.
+/// Whether an entry still has the type it was `listed` with. A server that
+/// tells no types when it lists gives nothing to compare: such an entry is
+/// shown as a file, and removing it never takes a directory along.
+fn same_type(listed: Option<u32>, now: Option<u32>) -> bool {
+    const TYPE: u32 = 0o170000;
+    listed.is_none_or(|listed| now.is_some_and(|now| (listed ^ now) & TYPE == 0))
+}
+
+/// An entry changed while the directory that holds it was being deleted.
 fn replaced() -> FileError {
     operation(SshError::Sftp { status: FAILURE })
 }
@@ -2136,8 +2147,7 @@ mod tests {
         let changes: [fn(String) -> Change; 4] = [
             |path| Change::Delete {
                 path,
-                is_dir: false,
-                is_link: false,
+                mode: Some(0o100644),
             },
             |_| Change::Rename {
                 parent: HOME.into(),
@@ -2346,25 +2356,19 @@ mod tests {
         fs.file("/home/u/t/a/f", b"1");
         fs.file("/home/u/t/g", b"2");
         fs.link("/home/u/t/l", "/etc");
-        let delete = |serial, path: &str, is_dir, is_link| {
+        const DIR: u32 = 0o040755;
+        let delete = |serial, path: &str, mode| {
             let page = page.clone();
             let path = path.to_owned();
             async move {
-                page.change(
-                    serial,
-                    server("first"),
-                    Change::Delete {
-                        path,
-                        is_dir,
-                        is_link,
-                    },
-                )
-                .await
-                .unwrap()
+                let mode = Some(mode);
+                page.change(serial, server("first"), Change::Delete { path, mode })
+                    .await
+                    .unwrap()
             }
         };
         assert!(matches!(
-            *delete(1, "/home/u/t", true, false).await,
+            *delete(1, "/home/u/t", DIR).await,
             Ok(Changed::Done)
         ));
         let log = fs.log();
@@ -2378,8 +2382,8 @@ mod tests {
         fs.link("/home/u/v", "/etc");
         let opened = fs.calls("opendir");
         assert!(matches!(
-            *delete(10, "/home/u/v", true, false).await,
-            Err(FileError::Operation { .. })
+            *delete(10, "/home/u/v", DIR).await,
+            Err(FileError::Stale)
         ));
         assert_eq!(fs.calls("opendir"), opened);
         assert!(matches!(
@@ -2393,7 +2397,7 @@ mod tests {
         let opened = fs.calls("opendir");
         let looked = fs.calls("lstat");
         fs.hold("readdir");
-        let deleting = tokio::spawn(delete(11, "/home/u/w", true, false));
+        let deleting = tokio::spawn(delete(11, "/home/u/w", DIR));
         fs.entered("readdir", 1 + fs.calls("readdir")).await;
         fs.hold("lstat");
         fs.release("readdir");
@@ -2413,7 +2417,7 @@ mod tests {
         // A link to a directory is removed itself.
         fs.link("/home/u/l", "/etc");
         assert!(matches!(
-            *delete(2, "/home/u/l", true, true).await,
+            *delete(2, "/home/u/l", 0o120777).await,
             Ok(Changed::Done)
         ));
         assert_eq!(fs.log().last().unwrap(), "remove /home/u/l");
@@ -2430,20 +2434,20 @@ mod tests {
         };
         nest("/home/u/ok", 64);
         assert!(matches!(
-            *delete(3, "/home/u/ok", true, false).await,
+            *delete(3, "/home/u/ok", DIR).await,
             Ok(Changed::Done)
         ));
         nest("/home/u/deep", 65);
         let before = fs.log().len();
         assert!(matches!(
-            *delete(4, "/home/u/deep", true, false).await,
+            *delete(4, "/home/u/deep", DIR).await,
             Err(FileError::Operation { .. })
         ));
         assert_eq!(fs.log().len(), before);
         // An entry name that cannot be addressed safely stops the deletion.
         fs.dir("/home/u/x");
         fs.file("/home/u/x/a\0b", b"");
-        assert!(delete(5, "/home/u/x", true, false).await.is_err());
+        assert!(delete(5, "/home/u/x", DIR).await.is_err());
         assert!(fs.node("/home/u/x").is_some());
         // Typed names are checked before any request; creation is exclusive.
         let create = |serial, name: &str| {
@@ -2484,6 +2488,58 @@ mod tests {
         assert!(matches!(&*renamed, Ok(Changed::Path(p)) if p == "/home/u/m"));
         let (opened, closed) = fs.handles();
         assert_eq!(opened, closed);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_what_was_asked_about_is_deleted() {
+        crate::files::fake::bounded(delete_what_was_listed()).await;
+    }
+
+    async fn delete_what_was_listed() {
+        let Harness { fs, page, .. } = harness();
+        fs.dir("/etc");
+        let path = "/home/u/e";
+        type Put = fn(&Fs, &str);
+        let kinds: [(&str, Put); 3] = [
+            ("file", |fs, path| fs.file(path, b"x")),
+            ("dir", |fs, path| fs.dir(path)),
+            ("link", |fs, path| fs.link(path, "/etc")),
+        ];
+        let mut serial = 0;
+        for (listed, put) in kinds {
+            for (now, replace) in kinds {
+                put(&fs, path);
+                let entries = page.list(HOME.into()).await.unwrap().entries;
+                let entry = entries.into_iter().find(|e| e.path == path).unwrap();
+                assert_eq!(entry.is_link, listed == "link");
+                // Between the question and its answer.
+                replace(&fs, path);
+                let looks = fs.calls("lstat");
+                let log = fs.log().len();
+                serial += 1;
+                let delete = Change::Delete {
+                    path: entry.path,
+                    mode: entry.mode,
+                };
+                let kept = page.change(serial, server("first"), delete).await.unwrap();
+                assert_eq!(fs.calls("lstat"), looks + 1);
+                let case = format!("{listed} {now}: {kept:?}");
+                if listed == now {
+                    assert!(matches!(*kept, Ok(Changed::Done)), "{case}");
+                    assert!(fs.node(path).is_none(), "{case}");
+                } else {
+                    assert!(matches!(*kept, Err(FileError::Stale)), "{case}");
+                    assert!(fs.node(path).is_some(), "{case}");
+                    assert_eq!(fs.log().len(), log, "{case}");
+                }
+            }
+        }
+        assert!(fs.node("/etc").is_some());
+        // Types nobody told are no reason to refuse what always worked; one
+        // that was told and is not any more leaves nothing to go by.
+        assert!(same_type(None, None) && same_type(None, Some(0o100600)));
+        assert!(!same_type(Some(0o100600), None));
+        assert!(!same_type(Some(0o010600), Some(0o140600)));
     }
 
     #[tokio::test(start_paused = true)]

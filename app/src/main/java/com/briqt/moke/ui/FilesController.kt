@@ -455,9 +455,7 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
 
     suspend fun delete(entry: RemoteEntry): Boolean {
         val dir = _state.value.path.ifBlank { return false }
-        return mutateAndRefreshDir(dir, entry.origin) { s, server ->
-            s.deleteEntry(entry.path, isDir = entry.isDir, isLink = entry.isLink, server)
-        }
+        return mutateAndRefreshDir(dir, entry.origin) { s, _ -> s.deleteEntry(entry) }
     }
 
     /** The place may be the same by its settings and another machine by now, so a change goes to the server of [origin] only. */

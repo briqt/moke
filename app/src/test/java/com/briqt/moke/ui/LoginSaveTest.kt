@@ -35,6 +35,7 @@ import com.briqt.moke.terminal.sftp.RemoteEntry
 import com.briqt.moke.terminal.sftp.RemoteFileContent
 import com.briqt.moke.terminal.sftp.RemoteFileSnapshot
 import com.briqt.moke.terminal.sftp.TextCharset
+import com.briqt.moke.terminal.sftp.deleteListed
 import com.briqt.moke.terminal.sftp.fileRoute
 import com.briqt.moke.terminal.withTrustedHostKey
 import java.io.DataInputStream
@@ -332,7 +333,7 @@ class LoginSaveTest {
             assertTrue(app.kernelStores.putHost(other, false) is Saved)
             withTrustedHostKey(KnownHosts.idOf(other.host, other.port)) {
                 KernelFiles(other.summary(), null, app).use { there ->
-                    val (created, by) = ended { there.homePath().let { there.createEmptyFile(it, name, there.list(it).origin.server) } }
+                    val created = ended { there.homePath().let { there.createEmptyFile(it, name, there.list(it).origin.server) } }.first
                     val made = created.path
                     try {
                         val asked = CountedAccess.asked.get()
@@ -351,7 +352,7 @@ class LoginSaveTest {
                         saved("third\n", 3)
                         assertTrue(CountedAccess.asked.get() > asked)
                     } finally {
-                        ended { there.deleteEntry(made, isDir = false, isLink = false, by.server) }
+                        ended { there.deleteListed(made) }
                     }
                 }
             }
@@ -460,7 +461,7 @@ class LoginSaveTest {
                     assertEquals(listOf(name), held(0))
                     assertNotEquals(listOf(name), held(1))
                     for ((by, page) in pages.withIndex()) for (left in held(by)) {
-                        ended { page.deleteEntry(homes[by] + "/" + left, isDir = false, isLink = false, page.list(homes[by]).origin.server) }
+                        ended { page.deleteListed(homes[by] + "/" + left) }
                     }
                 }
             }
@@ -555,7 +556,7 @@ class LoginSaveTest {
             vm.downloadViewed(RemoteFileContent.Binary(RemoteFileSnapshot("/a", "a", 1, 1, false, false, 0, "")), null)
             assertEquals(app.localized(R.string.files_listing_elsewhere), vm.networkNotice.value)
         } finally {
-            for ((at, path) in made) runCatching { ended { pages[at].deleteEntry(path, isDir = false, isLink = false, pages[at].list("/").origin.server) } }
+            for ((at, path) in made) runCatching { ended { pages[at].deleteListed(path) } }
             pages.forEach { it.close() }
             answering.cancel()
         }
