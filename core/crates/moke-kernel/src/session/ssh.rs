@@ -197,7 +197,11 @@ async fn connect_shell(
             route: route.clone(),
             channel,
         }),
-        origin: Origin::Remote,
+        origin: if route.console_host() {
+            Origin::Console
+        } else {
+            Origin::Remote
+        },
         login: Login::new(login, options.suppress_login || options.startup.is_some()),
         tmux: Some(TmuxReady {
             nonce,

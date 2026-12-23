@@ -182,6 +182,8 @@ pub struct Display {
     followed: u64,
     layout_epoch: u64,
     deferred_size: Option<Size>,
+    /// The host should hear of the size only once it stays.
+    pub(super) unsettled: bool,
     /// Given up when the terminal fails for good, which no caller of a turn
     /// can repair. The session ends then.
     pub(super) sound: Option<Sound>,
@@ -246,6 +248,7 @@ impl Display {
             followed: 0,
             layout_epoch: 1,
             deferred_size: None,
+            unsettled: false,
             sound: None,
             access: None,
             extension: None,
@@ -605,7 +608,11 @@ impl Display {
                     p.col < self.size.cols
                         && (-self.update.history..i32::from(self.size.rows)).contains(&p.row)
                 });
+                if !self.queue.replaces_resize() {
+                    self.terminal.heard();
+                }
                 self.apply(Mutation::Resize { size, anchor })?;
+                self.unsettled |= self.terminal.defers();
                 self.size = size;
                 self.change_layout();
                 if self.stage == Stage::Ready {

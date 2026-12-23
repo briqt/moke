@@ -886,6 +886,123 @@ async fn resize_burst_sends_the_first_change_then_the_latest_at_fixed_intervals(
     .await;
 }
 
+/// A console host on Windows draws its screen again for every size it hears
+/// of. A drawing for a higher screen than the current one would scroll, and
+/// one for a new height covers what came back from history.
+#[tokio::test(start_paused = true)]
+async fn a_console_host_hears_where_the_keyboard_stops_and_loses_no_history() {
+    bounded(async {
+        let port = port();
+        for (serial, origin, opened, back) in [
+            (1, Origin::Remote, (&[20, 12][..], 100), 12),
+            (2, Origin::Console, (&[12][..], 120), 0),
+        ] {
+            let fake = Fake::new();
+            let mut live = fake.live();
+            live.origin = origin;
+            live.login = Login::new("login".into(), false);
+            let session = open(&port, op(serial), connector(async move { Ok(live) })).await;
+            until(&port, op(serial), ready(op(serial))).await;
+            for row in 0..60 {
+                fake.output(format!("{row}\r\n").as_bytes());
+            }
+            fake.output(b"$ ");
+            // Its output starts the login, as on any other host.
+            let mut sent = fake.wait_writes(2).await.len();
+            let start = tokio::time::Instant::now();
+            let mut history = Vec::new();
+            for (steps, (heights, done)) in [
+                ([(20, 0), (16, 10), (12, 20)], opened),
+                ([(14, 1000), (16, 1010), (24, 1020)], (&[14, 24], 1100)),
+            ] {
+                for (rows, ms) in steps {
+                    tokio::time::sleep_until(start + Duration::from_millis(ms)).await;
+                    let turn = session.turn(move |d| {
+                        let size = Size { rows, ..d.size };
+                        d.control(Mutation::Resize { size, anchor: None })?;
+                        d.terminal().history()
+                    });
+                    history.push(turn.await.unwrap().unwrap());
+                }
+                let writes = fake.wait_writes(sent + heights.len()).await;
+                assert_eq!(
+                    start.elapsed(),
+                    Duration::from_millis(done),
+                    "case {serial}"
+                );
+                let heard = writes[sent..].iter().map(|w| match w {
+                    Write::Resize { size, .. } => size.rows,
+                    _ => panic!("{w:?}"),
+                });
+                assert!(
+                    heard.eq(heights.iter().copied()),
+                    "case {serial}: {writes:?}"
+                );
+                sent = writes.len();
+            }
+            assert_eq!(history[2] - history[5], back, "case {serial}: {history:?}");
+            fake.end(None);
+            until(&port, op(serial), terminal(op(serial))).await;
+            finish(&port, op(serial), &session).await;
+        }
+    })
+    .await;
+}
+
+/// The keyboard may turn back before a console host heard of any lower height.
+#[tokio::test(start_paused = true)]
+async fn a_height_that_a_console_host_never_heard_of_takes_no_rows() {
+    bounded(async {
+        let port = port();
+        for (serial, typed, kept) in [(1, "", 0), (2, "after", 12), (3, "before", 0)] {
+            let fake = Fake::new();
+            let mut live = fake.live();
+            live.origin = Origin::Console;
+            let session = open(&port, op(serial), connector(async move { Ok(live) })).await;
+            until(&port, op(serial), ready(op(serial))).await;
+            for row in 0..60 {
+                fake.output(format!("{row}\r\n").as_bytes());
+            }
+            fake.consumed(60).await;
+            let rows = |rows| {
+                session.turn(move |d| {
+                    let size = Size { rows, ..d.size };
+                    d.control(Mutation::Resize { size, anchor: None })?;
+                    d.terminal().history()
+                })
+            };
+            let before = session
+                .turn(|d| d.terminal().history())
+                .await
+                .unwrap()
+                .unwrap();
+            if typed == "before" {
+                // What is typed waits for the link, and the size behind it.
+                fake.hold(true);
+                press(&session, b'x').await;
+                fake.wait_writes(2).await;
+                press(&session, b'y').await;
+            }
+            rows(18).await.unwrap().unwrap();
+            assert_eq!(rows(12).await.unwrap(), Ok(before + 12));
+            if typed == "after" {
+                // The size has to go before what is typed.
+                press(&session, b'x').await;
+                fake.wait_writes(3).await;
+            }
+            tokio::time::advance(Duration::from_millis(50)).await;
+            assert_eq!(rows(24).await.unwrap(), Ok(before + kept), "{typed}");
+            fake.hold(false);
+            let sent = fake.wait_writes(if typed.is_empty() { 2 } else { 4 }).await;
+            assert_eq!(sent.last(), Some(&size(80, false)));
+            fake.end(None);
+            until(&port, op(serial), terminal(op(serial))).await;
+            finish(&port, op(serial), &session).await;
+        }
+    })
+    .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn resize_burst_keeps_input_and_negotiation_in_order_without_delaying_them() {
     bounded(async {

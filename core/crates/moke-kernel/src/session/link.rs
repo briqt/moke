@@ -16,6 +16,9 @@ pub type Io<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
     Remote,
+    /// Sent by a console host on Windows, which draws its screen again after
+    /// every change of size.
+    Console,
     Rendered,
 }
 

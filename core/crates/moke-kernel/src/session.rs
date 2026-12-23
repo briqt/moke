@@ -653,7 +653,7 @@ fn absorb(
     }
     // Negotiation alone neither reaches the screen nor starts the login timer.
     if !chunk.display.is_empty() {
-        if origin == Origin::Remote {
+        if origin != Origin::Rendered {
             login.remote(d.now());
         }
         d.feed(chunk.display)?;
@@ -671,9 +671,11 @@ async fn serve(
     mut live: Live,
 ) -> moke_vt::Result<Option<String>> {
     let ready = live.tmux.take();
-    if live.origin == Origin::Rendered {
+    match live.origin {
+        Origin::Remote => {}
+        Origin::Console => d.apply(Mutation::Console)?,
         // A drawn screen settles into local history instead of an alternate screen.
-        d.apply(Mutation::PrimaryOnly(true))?;
+        Origin::Rendered => d.apply(Mutation::PrimaryOnly(true))?,
     }
     d.presentation = live.link.presentation();
     let mut health = d.presentation.as_ref().map(crate::udp::Control::health);
@@ -729,6 +731,9 @@ async fn serve(
             d.generated(bytes, Source::Login);
         }
         d.expire_predictions();
+        if std::mem::take(&mut d.unsettled) {
+            next_resize = d.now() + live.link.resize_interval();
+        }
         // Leave the marker in place so adjacent changes replace it without moving
         // the deadline. Input, replies and forced reports end the wait immediately.
         let writable = !broken && writing.is_none();
