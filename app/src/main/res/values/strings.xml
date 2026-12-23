@@ -473,6 +473,8 @@
     <string name="font_checksum_failed">Checksum mismatch (sha256)</string>
     <string name="font_zip_entry_missing">No ttf matching \'%1$s\' inside the archive</string>
     <string name="font_read_failed">Cannot read the selected file</string>
+    <string name="font_save_failed">Couldn\'t save the font on this device</string>
+    <string name="font_unpack_failed">The downloaded archive is damaged</string>
     <string name="font_invalid">Not a valid font file (TTF / OTF required)</string>
     <!-- Confirmations for destructive actions -->
     <string name="host_delete_title">Delete host</string>

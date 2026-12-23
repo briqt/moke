@@ -3,14 +3,18 @@ package com.briqt.moke.terminal
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Typeface
+import androidx.annotation.StringRes
 import androidx.core.content.res.ResourcesCompat
 import com.briqt.moke.R
 import com.briqt.moke.localized
 import com.briqt.moke.net.outOfSpace
 import com.briqt.moke.net.requestFailure
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.zip.ZipInputStream
@@ -36,64 +40,86 @@ class FontRepository(private val context: Context) {
     /** 下载（archive 则解压提取 Regular ttf）。onProgress 报告 0f..1f。 */
     suspend fun download(spec: FontSpec, onProgress: (Float) -> Unit): Result<Unit> =
         withContext(Dispatchers.IO) {
-            runCatching {
-                val url = spec.url ?: throw FontFailure(context.localized(R.string.font_no_url))
+            val tmp = File(context.cacheDir, "${spec.id}.dl")
+            // 失败清理半成品
+            attempt(R.string.download_failed, cleanUp = { tmp.delete(); delete(spec.id) }) {
+                val url = spec.url ?: throw failure(R.string.font_no_url)
                 fontsDir.mkdirs()
-                val tmp = File(context.cacheDir, "${spec.id}.dl")
-                var conn = URL(url).openConnection() as HttpURLConnection
-                conn.instanceFollowRedirects = true
-                conn.connectTimeout = 20_000
-                conn.readTimeout = 60_000
-                conn.connect()
-                // 手动跟随跨协议重定向（GitHub → objects.githubusercontent，一般同为 https）
-                var redirects = 0
-                while (conn.responseCode in listOf(301, 302, 303, 307, 308) && redirects < 5) {
-                    val loc = conn.getHeaderField("Location") ?: break
-                    conn.disconnect()
-                    conn = URL(loc).openConnection() as HttpURLConnection
-                    conn.instanceFollowRedirects = true
-                    conn.connectTimeout = 15_000
-                    conn.readTimeout = 30_000
-                    conn.connect()
-                    redirects++
-                }
-                if (conn.responseCode !in 200..299) throw FontFailure(context.localized(R.string.sync_err_server, conn.responseCode))
+                val conn = requesting { open(url) }
                 val total = conn.contentLengthLong.let { if (it > 0) it else spec.approxBytes }
-                conn.inputStream.use { input ->
-                    tmp.outputStream().use { out ->
-                        val buf = ByteArray(64 * 1024)
-                        var readTotal = 0L
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            out.write(buf, 0, n)
-                            readTotal += n
-                            if (total > 0) onProgress((readTotal.toFloat() / total).coerceIn(0f, 0.98f))
-                        }
+                var readTotal = 0L
+                requesting { conn.inputStream }.use { input ->
+                    input.copyInto(tmp, { it.requestFailure() }) { n ->
+                        readTotal += n
+                        if (total > 0) onProgress((readTotal.toFloat() / total).coerceIn(0f, 0.98f))
                     }
                 }
                 conn.disconnect()
                 // 完整性校验：HTTPS 已保证传输，sha256 再防损坏/篡改。
-                spec.sha256?.let { expected ->
-                    val actual = sha256Of(tmp)
-                    if (!actual.equals(expected, ignoreCase = true)) {
-                        tmp.delete()
-                        throw FontFailure(context.localized(R.string.font_checksum_failed))
-                    }
-                }
-                if (spec.archive) {
-                    extractTtf(tmp, spec)
-                    tmp.delete()
-                } else {
-                    tmp.copyTo(fileFor(spec.id), overwrite = true)
-                    tmp.delete()
-                }
+                if (spec.sha256?.equals(sha256Of(tmp), ignoreCase = true) == false) throw failure(R.string.font_checksum_failed)
+                if (spec.archive) extractTtf(tmp, spec) else tmp.copyTo(fileFor(spec.id), overwrite = true)
+                tmp.delete()
                 onProgress(1f)
-            }.onFailure {
-                // 失败清理半成品
-                delete(spec.id)
-            }.recoverCatching { throw it as? FontFailure ?: FontFailure(context.localized(it.requestFailure() ?: R.string.download_failed)) }
+            }
         }
+
+    /** Connects to [url] and returns once the server has answered with the file. */
+    private fun open(url: String): HttpURLConnection {
+        var conn = URL(url).openConnection() as HttpURLConnection
+        conn.instanceFollowRedirects = true
+        conn.connectTimeout = 20_000
+        conn.readTimeout = 60_000
+        conn.connect()
+        // 手动跟随跨协议重定向（GitHub → objects.githubusercontent，一般同为 https）
+        var redirects = 0
+        while (conn.responseCode in listOf(301, 302, 303, 307, 308) && redirects < 5) {
+            val loc = conn.getHeaderField("Location") ?: break
+            conn.disconnect()
+            conn = URL(loc).openConnection() as HttpURLConnection
+            conn.instanceFollowRedirects = true
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 30_000
+            conn.connect()
+            redirects++
+        }
+        if (conn.responseCode !in 200..299) throw failure(R.string.sync_err_server, conn.responseCode)
+        return conn
+    }
+
+    private fun failure(@StringRes message: Int, vararg args: Any) = FontFailure(context.localized(message, *args))
+
+    /** [work] talks to the server, so its failures are the network's. */
+    private inline fun <T> requesting(work: () -> T): T =
+        try { work() } catch (e: IOException) { throw failure(e.requestFailure() ?: R.string.download_failed) }
+
+    /**
+     * Runs [work]. An I/O failure it did not put into words itself comes from writing on this device; [unknown] is for
+     * anything else. Cancelling is not a failure: it goes on to the caller.
+     */
+    private inline fun <T> attempt(@StringRes unknown: Int, cleanUp: () -> Unit, work: () -> T): Result<T> = try {
+        Result.success(work())
+    } catch (e: Throwable) {
+        cleanUp()
+        if (e is CancellationException) throw e
+        Result.failure(e as? FontFailure ?: failure(when {
+            e.outOfSpace() -> R.string.store_failure_io
+            e is IOException -> R.string.font_save_failed
+            else -> unknown
+        }))
+    }
+
+    /** Copies to [target]. [unreadable] names a failure of the side the bytes come from; one of [target] is left as it is. */
+    private inline fun InputStream.copyInto(target: File, unreadable: (IOException) -> Int?, onRead: (Int) -> Unit = {}) {
+        target.outputStream().use { out ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = try { read(buf) } catch (e: IOException) { throw failure(unreadable(e) ?: R.string.download_failed) }
+                if (n < 0) break
+                out.write(buf, 0, n)
+                onRead(n)
+            }
+        }
+    }
 
     private fun sha256Of(file: File): String {
         val md = java.security.MessageDigest.getInstance("SHA-256")
@@ -112,18 +138,17 @@ class FontRepository(private val context: Context) {
     private fun extractTtf(zip: File, spec: FontSpec) {
         ZipInputStream(zip.inputStream().buffered()).use { zin ->
             while (true) {
-                val e = zin.nextEntry ?: break
+                val e = try { zin.nextEntry } catch (_: IOException) { throw failure(R.string.font_unpack_failed) } ?: break
                 val name = e.name.substringAfterLast('/')
                 if (!e.isDirectory && name.endsWith(".ttf", true) &&
                     name.contains(spec.entryHint, true) && !name.contains("Italic", true)
                 ) {
-                    fileFor(spec.id).outputStream().use { zin.copyTo(it) }
+                    zin.copyInto(fileFor(spec.id), { R.string.font_unpack_failed })
                     return
                 }
-                zin.closeEntry()
             }
         }
-        throw FontFailure(context.localized(R.string.font_zip_entry_missing, spec.entryHint))
+        throw failure(R.string.font_zip_entry_missing, spec.entryHint)
     }
 
     /**
@@ -210,20 +235,15 @@ class FontRepository(private val context: Context) {
 
     /** 导入本地字体文件（TTF/OTF）：拷进 fonts 目录并校验可加载，返回生成的字体 id。 */
     suspend fun importFont(uri: android.net.Uri): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
+        val id = "user_" + java.util.UUID.randomUUID().toString().take(8)
+        val out = fileFor(id)
+        attempt(R.string.font_read_failed, cleanUp = { out.delete() }) {
             fontsDir.mkdirs()
-            val id = "user_" + java.util.UUID.randomUUID().toString().take(8)
-            val out = fileFor(id)
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                out.outputStream().use { input.copyTo(it) }
-            } ?: throw FontFailure(context.localized(R.string.font_read_failed))
-            if (runCatching { Typeface.createFromFile(out) }.getOrNull() == null) {
-                out.delete(); throw FontFailure(context.localized(R.string.font_invalid))
-            }
+            val source = try { context.contentResolver.openInputStream(uri) } catch (_: Exception) { null }
+                ?: throw failure(R.string.font_read_failed)
+            source.use { it.copyInto(out, { R.string.font_read_failed }) }
+            if (runCatching { Typeface.createFromFile(out) }.getOrNull() == null) throw failure(R.string.font_invalid)
             id
-        }.recoverCatching {
-            throw it as? FontFailure
-                ?: FontFailure(context.localized(if (it.outOfSpace()) R.string.store_failure_io else R.string.font_read_failed))
         }
     }
 

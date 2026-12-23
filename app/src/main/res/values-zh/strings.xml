@@ -465,6 +465,8 @@
     <string name="font_checksum_failed">校验失败（sha256 不匹配）</string>
     <string name="font_zip_entry_missing">压缩包内未找到匹配 \'%1$s\' 的 ttf</string>
     <string name="font_read_failed">无法读取所选文件</string>
+    <string name="font_save_failed">无法把字体保存到本机</string>
+    <string name="font_unpack_failed">下载的压缩包已损坏</string>
     <string name="font_invalid">不是有效的字体文件（需 TTF / OTF）</string>
     <!-- 危险操作的二次确认 -->
     <string name="host_delete_title">删除主机</string>
