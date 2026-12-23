@@ -459,8 +459,13 @@ impl Terminal {
             self.life.shifts = [0; 2];
         } else if self.screen.1 == alt {
             let movement = native.row_shift(after + usize::from(marker));
+            // Output only adds to a history, up to all that it can hold.
+            let cleared = self.depth(after, alt) < self.depth(self.screen.0, alt);
+            if cleared {
+                self.life.cleared = self.frames.text_version + 1;
+            }
             if let Some(delta) = movement
-                && self.depth(after, alt) >= self.depth(self.screen.0, alt)
+                && !cleared
             {
                 self.life.shifts[index] += delta as u64;
             } else {

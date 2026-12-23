@@ -300,7 +300,11 @@ int vt_write(Vt *v, void *sink, const uint8_t *p, size_t n, size_t *used) {
     // OSC can stop the write early. Bound lookahead on OSC-heavy streams.
     if (n > 4096) n = 4096;
     uint32_t boundaries = 0;
+    // The bytes that are looked at below. Any other one passes in a single step.
+    static const bool marked[256] = {[']'] = 1, [0x9d] = 1, ['P'] = 1, [0x90] = 1,
+        ['h'] = 1, ['l'] = 1, ['r'] = 1, ['c'] = 1, ['J'] = 1};
     for (size_t i = 0; i < n; i++) {
+        if (!marked[p[i]]) continue;
         // Include split ESC introducers and both single-byte forms. If
         // neither string can start, use the ordinary streaming decoder.
         if (p[i] == ']' || p[i] == 0x9d) boundaries |= GHOSTTY_TERMINAL_BOUNDARY_OSC_START;
@@ -308,12 +312,20 @@ int vt_write(Vt *v, void *sink, const uint8_t *p, size_t n, size_t *used) {
         // Stop at a possible switch final so a tracked row never measures
         // movement on a different grid. The observer decides if it switched.
         const bool screen_mode = p[i] == 'h' || p[i] == 'l' || p[i] == 'r';
-        if (p[i] != 'c' && !screen_mode) continue;
+        const bool erase = p[i] == 'J';
+        if (p[i] != 'c' && !screen_mode && !erase) continue;
+        if (erase && i > 0) {
+            // Stop after a possible clear of the history, before more output fills it again.
+            if (p[i - 1] != '3' && p[i - 1] > 0x1f && p[i - 1] != 0x7f) continue;
+            n = i + 1;
+            break;
+        }
         if (i == 0) {
             bool ground;
             if (GET(VT_GROUND, &ground)) return -1;
             if (!ground) {
                 n = 1;
+                if (erase) break;
                 if (v->primary_only && screen_mode && filter_screen_switch(v, sink, p[i])) {
                     *used = 1;
                     return 0;

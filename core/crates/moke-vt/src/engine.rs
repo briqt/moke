@@ -137,7 +137,7 @@ pub(super) struct Frames {
     binding: i64,
     detached_through: i64,
     next_id: i64,
-    text_version: i64,
+    pub(super) text_version: i64,
     view_revision: i64,
     layout_epoch: i64,
     shift: u64,

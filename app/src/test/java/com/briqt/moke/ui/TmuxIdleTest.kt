@@ -313,7 +313,7 @@ class TmuxIdleTest {
                 }
             }
             fun project() = screen.project(native, TerminalProjection(listOf(VtScrollRoute.LOCAL), true, 1u, false, "",
-                VtEngineUpdate(screen.id, 1, 1, 1, 1, 1, 1, false, resizes, 0, 0, null, emptyList(), false, false, 0u, 0u, false),
+                VtEngineUpdate(screen.id, 1, 1, 1, 1, 1, 1, false, resizes, 0, 0, 0, null, emptyList(), false, false, 0u, 0u, false),
                 Stage.READY, null, 0, null, null, "", null)) {}
             fun resize() { resizes++; project() }
             /** What the page does with a look, for one that it saw before. */

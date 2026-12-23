@@ -585,10 +585,15 @@ class TerminalScrollGestureTest {
         frame.run()
     }
 
-    /** Remote output, applied by the terminal and shown to the view before this returns. */
+    /**
+     * Remote output, applied by the terminal and shown to the view before this returns. The view is drawn as well: a
+     * program hears of the mouse only where its grid is.
+     */
     private fun output(text: String) {
         telnet.output(text)
         instrumentation.waitForIdleSync()
+        val canvas = onMain { Canvas(Bitmap.createBitmap(fixture.view.width, fixture.view.height, Bitmap.Config.ARGB_8888)) }
+        telnet.await("the grid drawn") { onMain { fixture.view.draw(canvas); fixture.view.mEmulator.isGridDrawn } }
     }
 
     private fun awaitTapConfirmation() {

@@ -43,6 +43,8 @@ internal class KernelScreen(
     private var gestureAt = -GESTURE_MILLIS
     /** A gesture asked for the next frame, or may begin with it: that one has the rows around in any case. */
     private var touched = false
+    /** When the grid last changed. Another change may follow at once and show some of the rows above. */
+    private var resizedAt = -GESTURE_MILLIS
     /** With rows around it the frame was too large. */
     private var cramped = false
     private var base: VtFrame? = null
@@ -113,6 +115,7 @@ internal class KernelScreen(
             routes == next.routes && title == next.title) return
         // Keep only persistent state. Dispatch this delivery's events below.
         state = if (update.events.isEmpty()) update else update.copy(events = emptyList())
+        if (previous != null && (update.cleared != previous.cleared || update.screenEpoch != previous.screenEpoch)) left()
         routes = next.routes
         controller.onScreenProjected()
         // A lost event changes nothing for search: the flag holds until a pass completes, and passes survive output.
@@ -213,19 +216,35 @@ internal class KernelScreen(
         return if (!sameScreen(now, then)) null else if (top == 0) 0L else top + (topShift - then.shift)
     }
 
+    /** It shows the screen as it is since that was last switched, reset or cleared. Nothing starts from another one. */
+    private fun VtFrame.current() = state?.let {
+        alternate() == it.alternate && screenEpoch() == it.screenEpoch && textVersion() >= it.cleared
+    } == true
+    /** What may be set to other rows or another size: the newest one first, unless it may not have what is read. */
+    private fun images() = listOfNotNull(base, shown.takeIf { it !== base }).filter { it.current() }
+        .sortedBy { top != 0 && !it.placed && rowIn(it)?.let { at -> it.holds(at, fraction) } != true }
+    /** A whole screen that was left may stay as it is drawn until the next one is here: an empty view would flash. */
+    private fun remains() = shown?.takeIf { it.fits() && !it.fitted }
+
+    /** Nothing reads out what is drawn any more, and an earlier frame that was cut for another size goes. */
+    private fun left() {
+        drawnRows = null
+        describe()
+        controller.view?.onEngineScreenLeft()
+        if (remains() == null) controller.view?.invalidate()
+    }
+
     /**
      * The frame to draw, set to the viewport: the newest one that has its rows, which may be the one drawn last. With
      * neither, a gesture that got ahead stops at the closest row that one of them has, and otherwise what is drawn
      * stays as it is until the rows are here.
      */
-    private fun front(): VtFrame? {
-        val newest = base ?: return null
-        val last = shown?.takeIf {
-            it !== newest && it.columns() == size.columns && it.terminalRows() == size.rows
-        }
-        val rows = listOfNotNull(newest, last).mapNotNull { image -> rowIn(image)?.let { image to it } }
-        rows.firstOrNull { (image, at) -> image.show(at, fraction) }?.let { return it.first }
-        if (!scrolling || rows.isEmpty()) return last ?: newest
+    private fun front(images: List<VtFrame>): VtFrame {
+        val rows = images.filter { it.fits() }.mapNotNull { image -> rowIn(image)?.let { image to it } }
+        rows.firstOrNull { (image, at) -> image.show(at, fraction) }?.let { return it.first.also { image -> image.placed = true } }
+        // Unless it was set to another height meanwhile, and there was no frame of that.
+        if (!scrolling || rows.isEmpty()) return (images.firstOrNull { it === shown && it.fits() } ?: images.first())
+            .also { if (it.fitted) fit(it, size.rows) }
         val (image, at) = rows.minBy { (image, at) -> abs(at + fraction - image.nearest(at)) }
         image.show(image.nearest(at), 0f)
         return image
@@ -263,11 +282,16 @@ internal class KernelScreen(
                     val owner = binding
                     val old = if (full) null else base
                     full = false
-                    val around = touched || SystemClock.uptimeMillis() - gestureAt < GESTURE_MILLIS
+                    val time = SystemClock.uptimeMillis()
+                    val more = when {
+                        touched || time - gestureAt < GESTURE_MILLIS -> margin()
+                        time - resizedAt < GESTURE_MILLIS -> minOf(STEP_ROWS, margin())
+                        else -> 0
+                    }
                     touched = false
-                    val more = if (around) margin() else 0
                     val row = top
                     val offset = fraction
+                    val counted = state?.historyGeneration
                     val first = minOf(row, maxOf(row - more, -(state?.history ?: 0)))
                     val extra = minOf(-first, row - first + (if (offset > 0f) 1 else 0) + more)
                     val shift = if (row == 0) null else topShift
@@ -285,11 +309,15 @@ internal class KernelScreen(
                         base = image
                         val at = row + if (shift == null) 0L else shift - image.stamp.shift
                         if (!image.show(at, offset)) image.show(image.nearest(at), 0f)
+                        image.placed = image.historyGeneration() == counted
                         // The viewport may have gone back meanwhile to rows that only the frame before had.
                         if ((row != top || offset != fraction) && !holds(0)) dirty = true
                         val view = controller.view
                         // What is on the screen keeps its rows until the next draw: only the new frame is set here.
-                        if (rowIn(image)?.let { image.show(it, fraction) } == true) view?.onEngineFrameInstalled(image)
+                        if (rowIn(image)?.let { image.show(it, fraction) } == true) {
+                            image.placed = true
+                            view?.onEngineFrameInstalled(image)
+                        }
                         view?.invalidate()
                     } catch (cancel: CancellationException) { throw cancel }
                     catch (failure: Exception) {
@@ -305,6 +333,12 @@ internal class KernelScreen(
                                 // Only a new viewport or screen update can make this frame fit.
                                 if (!oversized) transport.frameTooLarge()
                                 oversized = true
+                                // Nothing would take the place of one that is kept for the time being.
+                                if (images().firstOrNull()?.fits() != true) {
+                                    base = null
+                                    shown = null
+                                    left()
+                                }
                             }
                             old != null -> dirty = true
                             failure is VtException.FrameBusy || failure is VtException.Stale -> {
@@ -325,15 +359,40 @@ internal class KernelScreen(
     override fun frame(binding: Long, top: Int, fraction: Float): DrawSource? {
         viewport(binding, top, fraction)
         if (this.binding != binding || dead) return null
-        val newest = base ?: return null
-        if (newest.columns() != size.columns || newest.terminalRows() != size.rows) return null
-        val image = front() ?: return null
+        val images = images()
+        val image = (if (images.isEmpty()) remains() else if (images[0].fits()) front(images) else null) ?: return null
         image.phase = !blink || blinkOn
         return image
     }
+    private fun VtFrame.fits() = columns() == size.columns && terminalRows() == size.rows
+
+    override fun earlierFrame(binding: Long): DrawSource? {
+        if (this.binding != binding || dead) return null
+        val image = images().firstOrNull()
+        // Then nothing is drawn, and what was does not come back.
+        if (image == null) shown = null
+        image?.phase = !blink || blinkOn
+        return image
+    }
+    override fun fit(frame: DrawSource, rows: Int) {
+        val image = frame as VtFrame
+        if (top == 0) return image.fit(rows, null, 0f)
+        // Once the engine has the new size its rows are others than these, and what is read stays where it is drawn.
+        val row = rowIn(image)
+        if (row != null) image.placed = true
+        image.fit(rows, row ?: image.firstRow().toLong(), if (row == null) image.fraction() else fraction)
+    }
+
+    override fun isGridDrawn() = drawn?.let { it.fits() && !it.fitted } == true
+
     override fun displayed(frame: DrawSource) {
         val image = frame as? VtFrame ?: return
         if (image !== base && image !== shown) return
+        if (!image.fits() || !image.current()) {
+            // Another one is about to come, and until then nothing reads this one out.
+            shown = image
+            return
+        }
         val row = rowIn(image)?.let { image.firstRow() + (top - it).toInt() }
         val said = Triple(image.stamp.textVersion, row, image.rowCount())
         val same = shown != null && drawnRows == said
@@ -405,7 +464,7 @@ internal class KernelScreen(
         override fun getHistoryGeneration() = state?.historyGeneration ?: 0
     }
     override fun visibleText(firstRow: Int): String {
-        val image = shown?.takeIf { firstRow != TerminalEngine.NOT_DRAWN && drawnRow == firstRow } ?: return ""
+        val image = drawn?.takeIf { firstRow != TerminalEngine.NOT_DRAWN && drawnRow == firstRow } ?: return ""
         return (image.firstRow() until image.firstRow() + image.rowCount())
             .joinToString("\n") { image.line(it).text() }
     }
@@ -419,6 +478,7 @@ internal class KernelScreen(
     override fun getResizeSequence() = resizeSequence
     fun resize(columns: Int, rows: Int, cellWidth: Int, cellHeight: Int) {
         size = VtSize(columns, rows, cellWidth, cellHeight)
+        resizedAt = SystemClock.uptimeMillis()
         cramped = false
         val next = VtMutation.Resize(size)
         val owner = binding
@@ -507,8 +567,8 @@ internal class KernelScreen(
         private set
     /** Called after each drawn frame. */
     var onHeldFrame: (() -> Unit)? = null
-    /** The frame last drawn, whose own rows and columns name gesture cells. */
-    val drawn: VtFrame? get() = shown?.takeIf { it.binding() == binding }
+    /** The frame last drawn, whose own rows and columns name gesture cells. None while it is of a screen that was left. */
+    val drawn: VtFrame? get() = shown?.takeIf { it.binding() == binding && it.current() }
     private var serial = 0uL
     /** The last gesture serial allocated; any press, drag or clear advances it. */
     val gestures get() = serial
@@ -535,6 +595,8 @@ internal class KernelScreen(
         private const val MAX_CELLS = 1_048_576
         /** Longer than a finger that goes on scrolling rests between two moves. */
         private const val GESTURE_MILLIS = 500L
+        /** More than the height of a view changes by from one refresh to the next while it is animated. */
+        private const val STEP_ROWS = 8
         private const val REST_MILLIS = 100L
 
         /** A found row on the projected screen: [row] is meaningful only when [placement] is [Search.PLACE]. */

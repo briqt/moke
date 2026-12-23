@@ -904,12 +904,15 @@ open class TerminalController(
     /** A cell of the frame on screen, in that frame's own rows and columns. */
     private fun cell(v: TerminalView, frame: DrawSource, x: Float, y: Float): IntArray = intArrayOf(
         v.frameRowAt(frame, y).coerceIn(frame.firstRow(), frame.firstRow() + frame.rowCount() - 1),
-        v.getCursorX(x).coerceIn(0, frame.columns() - 1),
+        v.frameColumnAt(frame, x).coerceIn(0, frame.columns() - 1),
     )
 
     /** Sends a tap or long press on the drawn frame. False if nothing was sent. */
     private fun press(v: TerminalView, screen: KernelScreen, e: MotionEvent, hold: Boolean): Boolean {
         val frame = screen.drawn ?: return false
+        // A frame of another size may leave some of the view empty.
+        if (!screen.isGridDrawn() && (v.frameRowAt(frame, e.y) >= frame.firstRow() + frame.rowCount() ||
+                v.frameColumnAt(frame, e.x) >= frame.columns())) return false
         val (row, col) = cell(v, frame, e.x, e.y)
         val origin = contentPosition(frame)
         val binding = v.bindingGeneration
