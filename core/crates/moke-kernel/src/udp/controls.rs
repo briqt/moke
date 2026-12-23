@@ -335,7 +335,11 @@ impl Refresh {
         let (reply, rx) = oneshot::channel();
         (
             Self {
-                request: Request { id, path: id },
+                request: Request {
+                    id,
+                    path: id,
+                    needed: id == 1,
+                },
                 reply,
             },
             rx,

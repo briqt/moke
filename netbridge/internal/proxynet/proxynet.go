@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/briqt/moke/netbridge/internal/codes"
@@ -484,6 +485,19 @@ func (c Config) AssociateUDP(ctx context.Context) (*Association, error) {
 		a.Close()
 	}()
 	return a, nil
+}
+
+// Denied reports whether err, from AssociateUDP, is the proxy's own answer: it
+// refused the association or the login, or hung up instead of answering, as
+// proxies do that limit how many an account may hold. False if the proxy could
+// not be reached or did not answer in time.
+func Denied(err error) bool {
+	var e *codes.Error
+	if errors.As(err, &e) {
+		return e.Code == codes.ProxyNoUDP || e.Code == codes.ProxyAuth
+	}
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
 }
 
 func socks5Greeting(conn net.Conn, user, password string) error {

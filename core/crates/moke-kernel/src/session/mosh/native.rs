@@ -252,7 +252,7 @@ impl Setup {
         self.route.background = true;
         let mut backend = 1;
         while let Some(mut pending) = requests.recv().await {
-            let request = pending.request.id;
+            let udp::Request { id, needed, .. } = pending.request;
             let mut retry = false;
             let usable = loop {
                 let attempt = async {
@@ -262,7 +262,8 @@ impl Setup {
                     lease
                         .refresh_local(
                             backend,
-                            request,
+                            id,
+                            needed,
                             self.session.relay_session(),
                             &mut self.route,
                         )

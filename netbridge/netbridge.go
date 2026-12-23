@@ -236,13 +236,16 @@ func StartLocalRelay(id string, port int, localAuth []byte) error {
 // opens another socket; the same request with another backend, or an older
 // request, is refused. A backend already replaced, also after a failed read, is
 // not replaced again; while the current one is itself being replaced, the
-// request waits for that replacement. It returns the sequence of the backend in use once
+// request waits for that replacement. needed says that the client sends nothing
+// until the backend was replaced: where the proxy denies another association
+// beside the current one, the current one then ends first. Otherwise a refresh
+// that fails leaves it as it is. It returns the sequence of the backend in use once
 // settled, or 0 while the replacement is still in progress (ask again with the
 // same request); an error means the request settled without a new backend, and
 // INVALID_ARGUMENT that it no longer applies and nothing was opened. The wait
 // is bounded from the call, not a guarantee for the whole call.
-func RefreshLocalRelay(id string, backend int64, request int64) (int64, error) {
-	return defaultBridge.refreshLocalUDPRelay(id, backend, request)
+func RefreshLocalRelay(id string, backend int64, request int64, needed bool) (int64, error) {
+	return defaultBridge.refreshLocalUDPRelay(id, backend, request, needed)
 }
 
 func CloseUDPRelay(id string) error { return defaultBridge.closeUDPRelay(id) }

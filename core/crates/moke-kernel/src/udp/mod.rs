@@ -298,7 +298,11 @@ impl Driver {
             if refreshed {
                 backend.blocked = false;
             }
-            if let Some(request) = backend.schedule.start(now.elapsed, self.path, reply) {
+            let needed = backend.blocked;
+            if let Some(request) = backend
+                .schedule
+                .start(now.elapsed, self.path, reply, needed)
+            {
                 let (tx, rx) = oneshot::channel();
                 backend
                     .requests

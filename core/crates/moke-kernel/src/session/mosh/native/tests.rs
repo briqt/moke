@@ -555,6 +555,10 @@ async fn exercise(case: Scenario) {
                     let refresh = |c: &NetCall| matches!(c, NetCall::RefreshLocalRelay { .. });
                     let first = bridge.wait(1, Duration::from_secs(4), refresh).await;
                     let first = first.expect("no refresh")[0];
+                    assert!(matches!(
+                        bridge.call(first),
+                        Some(NetCall::RefreshLocalRelay { needed: true, .. })
+                    ));
                     assert_eq!(sent(), 0);
                     bridge.reply(first, NetReply::Backend(2));
                     while sent() == 0 {
@@ -641,6 +645,10 @@ async fn exercise(case: Scenario) {
                 }
                 assert_eq!(bridge.call(first), bridge.call(second));
                 assert!(matches!(
+                    bridge.call(second),
+                    Some(NetCall::RefreshLocalRelay { needed: true, .. })
+                ));
+                assert!(matches!(
                     reply.try_recv(),
                     Err(oneshot::error::TryRecvError::Empty)
                 ));
@@ -658,6 +666,7 @@ async fn exercise(case: Scenario) {
                         Some(NetCall::RefreshLocalRelay {
                             backend: 1,
                             request: 2,
+                            needed: false,
                             ..
                         })
                     ));
@@ -682,6 +691,7 @@ async fn exercise(case: Scenario) {
                     Some(NetCall::RefreshLocalRelay {
                         backend: 3,
                         request: 2,
+                        needed: false,
                         ..
                     })
                 ));

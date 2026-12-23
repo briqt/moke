@@ -15,6 +15,9 @@ pub(super) const INTERVAL: u64 = 10_000;
 pub struct Request {
     pub id: u64,
     pub path: u64,
+    /// Nothing is sent until a refresh succeeds, so the current backend is
+    /// of no more use to this end.
+    pub needed: bool,
 }
 
 #[derive(Default)]
@@ -45,7 +48,7 @@ impl Refresh {
             .then(|| self.next.max(self.needed_at(path, replied)))
     }
 
-    pub fn start(&mut self, now: u64, path: u64, replied: u64) -> Option<Request> {
+    pub fn start(&mut self, now: u64, path: u64, replied: u64, needed: bool) -> Option<Request> {
         if now < self.due(path, replied)? {
             return None;
         }
@@ -53,6 +56,7 @@ impl Refresh {
         let request = Request {
             id: self.serial,
             path,
+            needed,
         };
         self.next = now.saturating_add(INTERVAL);
         self.pending = Some(request);

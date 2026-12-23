@@ -115,13 +115,86 @@ func loopbackFrame(key []byte, source, relay uint16, datagram []byte) []byte {
 	return mac.Sum(append([]byte{1}, datagram...))
 }
 
+// soloProxy lets one UDP association at a time through to the SOCKS5 server at
+// upstream. Beside it, another is refused, or cut off without an answer. counts
+// returns how many were let through and how many were not.
+func soloProxy(t *testing.T, upstream string, cut bool) (address string, counts func() [2]int) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	var mu sync.Mutex
+	var seen [2]int
+	open := false
+	serve := func(conn net.Conn) {
+		defer conn.Close()
+		greeting, request := make([]byte, 3), make([]byte, 10)
+		if _, err := io.ReadFull(conn, greeting); err != nil {
+			return
+		}
+		conn.Write([]byte{5, 0})
+		if _, err := io.ReadFull(conn, request); err != nil {
+			return
+		}
+		mu.Lock()
+		denied := open
+		if denied {
+			seen[1]++
+		} else {
+			seen[0]++
+			open = true
+		}
+		mu.Unlock()
+		if denied {
+			if !cut {
+				conn.Write([]byte{5, 2, 0, 1, 0, 0, 0, 0, 0, 0})
+			}
+			return
+		}
+		defer func() {
+			mu.Lock()
+			open = false
+			mu.Unlock()
+		}()
+		up, err := net.Dial("tcp", upstream)
+		if err != nil {
+			return
+		}
+		defer up.Close()
+		up.Write(greeting)
+		if _, err := io.ReadFull(up, make([]byte, 2)); err != nil {
+			return
+		}
+		up.Write(request)
+		go io.Copy(conn, up)
+		io.Copy(io.Discard, conn)
+	}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go serve(conn)
+		}
+	}()
+	return ln.Addr().String(), func() [2]int {
+		mu.Lock()
+		defer mu.Unlock()
+		return seen
+	}
+}
+
 func TestLocalRelayRefreshReplacesASilentBackend(t *testing.T) {
-	for _, kind := range []string{"tailnet", "socks5"} {
+	for _, kind := range []string{"tailnet", "socks5", "one association", "one association, cut off"} {
 		t.Run(kind, func(t *testing.T) {
 			tb := newTestBridge(t)
 			t.Cleanup(func() { tb.relays.CloseAll() })
 			server := newMutedServer(t)
 			target := "127.0.0.1"
+			var counts func() [2]int
 			switch kind {
 			case "tailnet":
 				target = "100.64.0.2"
@@ -143,6 +216,19 @@ func TestLocalRelayRefreshReplacesASilentBackend(t *testing.T) {
 				go (&socks5.Server{Logf: logger.Discard, Username: "u", Password: "p"}).Serve(ln)
 				host, port, _ := net.SplitHostPort(ln.Addr().String())
 				if err := tb.startProxy(fmt.Sprintf(`{"id":"net","type":"socks5","host":%q,"port":%s,"username":"u","password":"p"}`, host, port)); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				ln, err := net.Listen("tcp", "127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { ln.Close() })
+				go (&socks5.Server{Logf: logger.Discard}).Serve(ln)
+				var address string
+				address, counts = soloProxy(t, ln.Addr().String(), kind == "one association, cut off")
+				_, port, _ := net.SplitHostPort(address)
+				if err := tb.startProxy(fmt.Sprintf(`{"id":"net","type":"socks5","host":"127.0.0.1","port":%s}`, port)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -197,8 +283,14 @@ func TestLocalRelayRefreshReplacesASilentBackend(t *testing.T) {
 			if a := server.next(t); a.from != old.from || !bytes.Equal(a.data, d2) {
 				t.Fatalf("second datagram %v", a)
 			}
-			if backend, err := tb.refreshLocalUDPRelay("r", 1, 1); err != nil || backend != 2 {
+			// The client is waiting for the replacement, whatever that takes.
+			if backend, err := tb.refreshLocalUDPRelay("r", 1, 1, true); err != nil || backend != 2 {
 				t.Fatalf("refresh = %d, %v", backend, err)
+			}
+			if counts != nil {
+				if n := counts(); n[0] != 2 || n[1] == 0 {
+					t.Fatalf("associations let through and denied: %v", n)
+				}
 			}
 			d3 := send(3)
 			if a := server.next(t); a.from == old.from || !bytes.Equal(a.data, d3) {
@@ -215,10 +307,10 @@ func TestLocalRelayRefreshReplacesASilentBackend(t *testing.T) {
 				t.Fatalf("reopens = %d", tb.relays.Reopens())
 			}
 			// Asking again for the replaced backend opens nothing.
-			if backend, err := tb.refreshLocalUDPRelay("r", 1, 1); err != nil || backend != 2 || tb.relays.Reopens() != 1 {
+			if backend, err := tb.refreshLocalUDPRelay("r", 1, 1, true); err != nil || backend != 2 || tb.relays.Reopens() != 1 {
 				t.Fatalf("repeat = %d, %v", backend, err)
 			}
-			if _, err := tb.refreshLocalUDPRelay("r", 0, 2); codeOf(t, err) != codes.InvalidArgument {
+			if _, err := tb.refreshLocalUDPRelay("r", 0, 2, true); codeOf(t, err) != codes.InvalidArgument {
 				t.Fatal("refresh without a backend accepted")
 			}
 
@@ -229,7 +321,7 @@ func TestLocalRelayRefreshReplacesASilentBackend(t *testing.T) {
 			if err := tb.closeUDPRelay("r"); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := tb.refreshLocalUDPRelay("r", 2, 2); codeOf(t, err) != codes.InvalidArgument {
+			if _, err := tb.refreshLocalUDPRelay("r", 2, 2, true); codeOf(t, err) != codes.InvalidArgument {
 				t.Fatal("refreshed a closed relay")
 			}
 			if tb.leaseCount("net") != 0 {
@@ -344,7 +436,7 @@ func TestProxyHandshakesBlockNoOtherRelayAndCloseReleasesOnce(t *testing.T) {
 	wait(handshaking, "the second relay never reached the proxy")
 	refreshed := make(chan error, 1)
 	go func() {
-		_, err := tb.refreshLocalUDPRelay("r", 1, 1)
+		_, err := tb.refreshLocalUDPRelay("r", 1, 1, true)
 		refreshed <- err
 	}()
 	wait(handshaking, "the refresh waited for another relay's handshake")
