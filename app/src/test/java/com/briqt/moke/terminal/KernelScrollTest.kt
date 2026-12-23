@@ -7,6 +7,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.View
 import android.view.accessibility.AccessibilityManager
 import android.widget.FrameLayout
 import androidx.test.core.app.ApplicationProvider
@@ -547,7 +548,7 @@ class KernelScrollTest {
     }
 
     /** Shows the terminal in a view of a window. */
-    private suspend fun Hand.shown(test: suspend (TerminalView) -> Unit) {
+    private suspend fun Hand.shown(test: suspend (Activity, TerminalView) -> Unit) {
         val window = Robolectric.buildActivity(Activity::class.java).setup()
         val view = TerminalView(window.get(), null)
         try {
@@ -557,7 +558,7 @@ class KernelScrollTest {
             window.get().setContentView(view, FrameLayout.LayoutParams(600, 400))
             view.layout(0, 0, 600, 400)
             view.attachSession(session.session)
-            test(view)
+            test(window.get(), view)
         } finally {
             session.controller.view = null
             window.pause().stop().destroy()
@@ -566,7 +567,7 @@ class KernelScrollTest {
 
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test(timeout = 60_000) fun outputIsDrawnOnceItsFrameIsHereAndNotBefore() = terminal(400) {
-        shown { view ->
+        shown { _, view ->
             val canvas = Canvas(Bitmap.createBitmap(600, 400, Bitmap.Config.ARGB_8888))
             until("the size of the view") { view.draw(canvas); screen.drawn?.terminalRows() == screen.rows && settled() }
             gated { gate, now ->
@@ -583,6 +584,37 @@ class KernelScrollTest {
                 view.draw(canvas)
                 assertTrue(checkNotNull(screen.drawn).stamp.frameId > before.stamp.frameId)
                 assertFalse(gate.onMain)
+            }
+        }
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test(timeout = 60_000) fun aWindowNobodySeesHasItsFrameWhenItIsBack() = terminal(400) {
+        shown { activity, view ->
+            val canvas = Canvas(Bitmap.createBitmap(600, 400, Bitmap.Config.ARGB_8888))
+            until("the size of the view") { view.draw(canvas); screen.drawn?.terminalRows() == screen.rows && settled() }
+            end()
+            until("the end") { !session.session.isRunning }
+            gated { gate, now ->
+                // The way an activity that stops hides its window.
+                activity.window.decorView.visibility = View.INVISIBLE
+                until("a hidden window") { view.windowVisibility != View.VISIBLE }
+                for (step in 1L..3L) {
+                    screen.project(gate, now.copy(update = now.update.copy(textVersion = now.update.textVersion + step)))
+                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+                    yield()
+                    assertTrue(settled())
+                }
+                assertEquals(0, gate.asked.size)
+                // The application starts before its window shows.
+                TerminalAlerts.onAppStarted()
+                try {
+                    soon("the frame") { gate.asked.size == 1 && settled() }
+                    screen.project(gate, now)
+                    soon("the next one") { gate.asked.size == 2 && settled() }
+                } finally {
+                    TerminalAlerts.resetVisibilityForTest()
+                }
             }
         }
     }
