@@ -7,6 +7,7 @@
 use crate::{Error, Result};
 use prost::encoding::{self, WireType};
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct Instruction {
     pub old: u64,
     pub new: u64,

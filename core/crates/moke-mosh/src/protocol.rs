@@ -55,6 +55,7 @@ struct Candidate {
 }
 
 /// A validated instruction with its display operations decoded off the I/O path.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct Decoded {
     reception: Reception,
     changes: Vec<crate::Change>,
@@ -63,6 +64,15 @@ pub struct Decoded {
 impl crate::Assembly {
     pub fn expand(self) -> Result<Decoded> {
         Decoded::new(self.decode()?)
+    }
+
+    /// Expands a small datagram that holds little, which takes a short time
+    /// whatever a peer puts in. Everything else comes back for `expand`.
+    pub fn glance(self) -> std::result::Result<Result<Decoded>, Self> {
+        match self.peek() {
+            Some(reception) => Ok(reception.and_then(Decoded::new)),
+            None => Err(self),
+        }
     }
 }
 

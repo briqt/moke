@@ -50,6 +50,7 @@ pub struct Update<'a> {
     pub changes: &'a [Change],
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub enum Change {
     Draw(Vec<u8>),
     Resize(Grid),

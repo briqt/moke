@@ -739,7 +739,9 @@ async fn the_lease_key_stays_while_the_driver_may_still_answer() {
 
 #[tokio::test(start_paused = true)]
 async fn cpu_timeout_preserves_the_offer_and_requires_a_final_receipt() {
-    for abandon in [false, true] {
+    // A small state is read without a slot, and only the screen it changes
+    // has to wait. One that holds a lot waits with all of it.
+    for (abandon, state) in [(false, TAIL), (true, TAIL), (false, WIDE), (true, WIDE)] {
         bounded(async {
             let (pools, socket, mut driver, mut client, budget) = setup(None).await;
             let remote = socket.local_addr().unwrap();
@@ -760,7 +762,7 @@ async fn cpu_timeout_preserves_the_offer_and_requires_a_final_receipt() {
                 // A stranded slot refuses immediately instead of queuing.
                 holder.revoke();
             }
-            driver.receive(Ok((P2_0.len(), remote)), P2_0, true, sample(&*driver.clock), facts);
+            driver.receive(Ok((state.len(), remote)), state, true, sample(&*driver.clock), facts);
             assert!(driver.assembly.is_some());
             let scenario = async {
                 advance(Duration::from_millis(9999)).await;
@@ -814,6 +816,144 @@ async fn cpu_timeout_preserves_the_offer_and_requires_a_final_receipt() {
         })
         .await;
     }
+}
+
+/// Pauses the link when the time is asked for the `left`th time from now.
+struct PausingClock {
+    clock: Arc<dyn Clock>,
+    control: Control,
+    left: std::sync::atomic::AtomicUsize,
+}
+
+impl Clock for PausingClock {
+    fn sample(&self) -> Sample {
+        if self.left.fetch_sub(1, std::sync::atomic::Ordering::Relaxed) == 1 {
+            // Whoever asks may hold the lock that this needs. The test then
+            // fails for want of a pause instead of standing still.
+            let (control, (done, paused)) = (self.control.clone(), std::sync::mpsc::channel());
+            std::thread::spawn(move || {
+                control.suspend();
+                let _ = done.send(());
+            });
+            let _ = paused.recv_timeout(Duration::from_secs(1));
+        }
+        self.clock.sample()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pause_right_after_the_first_shutdown_holds_back_no_waiting_write() {
+    bounded(async {
+        let (pools, socket, mut driver, mut client, _) = setup(None).await;
+        let remote = socket.local_addr().unwrap();
+        let facts = *driver.ports.facts.borrow();
+        for bytes in [P1_0, P1_1] {
+            driver.receive(Ok((bytes.len(), remote)), bytes, true, sample(&*driver.clock), facts);
+        }
+        let filled = async {
+            let Event::Paint(screen) = client.reader.next().await else {
+                panic!("missing paint")
+            };
+            assert!(screen.present(GRID, None, |_| Ok(())).unwrap());
+            let all = Write::Keys(Zeroizing::new(vec![1; 1 << 20]));
+            client.writer.send(all).await.unwrap();
+        };
+        tokio::select! {
+            _ = driver.drive(&pools) => panic!("early exit"),
+            () = filled => (),
+        }
+        let more = client.writer.send(Write::Keys(Zeroizing::new(vec![2])));
+        tokio::pin!(more);
+        let turns = |n| async move {
+            for _ in 0..n {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            _ = driver.drive(&pools) => panic!("early exit"),
+            _ = &mut more => panic!("the write was not held"),
+            () = turns(100) => (),
+        }
+        assert!(driver.write.is_some());
+        // The turn that reads the shutdown is the first to ask for the time.
+        driver.receive(Ok((P2_0.len(), remote)), P2_0, true, sample(&*driver.clock), facts);
+        driver.clock = Arc::new(PausingClock {
+            clock: driver.clock.clone(),
+            control: client.control.clone(),
+            left: 2.into(),
+        });
+        tokio::select! {
+            _ = driver.drive(&pools) => panic!("early exit"),
+            result = &mut more => assert_eq!(result, Err(Error::Closed)),
+            () = turns(100) => panic!("the write waits for the pause to end"),
+        }
+        assert!(client.control.0.borrow().paused);
+        assert!(matches!(client.reader.draining.try_recv(), Ok(())));
+    })
+    .await;
+}
+
+/// Lets the driver run until it waits for something or for its next turn.
+async fn poll(run: &mut std::pin::Pin<&mut impl Future>) {
+    std::future::poll_fn(|cx| {
+        assert!(run.as_mut().poll(cx).is_pending(), "early exit");
+        std::task::Poll::Ready(())
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_flood_of_small_states_holds_up_no_key_and_no_close() {
+    bounded(async {
+        let (pools, socket, driver, mut client, _) = setup(None).await;
+        let (_, _socket, quiet, mut other, _) = setup(None).await;
+        let trace = Arc::new(Trace::default());
+        let driver = driver.observed(trace.clone());
+        let read = || trace.received.load(std::sync::atomic::Ordering::Relaxed);
+        let run = driver.run(&pools);
+        tokio::pin!(run);
+        let mut states = QUIET.iter().map(|state| unhex(state));
+        let first = async {
+            let local = packet(&socket, 0).await;
+            socket.send_to(&states.next().unwrap(), local).await.unwrap();
+            let Event::Paint(screen) = client.reader.next().await else {
+                panic!("missing paint")
+            };
+            assert!(screen.present(GRID, None, |_| Ok(())).unwrap());
+            local
+        };
+        let local = tokio::select! {
+            _ = &mut run => panic!("early exit"),
+            local = first => local,
+        };
+        for state in states {
+            socket.send_to(&state, local).await.unwrap();
+        }
+        // The socket is known to be readable before the driver goes on.
+        for _ in 0..200 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(read(), 1);
+        // It lets the others have their turn after a few states.
+        poll(&mut run).await;
+        assert!((2..=9).contains(&read()), "{} at once", read());
+        let quiet = quiet.run(&pools);
+        tokio::pin!(quiet);
+        let key = || Write::Keys(Zeroizing::new(b"k".to_vec()));
+        let sent = tokio::select! {
+            biased;
+            _ = &mut run => panic!("early exit"),
+            _ = &mut quiet => panic!("early exit"),
+            sent = async {
+                tokio::join!(client.writer.send(key()), other.writer.send(key()))
+            } => sent,
+        };
+        assert_eq!(sent, (Ok(()), Ok(())));
+        client.control.close();
+        poll(&mut run).await;
+        assert_eq!(client.reader.end.try_recv(), Ok(Err(Error::Closed)));
+    })
+    .await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -891,6 +1031,23 @@ const P1_1: &[u8] = &[
     128, 0, 0, 0, 0, 0, 0, 1, 130, 42, 99, 197, 196, 110, 168, 103, 177, 35, 254, 91, 161, 9, 208,
     8, 223, 21, 22, 145, 45, 54, 83, 165, 230, 53, 220, 81, 180, 28, 207, 0, 56, 228, 41, 131, 231,
     105, 35, 31, 28, 155, 148, 192, 108, 65, 38, 98, 155, 67, 49, 244, 31, 70, 27, 180,
+];
+// Instead of group two: "tail" alone, and the same before 4500 letters. Both
+// are small datagrams.
+const TAIL: &[u8] = &[
+    128, 0, 0, 0, 0, 0, 0, 2, 58, 236, 40, 86, 57, 42, 184, 115, 144, 240, 117, 176, 149, 96,
+    189, 139, 80, 198, 176, 147, 164, 139, 113, 198, 123, 23, 205, 3, 205, 5, 19, 213, 49, 62,
+    255, 216, 24, 165, 239, 186, 84, 124, 224, 196, 122, 80, 202, 214, 145, 73, 220, 249, 165,
+    93, 231, 72, 183, 88, 200, 69, 71, 152, 142, 79,
+];
+const WIDE: &[u8] = &[
+    128, 0, 0, 0, 0, 0, 0, 2, 58, 236, 40, 86, 57, 42, 184, 115, 144, 240, 117, 176, 149, 96,
+    189, 139, 179, 54, 232, 171, 193, 149, 60, 195, 197, 172, 0, 20, 179, 124, 69, 251, 190,
+    215, 87, 115, 252, 195, 167, 3, 126, 197, 70, 172, 250, 22, 106, 75, 124, 134, 189, 53, 80,
+    74, 158, 253, 215, 189, 97, 163, 94, 126, 200, 62, 176, 180, 141, 144, 36, 98, 61, 237, 138,
+    29, 47, 55, 148, 24, 66, 69, 58, 248, 20, 90, 212, 208, 154, 166, 240, 114, 58, 106, 229, 4,
+    105, 64, 105, 213, 56, 107, 126, 213, 252, 255, 11, 194, 32, 193, 145, 194, 132, 255, 6,
+    146, 122, 221, 131,
 ];
 const P2_0: &[u8] = &[
     128, 0, 0, 0, 0, 0, 0, 2, 243, 56, 9, 232, 125, 8, 94, 72, 196, 139, 87, 149, 109, 249, 80, 28,
@@ -1192,3 +1349,37 @@ async fn health_tracks_elapsed_progress_and_resume_even_without_a_paint_receipt(
     })
     .await;
 }
+
+pub(crate) fn unhex(text: &str) -> Vec<u8> {
+    let digits = (0..text.len()).step_by(2);
+    digits
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// Datagrams of a server for the test key. The first draws `A`, the others are
+/// the states it goes on sending every three seconds with nothing to show.
+/// Each acknowledges as many datagrams as came from the client before it.
+pub(crate) const QUIET: [&str; 21] = [
+    "80000000000000001197e0e2885a171275a68889756f507f38ce376afde2c9c05f50b0af0809b4690afecf651234ecdcafd4c93c8e4dbbd63f483dfde1fd4b28bb0356",
+    "80000000000000013e872d9e71ef44d1e01a1ba155ea8d21775424204ce126c7fafcd72f865b1bfd6c7d1469bb2b1bc2d0e037f6b90c1be20826762e",
+    "80000000000000023aec2856392ab87390f075b09560bd8bbaf9b6fa0c2762f707ebae228359f05e716375c46c5f123b53c5577911726d6faca9ecb9",
+    "8000000000000003485f486883334c4b375ae898f8b49d86092f2e50340d571635561c4aa3cb6c98ea7fb5a577f7c65c1fb1f671926fa4ae692fe689",
+    "800000000000000488f1c7c34b50e7796f4c582c47fc28903506e611c2aa155175f6f5f090e3cb3fc506b2c5f250cb2f672266970c48bdabe4280391",
+    "8000000000000005f717267101920a55b88fb72576c969b55e45e0c5adb1d6d20fec4131d2d4b3d9dc12f16a9da2e03f04aeafeff5e31c61c86424bf",
+    "80000000000000065e913994f51b10eb7e333e06ec010135a1d1226dff37be61623f0ef837e3b8a3f7f553f376355626fe32debc6325864ebfcbadd8",
+    "80000000000000072bc6b3eeda6ac8367ced9a6694d512bc37b306ad51b6c762515e068ad256f737eec4f52afd5970dfc1bf61d43205d1e041460865",
+    "8000000000000008d565fb9075684705d14d2a2c1974366cef7043305cf42bde49a06ea1060e0541de289db45bca0aa7dc9d4632ea0b56e1f2af0273",
+    "8000000000000009b44f6af3041d29d17f28f273f60db4d793484917ebe52f9b064d4b60ca9713b1526fb1c97ec99a67b0a5c9512b95f811d8aad360",
+    "800000000000000a12b03840226ebc56c8a4498385bd81937afee71db30d302aa7598280dc4b0268ff4ac62bd8c4c5d7a2b1df0110a4b93151fe2365",
+    "800000000000000b7d7a7671819883c3b7dae79628ca8e4149f4e4f9d05be6fe64e703b3e77bc3d00020118083c5c7b9636fa8d9b71de604e993d11e",
+    "800000000000000c72d5ff17816647c50242d49348d59e460b6f174536551702d21ef17a2cd0445289d594cc80df0876996c56eacab69668f4318004",
+    "800000000000000d8d1b4c6b72e17306b0ee1777cf604897f9fed745f7e8258d2b261650eede2c11991762bd9458af0f0a9846ec7d37eadf71722c15",
+    "800000000000000e97a34515981fbb8dd54b8ef025c1e870e493d18b2f65e1d98691a317d9be14075faccc254eb017e14f57330052051bc2a30ae262",
+    "800000000000000f311ee4188184f553b6852b6bff18f6928be5f1dfb2e6bd61c90374e746504e44451695afcbe8b73aa709315f791ba8f231d0aca3",
+    "80000000000000109b6fc85438f10dc8758585dee095acc1617c27e13ec29edc8b5a43e1c0aa8e8dc508888e49c651df5381b3e6c74888d075352fd3",
+    "8000000000000011d603da930495a6477f6308bc8660c189f43142c4a670fffbeb1fb6d06626686b948fd304c6d2d30e41b4a1bd6ffe194ab0c0049b",
+    "8000000000000012a448a25d49b3366fa93838fffbf326cf1abdc1dbf0d56c6ed82e830d4159f68fd6a782acc002e4996a7810500ae2d2c79315be41",
+    "80000000000000135769367879c71670a2e3fff7ea38497082285e41823d6fbff34ba6a1b16b327c4ba9a9bff7f9c98dcf72eb7caa022adf6e560444",
+    "800000000000001472d8a14545b3807f681e09b36b197cfac7766638133549a2d4ad99c087f0dcb509c5df914926830ee3ffb8892339de34fc4b3dd7",
+];

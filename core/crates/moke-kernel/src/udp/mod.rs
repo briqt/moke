@@ -115,6 +115,8 @@ pub(crate) struct Trace {
     /// Every send fails like this instead of leaving, and is counted.
     pub refuse: std::sync::Mutex<Option<io::ErrorKind>>,
     pub refused: std::sync::atomic::AtomicUsize,
+    /// The steps that came to their end in each turn of the driver.
+    pub steps: std::sync::Mutex<Vec<Vec<&'static str>>>,
 }
 
 #[cfg(test)]
@@ -320,6 +322,21 @@ impl Driver {
         backend.completed = Some((request, result.map_err(|_| Error::Closed)));
     }
 
+    /// Keys end with the active phase, in the very step that ends it. A turn
+    /// that starts in between may have to wait for a pause to be over.
+    fn stop_sending(&mut self, now: Time) {
+        if self.peer.phase() == Phase::Active {
+            return;
+        }
+        if self.ports.draining.is_some() {
+            self.abandon_batch(now);
+            self.write = None;
+            self.ports.drain();
+        }
+        if let Some(backend) = &mut self.backend {
+            backend.pending = None;
+        }
+    }
     fn blocked(&self) -> bool {
         self.peer.phase() == Phase::Active && self.backend.as_ref().is_some_and(|b| b.blocked)
     }
@@ -450,6 +467,16 @@ impl Driver {
             .as_ref()
             .filter(|_| current && !self.blocked())
             .map(|s| s.generation);
+        #[cfg(test)]
+        if let Some(trace) = &self.trace {
+            let step = match &output {
+                Output::Open(_) => "open",
+                Output::Decoded(..) => "read",
+                Output::Restored(..) => "store",
+                Output::Drawn(..) => "draw",
+            };
+            trace.steps.lock().unwrap().last_mut().unwrap().push(step);
+        }
         match output {
             Output::Open(_) => unreachable!(),
             Output::Decoded(result, origin) => {
@@ -623,6 +650,10 @@ impl Driver {
                 turns = 0;
             }
             turns += 1;
+            #[cfg(test)]
+            if let Some(trace) = &self.trace {
+                trace.steps.lock().unwrap().push(Vec::new());
+            }
             // The time comes first, so whatever was published before a deadline
             // is seen no later than the deadline itself.
             let now = sample(&*self.clock);
@@ -680,16 +711,7 @@ impl Driver {
                 let current = self.path == facts.path && self.resume == facts.resume;
                 restore = self.completed(now, output, current)?;
             }
-            if self.peer.phase() != Phase::Active && self.ports.draining.is_some() {
-                self.abandon_batch(now);
-                self.write = None;
-                self.ports.drain();
-            }
-            if self.peer.phase() != Phase::Active
-                && let Some(backend) = &mut self.backend
-            {
-                backend.pending = None;
-            }
+            self.stop_sending(now);
             let phase = self.peer.phase();
             let stopped = matches!(phase, Phase::Finished | Phase::Interrupted);
             let final_screen = stopped || phase == Phase::Linger || self.peer.latest() == u64::MAX;
@@ -779,17 +801,47 @@ impl Driver {
                 changed
             });
             let draw = self.wants_draw(now, final_screen);
-            if task.is_none()
-                && !final_screen
-                && let Some(job) = self.light(&mut restore, draw)
-            {
-                completed = Some(job.run());
-                continue;
-            }
             // Keep one queued decode and one receive slot. Both groups
             // stay charged while a worker or its permit is outstanding.
-            if task.is_none() && restore.is_none() && !draw && decode.is_none() {
-                decode = self.assembly.take();
+            if task.is_none()
+                && restore.is_none()
+                && !draw
+                && decode.is_none()
+                && let Some((group, origin)) = self.assembly.take()
+            {
+                match group.glance() {
+                    Ok(result) => completed = Some(Output::Decoded(result, origin)),
+                    Err(group) => decode = Some((group, origin)),
+                }
+            }
+            if task.is_none() && !final_screen && completed.is_none() {
+                completed = self.light(&mut restore, draw).map(Job::run);
+            }
+            if completed.is_some() {
+                // The steps left for this state follow in the same turn if
+                // they are light too. Before the next state, or if anything
+                // else has changed, a new turn looks at everything again.
+                while self.peer.phase() == Phase::Active {
+                    let live = authority.borrow();
+                    if *live != facts {
+                        break;
+                    }
+                    let output = completed.take().unwrap();
+                    let restored = matches!(output, Output::Restored(..));
+                    let current = self.path == facts.path && self.resume == facts.resume;
+                    restore = self.completed(now, output, current)?;
+                    drop(live);
+                    self.stop_sending(now);
+                    if self.peer.phase() != Phase::Active || restored && restore.is_some() {
+                        break;
+                    }
+                    let draw = self.wants_draw(now, false);
+                    completed = self.light(&mut restore, draw).map(Job::run);
+                    if completed.is_none() {
+                        break;
+                    }
+                }
+                continue;
             }
             if task.is_none() && (restore.is_some() || draw || decode.is_some()) {
                 waiting.get_or_insert_with(|| Box::pin(cpu::acquire(pools, &owner)));
@@ -963,4 +1015,4 @@ pub(crate) fn test_health() -> (Control, tokio::sync::watch::Sender<MoshHealth>)
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

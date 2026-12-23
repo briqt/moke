@@ -26,7 +26,12 @@ pub(super) const MAX_BYTES: usize = 2 << 20;
 const MAX_PARTS: usize = MAX_BYTES.div_ceil(500 - HEADER);
 const WINDOW: usize = 8192;
 const NONE: u16 = u16::MAX;
+// What may be expanded without a worker: one datagram of this many bytes in
+// all, as long as no more than this comes out of it.
+const GLANCE: usize = 128;
+const GLANCED: usize = 4096;
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct Reception {
     pub instruction: Instruction,
     pub visibility: Visibility,
@@ -61,6 +66,15 @@ impl Assembly {
             fresh: self.fresh,
             instruction: self.group.finish()?,
         })
+    }
+
+    pub(crate) fn peek(&self) -> Option<Result<Reception>> {
+        let plain = self.group.peek()?;
+        Some(Instruction::decode(&plain).map(|instruction| Reception {
+            visibility: self.group.visibility,
+            fresh: self.fresh,
+            instruction,
+        }))
     }
 }
 
@@ -215,6 +229,25 @@ impl Group {
         self.size += bytes.len();
         self.parts.insert(index, bytes.to_vec());
         Ok(self.total == Some(self.parts.len()))
+    }
+
+    /// The content of one small datagram that holds little. `None` leaves
+    /// everything else, errors too, to `finish`.
+    fn peek(&self) -> Option<Vec<u8>> {
+        let packed = self.parts.get(&0)?;
+        if self.total != Some(1) || HEADER + packed.len() > GLANCE {
+            return None;
+        }
+        // The first call being the last one, all goes straight to `plain`,
+        // and expanding stops where that is full.
+        let mut stream = Decompress::new(true);
+        let mut plain = vec![0; GLANCED];
+        let status = stream.decompress(packed, &mut plain, FlushDecompress::Finish);
+        if status.ok()? != Status::StreamEnd || stream.total_in() as usize != packed.len() {
+            return None;
+        }
+        plain.truncate(stream.total_out() as usize);
+        Some(plain)
     }
 
     fn finish(self) -> Result<Instruction> {
@@ -543,6 +576,93 @@ pub(crate) mod tests {
         assert_eq!(w.record(2), None);
         assert_eq!(w.record(90000), Some(true));
         assert_eq!(w.record(89999), Some(false));
+    }
+
+    #[test]
+    fn a_glance_reads_what_is_small_and_holds_little_and_leaves_the_rest_whole() {
+        let mut t = transport();
+        let v = Visibility(None);
+        let frame = |diff: Vec<u8>| Instruction {
+            old: 1,
+            new: 2,
+            ack: 3,
+            discard: 1,
+            diff,
+        };
+        let mut group = |diff: &[u8]| {
+            let parts = t.seal(Time::default(), &frame(diff.to_vec()), &[]);
+            let parts = parts.unwrap();
+            let mut done = None;
+            for part in &parts {
+                let part = from_server(&t, part);
+                done = t.collect(Time::default(), true, v, &part).unwrap();
+            }
+            (parts[0].len(), done.unwrap())
+        };
+        let draw = |text: &[u8]| {
+            let mut diff = text.to_vec();
+            for tag in [4, 2, 1] {
+                let inner = std::mem::take(&mut diff);
+                crate::codec::bytes(&mut diff, tag, &inner);
+            }
+            diff
+        };
+        let mut x = 1u32;
+        let noise: Vec<u8> = (0..3000)
+            .map(|_| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (x >> 24) as u8
+            })
+            .collect();
+        // Each reads the same in both ways, down to what it changes or what
+        // is wrong with it.
+        let mut sizes = Vec::new();
+        let mut check = |diff: &[u8], holds_little: bool| {
+            let (size, one) = group(diff);
+            let whole = group(diff).1.expand();
+            let at_once = match one.glance() {
+                Ok(read) => {
+                    assert_eq!(read, whole);
+                    true
+                }
+                Err(one) => {
+                    assert_eq!(one.expand(), whole);
+                    false
+                }
+            };
+            assert_eq!(at_once, holds_little && size <= GLANCE, "{size} bytes");
+            sizes.push(size);
+            whole.is_ok()
+        };
+        assert!(check(b"", true) && check(&draw(b"a line of text"), true));
+        // An echo report with a field that nobody knows, and nonsense.
+        assert!(check(&[10, 6, 58, 4, 64, 4, 72, 1], true));
+        assert!(!check(b"nonsense", true));
+        // One byte more than may come out of it, and far more, both small.
+        let around = frame(draw(&[b'x'; 4000])).encode(&[]).unwrap().len() - 4000;
+        assert!(check(&draw(&vec![b'x'; GLANCED - around]), true));
+        for more in [GLANCED - around + 1, 5000] {
+            assert!(check(&draw(&vec![b'x'; more]), false));
+        }
+        for size in 1..150 {
+            assert!(check(&draw(&noise[..size]), true));
+        }
+        assert!(check(&draw(&noise), true));
+        assert!(sizes.contains(&GLANCE) && sizes.contains(&(GLANCE + 1)));
+        assert!(sizes[4..7].iter().all(|size| *size <= GLANCE), "{sizes:?}");
+        // Content that ends early, goes on or is damaged is refused in full.
+        for spoil in [
+            |b: &mut Vec<u8>| assert!(b.pop().is_some()),
+            |b: &mut Vec<u8>| b.push(0),
+            |b: &mut Vec<u8>| b[0] ^= 1,
+        ] {
+            let mut one = group(&draw(b"text")).1;
+            spoil(one.group.parts.get_mut(&0).unwrap());
+            let Err(one) = one.glance() else {
+                panic!("spoilt content was read")
+            };
+            assert!(matches!(one.expand(), Err(Error::Malformed)));
+        }
     }
 
     #[test]
