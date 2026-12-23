@@ -68,7 +68,8 @@ impl From<SshError> for WriteError {
 pub trait Link: Send + Sync + 'static {
     fn read(self: Arc<Self>) -> Io<Result<Received, SshError>>;
     fn write(self: Arc<Self>, item: Write) -> Io<Result<(), WriteError>>;
-    /// Minimum spacing within a run of ordinary window changes.
+    /// Spacing within a run of ordinary window changes, unless a program that
+    /// covers the screen answers one of them earlier.
     fn resize_interval(&self) -> Duration {
         Duration::from_millis(100)
     }

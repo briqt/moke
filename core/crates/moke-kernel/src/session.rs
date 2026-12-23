@@ -73,6 +73,14 @@ impl Seed {
     }
 }
 
+/// A size stays when no other follows it for this long. That is four refreshes
+/// of a screen: the keyboard moves by a row in one or two, and only slows down
+/// for the last one.
+const STAYS: Duration = Duration::from_millis(66);
+/// A size that never stays is reported after this time, as while the user drags
+/// a divider.
+const AT_LAST: Duration = Duration::from_millis(500);
+
 fn pty(size: Size) -> Pty {
     let cols = u32::from(size.cols);
     let rows = u32::from(size.rows);
@@ -771,6 +779,8 @@ async fn serve(
     let mut broken = false;
     let mut initial_size = true;
     let mut next_resize = Duration::ZERO;
+    let mut unsettled = None;
+    let mut unanswered = false;
     loop {
         if *inbox.cancel.borrow() {
             d.stage = Stage::Closing;
@@ -787,7 +797,9 @@ async fn serve(
         }
         d.expire_predictions();
         if std::mem::take(&mut d.unsettled) {
-            next_resize = d.now() + live.link.resize_interval();
+            let since = *unsettled.get_or_insert(d.now());
+            next_resize = (d.now() + STAYS).min(since + AT_LAST);
+            unanswered = false;
         }
         // Leave the marker in place so adjacent changes replace it without moving
         // the deadline. Input, replies and forced reports end the wait immediately.
@@ -801,9 +813,11 @@ async fn serve(
             && let Some(item) = d.queue.take(d.context)
         {
             if let Write::Resize { forced, .. } = item {
+                unsettled = None;
                 // Neither the ready size nor negotiation consumes the first change.
                 if !initial_size && !forced {
                     next_resize = d.now() + live.link.resize_interval();
+                    unanswered = d.terminal().covered();
                 }
                 initial_size = false;
             }
@@ -912,6 +926,11 @@ async fn serve(
                     }
                     Ok(Received::Paint(offer)) => d.paint(offer)?,
                     Ok(Received::Output(chunk))=>{
+                        // The peer has come to the last size, so the next one
+                        // does not wait in line there.
+                        if std::mem::take(&mut unanswered) {
+                            next_resize = d.now();
+                        }
                         if !absorb(d,live.origin,&mut live.login,chunk)? {break;}
                         tokio::task::yield_now().await;
                     }

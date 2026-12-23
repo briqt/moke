@@ -954,12 +954,22 @@ async fn resize_burst_sends_the_first_change_then_the_latest_at_fixed_intervals(
 /// of. A drawing for a higher screen than the current one would scroll, and
 /// one for a new height covers what came back from history.
 #[tokio::test(start_paused = true)]
-async fn a_console_host_hears_where_the_keyboard_stops_and_loses_no_history() {
+async fn a_peer_that_draws_all_again_hears_where_the_keyboard_stops() {
     bounded(async {
         let port = port();
-        for (serial, origin, opened, back) in [
-            (1, Origin::Remote, (&[20, 12][..], 100), 12),
-            (2, Origin::Console, (&[12][..], 120), 0),
+        // A program that has drawn below its cursor draws all of it again too.
+        let program = "> \r\nstatus\x1b[A";
+        for (serial, origin, shown, opened, closed, back) in [
+            (
+                1,
+                Origin::Remote,
+                "$ ",
+                (&[20, 12][..], 100),
+                (&[14, 24][..], 1100),
+                12,
+            ),
+            (2, Origin::Console, "$ ", (&[12], 86), (&[14, 24], 1100), 0),
+            (3, Origin::Remote, program, (&[12], 86), (&[24], 1086), 12),
         ] {
             let fake = Fake::new();
             let mut live = fake.live();
@@ -970,14 +980,14 @@ async fn a_console_host_hears_where_the_keyboard_stops_and_loses_no_history() {
             for row in 0..60 {
                 fake.output(format!("{row}\r\n").as_bytes());
             }
-            fake.output(b"$ ");
+            fake.output(shown.as_bytes());
             // Its output starts the login, as on any other host.
             let mut sent = fake.wait_writes(2).await.len();
             let start = tokio::time::Instant::now();
             let mut history = Vec::new();
             for (steps, (heights, done)) in [
                 ([(20, 0), (16, 10), (12, 20)], opened),
-                ([(14, 1000), (16, 1010), (24, 1020)], (&[14, 24], 1100)),
+                ([(14, 1000), (16, 1010), (24, 1020)], closed),
             ] {
                 for (rows, ms) in steps {
                     tokio::time::sleep_until(start + Duration::from_millis(ms)).await;
@@ -1009,6 +1019,101 @@ async fn a_console_host_hears_where_the_keyboard_stops_and_loses_no_history() {
             until(&port, op(serial), terminal(op(serial))).await;
             finish(&port, op(serial), &session).await;
         }
+    })
+    .await;
+}
+
+/// When a peer that shows this hears of which height. Each step is a time in
+/// milliseconds and the rows of the grid from then on, or 0 for an answer.
+async fn heard(
+    serial: u64,
+    origin: Origin,
+    shown: &str,
+    steps: &[(u64, u16)],
+) -> Vec<(u64, u32)> {
+    let port = port();
+    let fake = Fake::new();
+    let mut live = fake.live();
+    live.origin = origin;
+    let session = open(&port, op(serial), connector(async move { Ok(live) })).await;
+    until(&port, op(serial), ready(op(serial))).await;
+    fake.output(shown.as_bytes());
+    fake.consumed(1).await;
+    fake.wait_writes(1).await;
+    let start = tokio::time::Instant::now();
+    let mut writes = fake.writes.subscribe();
+    let heard = tokio::spawn(async move {
+        let mut heard = Vec::new();
+        while start.elapsed() < Duration::from_secs(3) {
+            let more = writes.wait_for(|w| w.len() > heard.len() + 1);
+            let Ok(all) = tokio::time::timeout(Duration::from_secs(1), more).await else {
+                break;
+            };
+            let Some(Write::Resize { size, .. }) = all.unwrap().get(heard.len() + 1).cloned()
+            else {
+                panic!("not a size");
+            };
+            heard.push((start.elapsed().as_millis() as u64, size.rows));
+        }
+        heard
+    });
+    for (ms, rows) in steps.iter().copied() {
+        tokio::time::sleep_until(start + Duration::from_millis(ms)).await;
+        if rows == 0 {
+            fake.output(b"\x1b7\x1b8");
+            continue;
+        }
+        let turn = session.turn(move |d| {
+            let size = Size { rows, ..d.size };
+            d.control(Mutation::Resize { size, anchor: None })
+        });
+        turn.await.unwrap().unwrap();
+    }
+    let heard = heard.await.unwrap();
+    fake.end(None);
+    until(&port, op(serial), terminal(op(serial))).await;
+    finish(&port, op(serial), &session).await;
+    heard
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_program_that_covers_the_screen_hears_of_the_next_height_as_it_answers() {
+    bounded(async {
+        let low = "\x1b[?1049h\x1b[2J\x1b[23;1Hinput";
+        let high = "\x1b[?1049h\x1b[2J\x1b[3;1Hinput";
+        // What it draws late for a higher screen would push the input out.
+        let lower = [(0, 22), (16, 18), (32, 14), (48, 12)];
+        assert_eq!(heard(1, Origin::Remote, low, &lower).await, [(114, 12)]);
+        // An input at the top leaves at once, until all is drawn again.
+        assert_eq!(heard(2, Origin::Remote, high, &lower).await, [(0, 22), (100, 12)]);
+        // Rows below are blank until it has drawn them. It is asked again as
+        // soon as it answers, and otherwise as often as any other.
+        let higher = [
+            (0, 12),
+            (300, 14),
+            (316, 16),
+            (320, 0),
+            (332, 20),
+            (348, 24),
+        ];
+        let expected = [(66, 12), (300, 14), (320, 16), (420, 24)];
+        assert_eq!(heard(3, Origin::Remote, low, &higher).await, expected);
+        // A console host hears of both at the pace of any other peer.
+        let expected = [(0, 22), (100, 12)];
+        assert_eq!(heard(4, Origin::Console, low, &lower).await, expected);
+        let expected = [(0, 12), (300, 14), (400, 24)];
+        assert_eq!(heard(5, Origin::Console, low, &higher).await, expected);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_height_that_never_stays_is_reported_at_last() {
+    bounded(async {
+        let steps: Vec<_> = (0..18).map(|n| (n * 40, 23 - n as u16)).collect();
+        let program = "> \r\nstatus\x1b[A";
+        // The last step is at 680 ms.
+        assert_eq!(heard(1, Origin::Remote, program, &steps).await, [(500, 11), (746, 6)]);
     })
     .await;
 }
