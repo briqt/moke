@@ -200,7 +200,6 @@ pub enum StoreEdit {
     LayoutSet {
         order: Option<Vec<String>>,
         collapsed: Option<Vec<String>>,
-        cleared: bool,
     },
     LayoutMerge {
         incoming: Vec<String>,

@@ -96,7 +96,6 @@ impl Blobs for Backend {
                     let map = saved.as_object_mut().unwrap();
                     map.entry("groupOrder").or_insert(json!([]));
                     map.entry("collapsedGroups").or_insert(json!([]));
-                    map.entry("danglingJumpsCleared").or_insert(json!(false));
                 }
                 d.docs.insert(name, saved);
                 if name == Block::Keys
@@ -890,10 +889,7 @@ async fn merged_layout_is_confirmed_after_the_host_materializes_defaults() {
         );
         assert_eq!(steps(result)["hosts"]["step"], "Committed");
         let saved = f.flow.backend.disk.lock().unwrap().docs[&Block::Layout].clone();
-        assert_eq!(
-            saved,
-            json!({"groupOrder":["g"],"collapsedGroups":[],"danglingJumpsCleared":false})
-        );
+        assert_eq!(saved, json!({"groupOrder":["g"],"collapsedGroups":[]}));
         f.finish().await;
     })
     .await
@@ -1342,7 +1338,7 @@ async fn restore_releases_removals_at_the_network_decision() {
                         assert_eq!(store.submit(id(1),id(3),rename), Admission::Accepted);
                         assert_eq!(store.result(id(1),id(3)).await.unwrap().status,StoreStatus::Saved);
                         disk.lock().unwrap().lose_layout=true;
-                        let fold=StoreEdit::LayoutSet {order:None,collapsed:Some(vec!["g".into()]),cleared:false};
+                        let fold=StoreEdit::LayoutSet {order:None,collapsed:Some(vec!["g".into()])};
                         assert_eq!(store.submit(id(1),id(4),fold),Admission::Accepted);
                         let resolve=f.resolve.recv().await.unwrap();
                         let (gate,reload)=oneshot::channel();

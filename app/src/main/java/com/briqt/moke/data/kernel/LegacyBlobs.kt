@@ -127,7 +127,6 @@ internal class LegacyBlobs(
         Block.KEYS to "keys_json", Block.SYNC to "config").mapValues { stringPreferencesKey(it.value) }
     private val order = stringPreferencesKey("host_group_order")
     private val collapsed = stringPreferencesKey("host_collapsed_groups")
-    private val cleared = booleanPreferencesKey("dangling_jumps_cleared")
 
     private suspend fun Slot.commit(id: ULong, write: suspend () -> StoreReply): StoreReply {
         if (id <= fence || id < last) return StoreReply.Refused
@@ -139,16 +138,15 @@ internal class LegacyBlobs(
     }
 
     private fun physical(name: Block, prefs: Preferences): ULong =
-        if (name == Block.LAYOUT) physicalVersion(prefs[order], prefs[collapsed], prefs[cleared]?.toString())
+        if (name == Block.LAYOUT) physicalVersion(prefs[order], prefs[collapsed])
         else physicalVersion(prefs[keys.getValue(name)])
 
     private fun read(name: Block, prefs: Preferences): StoreReply {
         val v = physical(name, prefs)
         if (name == Block.LAYOUT) {
-            if (prefs[order] == null && prefs[collapsed] == null && prefs[cleared] == null) return StoreReply.Missing(v)
+            if (prefs[order] == null && prefs[collapsed] == null) return StoreReply.Missing(v)
             fun list(s: String?) = runCatching { JSONArray(s ?: "[]") }.getOrElse { JSONArray() }
             val doc = JSONObject().put("groupOrder", list(prefs[order])).put("collapsedGroups", list(prefs[collapsed]))
-                .put("danglingJumpsCleared", prefs[cleared] ?: false)
             return StoreReply.Present(v, doc.toString().encodeToByteArray())
         }
         val raw = prefs[keys.getValue(name)] ?: return StoreReply.Missing(v)
@@ -173,7 +171,6 @@ internal class LegacyBlobs(
                 val layout = JSONObject(requireNotNull(doc))
                 prefs[order] = (layout.optJSONArray("groupOrder") ?: JSONArray()).toString()
                 prefs[collapsed] = (layout.optJSONArray("collapsedGroups") ?: JSONArray()).toString()
-                prefs[cleared] = layout.optBoolean("danglingJumpsCleared")
             } else {
                 val key = keys.getValue(name)
                 if (name != Block.SYNC && decodeHosts(prefs[key], decrypt).unreadable) {
