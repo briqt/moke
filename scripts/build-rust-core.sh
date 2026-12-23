@@ -378,7 +378,8 @@ complete=true
 LINK_DIR="$(mktemp -d "$(dirname "$OUT")/.rust-core-publish.XXXXXXXX")"
 ln -s "rust-core-artifacts/$(basename "$STAGE")" "$LINK_DIR/rust-core"
 if [ "$(uname -s)" = "Darwin" ]; then
-  mv -fh "$LINK_DIR/rust-core" "$OUT"
+  # -h exists only in the system mv, and GNU coreutils may come first in PATH.
+  /bin/mv -fh "$LINK_DIR/rust-core" "$OUT"
 else
   mv -fT -- "$LINK_DIR/rust-core" "$OUT"
 fi
