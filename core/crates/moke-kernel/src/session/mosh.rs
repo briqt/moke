@@ -23,7 +23,7 @@ use moke_ssh::{ConnectOptions, ExecOutcome, IoKind, SshConnect, hooks::Expecting
 pub use remote::MoshText;
 use slot::Slot;
 use std::net::SocketAddr;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, atomic::AtomicBool};
 
 /// How a mosh terminal starts, besides its seed.
 pub struct MoshOptions {
@@ -53,7 +53,7 @@ const OPENINGS: usize = 8;
 #[derive(Default)]
 pub(crate) struct Hooks {
     pub(crate) trace: Arc<crate::udp::Trace>,
-    pub(crate) draining: std::sync::atomic::AtomicBool,
+    pub(crate) draining: AtomicBool,
     pub(crate) tail: Option<Gate>,
     pub(crate) late: Option<watch::Sender<bool>>,
     pub(crate) fail_after_open: bool,
@@ -94,20 +94,14 @@ impl Gate {
 #[derive(Default)]
 pub(crate) struct Hooks;
 
-#[derive(Default)]
-enum LocalRelay {
-    #[default]
-    Unused,
-    // The network may already owe a return, even without a delivered lease.
-    Opening,
-    Held(Arc<crate::network::RelayLease>),
-}
-
 /// Shared by the connector, the bootstrap task, the client and the guard task.
 struct Cell {
     guard: Mutex<Guard>,
     work: mpsc::UnboundedSender<Effect>,
-    local_relay: Mutex<LocalRelay>,
+    /// A relay was asked for. Its lease is with the attempt and then with the
+    /// client, and goes back with them, however long the server's end is
+    /// followed after that. The guard only waits until nothing is owed.
+    relay_asked: AtomicBool,
     guard_root: OperationId,
     #[cfg(test)]
     hooks: Arc<Hooks>,
@@ -294,7 +288,7 @@ impl Port {
         let cell = Arc::new(Cell {
             guard: Mutex::default(),
             work,
-            local_relay: Mutex::default(),
+            relay_asked: AtomicBool::default(),
             guard_root: guard,
             #[cfg(test)]
             hooks: hooks.clone(),
@@ -391,11 +385,7 @@ async fn settle(
 }
 
 async fn finish_guard(port: &Port, op: OperationId, cell: &Cell) {
-    let relay = std::mem::take(&mut *cell.local_relay.lock().unwrap());
-    if !matches!(relay, LocalRelay::Unused) {
-        if let LocalRelay::Held(lease) = relay {
-            drop(lease);
-        }
+    if cell.relay_asked.load(Ordering::Acquire) {
         port.network.seal_holder(op);
         while !port.network.settled(op, Duration::from_secs(30)).await {}
         // The connector and the guard's last cleanup dial have both ended.

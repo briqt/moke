@@ -63,9 +63,10 @@ impl Work {
 pub enum HolderKind {
     /// A terminal session; revoking it stops the session.
     Session,
-    /// The guard of a datagram session's remote cleanup; revoking it stops
-    /// only the paired session, and the guard returns its relay when its
-    /// cleanup ends.
+    /// The guard of a datagram session's remote cleanup, under whose root the
+    /// session's relay is taken; revoking it stops only the paired session.
+    /// The relay goes back when the session's client ends, and the guard ends
+    /// after that and after its cleanup.
     Guard,
     /// A tmux write; revoking it stops a dial that has not finished.
     TmuxWrite,

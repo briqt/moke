@@ -19,7 +19,10 @@ use crate::{
 };
 use moke_domain::{RouteNetworkConfig, network::codes::NetCode};
 use moke_ssh::Pty;
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use zeroize::Zeroizing;
 
@@ -68,9 +71,6 @@ impl Session {
         }
     }
 }
-
-#[cfg(test)]
-use std::sync::atomic::Ordering;
 
 struct Route {
     platform: Arc<Platform>,
@@ -152,7 +152,9 @@ impl Route {
 pub(super) struct Setup {
     session: Session,
     route: Route,
-    relay: Option<Arc<RelayLease>>,
+    /// Closed when this drops: with an attempt that ends, or once the client
+    /// has ended.
+    relay: Option<RelayLease>,
     /// Path changes since the relay began to open.
     paths: Option<watch::Receiver<u64>>,
     auth: Option<udp::LocalAuth>,
@@ -219,13 +221,12 @@ impl Setup {
         let target = literal.as_deref().unwrap_or(host);
         // The relay reaches its network now, long before the driver runs.
         self.paths = net.paths();
-        *cell.local_relay.lock().unwrap() = super::LocalRelay::Opening;
+        // From here on the network may owe a return, even if no lease arrives.
+        cell.relay_asked.store(true, Ordering::Release);
         let lease = net
             .open_relay(holder, grant, target.to_owned(), &mut self.route)
             .await;
-        let lease = Arc::new(self.route.explain(lease).await?);
-        *cell.local_relay.lock().unwrap() = super::LocalRelay::Held(lease.clone());
-        self.relay = Some(lease);
+        self.relay = Some(self.route.explain(lease).await?);
         Ok(literal)
     }
 
