@@ -387,8 +387,10 @@ fn what_is_typed_after_a_short_paste_goes_on_from_its_end() {
         d.paste(&bytes);
         let before = if short { "$ ab|" } else { "$ a|" };
         assert_eq!(d.line(0), before, "{bytes:?}");
-        // The next one leaves before the paste shows, as each one does here.
-        d.keys("c");
+        // The next one leaves before the paste shows, as each one does here. It
+        // is also in the paste.
+        let next = &text[..1];
+        d.keys(next);
         let pasted = d.typed - 1;
         assert_eq!(d.line(0), before, "{bytes:?}");
         d.page.print("b");
@@ -397,10 +399,11 @@ fn what_is_typed_after_a_short_paste_goes_on_from_its_end() {
         d.keys("d");
         assert_eq!(d.shadow().cells, [], "it says nothing of keys");
         // One letter that comes true is enough.
-        d.page.print("c");
+        d.page.print(next);
         d.shown(pasted + 1);
         let row = d.page.cursor.row;
-        assert_eq!(d.line(row).ends_with("cd|"), short, "{bytes:?}");
+        let early = d.line(row).ends_with(&format!("{next}d|"));
+        assert_eq!(early, short, "{bytes:?}");
     }
 }
 
@@ -562,6 +565,210 @@ fn only_a_letter_that_was_not_there_is_evidence() {
     }
 }
 
+/// One key takes the cursor to the end of other text, which the rules cannot
+/// know, and `text` is typed on. Each screen comes when so many keys were typed,
+/// and has and covers so many. Returns whether a letter showed early.
+fn after_a_jump(cols: u16, text: &str, screens: &[[usize; 3]]) -> bool {
+    let mut page = Page::new(cols, 4);
+    page.print("beta two");
+    let mut screen = vec![page.clone()];
+    screen[0].cursor.col = 2;
+    screen.push(page.clone());
+    for char in text.chars() {
+        page.print(&char.to_string());
+        screen.push(page.clone());
+    }
+    let keys: Vec<_> = std::iter::once('\x05').chain(text.chars()).collect();
+    let mut d = Desk::new(cols, 4);
+    d.page = screen[0].clone();
+    let (mut typed, mut early) = (0, false);
+    for &[until, has, covers] in screens {
+        while typed < until {
+            d.keys(keys[typed].to_string());
+            typed += 1;
+        }
+        d.page = screen[has].clone();
+        d.shown(covers as u64);
+        let display = d.page.with(&d.shadow());
+        let right = screen[has..=typed].iter().any(|s| s.text == display.text);
+        assert!(
+            right,
+            "{cols} {text:?} {has} {covers}: {:?}",
+            display.line(0)
+        );
+        early |= !d.shadow().cells.is_empty();
+    }
+    early
+}
+
+#[test]
+fn a_letter_where_an_earlier_one_belongs_is_no_evidence() {
+    // As it came over a line of 300 ms. The cursor was taken to be two columns
+    // before its place, as two keys were under way, and there an `e` was due.
+    let screens = [
+        [3, 0, 0],
+        [5, 1, 0],
+        [7, 4, 3],
+        [8, 6, 5],
+        [10, 7, 6],
+        [11, 8, 7],
+        [12, 10, 9],
+        [12, 11, 10],
+        [12, 12, 11],
+    ];
+    after_a_jump(40, " at the end", &screens);
+    // So many keys are always under way. The row ends anywhere.
+    for text in [
+        "allowed",
+        "the end",
+        "see the tree",
+        "a little bottle",
+        "a banana split",
+        "aaaaaaaa",
+    ] {
+        for (cols, away) in (9..30).flat_map(|cols| (0..5).map(move |away| (cols, away))) {
+            let keys = text.len() + 1;
+            let screens = (2..=keys).map(|has| [(has + away).min(keys), has, has]);
+            after_a_jump(cols, text, &screens.collect::<Vec<_>>());
+        }
+    }
+    // Text whose end is not guessed may have any letter there, however much is
+    // typed meanwhile.
+    for more in ["", &"z\x7f".repeat(256)] {
+        let long = "x".repeat(101);
+        let mut d = Desk::new(200, 3);
+        d.paste(&long);
+        d.each(more);
+        d.each("xd");
+        d.page.print(&long);
+        d.page.print("x");
+        d.shown(d.typed - 1);
+        assert_eq!(d.shadow().cells, []);
+    }
+    // The same for a short one, once its end was lost to a wrong guess.
+    let mut d = Desk::new(20, 3);
+    d.page.print("old");
+    d.page.cursor = at(0, 2);
+    d.shown(0);
+    d.keys("\x05");
+    d.keys("b");
+    d.paste("x");
+    d.page.cursor = at(0, 5);
+    d.page.print("b");
+    d.shown(2);
+    d.each("xy");
+    d.page.print("xx");
+    d.shown(4);
+    assert_eq!(d.shadow().cells, []);
+}
+
+#[test]
+fn a_prompt_that_begins_with_the_first_letter_shows_none_of_a_password() {
+    // It is typed before the prompt comes, and nothing echoes.
+    for prompt in ["Password: ", "PIN? ", "P>"] {
+        for known in 0..4 {
+            let mut d = Desk::trusted(40, 3);
+            d.keys("\r");
+            d.each("PQWXYZ");
+            d.page.cursor = at(1, 0);
+            d.page.print(prompt);
+            for more in known..=6 {
+                d.shown(2 + more);
+                assert_eq!(d.shadow().cells, [], "{prompt:?} {known} {more}");
+            }
+        }
+    }
+}
+
+#[test]
+fn three_equal_letters_after_a_jump_may_put_the_next_in_their_place() {
+    // This is how it is, not how it should be. With one key under way, all is
+    // as guessed one column before, the cursor too. The next screen corrects
+    // it. A test beside the rules checks that nothing shows sooner than, or
+    // besides, what a letter that came true would show by itself.
+    let mut d = Desk::new(20, 3);
+    d.page.print("ab");
+    d.page.cursor = at(0, 2);
+    d.shown(0);
+    d.keys("\x05");
+    d.keys("/");
+    d.page.cursor = at(0, 4);
+    for (key, echo, line) in [
+        ("w", "/", "$ ab/|"),
+        ("w", "w", "$ ab/w|"),
+        ("w", "w", "$ ab/ww|"),
+        (".", "w", "$ ab/ww.|"),
+        ("", ".", "$ ab/www.|"),
+    ] {
+        d.keys(key);
+        d.page.print(echo);
+        d.shown(d.typed - key.len() as u64);
+        assert_eq!(d.line(0), line);
+    }
+}
+
+#[test]
+fn what_is_no_evidence_changes_nothing_but_what_shows() {
+    // The run is as good as proven for all else: where to go on after a wrong
+    // guess, or the letter after a prompt that begins with one would show.
+    let steps = [
+        ("a", "", 0),
+        ("\x05", "", 0),
+        ("a", "", 0),
+        ("b", "", 0),
+        (LEFT, "$ aa|", 4),
+        ("", "$ a|a", 4),
+        ("P", "$ a Password: |", 7),
+        ("S", "$ a Password: |", 8),
+    ];
+    assert_eq!(play(&mut Desk::new(20, 3), 0, &steps), "$ a Password: |");
+    // And prompt answers count, so a fast connection forgets a late one.
+    let mut d = Desk::new(80, 3);
+    d.interval = 20;
+    d.keys("b");
+    d.now += 250;
+    d.predictor.expire(ms(d.now));
+    d.page.print("b");
+    d.shown(1);
+    let first = d.now;
+    for tick in 0..=29 * 60 {
+        d.now = first + tick;
+        if tick >= 100 && tick % 60 == 40 && (tick - 100) / 60 < 28 {
+            d.page.print("a");
+            d.shown(2 + (tick - 100) / 60);
+        }
+        if tick % 60 == 0 && tick / 60 < 28 {
+            d.keys("a");
+        }
+    }
+    assert_eq!(d.line(0).len(), 32);
+    d.keys("x");
+    assert_eq!(d.shadow().cells, []);
+}
+
+#[test]
+fn a_key_that_is_held_shows_once_the_first_letter_came_true() {
+    let mut d = Desk::new(40, 3);
+    d.each("aaaa");
+    d.page.print("a");
+    d.shown(1);
+    d.each("aa");
+    assert_eq!(d.line(0), "$ aaaaaa|");
+    // On the next row as well, and after a paste.
+    let mut d = Desk::trusted(5, 3);
+    d.each("aaaa");
+    d.page.print("aaa");
+    d.shown(4);
+    assert_eq!(d.line(1), "aa|");
+    let mut d = Desk::new(40, 3);
+    d.keys("a");
+    d.paste("b");
+    d.each("aa");
+    d.page.print("aba");
+    d.shown(3);
+    assert_eq!(d.line(0), "$ abaa|");
+}
+
 #[test]
 fn many_letters_in_one_cell_are_no_evidence() {
     let mut d = Desk::new(20, 3);
@@ -624,6 +831,7 @@ fn the_rest_of_the_row_takes_the_style_of_a_letter_that_came_true() {
     d.shown(1);
     d.page.set(at(1, 3), 'p', 0);
     d.page.set(at(1, 4), 'q', 0);
+    d.page.cursor = at(1, 5);
     d.shown(below);
     assert_eq!(styles(&d), [(Some('r'), 0)]);
 }
@@ -820,30 +1028,38 @@ fn a_new_line_on_the_last_row_takes_back_what_was_typed_there() {
     }
     assert!(!d.trusts());
 
-    // Old text is no evidence for the same letter in the new line.
-    let mut d = Desk::new(20, 1);
-    d.each("b\r");
-    d.keys(RIGHT.repeat(2));
-    d.keys("b");
-    d.page.print("b");
-    d.shown(d.typed);
-    assert!(!d.trusts());
+    // Old text is no evidence for the same letter in the new line, whether it
+    // was typed or pasted.
+    for pasted in [false, true] {
+        let mut d = Desk::new(20, 1);
+        if pasted {
+            d.paste("b");
+        } else {
+            d.keys("b");
+        }
+        d.keys("\r");
+        d.keys(RIGHT.repeat(2));
+        d.keys("b");
+        d.page.print("b");
+        d.shown(d.typed);
+        assert!(!d.trusts(), "{pasted}");
+    }
 }
 
 #[test]
 fn a_sequence_in_several_writes_is_one_key() {
-    // Its letters come true by chance in a prompt that is on its way.
+    // Its letters come true by chance in a prompt of which the first is there.
     let mut d = Desk::new(20, 3);
     d.each("\r\x1b[x");
     d.page.cursor = at(1, 0);
-    d.page.print("[sudo] name: ");
+    d.page.print("[");
     d.shown(3);
     assert_eq!(d.shadow().cells, []);
     // A return within one does not end it.
     let mut d = Desk::new(20, 3);
     d.each("\x1b[\rCx");
     d.page.cursor = at(1, 0);
-    d.page.print("C: ");
+    d.page.print("C");
     d.shown(4);
     assert_eq!(d.shadow().cells, []);
 
@@ -851,7 +1067,7 @@ fn a_sequence_in_several_writes_is_one_key() {
     let mut d = Desk::new(20, 3);
     d.each("\r\x1bO1Py");
     d.page.cursor = at(1, 0);
-    d.page.print("Password: ");
+    d.page.print("P");
     d.shown(5);
     assert_eq!(d.shadow().cells, []);
     // Here the bracket ends it, and what follows is no arrow.
@@ -1051,6 +1267,7 @@ fn the_nearest_letter_to_the_left_gives_the_style() {
     d.keys("d");
     d.page.set(at(0, 2), 'c', 4);
     d.page.set(at(0, 3), 'b', 6);
+    d.page.cursor = at(0, 3);
     d.shown(known);
     let cells = d.shadow().cells;
     assert_eq!((cells[0].text, cells[0].style), (Some('d'), 6));
@@ -1352,27 +1569,26 @@ fn a_row_that_a_return_made_is_known_once_it_follows_a_letter() {
         ("x", "xx|x", 9),
     ];
     assert_eq!(play(&mut Desk::new(20, 3), 1, &steps), "xxx|");
-    // On the last row, the one before the return is not taken for the new one.
+    // On the last row, the one before the return is not taken for the new one,
+    // though it is the same but for the letter that is typed into it.
     let steps = [
-        ("", "x|xx", 0),
-        ("\rx", "", 0),
+        ("", "a|b", 0),
+        ("\ra", "", 0),
         ("x", "", 0),
-        ("x", "", 0),
-        ("x", "", 0),
-        ("x", "", 0),
-        ("x", "x|xx", 0),
-        ("", "xxxxxx|", 5),
+        ("b", "", 0),
+        ("c", "a|b", 0),
+        ("", "axb|", 3),
     ];
-    assert_eq!(play(&mut Desk::new(20, 3), 2, &steps), "xxxxxx|");
+    assert_eq!(play(&mut Desk::new(20, 3), 2, &steps), "axbc|");
     // Only after a return is it known where the letters start. After this key
     // they do so one column before the guesses.
     let steps = [
-        ("b", "", 0),
+        ("c", "$ c|", 1),
         ("\x01", "", 0),
         ("b", "", 0),
         ("b", "", 0),
-        ("a", "$ b|b", 2),
-        ("", "$ bb|b", 3),
+        ("a", "$ b|c", 2),
+        ("", "$ bb|c", 3),
     ];
     assert_eq!(play(&mut Desk::new(20, 3), 0, &steps), "$ bbba|");
 }
@@ -1440,6 +1656,11 @@ enum Program {
     Split,
 }
 
+/// What a user writes. Letters come back while the one before is under way.
+/// None is in the prompt.
+const WORDS: &str = "the green tree needs less water. see all of the little bottles at the end of the \
+                     street, tell banana sellers to look here. she sells sea shells; docker --detach ";
+
 /// A line editor that makes room for what is typed.
 struct Editor {
     page: Page,
@@ -1448,7 +1669,7 @@ struct Editor {
     start: Position,
     end: Position,
     secret: bool,
-    /// How many letters the user has.
+    /// How many letters the user has. None stands for words.
     letters: u8,
     pastes: bool,
 }
@@ -1566,7 +1787,7 @@ impl Editor {
         let last = self.page.grid.rows - 4;
         // Text that wraps is only typed and erased at its end.
         let single = self.end.row == self.start.row;
-        let few = self.letters < 26;
+        let few = (1..26).contains(&self.letters);
         let pairs = self.program == Program::Pair && self.end.col < 20;
         let inside = cursor < self.end || self.program == Program::Split;
         let full = self.end.row > self.start.row + 1 || inside && self.end.col > 21;
@@ -1587,6 +1808,15 @@ impl Editor {
             95.. if self.pastes && !full && self.end.col < 14 => {
                 let text = &"#% &#%"[..2 + chance.below(5) as usize];
                 format!("{text}{}", ["", "\x1bP"][chance.below(2) as usize])
+            }
+            _ if self.letters == 0 => {
+                *letter = (*letter + 1) % WORDS.len() as u8;
+                let key = &WORDS[usize::from(*letter)..][..1];
+                if hidden {
+                    key.to_uppercase()
+                } else {
+                    key.into()
+                }
             }
             _ => {
                 // With all of them none comes back soon to match by chance.
@@ -1629,15 +1859,18 @@ impl Press {
     }
 
     fn letter(&self) -> bool {
-        matches!(self.key.as_bytes()[0], b'a'..=b'z' | b'(' | b')' | b'"')
+        let first = self.key.as_bytes()[0];
+        first.is_ascii_graphic() && !first.is_ascii_uppercase() && !self.pasted()
     }
 }
 
 /// Runs one session. Returns how many keys had to show at once, since one of
 /// their run did, how many of them did not, how many frames were looked at as
 /// a whole, in how many the keys were over the text, and how many keys after a
-/// paste and a pause had to show since the one before them came true.
-fn session(program: Program, letters: u8, pastes: bool, seed: u64) -> [usize; 5] {
+/// paste and a pause had to show since the one before them came true. Then, of
+/// the frames with no text after the cursor, those that no key leads to, and of
+/// all letters, those that showed at once.
+fn session(program: Program, letters: u8, pastes: bool, seed: u64) -> [usize; 8] {
     const KEYS: usize = 120;
     let mut chance = Chance(seed);
     let delay = [5, 25, 60, 150, 400][chance.below(5) as usize];
@@ -1645,7 +1878,7 @@ fn session(program: Program, letters: u8, pastes: bool, seed: u64) -> [usize; 5]
     let interval = delay.clamp(20, 250);
     // Brackets that close and arrows that go nowhere put the guessed cursor in
     // another column, and few letters may come true there by chance.
-    let astray = letters < 26 || program == Program::Pair;
+    let astray = (1..26).contains(&letters) || program == Program::Pair;
     let mut trace = Trace(
         format!(
             "{program:?} with {letters} letters, pastes {pastes}, seed {seed}: \
@@ -1714,7 +1947,7 @@ fn session(program: Program, letters: u8, pastes: bool, seed: u64) -> [usize; 5]
     let mut proven = None;
     // Whether a key of the present run has shown before its answer.
     let mut trusted = false;
-    let mut counts = [0; 5];
+    let mut counts = [0; 8];
     // The last key was typed with nothing under way, at the end of the line.
     let mut alone = false;
     predictor.shown(0, interval, ms(0), &ideal[0]);
@@ -1797,6 +2030,11 @@ fn session(program: Program, letters: u8, pastes: bool, seed: u64) -> [usize; 5]
                 && (shadow.cursor.is_none() || (told..=typed).any(leads));
             counts[2] += 1;
             counts[3] += usize::from(!right);
+            let last = |page: &Page| page.line(page.cursor.row).ends_with('|');
+            let led = ideal[seen..=typed]
+                .iter()
+                .any(|page| page.text == display.text);
+            counts[5] += usize::from(!led && ideal[seen..=typed].iter().all(last));
         }
         // Moving text never makes more characters than the keys can, nor more
         // of one, unless the guesses alone do. With the cursor astray it is not
@@ -1830,6 +2068,10 @@ fn session(program: Program, letters: u8, pastes: bool, seed: u64) -> [usize; 5]
             counts[0] += 1;
             counts[1] += usize::from(display.text != ideal[typed].text);
         }
+        if pressed && interval > 30 && keys[typed - 1].letter() {
+            counts[6] += 1;
+            counts[7] += usize::from(display.text == ideal[typed].text && !shadow.cells.is_empty());
+        }
         if again && interval > 30 && program != Program::Slow {
             counts[4] += usize::from(keys[..typed].iter().any(Press::pasted));
             let row = ideal[typed].cursor.row;
@@ -1853,28 +2095,138 @@ fn a_session_shows_the_screen_or_what_a_proven_run_makes_of_it() {
         Program::Pair,
         Program::Split,
     ] {
-        for pastes in [false, true] {
-            let mut counts = [0; 5];
+        // All letters in turn, then words.
+        for (letters, pastes) in [(26, false), (26, true), (0, false), (0, true)] {
+            let mut counts = [0; 8];
             for seed in 0..64 {
-                for (sum, count) in counts.iter_mut().zip(session(program, 26, pastes, seed)) {
+                for (sum, count) in counts
+                    .iter_mut()
+                    .zip(session(program, letters, pastes, seed))
+                {
                     *sum += count;
                 }
-                session(program, 2, pastes, seed);
+                if letters > 0 {
+                    session(program, 2, pastes, seed);
+                }
             }
-            println!("{program:?} {pastes}: {counts:?}");
-            let [expected, late, frames, over, again] = counts;
+            println!("{program:?} {letters} {pastes}: {counts:?}");
+            let [expected, late, frames, over, again, wrong, typed, early] = counts;
             assert_eq!(expected == 0, program == Program::Silent);
-            let often = pastes && matches!(program, Program::Echo | Program::Password);
-            assert!(again > 10 || !often);
+            if matches!(program, Program::Echo | Program::Password) {
+                assert!(wrong == 0 && early * 4 > typed);
+                assert!(again > if letters > 0 { 10 } else { 5 } || !pastes);
+            }
             // Arrows and erased letters soon after a return leave a row unknown,
             // and so does a paste. Keys within it are over its text until a pause.
-            let (late, over) = match (program, pastes) {
-                (Program::Slow | Program::Pair, _) => continue,
-                (Program::Split, _) => (late * 7, over * 25),
-                (_, true) => (late * 15, over * 50),
-                (_, false) => (late * 25, over * 50),
+            let (late, over) = match (program, letters, pastes) {
+                (Program::Slow | Program::Pair, ..) => continue,
+                (Program::Split, ..) => (late * 7, over * 25),
+                (_, 0, _) => (late * 8, over * 50),
+                (_, _, true) => (late * 15, over * 50),
+                (_, _, false) => (late * 25, over * 50),
             };
             assert!(late <= expected && over <= frames);
         }
+    }
+}
+
+/// When each key is there. One end sends what it has at most once per
+/// `interval`, and one of its packets comes later.
+fn arrive(times: &[u64], interval: u64, delay: u64, late: Option<usize>) -> Vec<u64> {
+    let (mut there, mut last, mut packet) = (Vec::new(), 0, 0);
+    while let Some(first) = times.get(there.len()) {
+        last = (first + 8).max(last + interval);
+        let more = if late == Some(packet) {
+            2 * delay + 100
+        } else {
+            0
+        };
+        let at = there.last().copied().unwrap_or(0).max(last + delay + more);
+        there.resize(times.partition_point(|time| *time <= last), at);
+        packet += 1;
+    }
+    there
+}
+
+/// Words are typed at a steady pace, at rest or after a key that took the
+/// cursor to the end of the line. Returns whether some showed in the wrong
+/// place, how many letters there were, and how many of them showed at once.
+fn steady(keys: &str, gap: u64, delay: u64, late: Option<usize>) -> [usize; 3] {
+    let interval = delay.clamp(20, 250);
+    let mut page = Page::new(80, 3);
+    page.print("some text that was here");
+    let mut ideal = vec![page.clone()];
+    let jumps = keys.starts_with('\x05');
+    if jumps {
+        ideal[0].cursor.col = 5;
+        ideal.push(page.clone());
+    }
+    for char in keys.trim_start_matches('\x05').chars() {
+        page.print(&char.to_string());
+        ideal.push(page.clone());
+    }
+    let times: Vec<_> = (0..).step_by(gap as usize).take(keys.len()).collect();
+    let there = arrive(&times, interval, delay, late);
+    let mut predictor = Predictor::<u8>::default();
+    predictor.shown(0, interval, ms(0), &ideal[0]);
+    let (mut flight, mut sent, mut last) = (VecDeque::new(), (0, 0), 0);
+    let (mut typed, mut seen) = (0, 0);
+    let mut counts = [0, keys.len() - usize::from(jumps), 0];
+    for now in 0..there[keys.len() - 1] + 1_500 {
+        let shows = there.partition_point(|time| *time <= now);
+        let report = there.partition_point(|time| time + 50 <= now);
+        if sent != (shows, report) && now >= last + interval {
+            (sent, last) = ((shows, report), now);
+            flight.push_back((now + delay, shows, report));
+        }
+        while let Some((_, shows, report)) = flight.pop_front_if(|screen| screen.0 <= now) {
+            seen = shows;
+            predictor.shown(report as u64, interval, ms(now), &ideal[seen]);
+        }
+        let key = times.get(typed) == Some(&now);
+        if key {
+            let bytes = &keys.as_bytes()[typed..][..1];
+            typed += 1;
+            predictor.typed(bytes, typed as u64, ms(now), &ideal[seen]);
+        }
+        let shadow = predictor.shadow(&ideal[seen]);
+        let display = ideal[seen].with(&shadow);
+        let right = |page: &Page| page.text == display.text;
+        counts[0] |= usize::from(!ideal[seen..=typed].iter().any(right));
+        counts[2] += usize::from(key && !shadow.cells.is_empty() && right(&ideal[typed]));
+    }
+    counts
+}
+
+#[test]
+fn words_after_a_jump_show_in_their_place_or_not_at_all() {
+    // After the jump each guess is as many columns before its place as keys are
+    // under way, so the time of every key matters.
+    for jump in ["", "\x05"] {
+        let (mut runs, mut counts) = (0, [0; 3]);
+        for words in WORDS.as_bytes().chunks(25) {
+            let keys = format!("{jump}{}", str::from_utf8(words).unwrap());
+            for (delay, gap) in [50, 150]
+                .iter()
+                .flat_map(|d| (50..150).step_by(9).map(move |g| (*d, g)))
+            {
+                for late in [None, Some(0), Some(1)] {
+                    runs += 1;
+                    let run = steady(&keys, gap, delay, late);
+                    counts
+                        .iter_mut()
+                        .zip(run)
+                        .for_each(|(sum, count)| *sum += count);
+                }
+            }
+        }
+        println!("{jump:?}, {runs} runs: {counts:?}");
+        let [wrong, letters, early] = counts;
+        assert_eq!(wrong, 0, "{runs}");
+        // At rest nothing may take longer than it has to.
+        assert!(
+            !jump.is_empty() || early * 100 > letters * 60,
+            "{early} {letters}"
+        );
     }
 }

@@ -10,6 +10,11 @@
 //! may treat input in another way, so the first keys of a line, or of a
 //! password, are never taken for granted.
 //!
+//! Such a key may also take the cursor elsewhere. The guesses are then beside
+//! their places, and one of them may find the same letter there. So a run shows
+//! only if the peer's cursor is where one of its keys leaves it as well, with
+//! all up to that key as guessed.
+//!
 //! A guess covers one cell, and the peer's screen decides on that cell alone.
 //! Text after the cursor moves along on display only, and only while the peer's
 //! row is what that makes of it. This is a heuristic: the protocol does not say
@@ -176,8 +181,11 @@ pub struct Predictor<S> {
     sequence: Sequence,
     pasting: bool,
     run: u64,
-    /// Guesses up to this run show.
+    /// One of the guesses up to this run has come true.
     proven: u64,
+    /// Guesses up to this run show. Never above the one before, and nothing but
+    /// the shadow depends on it.
+    open: u64,
     slow: bool,
     underline: bool,
     /// Above zero while the peer has lately been late to answer.
@@ -205,6 +213,7 @@ impl<S> Default for Predictor<S> {
             pasting: false,
             run: 1,
             proven: 0,
+            open: 0,
             slow: false,
             underline: false,
             late: 0,
@@ -341,6 +350,7 @@ impl<S: Copy + PartialEq> Predictor<S> {
         self.fit(screen.grid());
         let split = self.cells.partition_point(|guess| guess.end <= echoed);
         let mut decided: Vec<_> = self.cells.drain(..split).collect();
+        let led = self.led(&decided, screen);
         // Of several that come true in a row, the nearest gives the style.
         decided.sort_unstable_by_key(|guess| guess.at);
         let mut failed = u64::MAX;
@@ -362,6 +372,9 @@ impl<S: Copy + PartialEq> Predictor<S> {
                 self.go(screen.cursor(), self.last);
             } else if guess.chars[1 + EARLIER] == ' ' && !guess.chars[1..].contains(&char) {
                 self.proven = self.proven.max(guess.run);
+                if led == Some(guess.run) {
+                    self.open = self.open.max(guess.run);
+                }
                 for later in &mut self.cells {
                     if later.at.row == guess.at.row && later.at.col > guess.at.col {
                         later.style = style;
@@ -451,7 +464,7 @@ impl<S: Copy + PartialEq> Predictor<S> {
             }
         };
         let draft = self.current(screen);
-        let shown = |guess: &&Guess<S>| guess.run <= self.proven && !guess.pasted;
+        let shown = |guess: &&Guess<S>| guess.run <= self.open && !guess.pasted;
         for guess in self.cells.iter().filter(shown) {
             let (at, glyph) = (guess.at, glyph(guess.chars[0]));
             // Where text has moved to, the guess is out of date.
@@ -478,7 +491,7 @@ impl<S: Copy + PartialEq> Predictor<S> {
         shadow.cursor = self
             .cursors
             .iter()
-            .rfind(|cursor| cursor.run <= self.proven)
+            .rfind(|cursor| cursor.run <= self.open)
             .map(|cursor| cursor.at)
             .filter(|at| at.row == peer.row && at.col != peer.col);
         shadow
@@ -488,7 +501,7 @@ impl<S: Copy + PartialEq> Predictor<S> {
     /// the keys leaves it: the program may do something else with it. Once the
     /// peer's cursor is on another row, this one has all its keys.
     fn current(&self, screen: &impl Screen<Style = S>) -> Option<&Vec<(Glyph, S)>> {
-        let here = screen.cursor().row == self.drafted.0 && self.drafted.1 <= self.proven;
+        let here = screen.cursor().row == self.drafted.0 && self.drafted.1 <= self.open;
         let few = self.cells.len() + usize::from(self.grid.cols) <= LIMIT;
         let shows = here && few && self.sure && self.follows(0, screen);
         self.drafts.last().filter(|_| shows).map(|last| &last.cells)
@@ -612,6 +625,25 @@ impl<S: Copy + PartialEq> Predictor<S> {
             self.known = self.known.saturating_sub(1);
         }
         self.drafts.push(draft);
+    }
+
+    /// The last run of which the peer's cursor is right after a guess, with all
+    /// the earlier ones in place. One letter alone may be there for another key.
+    /// So may three equal ones, but that is rare.
+    fn led(&self, decided: &[Guess<S>], screen: &impl Screen<Style = S>) -> Option<u64> {
+        let peer = screen.cursor();
+        let (mut led, mut wrong) = (None, 0);
+        for guess in decided.iter().chain(&self.cells) {
+            if guess.at.row != peer.row || guess.run == wrong {
+                continue;
+            }
+            if screen.cell(guess.at).0 != glyph(guess.chars[0]) {
+                wrong = guess.run;
+            } else if guess.at.col + 1 == peer.col {
+                led = Some(guess.run);
+            }
+        }
+        led
     }
 
     fn fit(&mut self, grid: Grid) {
@@ -807,8 +839,10 @@ mod tests {
             (state >> 33) % limit
         };
         let mut p = Predictor::default();
+        // The same, but one letter that came true is enough to show.
+        let mut all = Predictor::default();
         let (mut typed, mut now) = (0_u64, Duration::ZERO);
-        let (mut most, mut drawn) = (0, 0);
+        let (mut most, mut drawn, mut fewer) = (0, 0, 0);
         let mut screen = Noise {
             grid: Grid::INITIAL,
             cursor: Position { row: 0, col: 0 },
@@ -825,10 +859,18 @@ mod tests {
                 }
                 1..3 => {
                     typed += 270;
-                    p.typed(&vec![b'a'; chance(270) as usize], typed, now, &screen);
+                    let keys = vec![b'a'; chance(270) as usize];
+                    p.typed(&keys, typed, now, &screen);
+                    all.typed(&keys, typed, now, &screen);
                 }
-                3 => p.clear(),
-                4..20 => p.part(),
+                3 => {
+                    p.clear();
+                    all.clear();
+                }
+                4..20 => {
+                    p.part();
+                    all.part();
+                }
                 20..40 => {
                     screen.cursor = Position {
                         row: chance(30) as u16,
@@ -847,10 +889,13 @@ mod tests {
                     {
                         screen.cursor = last.at;
                     }
-                    p.shown(echoed, chance(260), now, &screen);
+                    let interval = chance(260);
+                    p.shown(echoed, interval, now, &screen);
+                    all.shown(echoed, interval, now, &screen);
                 }
                 70..100 => {
                     p.expire(now);
+                    all.expire(now);
                     assert!(p.due().is_none_or(|due| due > now));
                 }
                 _ => {
@@ -859,15 +904,27 @@ mod tests {
                     let key = KEYS[chance(kinds) as usize];
                     typed += key.len() as u64;
                     p.typed(key, typed, now, &screen);
+                    all.typed(key, typed, now, &screen);
                 }
             }
             assert!(p.cells.len() <= LIMIT && p.cursors.len() <= LIMIT);
             most = most.max(p.cells.len());
+            // What shows less changes nothing else, so no key shows that would
+            // not without it.
+            all.open = all.proven;
+            let state = |p: &Predictor<u64>| (p.run, p.proven, p.late, p.cells.len(), p.slow);
+            assert_eq!(state(&p), state(&all));
             let cells = p.shadow(&screen).cells;
-            assert!(cells.is_sorted_by(|a, b| a.at < b.at));
-            drawn += cells.len();
+            let shown = all.shadow(&screen).cells;
+            assert!(cells.iter().all(|cell| shown.contains(cell)));
+            assert!(shown.is_sorted_by(|a, b| a.at < b.at));
+            drawn += shown.len();
+            fewer += usize::from(cells.len() < shown.len());
         }
-        assert!(most == LIMIT && drawn > 1_000, "{most} {drawn}");
+        assert!(
+            most == LIMIT && drawn > 1_000 && fewer > 100,
+            "{most} {drawn} {fewer}"
+        );
         // One cell can take any number of keys.
         p.clear();
         screen.grid = Grid::INITIAL;
@@ -927,7 +984,7 @@ mod tests {
         p.shown(0, 90, Duration::ZERO, &screen);
         p.pasted(b"secret", 6, Duration::ZERO, &screen);
         p.typed(b"a", 7, Duration::ZERO, &screen);
-        p.proven = u64::MAX;
+        p.open = u64::MAX;
         let shown = p.shadow(&screen).cells;
         assert_eq!(
             (p.cells.len(), shown.len(), shown[0].text),
