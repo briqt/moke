@@ -86,8 +86,9 @@ internal class VtFrame(
      * Draws a screen of [rows] rows instead of its own number, while there is no frame of that size: from [reading]
      * on, or the end of the output if that is null. If those rows are not held it starts where it did, and what is
      * missing at the end stays empty. The end of the output is where a terminal has it that changes its height: empty
-     * rows below the cursor go first, and only a screen with the cursor on its last row takes some back from the
-     * history. The other screen has no history, and a program lays out all of its rows, empty or not.
+     * rows below the cursor go first, unless one ends what a program drew there. Only a screen with the cursor on its
+     * last row takes some back from the history at once. The other screen has no history, and a program lays out all of
+     * its rows, empty or not.
      */
     fun fit(rows: Int, reading: Long?, fraction: Float) {
         val end = stamp.firstRow + stamp.rowCount
@@ -95,7 +96,8 @@ internal class VtFrame(
             viewRow = maxOf(end - rows, 0)
             viewFraction = 0f
         } else if (reading == null && end == stamp.terminalRows) {
-            val used = maxOf(cy, (end - 1 downTo 0).firstOrNull { line(it).text().isNotEmpty() } ?: 0) + 1
+            val last = (end - 1 downTo 0).firstOrNull { line(it).text().isNotEmpty() } ?: 0
+            val used = if (last > cy && flags and 32 == 0) minOf(last + 2, end) else maxOf(cy, last) + 1
             viewRow = when {
                 rows <= end -> maxOf(used - rows, 0)
                 cy == end - 1 -> maxOf(end - rows, stamp.firstRow)
@@ -230,7 +232,7 @@ internal class VtFrameReader {
             request.extraRows <= (-stamp.firstRow).toUInt() &&
             stamp.rowCount == stamp.terminalRows + request.extraRows.toInt() &&
             stamp.columns.toLong() * stamp.rowCount <= 1_048_576 &&
-            y in 0 until stamp.terminalRows && x in 0 until stamp.columns && shape <= 2 && flags in 16..31)
+            y in 0 until stamp.terminalRows && x in 0 until stamp.columns && shape <= 2 && flags in 16..63)
         val cells = selection.cells
         val rows = -history until stamp.terminalRows
         val columns = 0 until stamp.columns

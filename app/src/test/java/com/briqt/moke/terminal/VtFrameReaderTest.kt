@@ -133,6 +133,21 @@ class VtFrameReaderTest {
         }
     }
 
+    @Test(timeout = 60_000) fun theRowThatEndsAProgramGoesWithItsScreenUnlessTheHostDropsItFirst() =
+        frames("> \r\nstatus\r\n\u001b[2A", 16, 6) {
+            until { LocalFrames.text(it, 1).isNotEmpty() }.close()
+            val request = request()
+            val part = handle.framePart(request)
+            val flags = FRAME_HEADER + request.sessionId.length - SELECTION_RECORD - 259 * 4 - 1
+            for ((flag, first) in listOf(0 to 1, 32 to 0)) {
+                val bytes = part.clone().also { it[flags] = (it[flags].toInt() or flag).toByte() }
+                val frame = reader.read(request, null) { bytes }
+                frame.fit(2, null, 0f)
+                assertEquals(first, frame.firstRow())
+                frame.close()
+            }
+        }
+
     @Test(timeout = 60_000) fun aRowMayBeDrawnWithCellsItsTextDoesNotHave() = frames("ab", 8, 2) {
         until { LocalFrames.text(it, 0).isNotEmpty() }.close()
         val request = request()

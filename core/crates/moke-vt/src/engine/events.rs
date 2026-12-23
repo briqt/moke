@@ -295,7 +295,7 @@ impl Terminal {
             }
             Mutation::Palette(colors) => return self.set_palette(*colors),
             Mutation::PrimaryOnly(enabled) => self.primary_only(enabled)?,
-            Mutation::Console => self.console = Some(Default::default()),
+            Mutation::Console => self.set_console(true)?,
             Mutation::Shadow(shadow) => self.frames.cast(shadow),
             Mutation::Drawn(budget) => {
                 if budget.is_none() {
@@ -308,12 +308,7 @@ impl Terminal {
                 // Mutations are synchronous. All complete effects have already
                 // been handed off before this barrier. Discard incomplete OSC.
                 self.life.eof = true;
-                if self.console.take().is_some() {
-                    self.native
-                        .as_mut()
-                        .ok_or(Error::Closed)?
-                        .pull_history(true)?;
-                }
+                self.set_console(false)?;
                 self.frames.cast(None);
                 self.osc = None;
                 self.revoke_visibility();

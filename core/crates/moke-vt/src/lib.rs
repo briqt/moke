@@ -3,8 +3,8 @@
 
 //! Single-owner terminal. No borrowed native view crosses the public boundary.
 
-mod console;
 pub mod engine;
+mod height;
 mod native;
 mod osc;
 pub use osc::MAX_CLIPBOARD;
@@ -194,7 +194,7 @@ pub struct Terminal {
     exported: Option<packed::Baseline>,
     frames: engine::Frames,
     drawn: Option<replica::Drawn>,
-    console: Option<console::Console>,
+    height: height::Height,
 }
 
 // A line limit is enforced by removing a whole page. Bound the number
@@ -241,7 +241,7 @@ impl Terminal {
             exported: None,
             frames: engine::Frames::default(),
             drawn: None,
-            console: None,
+            height: Default::default(),
         })
     }
 
@@ -338,7 +338,7 @@ impl Terminal {
     ) -> Result<Change> {
         self.check_writer()?;
         if !bytes.is_empty() {
-            self.heard();
+            self.drew(bytes);
         }
         let mut native = self.native.take().ok_or(Error::Closed)?;
         if !bytes.is_empty()
@@ -406,10 +406,8 @@ impl Terminal {
                         ..
                     } = e
                     {
-                        if changed & 128 != 0
-                            && let Some(console) = &mut self.console
-                        {
-                            console.switched(native.view()?.y);
+                        if changed & 128 != 0 {
+                            self.height.switched(native.view()?.y);
                         }
                         let primary = (state >> 7) & 1 == 0;
                         if *op == 7 || (*op == 3 && primary) {
@@ -562,6 +560,7 @@ impl Terminal {
             .filter(|p| redraw.is_none() || p.row < 0)
             .map(|p| self.engine()?.track(p.col, (history as i32 + p.row) as u32))
             .transpose()?;
+        let program = self.drawn_below(size)?;
         let mut native = self.native.take().ok_or(Error::Closed)?;
         if read.is_some() {
             native.reading = None;
@@ -569,7 +568,7 @@ impl Terminal {
         if let Some(redraw) = &redraw {
             redraw.clear(&mut native)?;
         }
-        self.take_back(&mut native, size)?;
+        let end = self.prepare(&mut native, size, program)?;
         let mut effects = Vec::new();
         // Increase before reflow and decrease after it, so neither grid
         // prunes using the other grid's smaller reserve.
@@ -579,6 +578,7 @@ impl Terminal {
             native.limit(new)?;
         }
         native.resize(size, &mut effects)?;
+        drop(end);
         if new < old {
             native.limit(new)?;
         }
@@ -587,12 +587,9 @@ impl Terminal {
         }
         self.screen = native.screen()?;
         let (after, alt) = self.screen;
-        if let Some(console) = &mut self.console
-            && size.cols == self.size.cols
-            && size.rows < self.size.rows
-            && !alt
-        {
-            console.gone += after.saturating_sub(history) as u16;
+        if size.cols == self.size.cols && size.rows < self.size.rows && !alt {
+            let rows = after.saturating_sub(history);
+            self.height.left(rows, program.is_some());
         }
         self.size = size;
         self.life.generation.iter_mut().for_each(|g| *g += 1);

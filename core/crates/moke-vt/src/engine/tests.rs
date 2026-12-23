@@ -344,12 +344,19 @@ fn primitives_styles_and_borrowing() {
 }
 
 #[test]
+fn a_frame_tells_how_a_console_host_leaves_a_lower_screen() {
+    let mut t = terminal(10, 4);
+    t.set_console(true).unwrap();
+    assert_eq!(draw(&mut t, None).meta.flags & 32, 32);
+}
+
+#[test]
 fn modes_are_effective_even_for_transient_changes() {
     let mut t = terminal(10, 4);
     let a = draw(&mut t, None);
     t.feed(b"\x1b[?1002h\x1b[?1000l").unwrap();
     let b = draw(&mut t, Some(&a));
-    assert_eq!(b.meta.flags & 8, 0);
+    assert_eq!(b.meta.flags & (8 | 32), 0);
     assert_eq!(b.meta.revisions[2] - a.meta.revisions[2], 2);
     t.feed(b"\x1b[?1049h\x1b[?1049l").unwrap();
     let c = draw(&mut t, Some(&b));

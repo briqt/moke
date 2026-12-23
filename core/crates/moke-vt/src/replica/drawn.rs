@@ -344,6 +344,21 @@ mod tests {
         whole[start + skipped..].into()
     }
 
+    /// The peer keeps the top rows and draws the rest itself, whatever is
+    /// below the cursor, so no other rule for a height applies.
+    #[test]
+    fn a_drawn_screen_hears_of_each_height_and_gets_no_rows_back() {
+        let mut t = open(size(8, 6), 100, &Budget::default());
+        (0..20).for_each(|n| drop(draw(&mut t, &format!("{n}\r\n"))));
+        draw(&mut t, "> \r\nstatus\x1b[A");
+        let before = t.history().unwrap();
+        for rows in [4, 3, 5, 6] {
+            resize(&mut t, size(8, rows), None).unwrap();
+            assert!(!t.defers());
+            assert_eq!(t.history().unwrap(), before);
+        }
+    }
+
     #[test]
     fn random_sizes_keep_every_line_above_the_screen() {
         let mut state = 11u32;

@@ -304,11 +304,13 @@ impl Terminal {
             },
             Some(_) => return Err(Error::Native),
         };
-        // Bit 4 requires explicit cluster symbol flags. Blink stays off.
+        // Bit 4 requires explicit cluster symbol flags. Bit 5 says that blank
+        // rows leave a lower screen first even below a program. Blink stays off.
         let flags = view.visible
             | (view.modes[9] << 2)
             | (u8::from(input::mouse(native.input_state()) != 0) << 3)
-            | (1 << 4);
+            | (1 << 4)
+            | (u8::from(self.height.console.is_some()) << 5);
         let new_binding = request.binding != f.binding;
         let id = f.next_id.checked_add(1).ok_or(Error::Limit)?;
         let stamp = VtFrameStamp {

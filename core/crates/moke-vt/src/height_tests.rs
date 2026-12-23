@@ -434,3 +434,244 @@ fn a_full_screen_program_gives_back_what_its_host_kept() {
         host.check(&format!("{before} before, left low"));
     }
 }
+
+/// A program on the primary screen of any other host. For each height it goes
+/// to the top and draws what fits of all its rows, the end of the last line
+/// included. The cursor stays in its input, with a status below.
+struct Program {
+    t: Terminal,
+    rows: Vec<String>,
+}
+
+impl Program {
+    fn new(t: Terminal, rows: impl Iterator<Item = String>) -> Self {
+        let rows = rows.collect();
+        let mut program = Self { t, rows };
+        program.start();
+        program
+    }
+    fn all(&self) -> Vec<String> {
+        let input = ["> draft".to_owned(), "status".to_owned()];
+        [&self.rows[..], &input].concat()
+    }
+    /// The first drawing follows what was there.
+    fn start(&mut self) {
+        let all = self.all().join("\r\n");
+        feed(&mut self.t, &format!("\r{all}\r\n\x1b[2A\x1b[7C"));
+    }
+    fn draw(&mut self) {
+        let height = usize::from(self.t.size.rows);
+        let all = self.all();
+        let shown = &all[all.len().saturating_sub(height - 1)..];
+        let clear = vec!["\x1b[2K"; height].join("\x1b[1B");
+        let frame = shown.join("\r\n");
+        feed(
+            &mut self.t,
+            &format!("\x1b[H{clear}\x1b[H{frame}\r\n\x1b[2A\x1b[7C"),
+        );
+    }
+    /// More output, without knowing of another height.
+    fn print(&mut self, row: &str) {
+        self.rows.push(row.into());
+        feed(
+            &mut self.t,
+            &format!("\r\x1b[J{row}\r\n> draft\r\nstatus\r\n\x1b[2A\x1b[7C"),
+        );
+    }
+    fn heights(&mut self, heights: &[u16]) {
+        for rows in heights {
+            resize(&mut self.t, size(20, *rows));
+            assert!(self.t.defers(), "{rows} of {heights:?}");
+        }
+    }
+    /// How often each row that has a number is there.
+    fn counts(&self, from: usize, to: usize) -> Vec<usize> {
+        let shown = text(&self.t);
+        let count = |n| {
+            shown
+                .iter()
+                .filter(|row| **row == format!("row {n}"))
+                .count()
+        };
+        (from..to).map(count).collect()
+    }
+}
+
+fn numbered(rows: std::ops::Range<usize>) -> impl Iterator<Item = String> {
+    rows.map(|n| format!("row {n}"))
+}
+
+#[test]
+fn a_program_that_draws_the_whole_screen_shows_each_row_once() {
+    let mut p = Program::new(connected(size(20, HIGH), false), numbered(0..60));
+    p.draw();
+    for low in [LOW, 9, LOW] {
+        for heights in [&[13, 10, low][..], &[low + 1, 11, HIGH][..]] {
+            p.heights(heights);
+            // Nothing is lost before it hears of the height, nor after.
+            assert_eq!(p.counts(0, 60), [1; 60], "{heights:?}");
+            p.draw();
+            assert_eq!(p.counts(0, 60), [1; 60], "{heights:?} drawn");
+        }
+    }
+    // It goes on while it has not heard of the last height yet.
+    for (n, heights) in [[9, LOW], [10, HIGH], [LOW, 9], [12, HIGH]]
+        .iter()
+        .enumerate()
+    {
+        p.heights(heights);
+        (0..3).for_each(|k| p.print(&format!("row {}", 60 + n * 3 + k)));
+        p.draw();
+        assert_eq!(p.counts(0, 63 + n * 3), vec![1; 63 + n * 3], "{heights:?}");
+    }
+}
+
+#[test]
+fn a_program_gets_no_rows_that_it_did_not_draw() {
+    // The screen was low before it started, so it does not know the rows that
+    // had left by then. Some of its own are there twice, at most.
+    for own in [2, 30] {
+        let mut t = connected(size(20, HIGH), false);
+        numbered(100..140).for_each(|row| feed(&mut t, &format!("{row}\r\n")));
+        resize(&mut t, size(20, LOW));
+        let mut p = Program::new(t, numbered(0..own));
+        p.draw();
+        let others = p.counts(100, 140);
+        assert!(others[..30].iter().all(|count| *count == 1));
+        for rows in [HIGH, LOW, HIGH, LOW, HIGH] {
+            resize(&mut p.t, size(20, rows));
+            p.draw();
+            assert_eq!(p.counts(100, 140), others, "{own} {rows}");
+            let twice = p
+                .counts(0, own)
+                .iter()
+                .any(|count| !(1..=2).contains(count));
+            assert!(!twice, "{own} {rows}");
+        }
+    }
+}
+
+#[test]
+fn a_part_that_a_program_draws_by_its_row_stays_there() {
+    // One that draws the whole screen was there before.
+    let mut p = Program::new(connected(size(20, HIGH), false), numbered(100..140));
+    for rows in [LOW, HIGH] {
+        p.heights(&[rows]);
+        p.draw();
+    }
+    // This one scrolls the rows above its status.
+    let mut t = p.t;
+    feed(&mut t, "\r\x1b[J");
+    numbered(0..40).for_each(|row| feed(&mut t, &format!("{row}\r\n")));
+    let status = |t: &mut Terminal, height: u16| {
+        feed(t, &format!("\x1b7\x1b[{height};1Hstatus\x1b8"));
+    };
+    feed(&mut t, "\x1b[A");
+    status(&mut t, HIGH);
+    resize(&mut t, size(20, LOW));
+    status(&mut t, LOW);
+    resize(&mut t, size(20, HIGH));
+    assert!(!t.defers());
+    // It has not heard yet.
+    status(&mut t, LOW);
+    let p = Program { t, rows: vec![] };
+    assert_eq!(p.counts(0, 40), [1; 40]);
+}
+
+/// Whatever is on the screen, a height that comes back brings all of it back.
+#[test]
+fn heights_that_come_back_change_nothing() {
+    let state = |t: &mut Terminal| {
+        let frame = t.read_rows(t.version(), 0, 0).unwrap();
+        (text(t), frame.cursor, frame.history, frame.pending_wrap)
+    };
+    let lines = |n: usize| -> String { numbered(0..n).map(|row| row + "\r\n").collect() };
+    for (case, shown) in [
+        ("shell", lines(40) + "$ "),
+        ("few rows after a clear", lines(40) + "\x1b[H\x1b[2J$ "),
+        ("few rows", lines(3) + "$ "),
+        ("menu", lines(40) + "$ \r\none\r\ntwo\x1b[2A"),
+        (
+            "menu after a clear",
+            lines(40) + "\x1b[H\x1b[2J$ \r\none\x1b[A",
+        ),
+        (
+            "status in the last row",
+            lines(40) + "\x1b[14;1Hstatus\x1b[13;3H",
+        ),
+        (
+            "a blank row at the end",
+            lines(40) + "> \r\nstatus\r\n\x1b[2A",
+        ),
+        ("two of them", lines(40) + "> \r\nstatus\r\n\r\n\x1b[3A"),
+        ("cursor at the top", lines(40) + "$ \x1b[H"),
+        ("full history", lines(4000) + "> \r\nstatus\r\n\x1b[2A"),
+    ] {
+        for heights in [&[LOW][..], &[13, 9, LOW, 8], &[LOW, 12, LOW], &[9]] {
+            let mut t = connected(size(20, HIGH), false);
+            feed(&mut t, &shown);
+            let before = state(&mut t);
+            for rows in heights.iter().chain(&[HIGH]) {
+                resize(&mut t, size(20, *rows));
+                let kept = |rows: &[String]| {
+                    let end = rows.iter().rposition(|row| !row.is_empty()).unwrap() + 1;
+                    rows[end.saturating_sub(1900)..end].to_vec()
+                };
+                assert_eq!(kept(&text(&t)), kept(&before.0), "{case} {rows}");
+            }
+            let after = state(&mut t);
+            // A full history keeps a little more or less than its limit.
+            if case != "full history" {
+                assert_eq!(after, before, "{case} {heights:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_program_may_clear_or_fill_history_before_its_rows_come_back() {
+    let start = || {
+        let mut p = Program::new(connected(size(20, HIGH), false), numbered(0..60));
+        p.draw();
+        p.heights(&[LOW]);
+        p.draw();
+        p
+    };
+    // Nothing is left to come back. The screen stays as it is.
+    let mut p = start();
+    feed(&mut p.t, "\x1b[3J");
+    let before = text(&p.t);
+    resize(&mut p.t, size(20, HIGH));
+    let after = text(&p.t);
+    assert_eq!(after[..before.len()], before);
+    assert!(after[before.len()..].iter().all(String::is_empty));
+    let cursor = p.t.read_rows(p.t.version(), 0, 0).unwrap().cursor;
+    assert_eq!((cursor.row, cursor.col), (i32::from(LOW) - 3, 7));
+    p.draw();
+    assert_eq!(p.counts(49, 60), [1; 11]);
+    // Others have taken their place, also once the oldest are dropped.
+    for more in [5, 300, 4000_usize] {
+        let mut p = start();
+        (60..60 + more).for_each(|n| p.print(&format!("row {n}")));
+        p.heights(&[10, HIGH]);
+        p.draw();
+        let first = (60 + more).saturating_sub(1900);
+        assert!(
+            p.counts(first, 60 + more).iter().all(|count| *count == 1),
+            "{more}"
+        );
+    }
+}
+
+#[test]
+fn rows_that_left_are_forgotten_with_the_width() {
+    let mut p = Program::new(connected(size(20, HIGH), false), numbered(0..60));
+    p.draw();
+    p.heights(&[LOW]);
+    p.draw();
+    resize(&mut p.t, size(30, LOW));
+    p.draw();
+    let before = p.t.history().unwrap();
+    resize(&mut p.t, size(30, HIGH));
+    assert_eq!(p.t.history().unwrap(), before);
+}
