@@ -35,8 +35,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.cancellation.CancellationException
 
 /** What the terminal shows about the latest batch of files pasted or shared into one session. */
@@ -74,7 +77,8 @@ class AttachmentUploads(
     private val batches = ConcurrentHashMap<String, Batch>()
     internal var uploaderForTest: (suspend (TermSession, List<Uri>, Batch) -> AttachResult.Uploaded)? = null
     internal fun hasActiveBatch(id: String): Boolean = batches[id]?.job?.isActive == true
-    private class Source(val uris: List<Uri>, val input: AttachmentInput?)
+    /** What a retry starts from: also the last trip to the background when the files were accepted. */
+    private class Source(val uris: List<Uri>, val input: AttachmentInput?, val background: Long)
     private val sources = ConcurrentHashMap<String, Source>()
     private val pending = ConcurrentHashMap<String, List<Uri>>()
 
@@ -89,8 +93,8 @@ class AttachmentUploads(
     /** One upload run. Its identity guards every status write, so a cancelled run never touches the next one. */
     internal class Batch(
         val session: OperationId? = null,
-        val input: AttachmentInput? = null,
-        val expected: TerminalContext? = null,
+        var input: AttachmentInput? = null,
+        var expected: TerminalContext? = null,
         val background: Long = TerminalAlerts.lastBackgroundedAtElapsedMs,
     ) {
         lateinit var job: Job
@@ -141,25 +145,37 @@ class AttachmentUploads(
         start(ts, uris)
     }
 
-    /** Returns false when the session cannot take files now; the reason is shown to the user. */
+    /**
+     * Returns false when the session cannot take files now; the reason is shown to the user. With [opening] the
+     * page of the session is about to open: the paths go in once the user sees it, if its input is where it is now.
+     */
     internal fun start(
         ts: TermSession,
         uris: List<Uri>,
         onRejected: ((Int) -> Unit)? = null,
         input: AttachmentInput? = ts.attachmentInput(),
+        opening: Boolean = false,
     ): Boolean {
         if (!admissible(ts, uris, onRejected)) return false
+        val origin = if (opening) ts.attachmentOrigin() else null
         preserveReceipt(ts)
         pending.remove(ts.id)
-        sources[ts.id] = Source(uris, input)
         // The picker has already returned. Any subsequent background trip invalidates this batch.
         val root = ts.transport.root
         val context = ts.session.emulator?.context()
         val expected = eligibleContext(input, ts.attachmentInput(), root, context)
         val batch = Batch(root, input, expected)
+        sources[ts.id] = Source(uris, input, batch.background)
         ts.attachments.value = AttachmentStatus.Uploading(uris.size, 0L, null)
         // Registered before it runs, so the batch can always tell whether it is still the session's current one.
         batch.job = scope.launch(start = CoroutineStart.LAZY) {
+            if (origin != null && batch.expected == null) {
+                val shown = ts.shown(origin, root)
+                batch.input = shown?.first
+                batch.expected = shown?.second
+                // A place that was lost is lost for another attempt too.
+                sources[ts.id] = Source(uris, batch.input, batch.background)
+            }
             val uploader = uploaderForTest
             val result = runCatching {
                 withContext(Dispatchers.IO) {
@@ -188,7 +204,8 @@ class AttachmentUploads(
     fun retry(ts: TermSession) {
         val source = sources[ts.id] ?: return
         ts.attachments.value = receipts.remove(ts.id)
-        start(ts, source.uris, input = source.input)
+        // A trip to the background since then invalidated that place, and it stays so for later attempts.
+        start(ts, source.uris, input = source.input.takeIf { source.background == TerminalAlerts.lastBackgroundedAtElapsedMs })
     }
 
     fun cancel(ts: TermSession) {
@@ -326,6 +343,21 @@ class AttachmentUploads(
         Toast.makeText(appContext, appContext.localized(text), Toast.LENGTH_SHORT).show()
     }
 }
+
+/** Waits until the user sees this session with its input still at [origin]; null once it is not, or soon after. */
+private suspend fun TermSession.shown(origin: AttachmentOrigin, root: OperationId?): Pair<AttachmentInput, TerminalContext>? {
+    val screen = session.emulator ?: return null
+    fun lost() = origin.lost(userInputCount, attachmentInputTracker.revision())
+    return withTimeoutOrNull(OPENING_MS) {
+        // Either may come last: the page, or the pane of a multiplexer that was not observed while it was away.
+        combine(screen.contexts, tmuxState) { _, _ ->
+            val input = attachmentInput()
+            eligibleContext(input, input, root, screen.context())?.let { input!! to it }
+        }.first { it != null || lost() }
+    }?.takeUnless { lost() }
+}
+
+private const val OPENING_MS = 3_000L
 
 /** A retried upload carries the original input. Recheck it at admission as well as at settlement. */
 internal fun eligibleContext(

@@ -14,6 +14,8 @@ import com.termux.view.TerminalEngine.Search
 import java.util.UUID
 import kotlin.math.abs
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /** Main-thread projection. Native mutation, input encoding and replies belong to the session. */
 internal class KernelScreen(
@@ -74,8 +76,12 @@ internal class KernelScreen(
         publishContext()
     }
     fun context() = TerminalContext(visible(), epoch, inputs, pane, sample)
+    private val contextState = MutableStateFlow(context())
+    /** Every [context] as it changes. */
+    val contexts = contextState.asStateFlow()
     private fun publishContext() {
         val snapshot = context()
+        contextState.value = snapshot
         val generation = token
         if (!dead) transport.control(ScreenCommand.CONTEXT) { it.changeContext(snapshot, generation) }
     }

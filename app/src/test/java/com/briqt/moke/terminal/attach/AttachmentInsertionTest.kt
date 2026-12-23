@@ -81,6 +81,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import kotlinx.coroutines.cancel
@@ -157,6 +158,122 @@ class AttachmentInsertionTest {
 
     @Test(timeout = 30_000)
     fun typingAfterQueueingTheBarrierLeavesAManualReceipt() = changeAfterBarrier { it.noteUserInput() }
+
+    /** Files shared from elsewhere go to a session whose page opens only once they were accepted. */
+    @Test(timeout = 30_000)
+    fun aShareInsertsOnceItsTerminalIsShown() = share(inserts = true) { TerminalAlerts.visibleSessionId = it.id }
+
+    @Test(timeout = 30_000)
+    fun anotherAttemptAtAShareStillInserts() = share(inserts = true, retry = true) { TerminalAlerts.visibleSessionId = it.id }
+
+    @Test(timeout = 30_000)
+    fun aShareWhoseTerminalDoesNotOpenOnlyUploads() = share(inserts = false) {}
+
+    @Test(timeout = 30_000)
+    fun typingWhileAShareWaitsKeepsItAndItsRetryFromInserting() = share(inserts = false, retry = true) {
+        it.noteUserInput()
+        TerminalAlerts.visibleSessionId = it.id
+    }
+
+    @Test(timeout = 30_000)
+    fun leavingAndReturningWhileAShareWaitsKeepsItFromInserting() = share(inserts = false, retry = true) {
+        TerminalAlerts.visibleSessionId = it.id
+        TerminalAlerts.visibleSessionId = null
+        // What the page does when it goes.
+        it.noteUserInput()
+        TerminalAlerts.visibleSessionId = it.id
+    }
+
+    /** Nothing was typed and the page stayed, but the user was elsewhere. */
+    @Test(timeout = 30_000)
+    fun aTripToTheBackgroundWhileAShareWaitsKeepsItsRetryFromInserting() = share(inserts = false, retry = true) {
+        TerminalAlerts.visibleSessionId = it.id
+        away()
+    }
+
+    @Test(timeout = 30_000)
+    fun aTripToTheBackgroundDuringAnUploadKeepsItsRetryFromInserting() =
+        share(inserts = false, retry = true, uploading = ::away) { TerminalAlerts.visibleSessionId = it.id }
+
+    private fun away() {
+        TerminalAlerts.onAppStopped()
+        TerminalAlerts.onAppStarted()
+    }
+
+    @Test(timeout = 30_000)
+    fun aDialogWhileAShareWaitsKeepsItFromInserting() = share(inserts = false) {
+        it.attachmentInputTracker.setBlocked(true)
+        it.attachmentInputTracker.setBlocked(false)
+        TerminalAlerts.visibleSessionId = it.id
+    }
+
+    /** With [retry] the first attempt fails, after [uploading]. */
+    private fun share(
+        inserts: Boolean, retry: Boolean = false, uploading: () -> Unit = {}, open: (TermSession) -> Unit,
+    ): Unit = runBlocking {
+        val application = app as MokeApplication
+        val terminal = PreviewTransport(application)
+        val visible = object : TerminalController(app) {
+            override fun terminalVisible() = TerminalAlerts.appVisible
+        }.apply { engineId = ts.id }
+        val local = HostTerminalSession(terminal, visible)
+        val live = target(session = local, transport = terminal)
+        val uploads = AttachmentUploads(app, scope) { it === live }
+        var ran = 0
+        var expected: TerminalContext? = null
+        try {
+            TerminalAlerts.onAppStarted()
+            local.updateSize(40, 10, 8, 16)
+            val screen = local.emulator as KernelScreen
+            screen.viewport(1, 0, 0f)
+            withTimeout(10_000) { while (terminal.root == null) { shadowOf(Looper.getMainLooper()).idle(); yield() } }
+            assertTrue(!screen.context().visible)
+            val uri = Uri.parse("content://files/document")
+            shadowOf(app.packageManager).addOrUpdateProvider(ProviderInfo().apply {
+                authority = uri.authority
+                packageName = "documents"
+                name = "documents.Provider"
+            })
+            uploads.uploaderForTest = { _, _, batch ->
+                ran++
+                expected = batch.expected
+                assertEquals(batch.expected != null, batch.input != null)
+                if (retry && ran == 1) {
+                    withContext(Dispatchers.Main) { uploading() }
+                    throw java.io.IOException("lost")
+                }
+                AttachResult.Uploaded("/dir", listOf("/dir/file"), batch.expected != null)
+            }
+            assertTrue(uploads.start(live, listOf(uri), opening = true))
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals("the page is still to come", 0, ran)
+            open(live)
+            suspend fun settle() = withTimeout(10_000) {
+                while (live.attachments.value is AttachmentStatus.Uploading) {
+                    // Its own wait goes by the clock of the main thread.
+                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(if (inserts) 0 else 100))
+                    yield()
+                }
+            }
+            settle()
+            if (retry) {
+                assertEquals(true, (live.attachments.value as AttachmentStatus.Failed).canRetry)
+                assertTrue(screen.context().visible)
+                uploads.retry(live)
+                settle()
+            }
+            assertEquals(if (retry) 2 else 1, ran)
+            assertEquals(if (inserts) screen.context() else null, expected)
+            assertEquals(inserts, (live.attachments.value as AttachmentStatus.Uploaded).inserted)
+        } finally {
+            uploads.forget(live.id)
+            terminal.close()
+            local.dispose()
+            TerminalAlerts.visibleSessionId = null
+            TerminalAlerts.resetVisibilityForTest()
+            finishTerminalApplication()
+        }
+    }
 
     private fun changeAfterBarrier(change: (TermSession) -> Unit): Unit = runBlocking {
         val application = app as MokeApplication
@@ -466,6 +583,32 @@ class AttachmentInsertionTest {
             assertTrue(ts.tmuxState.value.lastBinding != null)
             assertNull(ts.attachmentInput())
         }
+    }
+
+    /** A pane that is still to be found may turn up once. One that was known, or anything after it, may not change. */
+    @Test fun onlyTheFirstPaneFoundWhileAShareWaitsIsWhereItGoes() {
+        val owner = TmuxOwnerProof("nonce", 55, 1000, 44, "/dev/pts/4")
+        val binding = TmuxBinding(ts.scopeKey, owner, TmuxClientId(201, 1200, owner.tty),
+            TmuxSessionRef(TmuxServerId(101, 1234, "/socket"), "a", 1, "a"))
+        val pane = TmuxPaneSnapshot(binding, 1, TmuxPane("%1", "title", "/"))
+        val other = pane.copy(pane = pane.pane.copy(id = "%2"))
+        fun lost(known: TmuxPaneSnapshot?, during: AttachmentInputTracker.() -> Unit): Boolean {
+            val tracker = AttachmentInputTracker(intended = true)
+            known?.let(tracker::observe)
+            val origin = AttachmentOrigin(0, known?.let { tracker.capture(0, it) }, tracker.awaitingPane())
+            tracker.during()
+            return origin.lost(0, tracker.revision())
+        }
+        assertEquals(false, lost(null) {})
+        assertEquals(false, lost(null) { observe(pane); observe(pane.copy(generation = 2)) })
+        assertEquals(false, lost(pane) { observe(pane.copy(generation = 2)) })
+        assertEquals(true, lost(null) { observe(pane); observe(other) })
+        assertEquals(true, lost(null) { observe(pane); observe(null, managed = true); observe(pane) })
+        assertEquals(true, lost(null) { setBlocked(true); setBlocked(false); observe(pane) })
+        assertEquals(true, lost(pane) { observe(other) })
+        assertEquals(true, lost(pane) { observe(null, managed = true); observe(pane) })
+        val covered = AttachmentInputTracker(intended = true).apply { setBlocked(true) }
+        assertEquals(true, AttachmentOrigin(0, null, covered.awaitingPane()).lost(0, covered.revision()))
     }
 
     @Test fun unreadablePastePreservesManualReceiptAndReportsFailure() {

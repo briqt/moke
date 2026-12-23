@@ -32,6 +32,11 @@ internal class AttachmentInputTracker(intended: Boolean = false, private val cha
         if (blocked) null else AttachmentInput(count, observeLocked(pane), pane != null)
     }
 
+    fun revision(): Long = synchronized(this) { revision }
+
+    /** The revision while only a pane is missing that is still to be found; null otherwise. */
+    fun awaitingPane(): Long? = synchronized(this) { revision.takeIf { missing && !blocked && !changedTarget } }
+
     fun observe(pane: TmuxPaneSnapshot?, managed: Boolean = false, targetChanged: Boolean = false): Long =
         update { observeLocked(pane, managed && pane == null, targetChanged) }
 
@@ -48,6 +53,24 @@ internal class AttachmentInputTracker(intended: Boolean = false, private val cha
 }
 
 internal data class AttachmentInput(val count: Long, val revision: Long, val managed: Boolean)
+
+/**
+ * Where the input of a session went when its files were accepted, before its page opened: [input], or null with
+ * [awaited] as the revision while the pane of its multiplexer was still to be found.
+ */
+internal data class AttachmentOrigin(val count: Long, val input: AttachmentInput?, val awaited: Long?) {
+    /** The user typed, left, or got another place for input since. This stays true, whatever comes back. */
+    fun lost(count: Long, revision: Long): Boolean = count != this.count || when {
+        input != null -> revision != input.revision
+        // Finding the pane is one step.
+        else -> awaited == null || revision > awaited + 1
+    }
+}
+
+internal fun TermSession.attachmentOrigin(): AttachmentOrigin {
+    val input = attachmentInput()
+    return AttachmentOrigin(input?.count ?: userInputCount, input, if (input == null) attachmentInputTracker.awaitingPane() else null)
+}
 
 internal fun TermSession.attachmentInput(): AttachmentInput? {
     val state = tmuxState.value
