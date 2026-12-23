@@ -338,8 +338,10 @@ impl Terminal {
     ) -> Result<Change> {
         self.check_writer()?;
         if !bytes.is_empty() {
-            self.drew(bytes);
+            self.height.heard(self.screen.1);
         }
+        let (all, mut primary) = (bytes, !self.screen.1);
+        let begins = self.begins()?;
         let mut native = self.native.take().ok_or(Error::Closed)?;
         if !bytes.is_empty()
             && let Some(drawn) = &mut self.drawn
@@ -408,6 +410,7 @@ impl Terminal {
                     {
                         if changed & 128 != 0 {
                             self.height.switched(native.view()?.y);
+                            primary = false;
                         }
                         let primary = (state >> 7) & 1 == 0;
                         if *op == 7 || (*op == 3 && primary) {
@@ -433,6 +436,7 @@ impl Terminal {
         }
         let (after, now_alt) = self.screen;
         self.native = Some(native);
+        self.drew(all, primary, begins)?;
         self.frames
             .changed(self.epoch, self.shift, self.depth(after, now_alt));
         for (index, screen, mark) in reports {
@@ -589,7 +593,7 @@ impl Terminal {
         let (after, alt) = self.screen;
         if size.cols == self.size.cols && size.rows < self.size.rows && !alt {
             let rows = after.saturating_sub(history);
-            self.height.left(rows, program.is_some());
+            self.height.left(rows);
         }
         self.size = size;
         self.life.generation.iter_mut().for_each(|g| *g += 1);

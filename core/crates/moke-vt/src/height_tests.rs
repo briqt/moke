@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::{
-    Size, Terminal,
+    Point, Size, Terminal,
     engine::{EngineUpdate, Mutation},
 };
 
@@ -403,7 +403,7 @@ fn a_height_the_host_never_heard_of_leaves_no_trace() {
         let mut host = Host::new(lines(), false);
         resize(&mut host.t, size(20, LOW));
         match heard {
-            true => host.t.heard(),
+            true => host.t.told(false),
             false => feed(&mut host.t, "\x07"),
         }
         let before = host.t.history();
@@ -514,6 +514,12 @@ fn a_program_that_draws_the_whole_screen_shows_each_row_once() {
             assert_eq!(p.counts(0, 60), [1; 60], "{heights:?} drawn");
         }
     }
+    // The keyboard turns back after it has drawn a height on the way.
+    p.heights(&[13]);
+    p.draw();
+    p.heights(&[LOW, HIGH]);
+    p.draw();
+    assert_eq!(p.counts(0, 60), [1; 60]);
     // It goes on while it has not heard of the last height yet.
     for (n, heights) in [[9, LOW], [10, HIGH], [LOW, 9], [12, HIGH]]
         .iter()
@@ -620,9 +626,13 @@ fn heights_that_come_back_change_nothing() {
                 assert_eq!(kept(&text(&t)), kept(&before.0), "{case} {rows}");
             }
             let after = state(&mut t);
-            // A full history keeps a little more or less than its limit.
-            if case != "full history" {
+            // Rows only come back to a shell, whose cursor is in the last one,
+            // and to what draws the whole screen. Others go on further up.
+            let row = |state: &(_, Point, usize, _)| state.2 as i32 + state.1.row;
+            if case == "shell" {
                 assert_eq!(after, before, "{case} {heights:?}");
+            } else if !["full history", "cursor at the top"].contains(&case) {
+                assert_eq!(row(&after), row(&before), "{case} {heights:?}");
             }
         }
     }
@@ -664,14 +674,320 @@ fn a_program_may_clear_or_fill_history_before_its_rows_come_back() {
 }
 
 #[test]
-fn rows_that_left_are_forgotten_with_the_width() {
+fn rows_come_back_after_another_width_too() {
     let mut p = Program::new(connected(size(20, HIGH), false), numbered(0..60));
     p.draw();
     p.heights(&[LOW]);
     p.draw();
+    p.t.told(false);
     resize(&mut p.t, size(30, LOW));
+    // It may print all of its history again for each width.
+    assert!(p.t.defers());
     p.draw();
-    let before = p.t.history().unwrap();
     resize(&mut p.t, size(30, HIGH));
-    assert_eq!(p.t.history().unwrap(), before);
+    p.draw();
+    assert_eq!(p.counts(0, 60), [1; 60]);
+}
+
+#[test]
+fn a_program_gets_no_rows_of_a_shell() {
+    // It has less than fits on the screen, below what a shell printed, and
+    // clears all of the screen before it draws.
+    let mut t = connected(size(20, HIGH), false);
+    numbered(100..140).for_each(|row| feed(&mut t, &format!("{row}\r\n")));
+    // It begins in the row of the command, which leaves with the first ones.
+    feed(&mut t, "row 100");
+    let own: String = numbered(0..8).map(|row| format!("\r\n{row}")).collect();
+    feed(&mut t, &format!("{own}\r\n> \r\nstatus\r\n\x1b[2A"));
+    let draw = |t: &mut Terminal, own: usize| {
+        let own: String = numbered(0..own).map(|row| row + "\r\n").collect();
+        feed(t, &format!("\x1b[H\x1b[J{own}> \r\nstatus\r\n\x1b[2A"));
+    };
+    for own in [1, 5, 9, 12] {
+        let count = |t: &Terminal| {
+            let rows = text(t);
+            let count = |n| {
+                rows.iter()
+                    .filter(|row| **row == format!("row {n}"))
+                    .count()
+            };
+            (100..140).map(count).sum::<usize>()
+        };
+        resize(&mut t, size(20, LOW));
+        t.told(false);
+        draw(&mut t, own);
+        let kept = count(&t);
+        resize(&mut t, size(20, HIGH));
+        t.told(false);
+        draw(&mut t, own);
+        assert_eq!(count(&t), kept, "{own}");
+    }
+}
+
+/// A program with 60 rows of its own, and what it draws for a height.
+fn printed() -> (Terminal, impl Fn(u16) -> String) {
+    let mut t = connected(size(20, HIGH), false);
+    let ui = "> \r\nstatus\r\n\x1b[2A";
+    feed(&mut t, &format!("\r\n{ui}"));
+    numbered(0..60).for_each(|row| feed(&mut t, &format!("\r\x1b[J{row}\r\n{ui}")));
+    let whole = move |height: u16| {
+        let rows = numbered(63 - usize::from(height)..60).map(|row| row + "\r\n");
+        format!("\x1b[H\x1b[J{}{ui}", rows.collect::<String>())
+    };
+    (t, whole)
+}
+
+#[test]
+fn a_late_drawing_covers_no_rows_that_came_back() {
+    // The keyboard is gone again before what it draws for the lower screen is
+    // here. Before that comes nothing, what it drew for the size before, or
+    // the start of another screen.
+    let other = "\x1b[?1049h\x1b[H\x1b[?1049l";
+    for (soon, before) in [(false, ""), (true, "\x1b7\x1b[H\x1b8"), (false, other)] {
+        let (mut t, whole) = printed();
+        t.told(false);
+        let history = t.history().unwrap();
+        resize(&mut t, size(20, LOW));
+        t.told(soon);
+        feed(&mut t, before);
+        resize(&mut t, size(20, HIGH));
+        assert_eq!(t.history().unwrap(), history + 8, "after {before:?}");
+        feed(&mut t, &whole(LOW));
+        let rows = text(&t);
+        for n in 0..60 {
+            assert!(rows.contains(&format!("row {n}")), "{n} after {before:?}");
+        }
+    }
+}
+
+#[test]
+fn a_program_that_drew_for_the_last_size_gets_its_rows_back() {
+    let (mut t, whole) = printed();
+    let history = t.history().unwrap();
+    // It drew once for two sizes. After a while that is over.
+    t.told(false);
+    t.told(true);
+    feed(&mut t, &whole(HIGH));
+    resize(&mut t, size(20, LOW));
+    t.told(false);
+    // Its cursor is at the end while it draws, and it says that it does.
+    let drawn = whole(LOW);
+    let (start, end) = drawn.split_at(drawn.find("status").unwrap());
+    feed(&mut t, &format!("\x1b[?2026h{start}"));
+    feed(&mut t, &format!("{end}\x1b[?2026l"));
+    resize(&mut t, size(20, HIGH));
+    assert_eq!(t.history().unwrap(), history);
+}
+
+/// What runs at the other end of a link, and the height that it knows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Runs {
+    Shell,
+    /// Draws the last rows of all it has from the top.
+    Whole,
+    /// Clears the history and prints all it has again.
+    Prints,
+    /// Scrolls a part and knows the last row by its number.
+    Status,
+    Alternate,
+}
+struct Remote {
+    runs: Runs,
+    rows: u16,
+    own: Vec<String>,
+    printed: usize,
+}
+const BELOW: &str = "----\r\n> draft\r\n----\r\nstatus\r\n\x1b[3A";
+impl Remote {
+    fn line(&mut self) -> String {
+        self.printed += 1;
+        let line = format!("L{:04}", self.printed);
+        self.own.push(line.clone());
+        line
+    }
+    fn status(&self) -> String {
+        let rows = self.rows;
+        format!(
+            "\x1b7\x1b[1;{}r\x1b8\x1b7\x1b[{rows};1Hstatus\x1b[K\x1b8",
+            rows - 1
+        )
+    }
+    fn print(&mut self) -> String {
+        let line = self.line();
+        match self.runs {
+            Runs::Shell => format!("\r\x1b[K{line}\r\n$ "),
+            Runs::Whole | Runs::Prints => format!("\x1b[1A\r\x1b[J{line}\r\n{BELOW}"),
+            Runs::Status => format!("{line}\r\n{}", self.status()),
+            Runs::Alternate => {
+                self.own.pop();
+                self.printed -= 1;
+                "\x1b[Hred".into()
+            }
+        }
+    }
+    fn starts(&mut self, runs: Runs) -> String {
+        self.runs = runs;
+        self.own.clear();
+        match runs {
+            Runs::Shell => String::new(),
+            Runs::Whole | Runs::Prints => format!("\r\n{BELOW}"),
+            Runs::Status => format!("\r\n\r\n\x1b[1A{}", self.status()),
+            Runs::Alternate => "\x1b[?1049h\x1b[H\x1b[2Jfull".into(),
+        }
+    }
+    fn ends(&mut self) -> String {
+        let rows = self.rows;
+        match std::mem::replace(&mut self.runs, Runs::Shell) {
+            Runs::Shell => String::new(),
+            Runs::Whole | Runs::Prints => "\x1b[3B\r$ ".into(),
+            Runs::Status => format!("\x1b7\x1b[r\x1b[{rows};1H\x1b[K\x1b8$ "),
+            Runs::Alternate => "\x1b[?1049l\r$ ".into(),
+        }
+    }
+    fn hears(&mut self, rows: u16) -> String {
+        self.rows = rows;
+        let last = self.own.len().saturating_sub(usize::from(rows) - 5);
+        let own = |from: usize| -> String {
+            let rows = self.own[from..].iter().map(|row| format!("{row}\r\n"));
+            rows.collect()
+        };
+        match self.runs {
+            Runs::Shell => String::new(),
+            Runs::Whole => format!("\x1b[H\x1b[J{}{BELOW}", own(last)),
+            Runs::Prints => format!("\x1b[H\x1b[2J\x1b[3J{}{BELOW}", own(0)),
+            Runs::Status => self.status(),
+            Runs::Alternate => "\x1b[H\x1b[2Jfull".into(),
+        }
+    }
+}
+
+/// A session in steps of a refresh: heights as a keyboard makes them, reported
+/// as the kernel does, over a link that takes its time and cuts anywhere. One
+/// terminal never gets a row back, and the other should have all that it has.
+/// Lines that only one of both lost, and those that they have more than once.
+fn session(seed: u64, runs: &[Runs]) -> [(usize, usize); 2] {
+    let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let mut any = move |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 20) % n
+    };
+    let mut t = connected(size(20, HIGH), false);
+    let mut plain = connected(size(20, HIGH), false);
+    let delay = [0, 3, 8][any(3) as usize];
+    let mut remote = Remote {
+        runs: Runs::Shell,
+        rows: HIGH,
+        own: Vec::new(),
+        printed: 0,
+    };
+    let (mut to, mut from) = (Vec::<(u64, u16)>::new(), Vec::<(u64, Vec<u8>)>::new());
+    let (mut rows, mut goal, mut pace) = (HIGH, HIGH, 1);
+    let (mut unsent, mut next, mut since, mut told) = (false, 0, None, 0);
+    for now in 0..700 {
+        let ends = now >= 600;
+        // The keyboard, or a finger on a divider.
+        if rows == goal && any(30) == 0 && !ends {
+            goal = LOW + any(u64::from(HIGH - LOW) + 1) as u16;
+            pace = 1 + any(6) as u16;
+        } else if rows != goal && any(20) == 0 && !ends {
+            goal = if any(2) == 0 { HIGH } else { LOW };
+        } else if ends {
+            goal = HIGH;
+        }
+        if rows != goal {
+            rows = if rows < goal {
+                goal.min(rows + pace)
+            } else {
+                goal.max(rows.saturating_sub(pace))
+            };
+            resize(&mut t, size(20, rows));
+            plain.height = super::Height::default();
+            resize(&mut plain, size(20, rows));
+            unsent = true;
+            if t.defers() {
+                next = (now + 4).min(*since.get_or_insert(now) + 31);
+            }
+        }
+        if unsent && now >= next {
+            to.push((now + delay, rows));
+            t.told(now < told + 62);
+            told = now;
+            (unsent, next, since) = (false, now + 6, None);
+        }
+        // The peer.
+        let mut said = String::new();
+        while to.first().is_some_and(|(at, _)| *at <= now) {
+            said += &remote.hears(to.remove(0).1);
+        }
+        if !ends {
+            match any(60) {
+                0..8 => (0..=any(3)).for_each(|_| said += &remote.print()),
+                8 if remote.runs != Runs::Shell => said += &remote.ends(),
+                8 => {
+                    said += &remote.starts(runs[any(runs.len() as u64) as usize]);
+                    (0..any(12)).for_each(|_| said += &remote.print());
+                }
+                9 if remote.runs == Runs::Shell && any(4) == 0 => {
+                    said += ["\x1b[H\x1b[2J\x1b[3J$ ", "\x1bc$ "][any(2) as usize];
+                }
+                _ => {}
+            }
+        }
+        if !said.is_empty() {
+            let bytes = said.into_bytes();
+            let cut = any(bytes.len() as u64 * 3).min(bytes.len() as u64) as usize;
+            let at = from.last().map_or(0, |(at, _)| *at).max(now + delay);
+            from.push((at, bytes[..cut].to_vec()));
+            from.push((at + any(2), bytes[cut..].to_vec()));
+        }
+        while from.first().is_some_and(|(at, _)| *at <= now) {
+            let bytes = from.remove(0).1;
+            for t in [&mut t, &mut plain] {
+                if !bytes.is_empty() {
+                    feed(t, std::str::from_utf8(&bytes).unwrap());
+                }
+            }
+        }
+    }
+    let count = |t: &Terminal| {
+        let mut count = vec![0; remote.printed + 1];
+        for row in text(t) {
+            if let Some(n) = row
+                .strip_prefix('L')
+                .and_then(|n| n.get(..4)?.parse::<usize>().ok())
+            {
+                count[n] += 1;
+            }
+        }
+        count
+    };
+    let (count, plain) = (count(&t), count(&plain));
+    let lost =
+        |a: &[usize], b: &[usize]| a.iter().zip(b).filter(|(a, b)| **a == 0 && **b > 0).count();
+    let twice = |c: &[usize]| c.iter().map(|n| n.saturating_sub(1)).sum();
+    [
+        (lost(&count, &plain), lost(&plain, &count)),
+        (twice(&count), twice(&plain)),
+    ]
+}
+
+/// A peer that knows only its part by its row loses lines on either terminal,
+/// as it draws for a height that is gone. So do all as they draw over a shell.
+#[test]
+fn rows_that_come_back_never_cost_a_line() {
+    // These did, before a program had to have printed them, or while a drawing
+    // for one height was taken for that of another.
+    let known = [542, 650, 697, 717, 1004, 1107, 1517, 1560, 1688, 2514, 2934];
+    let runs = [Runs::Whole, Runs::Prints, Runs::Alternate, Runs::Status];
+    for runs in [&runs[..3], &runs] {
+        let mut twice = (0, 0);
+        for seed in (1..=400).chain(known) {
+            let [lost, more] = session(seed, runs);
+            assert_eq!(lost.0, 0, "seed {seed}, {} programs", runs.len());
+            twice = (twice.0 + more.0, twice.1 + more.1);
+        }
+        assert!(twice.0 <= twice.1, "{twice:?}");
+    }
 }

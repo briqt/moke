@@ -59,6 +59,7 @@ unsafe extern "C" {
     fn vt_resize(v: Handle, sink: Handle, cols: u16, rows: u16, w: u32, h: u32) -> bool;
     fn vt_screen(v: Handle, history: *mut usize, alternate: *mut bool) -> bool;
     fn vt_view(v: Handle, out: *mut View) -> bool;
+    fn vt_cursor(v: Handle, x: *mut u16, y: *mut u16, updates: *mut bool) -> bool;
     fn vt_palette(v: Handle, colors: *const [u8; 3]) -> bool;
     fn vt_pull_history(v: Handle, enabled: bool) -> bool;
     fn vt_primary_only(v: Handle, enabled: bool);
@@ -160,6 +161,9 @@ pub(super) struct Native {
     dcs: reply::Dcs,
     // It belongs to the primary screen, including while that is inactive.
     pub(super) reading: Option<Mark>,
+    /// The first row of a program on the primary screen. None if all rows that
+    /// are left are its own.
+    pub(super) begins: Option<Mark>,
 }
 // SAFETY: The handle owns the terminal, renderer and tracked top. Both
 // supported targets use the C allocator. All callbacks are synchronous,
@@ -170,7 +174,7 @@ unsafe impl Send for Native {}
 pub(super) struct Mark(NonNull<c_void>);
 impl Drop for Native {
     fn drop(&mut self) {
-        self.reading = None;
+        (self.reading, self.begins) = (None, None);
         unsafe { vt_free(self.handle.as_ptr()) }
     }
 }
@@ -245,6 +249,7 @@ impl Native {
             handle: NonNull::new(raw).ok_or(Error::Native)?,
             dcs: reply::Dcs::default(),
             reading: None,
+            begins: None,
         })
     }
 
@@ -266,6 +271,7 @@ impl Native {
             handle: NonNull::new(ptr).ok_or(Error::Native)?,
             dcs: reply::Dcs::default(),
             reading: None,
+            begins: None,
         };
         engine.resize(size, &mut Vec::new())?;
         Ok(engine)
@@ -319,6 +325,13 @@ impl Native {
         NonNull::new(unsafe { vt_track(self.handle.as_ptr(), x, y) })
             .map(Mark)
             .ok_or(Error::Native)
+    }
+    /// The column and row of the cursor, and whether the screen is in the
+    /// middle of an update.
+    pub fn cursor(&self) -> Result<(u16, u16, bool)> {
+        let (mut x, mut y, mut updates) = (0, 0, false);
+        check(unsafe { vt_cursor(self.handle.as_ptr(), &mut x, &mut y, &mut updates) })?;
+        Ok((x, y, updates))
     }
     pub fn view(&mut self) -> Result<View> {
         // All fields are integers, including the ten mode flags.

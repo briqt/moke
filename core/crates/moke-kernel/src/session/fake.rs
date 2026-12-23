@@ -977,12 +977,15 @@ async fn a_peer_that_draws_all_again_hears_where_the_keyboard_stops() {
             live.login = Login::new("login".into(), false);
             let session = open(&port, op(serial), connector(async move { Ok(live) })).await;
             until(&port, op(serial), ready(op(serial))).await;
-            for row in 0..60 {
-                fake.output(format!("{row}\r\n").as_bytes());
-            }
+            // Rows that a program prints are its own.
             fake.output(shown.as_bytes());
+            for row in 0..60 {
+                fake.output(format!("\r\x1b[J{row}\r\n{shown}").as_bytes());
+            }
             // Its output starts the login, as on any other host.
             let mut sent = fake.wait_writes(2).await.len();
+            // It has long drawn for the size that it began with.
+            tokio::time::sleep(ANSWERS).await;
             let start = tokio::time::Instant::now();
             let mut history = Vec::new();
             for (steps, (heights, done)) in [
@@ -1013,6 +1016,8 @@ async fn a_peer_that_draws_all_again_hears_where_the_keyboard_stops() {
                     "case {serial}: {writes:?}"
                 );
                 sent = writes.len();
+                // It draws from the top of the screen.
+                fake.output(b"\x1b7\x1b[H\x1b8");
             }
             assert_eq!(history[2] - history[5], back, "case {serial}: {history:?}");
             fake.end(None);
@@ -1024,7 +1029,8 @@ async fn a_peer_that_draws_all_again_hears_where_the_keyboard_stops() {
 }
 
 /// When a peer that shows this hears of which height. Each step is a time in
-/// milliseconds and the rows of the grid from then on, or 0 for an answer.
+/// milliseconds and the rows of the grid from then on, 0 for an answer, or 1 for
+/// a packet that shows nothing.
 async fn heard(
     serial: u64,
     origin: Origin,
@@ -1059,8 +1065,9 @@ async fn heard(
     });
     for (ms, rows) in steps.iter().copied() {
         tokio::time::sleep_until(start + Duration::from_millis(ms)).await;
-        if rows == 0 {
-            fake.output(b"\x1b7\x1b8");
+        if rows < 2 {
+            let shown: &[u8] = if rows == 0 { b"\x1b7\x1b8" } else { b"" };
+            fake.output(shown);
             continue;
         }
         let turn = session.turn(move |d| {
@@ -1091,6 +1098,7 @@ async fn a_program_that_covers_the_screen_hears_of_the_next_height_as_it_answers
         let higher = [
             (0, 12),
             (300, 14),
+            (310, 1),
             (316, 16),
             (320, 0),
             (332, 20),

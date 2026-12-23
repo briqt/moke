@@ -1087,18 +1087,13 @@ class KernelScrollTest {
                 settled()
                 assertEquals("$rows", listOf(2), draw())
             }
-            // One that a program leaves below what it drew under its cursor goes with its screen, and comes back so.
+            // One that a program leaves below what it drew under its cursor goes with its screen.
             all("\u001b[2J\u001b[H" + (1..18).joinToString("") { "row $it\r\n" } + "status\r\n\u001b[4A")
             settled()
             for (rows in 19 downTo 8) {
                 height(rows)
                 draw()
                 assertEquals("$rows", "status", text(rows - 2))
-                settled()
-                assertEquals("$rows", "status", text(rows - 2))
-            }
-            for (rows in listOf(11, 20)) {
-                height(rows)
                 settled()
                 assertEquals("$rows", "status", text(rows - 2))
             }

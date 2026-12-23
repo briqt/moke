@@ -606,9 +606,6 @@ impl Display {
                 self.deferred_size = Some(size);
             }
             Mutation::Resize { size, .. } => {
-                if !self.queue.replaces_resize() {
-                    self.terminal.heard();
-                }
                 self.apply(m)?;
                 self.unsettled |= self.terminal.defers();
                 self.size = size;

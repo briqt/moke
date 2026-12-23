@@ -80,6 +80,8 @@ const STAYS: Duration = Duration::from_millis(66);
 /// A size that never stays is reported after this time, as while the user drags
 /// a divider.
 const AT_LAST: Duration = Duration::from_millis(500);
+/// A peer has drawn for a size after this time, if it does so at all.
+const ANSWERS: Duration = Duration::from_secs(1);
 
 fn pty(size: Size) -> Pty {
     let cols = u32::from(size.cols);
@@ -780,6 +782,7 @@ async fn serve(
     let mut initial_size = true;
     let mut next_resize = Duration::ZERO;
     let mut unsettled = None;
+    let mut told = Duration::ZERO;
     let mut unanswered = false;
     loop {
         if *inbox.cancel.borrow() {
@@ -813,6 +816,9 @@ async fn serve(
             && let Some(item) = d.queue.take(d.context)
         {
             if let Write::Resize { forced, .. } = item {
+                let now = d.now();
+                d.terminal().told(now < told + ANSWERS);
+                told = now;
                 unsettled = None;
                 // Neither the ready size nor negotiation consumes the first change.
                 if !initial_size && !forced {
@@ -927,8 +933,9 @@ async fn serve(
                     Ok(Received::Paint(offer)) => d.paint(offer)?,
                     Ok(Received::Output(chunk))=>{
                         // The peer has come to the last size, so the next one
-                        // does not wait in line there.
-                        if std::mem::take(&mut unanswered) {
+                        // does not wait in line there. Negotiation says nothing
+                        // of that.
+                        if !chunk.display.is_empty() && std::mem::take(&mut unanswered) {
                             next_resize = d.now();
                         }
                         if !absorb(d,live.origin,&mut live.login,chunk)? {break;}

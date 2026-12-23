@@ -182,6 +182,15 @@ bool vt_ground(Vt *v) {
            !ghostty_terminal_continuation_buf(v->term, NULL, 0, &pending) && !pending;
 }
 
+// Where the cursor is, and whether a program still says that it updates the
+// screen. Unlike vt_view this copies no rows, so it may follow each write.
+bool vt_cursor(Vt *v, uint16_t *x, uint16_t *y, bool *updates) {
+    GhosttyTerminalModeConfig mode = {ghostty_mode_new(2026, false), false};
+    if (GET(CURSOR_X, x) || GET(CURSOR_Y, y) || GET(MODE, &mode)) return false;
+    *updates = mode.value;
+    return true;
+}
+
 bool vt_checkpoint(Vt *v, uint8_t *buf, size_t len, size_t *written) {
     if (!vt_ground(v)) return false;
     GhosttyResult result = ghostty_snapshot_encode_buf(v->term, buf, len, written);

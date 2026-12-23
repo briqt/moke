@@ -108,11 +108,6 @@ impl Writes {
                 Some(Write::Resize { forced: false, .. })
             )
     }
-    /// Whether the last size was not sent yet, so that the next replaces it.
-    #[cfg(feature = "vt")]
-    pub(crate) fn replaces_resize(&self) -> bool {
-        matches!(self.items.back(), Some(Write::Resize { .. }))
-    }
     fn open(stage: Stage) -> Result<(), InputResult> {
         if stage == Stage::Ready {
             return Ok(());
