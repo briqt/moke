@@ -3,7 +3,7 @@
 
 //! A request has one receiver. Secrets move into that receiver and never into
 //! the replayable control batch.
-use crate::store::{StoreCall, StoreReply, SyncCall, SyncReply};
+use crate::store::{DavOp, StoreCall, StoreReply, SyncCall, SyncReply};
 use crate::{
     control::*,
     files::{
@@ -173,6 +173,11 @@ pub enum HostAnswer {
     Explained { text: String },
 }
 
+/// How long the deletion of a backup may take, and then the look at what the
+/// server refused to delete. It moves no data, but holds the only backup
+/// session even after its page was left.
+pub(crate) const DELETION: Duration = Duration::from_secs(90);
+
 impl HostRequest {
     pub(crate) fn accepts(&self, answer: &HostAnswer) -> bool {
         use HostAnswer as A;
@@ -211,6 +216,9 @@ impl HostRequest {
         Duration::from_secs(match self {
             Self::Net { call } => return call.timeout(),
             Self::Storage { .. } | Self::Transfer { .. } => 60,
+            Self::Sync {
+                call: SyncCall::Dav { op: DavOp::Delete { .. }, .. },
+            } => return DELETION,
             // The HTTP client of the host ends a request that stops making
             // progress. This bounds all of them together, one that goes on
             // included: the largest backup at some 18 KiB a second.

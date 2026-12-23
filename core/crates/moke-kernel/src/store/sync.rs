@@ -423,7 +423,11 @@ impl<B: Blobs> Flow<B> {
                     return dav_result(reply);
                 }
                 // Nothing was deleted. A listing that fails or leaves the file out proves no more.
-                let SyncReply::Listed { files } = self.dav(&cfg, DavOp::List).await? else {
+                let list = self.dav(&cfg, DavOp::List);
+                let Ok(list) = tokio::time::timeout(crate::platform::DELETION, list).await else {
+                    return dav_result(reply);
+                };
+                let SyncReply::Listed { files } = list? else {
                     return dav_result(reply);
                 };
                 let files = json_value(&files)?;

@@ -1218,21 +1218,100 @@ async fn an_exchange_may_take_long_but_ends_once() {
             assert!(matches!(got, Ok(SyncReply::Body { .. } | SyncReply::Done)));
         }
         // Without any answer the host is told to stop in the end, and what it
-        // did stays unknown.
-        let port = port();
-        let host = host(&port);
-        let start = tokio::time::Instant::now();
-        let op = DavOp::Create {
+        // did stays unknown. A deletion moves no data, but keeps every other
+        // exchange waiting, also after its page was left.
+        let create = DavOp::Create {
             name: "n".into(),
             bytes: bytes(json!({})),
         };
-        let (got, ()) = tokio::join!(host.sync(call(op)), async {
-            let asked = delivered(&port).await;
-            let ended = next(&port).await;
-            assert_eq!(ended, Notice::Interrupt { id: asked });
-        });
-        assert!(matches!(got, Err(StoreStatus::Unknown)));
-        assert!(start.elapsed() <= Duration::from_secs(3600));
+        let delete = DavOp::Delete {
+            name: "n".into(),
+            etag: None,
+        };
+        for (op, limit) in [(create, 3600), (delete, 90)] {
+            let port = port();
+            let host = host(&port);
+            let start = tokio::time::Instant::now();
+            let (got, ()) = tokio::join!(host.sync(call(op)), async {
+                let asked = delivered(&port).await;
+                let ended = next(&port).await;
+                assert_eq!(ended, Notice::Interrupt { id: asked });
+            });
+            assert!(matches!(got, Err(StoreStatus::Unknown)));
+            assert!(start.elapsed() <= Duration::from_secs(limit), "{limit}");
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_deletion_receipt_is_a_network_failure_without_a_second_request() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let settings = json!({"url":"https://example.invalid"});
+        let mut f = Fixture::new([(Block::Sync, settings)], json!({}));
+        let delete = BackupCommand::Delete {
+            name: "n".into(),
+            etag: None,
+        };
+        let (result, ()) = tokio::join!(
+            f.flow.backup(delete, &mut f.session, Serial::default()),
+            async {
+                let (call, tx) = f.calls.recv().await.unwrap();
+                assert!(matches!(
+                    call,
+                    SyncCall::Dav {
+                        op: DavOp::Delete { name, .. },
+                        ..
+                    } if name == "n"
+                ));
+                drop(tx);
+            }
+        );
+        let value = json_value(&result.unwrap().value.unwrap()).unwrap();
+        assert_eq!(value, json!({"error":"NETWORK","status":0}));
+        assert!(f.calls.try_recv().is_err());
+        f.finish().await;
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn looking_for_what_refused_a_deletion_takes_no_longer_than_deleting() {
+    tokio::time::timeout(Duration::from_secs(600), async {
+        let settings = json!({"url":"https://example.invalid"});
+        let mut f = Fixture::new([(Block::Sync, settings)], json!({}));
+        let delete = BackupCommand::Delete {
+            name: "n".into(),
+            etag: Some("1".into()),
+        };
+        let start = tokio::time::Instant::now();
+        let (result, ()) = tokio::join!(
+            f.flow.backup(delete, &mut f.session, Serial::default()),
+            async {
+                let (_, refused) = f.calls.recv().await.unwrap();
+                let reply = SyncReply::DavFailed {
+                    failure: "CHANGED".into(),
+                    status: 412,
+                };
+                assert!(refused.send(reply).is_ok());
+                let (call, mut tx) = f.calls.recv().await.unwrap();
+                assert!(matches!(
+                    call,
+                    SyncCall::Dav {
+                        op: DavOp::List,
+                        ..
+                    }
+                ));
+                tx.closed().await;
+            }
+        );
+        assert!(start.elapsed() <= Duration::from_secs(90));
+        // Nothing was deleted, and that is what it says.
+        let value = json_value(&result.unwrap().value.unwrap()).unwrap();
+        assert_eq!(value, json!({"error":"CHANGED","status":412}));
+        f.finish().await;
     })
     .await
     .unwrap()
