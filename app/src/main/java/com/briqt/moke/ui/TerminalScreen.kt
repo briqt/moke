@@ -357,6 +357,7 @@ fun TerminalScreen(
     val composeView = LocalView.current
     var windowFocused by remember(ts.id, composeView) { mutableStateOf(composeView.hasWindowFocus()) }
     val ignoringBatteryOptimizations = rememberIgnoringBatteryOptimizations(windowFocused)
+    val endedByRestraint by ts.endedByRestraint.collectAsState()
     var inputBudget by remember(ts.id) { mutableStateOf(TerminalInputBudget(0, 0, 0)) }
     var inputAttempt by remember(ts.id) { mutableIntStateOf(0) }
     val requestKeyboard = {
@@ -979,6 +980,9 @@ fun TerminalScreen(
                             }),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (endedByRestraint && !ignoringBatteryOptimizations && canReconnectFromNotice(endNotice)) {
+                            RestraintNote()
+                        }
                         androidx.compose.foundation.layout.FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End,

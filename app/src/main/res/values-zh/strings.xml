@@ -166,6 +166,7 @@
     <!-- 终端 -->
     <string name="session_connect_failed">连接失败</string>
     <string name="session_ended">会话已结束</string>
+    <string name="session_restrained">系统可能限制了后台联网。忽略电池优化后可减少断线。</string>
     <string name="reconnect">重新连接</string>
     <string name="offline">离线</string>
     <string name="font_size">字号</string>

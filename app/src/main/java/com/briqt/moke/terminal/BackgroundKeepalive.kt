@@ -87,6 +87,7 @@ object BackgroundKeepalive {
     const val SILENT_PERMISSION_DENY_THRESHOLD_MS = 350L
     private const val PERM_PREFS = "moke_perm_state"
     private const val KEY_NOTIF_RATIONALE_SEEN = "notif_rationale_seen"
+    private const val KEY_RESTRAINT_EXPLAINED = "restraint_explained"
 
     /** 设置「后台保持唤醒」的进程级镜像（默认开启）。 */
     @Volatile var wakeLockEnabled: Boolean = true
@@ -164,6 +165,16 @@ object BackgroundKeepalive {
             context.getSharedPreferences(PERM_PREFS, Context.MODE_PRIVATE).edit {
                 putBoolean(KEY_NOTIF_RATIONALE_SEEN, true)
             }
+        }
+    }
+
+    fun wasRestraintExplained(context: Context): Boolean = runCatching {
+        context.getSharedPreferences(PERM_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_RESTRAINT_EXPLAINED, false)
+    }.getOrDefault(true)
+
+    fun recordRestraintExplained(context: Context) {
+        runCatching {
+            context.getSharedPreferences(PERM_PREFS, Context.MODE_PRIVATE).edit { putBoolean(KEY_RESTRAINT_EXPLAINED, true) }
         }
     }
 
