@@ -430,6 +430,63 @@ async fn preview_requires_readable_data_and_a_successful_export() {
     .unwrap()
 }
 #[tokio::test(start_paused = true)]
+async fn trying_again_reads_what_did_not_open_before() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut f = Fixture::new(
+            [
+                (Block::Hosts, json!([{"id":"h"}])),
+                (Block::Sync, json!({"url":"https://example.invalid"})),
+            ],
+            json!({}),
+        );
+        let disk = f.flow.backend.disk.clone();
+        let store = f.flow.store.clone();
+        disk.lock().unwrap().unreadable = true;
+        // As at the start of the app, before its keys are available.
+        let names = vec![Block::Hosts, Block::Networks, Block::Keys];
+        let first = store.view(id(1), names, false, false).await.unwrap();
+        assert_eq!(first.block(Block::Hosts).state, ReadState::Unreadable);
+        let delete = async |serial, expected| {
+            let edit = StoreEdit::HostDelete { id: "h".into() };
+            assert_eq!(store.submit(id(1), id(serial), edit), Admission::Accepted);
+            let result = store.result(id(1), id(serial)).await.unwrap();
+            assert_eq!(result.status, expected);
+        };
+        for command in [preview(), BackupCommand::Upload] {
+            let result = f.flow.backup(command, &mut f.session, Serial::default());
+            assert_eq!(result.await.err(), Some(StoreStatus::Unreadable));
+        }
+        delete(3, StoreStatus::Unreadable).await;
+        assert!(disk.lock().unwrap().writes.is_empty());
+
+        for command in [preview(), BackupCommand::Upload] {
+            // Back to the failure that is remembered, then readable without any other request.
+            disk.lock().unwrap().unreadable = true;
+            let again = store.view(id(1), vec![Block::Hosts], false, true).await;
+            assert_eq!(again.unwrap().blocks[0].state, ReadState::Unreadable);
+            disk.lock().unwrap().unreadable = false;
+            // It gets as far as the preferences, which this host does not give.
+            let (result, ()) = tokio::join!(
+                f.flow.backup(command, &mut f.session, Serial::default()),
+                async {
+                    let (call, _) = f.calls.recv().await.unwrap();
+                    assert!(matches!(call, SyncCall::PrefsExport));
+                }
+            );
+            assert_eq!(result.err(), Some(StoreStatus::Io));
+        }
+        disk.lock().unwrap().unreadable = true;
+        store.view(id(1), vec![Block::Hosts], false, true).await;
+        disk.lock().unwrap().unreadable = false;
+        delete(4, StoreStatus::Saved).await;
+        assert_eq!(disk.lock().unwrap().docs[&Block::Hosts], json!([]));
+        f.finish().await;
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
 async fn only_an_explicit_collision_advances_the_suffix() {
     tokio::time::timeout(Duration::from_secs(10), async {
         for attempts in [1, 2, 9] {

@@ -18,7 +18,9 @@ pub(super) enum ReadPolicy {
     Immediate,
     /// Immediate, but a block an earlier read could not open is read again.
     Retry,
+    /// Retry, but a block that is being resolved is waited for.
     Wait,
+    /// Wait, but never for a fingerprint write.
     Backup,
 }
 
@@ -388,12 +390,10 @@ impl<B: Blobs> Executor<B> {
                     return;
                 }
                 for name in &names {
-                    // These callers ask again until their blocks are readable,
-                    // so an earlier failure to open one cannot answer them.
-                    // No operation repeats its read of the sync settings, so the
-                    // next one does.
-                    let retry = (matches!(policy, ReadPolicy::Wait | ReadPolicy::Retry)
-                        || *name == Block::Sync)
+                    // Only a caller that shows the current state is answered by an
+                    // earlier failure to open a block. Everyone else is, or stands
+                    // for, a user who tries again.
+                    let retry = policy != ReadPolicy::Immediate
                         && self.cache.unreadable_before(*name, since);
                     if !self.cache.pending.contains(name)
                         && (refresh || retry || !self.cache.blocks.contains_key(name))
