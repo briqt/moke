@@ -5,8 +5,8 @@
 use super::*;
 use moke_domain::{TmuxCapability, tmux_capability, tmux_machine::TmuxReady, tmux_plan};
 use moke_ssh::{
-    ChannelRead, ConnectOptions, ExecOutcome, ShellChannel, SshConnect, Target, hooks::Expecting,
-    runtime::SshExecutor,
+    ChannelRead, ConnectOptions, ExecChannel, ExecOutcome, ShellChannel, SshConnect, Target,
+    hooks::Expecting, runtime::SshExecutor,
 };
 
 /// Opening a secure shell terminal.
@@ -132,17 +132,19 @@ pub(crate) fn address(host: &RouteHost) -> Result<Target, SshError> {
 
 pub(crate) async fn command(route: &SshSession, command: &str) -> Option<String> {
     let channel = route.open_exec().await.ok()?;
-    match channel
-        .run(command, Duration::from_secs(10), false)
-        .await
-        .ok()?
-    {
-        ExecOutcome::Closed {
+    output(&channel, command).await.ok()
+}
+
+/// The output of a command that succeeded on a channel of its own.
+pub(super) async fn output(channel: &ExecChannel, command: &str) -> Result<String, Unreached> {
+    match channel.run(command, Duration::from_secs(10), false).await {
+        Ok(ExecOutcome::Closed {
             exit_status: Some(0),
-            stdout,
+            stdout: Some(text),
             ..
-        } => stdout,
-        _ => None,
+        }) => Ok(text),
+        Ok(ExecOutcome::Closed { .. }) => Err(Unreached::Failed),
+        Ok(ExecOutcome::StillOpen) | Err(_) => Err(Unreached::Unfinished),
     }
 }
 

@@ -100,6 +100,8 @@ pub enum TmuxAnswer {
     },
     /// Nothing ran: what answered is not the server of the session.
     OtherServer,
+    /// The command did not end by itself, and nothing is known of it.
+    Unfinished,
     Temporary {
         connection: TmuxRegistration,
     },
@@ -639,7 +641,10 @@ impl Driver {
             }
             (
                 E::Observe { .. } | E::Operate { .. },
-                TmuxAnswer::Output { .. } | TmuxAnswer::OtherServer | TmuxAnswer::Failed,
+                TmuxAnswer::Output { .. }
+                | TmuxAnswer::OtherServer
+                | TmuxAnswer::Unfinished
+                | TmuxAnswer::Failed,
             ) if execution.is_some() => {
                 let _pending = self.pending.remove(&id.serial).unwrap();
                 let accepted = prepared.is_some_and(|mut reply| {

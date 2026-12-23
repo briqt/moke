@@ -558,7 +558,7 @@ async fn attempt(
         Err(why) => {
             let settled = match why {
                 Unreached::OtherServer => Settled::OtherServer,
-                Unreached::Failed => Settled::Failed,
+                Unreached::Unfinished | Unreached::Failed => Settled::Failed,
             };
             registry.settle(generation, settled);
             return;

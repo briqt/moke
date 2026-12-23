@@ -721,6 +721,7 @@ async fn serve(
         borrow::Access {
             _grant: inbox.forwards.grant(&lender, openings),
             lender,
+            openings: Arc::new(tokio::sync::Semaphore::new(borrow::OPENINGS)),
             scope: seed.scope(),
         }
     });

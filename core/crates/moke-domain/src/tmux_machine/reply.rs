@@ -27,6 +27,7 @@ pub struct TmuxPrepared {
 pub(super) enum Reply {
     None,
     OtherServer,
+    Unfinished,
     Invalid,
     Observation {
         frame: TmuxWireObservation,
@@ -68,10 +69,19 @@ impl TmuxHub {
 impl TmuxDecoder {
     /// The step never ran, as another server than the terminal's answered.
     pub fn other_server(&self) -> TmuxPrepared {
+        self.without_frame(Reply::OtherServer)
+    }
+
+    /// The command was given up before it ended by itself.
+    pub fn unfinished(&self) -> TmuxPrepared {
+        self.without_frame(Reply::Unfinished)
+    }
+
+    fn without_frame(&self, reply: Reply) -> TmuxPrepared {
         TmuxPrepared {
             hub: self.hub.clone(),
             step: self.step.clone(),
-            reply: Some(Reply::OtherServer),
+            reply: Some(reply),
         }
     }
 

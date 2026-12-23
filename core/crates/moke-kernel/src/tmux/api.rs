@@ -270,7 +270,10 @@ impl Port {
         let prepared = if execution.is_some()
             && matches!(
                 answer,
-                TmuxAnswer::Output { .. } | TmuxAnswer::OtherServer | TmuxAnswer::Failed
+                TmuxAnswer::Output { .. }
+                    | TmuxAnswer::OtherServer
+                    | TmuxAnswer::Unfinished
+                    | TmuxAnswer::Failed
             ) {
             let decoder = self
                 .dispatch(move |l, _| {
@@ -285,6 +288,7 @@ impl Port {
             decoder.map(|d| match &answer {
                 TmuxAnswer::Output { text } => d.prepare(text.as_deref()),
                 TmuxAnswer::OtherServer => d.other_server(),
+                TmuxAnswer::Unfinished => d.unfinished(),
                 _ => d.prepare(None),
             })
         } else {

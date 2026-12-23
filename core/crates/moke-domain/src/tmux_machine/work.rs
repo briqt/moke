@@ -192,6 +192,10 @@ impl TmuxHub {
         if c.terminated || c.generation != plan.generation || c.epoch != plan.epoch {
             return false;
         }
+        if c.answered(&reply) && c.next_poll.is_some() {
+            self.schedule_poll(key);
+        }
+        let c = self.get_mut(key).unwrap();
         let mut live = false;
         if !c.live(plan) {
             c.view.uncertain(Problem::IdentityUnknown, false);
@@ -224,7 +228,7 @@ impl TmuxHub {
             }
         } else {
             let problem = match reply {
-                Reply::None => Problem::ProbeUnavailable,
+                Reply::None | Reply::Unfinished => Problem::ProbeUnavailable,
                 Reply::OtherServer => Problem::OtherServer,
                 _ => Problem::InvalidResponse,
             };

@@ -84,7 +84,9 @@ impl AsyncHooks for Peer {
 struct Server {
     echo: Option<ChannelId>,
     controls: Option<Arc<Credits>>,
-    /// Forwarding opens to `unanswered` that never get a reply.
+    /// Whether the opens for commands never get a reply.
+    silent: bool,
+    /// Forwarding opens to `unanswered` and silent ones, without a reply.
     unanswered: Vec<server::ChannelOpenHandle>,
     /// How each request for a subsystem ends, the last one first.
     subsystems: Vec<Subsystem>,
@@ -113,7 +115,11 @@ impl server::Handler for Server {
         reply: server::ChannelOpenHandle,
         _: &mut server::Session,
     ) -> Result<(), Self::Error> {
-        reply.accept().await;
+        if self.silent {
+            self.unanswered.push(reply);
+        } else {
+            reply.accept().await;
+        }
         Ok(())
     }
 
@@ -560,6 +566,32 @@ fn a_pending_forward_open_keeps_its_hold_after_the_caller_leaves_until_the_route
         assert!(released.try_recv().is_err());
         session.close();
         timeout(Duration::from_secs(5), released).await.unwrap().unwrap();
+    });
+}
+
+#[test]
+fn a_pending_command_open_keeps_its_hold_after_the_caller_leaves_until_the_route_ends() {
+    let server = Server {
+        silent: true,
+        ..Server::default()
+    };
+    with_server(server, async |session| {
+        let (tx, mut released) = tokio::sync::oneshot::channel();
+        let mut opening = Box::pin(session.open_exec_holding(Released(Some(tx))));
+        tokio::select! {
+            biased;
+            _ = &mut opening => panic!("the open was never answered"),
+            _ = std::future::ready(()) => {}
+        }
+        drop(opening);
+        // The server has the open by the time it answers this.
+        assert!(session.ping().await);
+        assert!(released.try_recv().is_err());
+        session.close();
+        timeout(Duration::from_secs(5), released)
+            .await
+            .unwrap()
+            .unwrap();
     });
 }
 

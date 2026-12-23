@@ -87,6 +87,9 @@ pub enum Unreached {
     /// What answers now showed another host key than the server the session
     /// is on. Nothing was sent to it, not even a login.
     OtherServer,
+    /// The command did not end by itself in time, so its channel was closed
+    /// from this side.
+    Unfinished,
     Failed,
 }
 impl From<SshError> for Unreached {

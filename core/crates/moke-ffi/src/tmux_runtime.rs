@@ -75,6 +75,7 @@ pub enum TmuxAnswer {
         text: Option<String>,
     },
     OtherServer,
+    Unfinished,
     Temporary {
         connection: TmuxRegistration,
     },

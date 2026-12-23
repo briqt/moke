@@ -16,6 +16,7 @@ impl From<Result<String, Unreached>> for TmuxAnswer {
         match output {
             Ok(text) => Self::Output { text: Some(text) },
             Err(Unreached::OtherServer) => Self::OtherServer,
+            Err(Unreached::Unfinished) => Self::Unfinished,
             Err(Unreached::Failed) => Self::Output { text: None },
         }
     }
