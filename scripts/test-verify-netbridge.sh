@@ -233,7 +233,7 @@ python3 -B - "$SOURCE_ROOT/scripts" "$FIXTURE/quoted" <<'PY'
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from notices import collect
+from notices import REQUIRED, collect
 root = Path(sys.argv[2])
 (root / "tun").mkdir(parents=True)
 (root / "LICENSE").write_text("Permission is hereby granted\n")
@@ -251,8 +251,22 @@ except SystemExit as error:
     assert "no copyright line of WireGuard LLC in tun/tun.go" in str(error)
 else:
     raise SystemExit("a lost copyright line was accepted")
+
+# Acknowledgements and source headers do not replace the license of the component.
+name, root = "curve25519-dalek", root / "crate"
+for file, holder in REQUIRED[name]:
+    (root / file).parent.mkdir(parents=True, exist_ok=True)
+    (root / file).write_text(f"// Copyright (c) {holder}\n")
+assert len(collect(f"{name} 1", [root])) == len(REQUIRED[name])
+(root / "LICENSE").unlink()
+try:
+    collect(f"{name} 1", [root])
+except SystemExit as error:
+    assert str(error) == f"No license file: {name} 1"
+else:
+    raise SystemExit("a missing license was accepted")
 PY
-printf 'PASS: copyright lines are taken from the sources that carry them\n'
+printf 'PASS: licenses and copyright lines are taken from the sources that carry them\n'
 before="$(wc -l < "$TEST_BIND_LOG")"
 TEST_BIND_MODE=fail bash "$BUILD"
 [ "$(wc -l < "$TEST_BIND_LOG")" = "$before" ] || fail 'verified generation was rebuilt'

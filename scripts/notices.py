@@ -9,6 +9,7 @@ from functools import cache
 from pathlib import Path
 
 NAME = re.compile(r"(licen[sc]e|unlicense|copying|copyright|notice|acknowledgements)", re.I)
+TERMS = re.compile(r"(licen[sc]e|unlicense|copying)", re.I)
 # A line that names a year or a holder, unlike the word in the terms themselves.
 HOLDER = re.compile(r"^\W*(?:portions )?(?:copyrights?\b(?: in\b)?|©)(?!\s*(?:[\[{<,.]|$|notice|license|holder|owner"
                     r"|law|and\b|or\b|statement|interest))", re.I | re.M)
@@ -27,7 +28,8 @@ REQUIRED = {
     "camino": [("src/lib.rs", "The camino Contributors")],
     "crypto-bigint": [("src/modular/safegcd.rs", "Privacy Scaling Explorations Team")],
     "crypto-primes": [("src/hazmat/libm.rs", "Sun Microsystems")],
-    "curve25519-dalek": [("ACKNOWLEDGEMENTS.md", "The Go Authors"), ("src/scalar.rs", "Brian Smith"),
+    "curve25519-dalek": [("LICENSE", "The Beneficial AI Foundation"), ("ACKNOWLEDGEMENTS.md", "The Go Authors"),
+                         ("src/scalar.rs", "Brian Smith"),
                          ("src/backend/serial/scalar_mul/pippenger.rs", "Oleg Andreev")],
     "der": [("src/datetime.rs", "The humantime Developers")],
     "encoding_rs": [("LICENSE-MIT", "Mozilla Foundation"), ("LICENSE-WHATWG", "WHATWG")],
@@ -77,9 +79,12 @@ def collect(component, folders, fallback=()):
     """The notices of one component as (component, text) pairs. The first folder is the root of its sources."""
     name, root = component.rsplit(" ", 1)[0], Path(folders[0])
     files = [p for folder in folders for p in license_files(folder)]
-    texts = [p.read_text(encoding="utf-8") for p in files] or list(fallback)
-    if not texts:
-        sys.exit(f"No license file: {component}")
+    texts = [p.read_text(encoding="utf-8") for p in files]
+    # Neither other notices nor the licenses of code further down replace the license of the component.
+    if not any(TERMS.match(p.relative_to(root).parts[0]) for p in files):
+        if not fallback:
+            sys.exit(f"No license file: {component}")
+        texts += fallback
     reviewed = [key for key in REQUIRED if key.startswith(f"{name} ")]
     if reviewed and component not in reviewed:
         sys.exit(f"{component}: only {', '.join(reviewed)} reviewed in scripts/notices.py")
