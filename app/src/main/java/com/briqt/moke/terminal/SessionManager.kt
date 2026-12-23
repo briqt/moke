@@ -37,12 +37,16 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
@@ -115,6 +119,8 @@ class TermSession internal constructor(
     @Volatile internal var dataReadyAtElapsedMs: Long = -1L
     val connectFailed = MutableStateFlow(false)
     val endedInBackground = MutableStateFlow(false)
+    /** It ended in the background after the system had kept this app from its network. */
+    val endedByRestraint = MutableStateFlow(false)
     private val closedByUser = CompletableDeferred<Unit>()
     internal val isClosedByUser: Boolean get() = closedByUser.isCompleted
     internal val onUserClose get() = closedByUser.onAwait
@@ -193,6 +199,10 @@ class SessionManager internal constructor(
     private val _sessions = MutableStateFlow<List<TermSession>>(emptyList())
     val sessions: StateFlow<List<TermSession>> = _sessions.asStateFlow()
     internal val tmux = KernelTmuxBackend(this, appContext, hostStore, networkStore, keyStore, settingsStore, storeMutex)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val restraint = BackgroundRestraint(appContext, scope, _sessions.flatMapLatest { list ->
+        combine(list.filter { it.keepAliveEligible }.map { it.alive } + flowOf(false)) { alive -> alive.any { it } }
+    })
 
     fun open(
         host: HostSummary,
@@ -256,6 +266,7 @@ class SessionManager internal constructor(
                     )
                 ) {
                     session.endedInBackground.value = true
+                    restraint.ended { session.endedByRestraint.value = true }
                 }
                 alive.value = false
                 session?.endMetadata()

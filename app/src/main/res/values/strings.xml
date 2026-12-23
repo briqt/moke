@@ -186,6 +186,7 @@
     <!-- 终端 -->
     <string name="session_connect_failed">Connection failed</string>
     <string name="session_ended">Session ended</string>
+    <string name="session_restrained">The system may have restricted network access in the background. Allow background to reduce disconnections.</string>
     <string name="reconnect">Reconnect</string>
     <string name="offline">offline</string>
     <string name="font_size">Font size</string>
