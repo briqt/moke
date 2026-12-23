@@ -1291,6 +1291,10 @@ async fn what_was_sent_of_a_streamed_source_is_known_across_attempts() {
                 let changed = f.upload_once(Change::Blocks).await;
                 assert_eq!(changed.done, 600_000);
                 f.files.retry(1, "id", Some(changed.restart.unwrap()), None);
+                {
+                    let book = f.files.book.lock().unwrap();
+                    assert!(book.queue.entries[0].sent.same(&Sent::default()));
+                }
                 cut_at(700_000).await;
             }
             cut_at(1_300_000).await;

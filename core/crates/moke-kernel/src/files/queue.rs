@@ -380,6 +380,7 @@ impl Queue {
                 e.row.reset();
                 e.confirmed = 0;
                 e.saved = None;
+                e.sent = Sent::default();
                 e.restart = true
             } else {
                 e.approval = None;
