@@ -14,7 +14,7 @@
 
 ## Features
 
-- **Connections**: SSH and mosh, with password, SSH key or Tailscale SSH sign-in, host-key fingerprint confirmation, an SSH jump host, and a startup command per host. Telnet, in `UTF-8` or `GB18030`, also works over proxies, built-in Tailscale and SSH jump hosts. It is unencrypted and has no file, port forwarding or tmux features.
+- **Connections**: SSH and mosh, with password, SSH key or Tailscale SSH login, host-key fingerprint confirmation, an SSH jump host, and a startup command per host. Telnet, in `UTF-8` or `GB18030`, also works over proxies, built-in Tailscale and SSH jump hosts. It is unencrypted and has no file, port forwarding or tmux features.
 - **SSH keys**: generate Ed25519 or RSA 4096 keys on the device, or import OpenSSH, PEM, PKCS#8 and PPK keys. Several hosts can share one key.
 - **mosh**: the client is built in. A session carries on after a network change and says why when it cannot reach the server. On slow links, typed text can appear before the server echoes it.
 - **Built-in Tailscale**: pick a device in the app, or connect by Tailscale IP address or MagicDNS name, with the official or a self-hosted control server. It does not use the system VPN slot.
