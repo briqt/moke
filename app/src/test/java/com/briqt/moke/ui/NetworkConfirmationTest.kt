@@ -37,6 +37,7 @@ import com.briqt.moke.sync.BackupPreview
 import com.briqt.moke.sync.OpenOutcome
 import com.briqt.moke.sync.RemoteBackup
 import com.briqt.moke.sync.RemoteFile
+import com.briqt.moke.sync.RestoreCategory
 import com.briqt.moke.sync.SyncOutcome
 import com.briqt.moke.terminal.sftp.fileRoute
 import com.briqt.moke.ui.theme.MokeTheme
@@ -348,6 +349,31 @@ class NetworkConfirmationTest {
             tap(app.localized(R.string.sync_restore))
             until { all -> all.show(app.localized(R.string.sync_restore_confirm_title)) }
             assertTrue(shown().any { node -> node.shows { it == (listOf(app.localized(R.string.sync_restore_confirm_message)) + lines).joinToString("\n") } })
+        }
+    }
+
+    /** Also when nothing else would change, or the page would claim there is nothing to say. */
+    @Test(timeout = 60_000)
+    fun aRestoreNamesTheHostsItLeavesOut(): Unit = runBlocking {
+        val file = BackupFile(OperationId(1uL, 1uL), 1uL, 1, 0, 1, 0, 0)
+        val all = RestoreCategory.entries.toSet()
+        for (categories in listOf(setOf(RestoreCategory.HOSTS), all)) page({
+            BackupScreen(
+                backup = RemoteBackup(RemoteFile("backup", 1, null), null),
+                onDownload = { SyncOutcome.Ok(ByteArray(0)) }, onDecrypt = { _, _ -> OpenOutcome.Ready(file) }, onRelease = {},
+                onPlan = { _, _, _ ->
+                    SyncOutcome.Ok(BackupPreview(file, categories, JSONObject("""{"preview":1,"settings":false,"keysRequired":false,
+                        "networksRequired":false,"danglingKeys":0,"danglingNetworks":0,
+                        "hosts":{"added":[],"updated":0,"removed":[],"skipped":["Router"],"layoutChanged":false}}""")))
+                },
+                liveSessionsUsing = { 0 }, fileNetworks = emptySet(),
+                run = null, busy = null, onStartRestore = { false }, onClearRun = {}, onDelete = { null },
+                networkLive = MokeViewModel.NetworkLive(), loginFlows = emptyMap(), onWatchNetworks = {}, onLogin = {},
+                onDone = {}, onBack = {},
+            )
+        }) {
+            until { nodes -> nodes.show(app.localized(R.string.sync_preview_hosts_skipped, "Router")) }
+            assertEquals(categories != all, shown().show(app.localized(R.string.sync_preview_hosts_skipped_select)))
         }
     }
 }

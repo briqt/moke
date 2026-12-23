@@ -86,7 +86,13 @@ impl Zeroize for Preview {
         snapshot(&mut self.local);
         strings(&mut self.prefs);
         if let Some(p) = &mut self.changes.hosts {
-            for rows in [&mut p.result, &mut p.added, &mut p.updated, &mut p.removed] {
+            for rows in [
+                &mut p.result,
+                &mut p.added,
+                &mut p.updated,
+                &mut p.removed,
+                &mut p.skipped,
+            ] {
                 hosts(rows);
             }
         }

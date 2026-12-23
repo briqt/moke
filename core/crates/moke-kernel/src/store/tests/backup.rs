@@ -780,6 +780,47 @@ async fn a_preview_identifies_the_networks_whose_use_a_restore_ends() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_host_whose_network_leads_elsewhere_is_named_and_left_out() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let proxy = |id, user| json!({"id":id,"name":"N","kind":"PROXY","proxyHost":"p","username":user});
+        for (local, skipped) in [(proxy("b", "alice"), false), (proxy("b", "bob"), true), (proxy("a", "bob"), true)] {
+            let mut f = Fixture::new(
+                [(Block::Networks, json!([local]))],
+                json!({"networks":[proxy("a", "alice")],
+                    "hosts":{"items":[{"id":"h","label":"H","hostProtocol":"TELNET","networkId":"a"}, {"id":"d"}]}}),
+            );
+            let mut command = preview();
+            let BackupCommand::Preview { options, .. } = &mut command else {
+                panic!()
+            };
+            (options.replace, options.networks, options.keys, options.fingerprints) = Default::default();
+            let (r, ()) = tokio::join!(
+                f.flow.backup(command, &mut f.session, Serial::default()),
+                async {
+                    let (_, tx) = f.calls.recv().await.unwrap();
+                    assert!(tx.send(prefs()).is_ok());
+                }
+            );
+            let shown = json_value(&r.unwrap().value.unwrap()).unwrap();
+            let names = if skipped { json!(["H"]) } else { json!([]) };
+            assert_eq!(shown["hosts"]["skipped"], names);
+            let result = steps(f.flow.backup(apply(), &mut f.session, Serial::default()).await);
+            let reason = if skipped { json!("Dependency") } else { Value::Null };
+            assert_eq!(result["hosts"]["reason"], reason);
+            let saved = f.flow.backend.disk.lock().unwrap().docs[&Block::Hosts].clone();
+            let saved = saved.as_array().unwrap();
+            assert_eq!(saved.len(), if skipped { 1 } else { 2 });
+            if !skipped {
+                assert_eq!(saved[0]["networkId"], "b");
+            }
+            f.finish().await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
 async fn replace_keeps_local_jumps_for_new_and_unchanged_hosts_in_preview_and_on_disk() {
     tokio::time::timeout(Duration::from_secs(10), async {
         for existing in [false, true] {

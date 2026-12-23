@@ -6,9 +6,9 @@
 //! key by key over the previewed value, and summarise what actually happened.
 
 use crate::restore_plan::{
-    RestoreAuthType, RestoreChanges, RestoreHost, RestoreKey, RestoreNetwork, RestoreNetworkKind,
-    RestoreOptions, RestoreSnapshot, normalize_pem, restore_key_mapping, restore_network_mapping,
-    same_synced_host, same_synced_key,
+    RestoreAuthType, RestoreChanges, RestoreHost, RestoreKey, RestoreNetwork, RestoreOptions,
+    RestoreSnapshot, normalize_pem, restore_key_mapping, restore_network_mapping,
+    same_network_identity, same_synced_host, same_synced_key,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -78,21 +78,10 @@ pub struct RestoreBlocked {
     pub fingerprint_keys: Vec<String>,
 }
 
-fn same_network_identity(a: &RestoreNetwork, b: &RestoreNetwork) -> bool {
-    a.kind == b.kind
-        && match a.kind {
-            RestoreNetworkKind::Tailscale => a.control_url == b.control_url,
-            RestoreNetworkKind::Proxy => {
-                a.proxy_type == b.proxy_type
-                    && a.proxy_host == b.proxy_host
-                    && a.proxy_port == b.proxy_port
-            }
-        }
-}
-
 /// What authentication uses; the ID and name may differ when a backup key maps to a local copy.
 fn same_key_material(a: &RestoreKey, b: &RestoreKey) -> bool {
-    a.passphrase == b.passphrase && normalize_pem(&a.private_key_pem) == normalize_pem(&b.private_key_pem)
+    a.passphrase == b.passphrase
+        && normalize_pem(&a.private_key_pem) == normalize_pem(&b.private_key_pem)
 }
 
 fn find<'a, T>(items: &'a [T], id: &str, key: impl Fn(&T) -> &str) -> Option<&'a T> {
@@ -129,6 +118,37 @@ pub fn restore_blocked(
     preview: &RestoreSnapshot,
     current: &RestoreSnapshot,
 ) -> RestoreBlocked {
+    let stores = (
+        current.hosts.as_slice(),
+        current.networks.as_slice(),
+        current.keys.as_slice(),
+    );
+    blocked_with(changes, file, preview, stores)
+}
+
+/// [restore_blocked] as it will be when the plan is applied, if nothing changes until then: the
+/// networks and keys of the plan are stored first.
+pub(crate) fn blocked_in_preview(
+    changes: &RestoreChanges,
+    file: &RestoreSnapshot,
+    preview: &RestoreSnapshot,
+) -> RestoreBlocked {
+    let networks = changes.networks.as_ref();
+    let keys = changes.keys.as_ref();
+    let stores = (
+        preview.hosts.as_slice(),
+        networks.map_or(&preview.networks, |p| &p.result).as_slice(),
+        keys.map_or(&preview.keys, |p| &p.result).as_slice(),
+    );
+    blocked_with(changes, file, preview, stores)
+}
+
+fn blocked_with(
+    changes: &RestoreChanges,
+    file: &RestoreSnapshot,
+    preview: &RestoreSnapshot,
+    (hosts, networks, keys): (&[RestoreHost], &[RestoreNetwork], &[RestoreKey]),
+) -> RestoreBlocked {
     let network_map = restore_network_mapping(&file.networks, &preview.networks);
     let key_map = restore_key_mapping(&file.keys, &preview.keys);
     let network_ok = |id: &str| -> bool {
@@ -141,7 +161,7 @@ pub fn restore_blocked(
             |n| &n.id,
             id,
         );
-        match (want, find(&current.networks, id, |n| &n.id)) {
+        match (want, find(networks, id, |n| &n.id)) {
             (Some(e), Some(c)) => same_network_identity(e, c),
             _ => false,
         }
@@ -149,7 +169,7 @@ pub fn restore_blocked(
     let key_ok = |id: &str| -> bool {
         let planned = changes.keys.as_ref().map(|p| p.result.as_slice());
         let want = expected(planned, &file.keys, &key_map, &preview.keys, |k| &k.id, id);
-        match (want, find(&current.keys, id, |k| &k.id)) {
+        match (want, find(keys, id, |k| &k.id)) {
             (Some(e), Some(c)) => same_key_material(e, c),
             _ => false,
         }
@@ -181,7 +201,7 @@ pub fn restore_blocked(
                 } else {
                     match (
                         find(&preview.hosts, jump, |v| &v.id),
-                        find(&current.hosts, jump, |v| &v.id),
+                        find(hosts, jump, |v| &v.id),
                     ) {
                         (Some(p), Some(c)) => same_synced_host(p, c) && own_ok(c),
                         _ => false,
@@ -458,6 +478,7 @@ mod tests {
                 added: vec![target, free],
                 updated: vec![],
                 removed: vec![],
+                skipped: vec![],
                 group_order: vec![],
                 collapsed_groups: vec![],
                 layout_changed: false,
@@ -507,6 +528,7 @@ mod tests {
                 added: vec![by_key, via_jump, via_outside_jump],
                 updated: vec![],
                 removed: vec![],
+                skipped: vec![],
                 group_order: vec![],
                 collapsed_groups: vec![],
                 layout_changed: false,
@@ -543,6 +565,7 @@ mod tests {
                 added: vec![by_password, via_jump],
                 updated: vec![],
                 removed: vec![],
+                skipped: vec![],
                 group_order: vec![],
                 collapsed_groups: vec![],
                 layout_changed: false,
