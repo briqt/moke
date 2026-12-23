@@ -83,6 +83,8 @@ enum Change {
     ShortOutput,
     /// Its length is known, but what is opened cannot be positioned.
     Unseekable,
+    /// A provider sends it through a pipe, from its start each time.
+    Stream,
     CloseError,
     Fallback,
     NewSource,
@@ -308,6 +310,35 @@ impl Fixture {
                             if self.trouble.get() == Some(Trouble::Refused) =>
                         {
                             refused(LocalRefusal::Unreadable)
+                        }
+                        HostRequest::FileOpen { .. } if change == Change::Stream => {
+                            self.opened.set(self.opened.get() + 1);
+                            let mut bytes = fs::read(&self.path).unwrap();
+                            if self.trouble.get().is_some() {
+                                bytes.truncate(100);
+                            }
+                            let (fd, mut end) = std::io::pipe().unwrap();
+                            std::thread::spawn(move || end.write_all(&bytes));
+                            Answer::File {
+                                resource: id.owner.serial,
+                                fd: HostFd::from(OwnedFd::from(fd)),
+                                uri,
+                                token: 0,
+                                seekable: false,
+                                syncable: false,
+                                adapted: true,
+                                actual_tree: None,
+                                size: None,
+                                modified: None,
+                            }
+                        }
+                        // Only the provider knows whether all of it was sent.
+                        HostRequest::FileFinish { ack, .. } if change == Change::Stream => {
+                            if !ack && self.trouble.get() == Some(Trouble::Reading) {
+                                refused(LocalRefusal::Unreadable)
+                            } else {
+                                Answer::Done
+                            }
                         }
                         HostRequest::FileOpen { .. } | HostRequest::FileCreate { .. } => {
                             if let Some(change) = self.meanwhile.take() {
@@ -1073,6 +1104,80 @@ async fn an_upload_goes_on_once_its_source_can_be_read_again() {
                     ],
                     "{case}"
                 );
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upload_from_a_stream_goes_on_where_it_was_cut_off() {
+    bounded(async {
+        let bytes: Vec<u8> = (0..300_000u32).map(|n| (n % 251) as u8).collect();
+        // The connection was lost with the first batch, or with the third.
+        for broken_after in [2, 4] {
+            for (trouble, altered) in [
+                (None, None),
+                // The provider breaks off before that place, or cannot open it.
+                (Some(Trouble::Reading), None),
+                (Some(Trouble::Refused), None),
+                // It says the same of it, but sends something else: less, or
+                // other bytes just before that place or after it.
+                (Some(Trouble::Shorter), None),
+                (None, Some(-1)),
+                (None, Some(0)),
+            ] {
+                let case = format!("{broken_after} {trouble:?} {altered:?}");
+                let f = Fixture::new();
+                fs::write(&f.path, &bytes).unwrap();
+                f.files
+                    .enqueue(1, vec![(f.task(true), None)], None)
+                    .unwrap();
+                f.broken_after.set(broken_after);
+                let cut = f.upload_once(Change::Stream).await;
+                assert_eq!((cut.done > 0, cut.restart), (broken_after > 2, None), "{case}");
+                let (left, log) = (f.fs.node("/item"), f.fs.log());
+                if let Some(by) = altered {
+                    let Some(at) = usize::try_from(cut.done + by).ok() else {
+                        continue;
+                    };
+                    let mut other = bytes.clone();
+                    other[at] ^= 1;
+                    fs::write(&f.path, other).unwrap();
+                }
+
+                f.files.retry(1, "id", None, None);
+                f.trouble.set(trouble);
+                let mut row = f.upload_once(Change::Stream).await;
+                f.trouble.set(None);
+                if trouble.is_some() || altered.is_some() {
+                    assert_eq!(row.state, moke_domain::CheckpointState::Failed, "{case}");
+                    assert_eq!(row.done, cut.done, "{case}");
+                    assert_eq!((f.fs.node("/item"), f.fs.log()), (left, log), "{case}");
+                    let differs = altered.is_some() || trouble == Some(Trouble::Shorter);
+                    assert_eq!(row.restart.is_some(), differs, "{case}");
+                    if differs {
+                        continue;
+                    }
+                    f.files.retry(1, "id", None, None);
+                    row = f.upload_once(Change::Stream).await;
+                }
+                assert_eq!(row.state, moke_domain::CheckpointState::Done, "{case}");
+                assert!(
+                    matches!(f.fs.node("/item"), Some(Node::File { bytes: now, .. }) if now == bytes),
+                    "{case}"
+                );
+                // Every byte was sent once.
+                let mut sent = 0;
+                for entry in f.fs.log().iter().skip(1) {
+                    let (at, len) = entry
+                        .strip_prefix("write /item ")
+                        .and_then(|e| e.split_once('+'))
+                        .unwrap_or_else(|| panic!("{case}: {entry}"));
+                    assert_eq!(at.parse(), Ok(sent), "{case}");
+                    sent += len.parse::<usize>().unwrap();
+                }
+                assert_eq!(sent, bytes.len(), "{case}");
             }
         }
     })

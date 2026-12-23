@@ -927,29 +927,41 @@ fn can_position(opened: &Opened) -> bool {
     opened.seekable && (!opened.adapted || opened.syncable)
 }
 
+fn unreadable() -> Error {
+    Error::File(FileError::Local {
+        kind: LocalRefusal::Unreadable,
+    })
+}
+
 // Sample and position the same descriptor used for the subsequent copy. A
 // failure to read says nothing about the contents, unlike a file that ends.
 fn position(opened: &Opened, length: i64, plan: &TransferPlan) -> ResultOf<Vec<u8>> {
     use std::os::unix::fs::FileExt;
-    let unreadable = |e: std::io::Error| match e.kind() {
+    let fault = |e: std::io::Error| match e.kind() {
         std::io::ErrorKind::UnexpectedEof => confirm(),
-        _ => Error::File(FileError::Local {
-            kind: LocalRefusal::Unreadable,
-        }),
+        _ => unreadable(),
     };
     let mut fd = opened.descriptor.file();
-    let metadata = fd.metadata().map_err(unreadable)?;
+    let metadata = fd.metadata().map_err(fault)?;
     if !can_position(opened) || !metadata.is_file() || metadata.len() != length as u64 {
         return Err(confirm());
     }
     let offset = plan.offset as u64;
     let mut sample = vec![0; plan.sample_size as usize];
     fd.read_exact_at(&mut sample, offset - u64::from(plan.sample_size))
-        .map_err(unreadable)?;
+        .map_err(fault)?;
     if fd.seek(SeekFrom::Start(offset)).map_err(|_| confirm())? != offset {
         return Err(confirm());
     }
     Ok(sample)
+}
+
+/// The next bytes, at most `limit`. None are left at the end.
+fn read_next(opened: &Opened, limit: i64) -> std::io::Result<Vec<u8>> {
+    let mut bytes = vec![0; limit.min(UPLOAD_BATCH_BYTES) as usize];
+    let n = opened.descriptor.file().read(&mut bytes)?;
+    bytes.truncate(n);
+    Ok(bytes)
 }
 
 fn temporary(path: &str) -> ResultOf<String> {
@@ -1247,15 +1259,10 @@ impl Attempt<'_> {
                 mode: OpenMode::Read,
             })
             .await?;
-        let (input, sample, plan) = if purpose == Purpose::Resume {
-            let length = plan.total.ok_or_else(confirm)?;
-            self.blocking(move || {
-                let bytes = position(&input, length, &plan)?;
-                Ok((input, bytes, plan))
-            })
-            .await?
+        let (input, sample) = if purpose == Purpose::Resume {
+            self.reach(input, plan, &batches).await?
         } else {
-            (input, vec![], plan)
+            (input, vec![])
         };
         if self.stat(&row.uri).await?.0 != source {
             return Err(confirm());
@@ -1365,6 +1372,64 @@ impl Attempt<'_> {
         }
         self.check_upload(remote, path, &source, &plan, pos).await
     }
+    /// Brings the source of a continued upload to the first byte that was
+    /// never sent, and returns the bytes before the confirmed place, for the
+    /// server's to be compared with. The batches in between are sent again
+    /// from memory.
+    ///
+    /// A stream can only be opened anew and read up to there. That shows
+    /// whether it still holds the bytes of those batches as well.
+    async fn reach(
+        &self,
+        mut input: Opened,
+        plan: TransferPlan,
+        batches: &[(u64, Arc<[u8]>)],
+    ) -> ResultOf<(Opened, Vec<u8>)> {
+        let length = plan.total.ok_or_else(confirm)?;
+        let unconfirmed: i64 = batches.iter().map(|(_, bytes)| bytes.len() as i64).sum();
+        // Only its provider's receipt tells a stream that ended from one that
+        // broke off.
+        if input.seekable || !input.adapted {
+            return self
+                .blocking(move || {
+                    let sample = position(&input, length, &plan)?;
+                    let mut fd = input.descriptor.file();
+                    fd.seek(SeekFrom::Current(unconfirmed))
+                        .map_err(|_| confirm())?;
+                    Ok((input, sample))
+                })
+                .await;
+        }
+        let sampled = plan.offset - i64::from(plan.sample_size);
+        let end = plan.offset + unconfirmed;
+        let mut pos = 0;
+        let mut kept = Vec::new();
+        while pos < end {
+            let (back, bytes) = self
+                .blocking(move || {
+                    let bytes = read_next(&input, end - pos).map_err(|_| unreadable())?;
+                    Ok((input, bytes))
+                })
+                .await?;
+            input = back;
+            if bytes.is_empty() {
+                self.close(input, false, plan.offset).await?;
+                return Err(confirm());
+            }
+            let before = (sampled - pos).clamp(0, bytes.len() as i64) as usize;
+            kept.extend_from_slice(&bytes[before..]);
+            pos += bytes.len() as i64;
+        }
+        let again = kept.split_off(plan.sample_size as usize);
+        if !batches
+            .iter()
+            .flat_map(|(_, bytes)| bytes.iter())
+            .eq(&again)
+        {
+            return Err(confirm());
+        }
+        Ok((input, kept))
+    }
     async fn check_upload(
         &self,
         remote: &impl Remote,
@@ -1442,30 +1507,13 @@ impl Attempt<'_> {
                 .await?;
             pos += bytes.len() as i64;
         }
-        if !batches.is_empty() {
-            input = self
-                .blocking(move || {
-                    let mut fd = input.descriptor.file();
-                    if fd
-                        .seek(SeekFrom::Start(pos as u64))
-                        .map_err(|_| confirm())?
-                        != pos as u64
-                    {
-                        return Err(confirm());
-                    }
-                    Ok(input)
-                })
-                .await?;
-        }
         loop {
             let (back, bytes) = self
                 .blocking(move || {
-                    let mut buf = vec![0; UPLOAD_BATCH_BYTES as usize];
-                    let n = input.descriptor.file().read(&mut buf).map_err(|_| {
+                    let bytes = read_next(&input, UPLOAD_BATCH_BYTES).map_err(|_| {
                         failed(TransferStage::Read, pos, TransferEffect::PossiblyPartial)
                     })?;
-                    buf.truncate(n);
-                    Ok((input, buf))
+                    Ok((input, bytes))
                 })
                 .await?;
             input = back;

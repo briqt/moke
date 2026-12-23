@@ -85,7 +85,7 @@ pub enum TransferAction {
     Unverifiable,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TransferPlan {
     pub action: TransferAction,
     pub offset: i64,
