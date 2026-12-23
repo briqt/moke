@@ -58,6 +58,17 @@ public class ScrollViewportTest {
         assertEquals(0, viewport.position(), 0);
     }
 
+    @Test public void rowsAreLeftOnlyUpToEitherEnd() {
+        ScrollViewport viewport = viewport(100);
+        assertTrue(viewport.canMove(-1));
+        assertFalse(viewport.canMove(1));
+        viewport.setPosition(-99.5);
+        assertTrue(viewport.canMove(-1) && viewport.canMove(1));
+        assertFalse(viewport.canMove(0));
+        viewport.setPosition(-100);
+        assertFalse(viewport.canMove(-1));
+    }
+
     @Test public void renderAndAllHitTestsUseSameFractionalTransform() {
         ScrollViewport viewport = viewport(100);
         viewport.setPosition(-20.75);

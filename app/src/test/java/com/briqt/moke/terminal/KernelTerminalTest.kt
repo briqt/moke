@@ -209,10 +209,11 @@ class KernelTerminalTest {
             assertEquals(listOf(false, true), pasted)
             assertEquals(listOf(TextAction.COPY), acted)
             assertFalse("a copy closes the selection itself once done", closed)
-            // A handle that scrolled the view reports again only in a frame drawn at the viewport it moved to.
-            assertTrue(dragTargetDrawn(-1, 0f, -1, 0f))
-            assertFalse(dragTargetDrawn(-1, 0f, 0, 0f))
-            assertFalse(dragTargetDrawn(-3, 0.5f, -3, 0f))
+            // A handle that scrolled the view reports again only in a frame drawn at the rows it moved to.
+            val again = DragAgain(100 - 20.3, 1, false, 0f, 0f)
+            assertTrue(again.isAt(101 - 22 + 0.7f.toDouble(), 1))
+            assertFalse(again.isAt(101 - 21 + 0.7f.toDouble(), 1))
+            assertFalse(again.isAt(100 - 20.3, 2))
             // A pane observation is sampled once: republished it waits, after a screen change it is spent.
             val sampling = PaneSampling("pane", 3, 1, false, 7, 2)
             assertEquals(PaneStep.START, paneStep(null, sampling))

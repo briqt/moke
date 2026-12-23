@@ -14,6 +14,8 @@ public final class ScrollViewport {
     public boolean isFollowing() { return following; }
     public boolean hasObservation() { return observed; }
     public long historyGeneration() { return historyGeneration; }
+    /** The place in the content of one history generation: output that moves the rows leaves it as it is. */
+    public double contentPosition() { return historyShift + position; }
 
     public void follow() { position = 0; following = true; }
     public void hold() { following = false; }
@@ -21,6 +23,11 @@ public final class ScrollViewport {
     public void setPosition(double rows) {
         position = clamp(rows);
         following = position == 0;
+    }
+
+    /** Whether there are rows left in that direction, negative for older ones. */
+    public boolean canMove(double direction) {
+        return direction < 0 ? position > -historyRows : direction > 0 && position < 0;
     }
 
     /** @return whether content moved; callers may stop motion at a boundary. */

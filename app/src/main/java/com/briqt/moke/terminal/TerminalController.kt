@@ -33,6 +33,7 @@ import com.termux.view.textselection.SelectionContent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.abs
 
 /**
  * 接收会话与屏幕的事件，并实现 {@link TerminalViewClient}（视图/输入回调）。
@@ -982,12 +983,14 @@ open class TerminalController(
                 v.post { if (!held.ended && handles === held) v.freeHeldSelection() }
             }
             // The viewport moved under a handle: report it again once a frame is drawn at the viewport it moved to.
-            val target = held.dragTarget
-            val again = held.dragAgain
-            if (target != null && again != null && dragTargetDrawn(target.first, target.second, screen.drawnRow, frame.fraction())) {
-                held.dragTarget = null
-                held.dragAgain = null
-                drag(held, again.first, again.second, again.third - v.translationY, scrolled = false)
+            val again = held.dragAgain ?: continue
+            when {
+                // Scrolled elsewhere since, or those rows are gone: what comes up under the touch is not what it was for.
+                !again.isAt(v.contentPosition(), screen.screen.historyGeneration) -> held.dragAgain = null
+                again.isAt(contentPosition(frame), frame.historyGeneration()) -> {
+                    held.dragAgain = null
+                    drag(held, again.start, again.x, again.canvasY - v.translationY, scrolled = false)
+                }
             }
         }
     }
@@ -1013,12 +1016,16 @@ open class TerminalController(
         val v = held.view
         val screen = held.screen
         if (held.ended || view !== v || v.bindingGeneration != held.binding) return
+        // While a scrolled viewport is still to be drawn, keep the latest touch to report there.
+        val canvasY = y + v.translationY
+        if (scrolled) {
+            held.dragAgain = DragAgain(v.contentPosition(), screen.screen.historyGeneration, start, x, canvasY)
+            return
+        }
+        held.dragAgain = held.dragAgain?.copy(start = start, x = x, canvasY = canvasY)
         val frame = screen.drawn ?: return
         val (r, c) = cell(v, frame, x, y)
         screen.drag(start, r, c)
-        // While a scrolled viewport is still to be drawn, keep the latest touch in canvas coordinates to report there.
-        if (scrolled) held.dragTarget = v.topRow to v.viewportFraction()
-        held.dragAgain = if (held.dragTarget != null) Triple(start, x, y + v.translationY) else null
     }
 
     /**
@@ -1160,10 +1167,22 @@ internal class HeldSelection(
     /** A tap revokes actions immediately. Keep the controls through any redraw of the old frame. */
     var clearing = false
     fun lost() = if (clearing) screen.drawnRecord(held) == null else screen.lost(held)
-    /** The viewport a handle scrolled to, not yet drawn, and the latest touch (canvas Y) to report once it is. */
-    var dragTarget: Pair<Int, Float>? = null
-    var dragAgain: Triple<Boolean, Float, Float>? = null
+    /** The latest touch of a handle that scrolled the viewport to where nothing was drawn yet. */
+    var dragAgain: DragAgain? = null
 }
+
+/** A touch of a handle, its Y in canvas pixels, to report when the content at [position] is drawn at the top. */
+internal data class DragAgain(
+    val position: Double, val generation: Long, val start: Boolean, val x: Float, val canvasY: Float,
+) {
+    /** A frame has the fraction of its first row in less precision. */
+    fun isAt(position: Double, generation: Long): Boolean =
+        generation == this.generation && abs(position - this.position) < 0.001
+}
+
+/** The place of the first row drawn, counted like [TerminalView.contentPosition]. */
+private fun contentPosition(frame: DrawSource): Double =
+    frame.firstRow() + frame.fraction() + frame.historyShift().toDouble()
 
 /** Where a copy or action on an engine-held selection goes. */
 internal enum class HeldRoute { NONE, RANGE, HIT }
@@ -1179,10 +1198,6 @@ internal fun heldRoute(card: Boolean, action: TextAction, drawnKind: Int, free: 
     action == TextAction.COPY && drawnKind == 1 -> HeldRoute.RANGE
     else -> HeldRoute.HIT
 }
-
-/** Whether what is drawn from ([drawnRow], [drawnFraction]) on is the viewport ([top], [fraction]) a handle moved to. */
-internal fun dragTargetDrawn(top: Int, fraction: Float, drawnRow: Int, drawnFraction: Float): Boolean =
-    drawnRow == top && drawnFraction == if (top == 0) 0f else fraction
 
 /**
  * The menu of an engine-held selection. A click checks its item while the selection still stands; a paste then

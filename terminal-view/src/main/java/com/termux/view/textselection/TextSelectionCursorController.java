@@ -10,6 +10,7 @@ import android.view.MenuItem;
 import android.view.MotionEvent;
 import android.view.View;
 
+import com.termux.view.EdgeScroll;
 import com.termux.view.TerminalView;
 
 public class TextSelectionCursorController implements CursorController {
@@ -26,6 +27,9 @@ public class TextSelectionCursorController implements CursorController {
     private SelectionContent content;
     private boolean freeSelection;
     private boolean mHandleMoved;
+    /** The handle dragged last, and its touch in the pixels of the parent, which stay when the view shifts. */
+    private boolean mDragStart;
+    private float mDragX, mDragCanvasY;
     /** The first row plus fraction of the frame the held selection's endpoint rows belong to. */
     private double mHeldBase;
     private java.util.List<SelectionContent.Item> mPreparedItems = java.util.Collections.emptyList();
@@ -52,6 +56,7 @@ public class TextSelectionCursorController implements CursorController {
             return false;
         }
 
+        terminalView.stopEdgeScroll();
         mStartHandle.hide();
         mEndHandle.hide();
 
@@ -282,32 +287,34 @@ public class TextSelectionCursorController implements CursorController {
     @Override
     public void updatePosition(TextSelectionHandleView handle, int x, int y) {
         if (!isActive()) return;
-        // At an edge the viewport moves on; the engine sees the cell once a frame shows those rows.
-        boolean scrolled = false;
-        if (!terminalView.mEmulator.isAlternateBufferActive()) {
-            int row = terminalView.getCursorY(y);
-            int topRow = terminalView.getTopRow();
-            int bottomTriggerRow = topRow + terminalView.mEmulator.getRows();
-            float shiftY = terminalView.getTranslationY();
-            if (shiftY > 0f && terminalView.getHeight() > 0) {
-                int visibleBottomRow = terminalView.getCursorY(terminalView.getHeight() - shiftY);
-                if (visibleBottomRow > topRow && visibleBottomRow < bottomTriggerRow) {
-                    bottomTriggerRow = visibleBottomRow;
-                }
-            }
-            int target = topRow;
-            if (row <= topRow) {
-                target = Math.max(topRow - 1, -terminalView.mEmulator.getScreen().getActiveTranscriptRows());
-            } else if (row >= bottomTriggerRow) {
-                target = Math.min(topRow + 1, 0);
-            }
-            if (target != topRow) {
-                terminalView.setTopRow(target);
-                scrolled = true;
-            }
-        }
-        if (content != null) content.onHandleDragged(handle == mStartHandle, x, y, scrolled);
+        mDragStart = handle == mStartHandle;
+        mDragX = x;
+        mDragCanvasY = y + terminalView.getTranslationY();
+        if (content != null) content.onHandleDragged(mDragStart, x, y, false);
+        terminalView.updateEdgeScroll();
         terminalView.invalidate();
+    }
+
+    @Override
+    public void endDrag() {
+        mStartHandle.endDrag();
+        mEndHandle.endDrag();
+        terminalView.stopEdgeScroll();
+    }
+
+    /** Rows per second to scroll at for the handle being dragged over rows shown from [top] to [bottom]. */
+    public double edgeSpeed(float top, float bottom, float reach) {
+        if (!isActive()) return 0;
+        double speed = EdgeScroll.speed(mDragCanvasY - terminalView.getTranslationY(), top, bottom, reach);
+        // A handle does not pass the other one: once that is on the screen there is nothing more to select.
+        boolean met = mDragStart ? speed > 0 && pointY(mSelY2) < bottom : speed < 0 && pointY(mSelY1 + 1) > top;
+        return met ? 0 : speed;
+    }
+
+    /** The rows moved under a handle that did not: the engine sees the cell once a frame shows those rows. */
+    public void onEdgeScrolled() {
+        if (content != null)
+            content.onHandleDragged(mDragStart, mDragX, mDragCanvasY - terminalView.getTranslationY(), true);
     }
 
     public boolean onTouchEvent(MotionEvent event) {

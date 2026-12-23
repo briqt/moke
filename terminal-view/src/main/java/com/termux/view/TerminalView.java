@@ -119,6 +119,49 @@ public final class TerminalView extends View {
         }
     };
 
+    /** How far past an edge a selection handle has the rows move fastest. */
+    private static final float EDGE_REACH_DP = 48f;
+    /** When the rows last moved under a selection handle held past an edge, or -1 while they stand still. */
+    private long mEdgeScrollAt = -1;
+    private final Runnable mEdgeScrollFrame = new Runnable() {
+        @Override public void run() {
+            double speed = mEdgeScrollAt < 0 ? 0 : edgeSpeed();
+            if (speed == 0) { stopEdgeScroll(); return; }
+            long now = SystemClock.uptimeMillis();
+            double pixels = EdgeScroll.pixels(speed, now - mEdgeScrollAt, mRenderer.mFontLineSpacing);
+            mEdgeScrollAt = now;
+            // Following the content may end the selection, and the scrolling with it.
+            if (pixels != 0 && scrollLocal(pixels) && mEdgeScrollAt >= 0) mTextSelectionCursorController.onEdgeScrolled();
+            if (mEdgeScrollAt >= 0) postOnAnimation(this);
+        }
+    };
+
+    /** Rows per second to scroll at for the selection handle being dragged; zero away from the edges or at an end. */
+    private double edgeSpeed() {
+        if (mEmulator == null || mRenderer == null || mDetached || !isSelectingText()
+            || mEmulator.isAlternateBufferActive()) return 0;
+        float shift = getTranslationY();
+        float gridTop = mRenderer.mFontLineSpacingAndAscent;
+        float top = Math.max(gridTop, effectiveSearchOverlayPx() - shift);
+        float bottom = Math.min(getHeight() - shift, gridTop + mEmulator.getRows() * mRenderer.mFontLineSpacing);
+        float reach = EDGE_REACH_DP * getResources().getDisplayMetrics().density;
+        double speed = mTextSelectionCursorController.edgeSpeed(top, bottom, reach);
+        return mViewport.canMove(speed) ? speed : 0;
+    }
+
+    /** A selection handle moved: past an edge the local history goes on under it until it comes back or lifts. */
+    public void updateEdgeScroll() {
+        if (mEdgeScrollAt >= 0 || edgeSpeed() == 0) return;
+        mEdgeScrollAt = SystemClock.uptimeMillis();
+        postOnAnimation(mEdgeScrollFrame);
+    }
+
+    public void stopEdgeScroll() {
+        if (mEdgeScrollAt < 0) return;
+        mEdgeScrollAt = -1;
+        removeCallbacks(mEdgeScrollFrame);
+    }
+
     /** If non-zero, this is the last unicode code point received if that was a combining character. */
     int mCombiningAccent;
 
@@ -240,6 +283,7 @@ public final class TerminalView extends View {
             @Override public boolean onDown(float x, float y) {
                 boolean stopping = mMotion.isRunning();
                 cancelScrollMotion();
+                if (mTextSelectionCursorController != null) mTextSelectionCursorController.endDrag();
                 checkInputContext();
                 mTouchStartX = x;
                 mTouchStartY = y;
@@ -903,6 +947,7 @@ public final class TerminalView extends View {
     }
 
     private void cancelScrollMotion() {
+        stopEdgeScroll();
         mMotion.cancel();
         removeCallbacks(mScrollFrame);
         mScrollFramePosted = false;
@@ -1098,18 +1143,24 @@ public final class TerminalView extends View {
         if (!isScrollValid(gesture)) { mokeCancelScroll(); checkInputContext(); return; }
         if (pixels == 0) return;
         if (gesture.action == MokeScroll.ACTION_LOCAL) {
-            recordUserViewportAction();
-            syncViewport();
-            if (!mViewport.movePixels(pixels, mRenderer.mFontLineSpacing)) mMotion.cancel();
-            mTopRow = mViewport.topRow();
-            refreshViewportAnchor(true);
-            updateSearchOverlayTranslation();
-            if (!awakenScrollBars()) invalidate();
+            if (!scrollLocal(pixels)) mMotion.cancel();
         } else if (gesture.action != MokeScroll.ACTION_NONE) {
             int units = gesture.quantizer.add(pixels, gesture.unitPixels, ScrollMotion.MAX_UNITS_PER_FRAME);
             if (units != 0) recordUserViewportAction();
             dispatchRemoteUnits(gesture, units, gesture.x, gesture.y);
         }
+    }
+
+    /** Moves the local history under a finger. Returns whether it moved. */
+    private boolean scrollLocal(double pixels) {
+        recordUserViewportAction();
+        syncViewport();
+        boolean moved = mViewport.movePixels(pixels, mRenderer.mFontLineSpacing);
+        mTopRow = mViewport.topRow();
+        refreshViewportAnchor(true);
+        updateSearchOverlayTranslation();
+        if (!awakenScrollBars()) invalidate();
+        return moved;
     }
 
     private void dispatchRemoteUnits(ScrollGesture gesture, int units, int x, int y) {
@@ -2119,6 +2170,11 @@ public final class TerminalView extends View {
     /** The fraction of a row the viewport is scrolled past its top row. */
     public float viewportFraction() {
         return (float) mViewport.fraction();
+    }
+
+    /** The place of the viewport in the content of the present history generation. */
+    public double contentPosition() {
+        return mViewport.contentPosition();
     }
 
     /** The top pixel of [row] of a frame whose first row plus fraction is [base], as the renderer draws it. */
