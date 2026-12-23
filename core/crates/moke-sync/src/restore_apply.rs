@@ -500,10 +500,12 @@ mod tests {
                 ]),
                 added: 2,
                 updated: 0,
+                skipped: 0,
                 removed_keys: vec![],
             }),
             dangling_keys: 0,
             dangling_networks: 0,
+            selectable: false,
         };
         // The reset failed: the store still holds the old control plane.
         let current = snapshot(vec![], vec![local], vec![]);
@@ -538,6 +540,7 @@ mod tests {
             fingerprints: None,
             dangling_keys: 0,
             dangling_networks: 0,
+            selectable: false,
         };
         let mut moved_jump = host("j");
         moved_jump.host = "elsewhere.example".into();
@@ -577,10 +580,12 @@ mod tests {
                 upserts: map(&[("n/h.example:22", "SHA256:x")]),
                 added: 1,
                 updated: 0,
+                skipped: 0,
                 removed_keys: vec!["n/old.example:22".into()],
             }),
             dangling_keys: 0,
             dangling_networks: 0,
+            selectable: false,
         };
         let blocked = restore_blocked(&changes, &file, &preview, &preview);
         // The backup's n is another control plane: its trust records must not land in the local n.

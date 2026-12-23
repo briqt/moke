@@ -42,6 +42,7 @@ class FingerprintCounts internal constructor(obj: JSONObject) {
     val added = obj.getInt("added")
     val updated = obj.getInt("updated")
     val removed = obj.getInt("removed")
+    val skipped = obj.optInt("skipped")
 }
 
 class BackupPreview internal constructor(
@@ -57,6 +58,8 @@ class BackupPreview internal constructor(
     val networksRequired = obj.getBoolean("networksRequired")
     val danglingKeyRefs = obj.getInt("danglingKeys")
     val danglingNetworkRefs = obj.getInt("danglingNetworks")
+    /** Some of what is skipped would be restored if networks and keys were selected too. */
+    val selectable = obj.optBoolean("selectable")
     val removedNames = listOfNotNull(hosts, keys, networks).flatMap { it.removed }
     val hasRemovals = removedNames.isNotEmpty() || (fingerprints?.removed ?: 0) > 0
     /** The networks on this device that the restore removes or whose identity it resets, by ID. */

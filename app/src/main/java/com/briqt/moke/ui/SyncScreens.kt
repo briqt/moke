@@ -759,7 +759,6 @@ private fun PlanPreview(plan: BackupPreview) {
         if (np.added.isNotEmpty()) lines += stringResource(R.string.sync_preview_added, names(np.added)) to false
         if (np.removed.isNotEmpty()) lines += stringResource(R.string.sync_preview_removed, names(np.removed)) to true
         np.identityReset.forEach { lines += stringResource(R.string.sync_preview_relogin, it) to true }
-        if (np.skipped.isNotEmpty()) lines += stringResource(R.string.sync_preview_skipped, names(np.skipped)) to true
     }
     plan.hosts?.let { hp ->
         val summary = if (hp.isEmpty && hp.layoutChanged) stringResource(R.string.sync_preview_host_layout)
@@ -768,25 +767,21 @@ private fun PlanPreview(plan: BackupPreview) {
         if (hp.added.isNotEmpty()) lines += stringResource(R.string.sync_preview_added, names(hp.added)) to false
         if (hp.removed.isNotEmpty()) lines += stringResource(R.string.sync_preview_removed, names(hp.removed)) to true
     }
-    val hostsNotes = plan.hosts?.skipped?.takeIf { it.isNotEmpty() }?.let { skipped ->
-        listOfNotNull(
-            stringResource(R.string.sync_preview_hosts_skipped, names(skipped)),
-            // With both selected already, it is the backup that lacks what they use.
-            if (plan.categories.containsAll(listOf(RestoreCategory.NETWORKS, RestoreCategory.KEYS))) null
-            else stringResource(R.string.sync_preview_hosts_skipped_select),
-        )
-    }.orEmpty()
-    hostsNotes.forEach { lines += it to true }
     plan.fingerprints?.let { fp ->
         lines += counts(R.string.sync_cat_fingerprints, fp.added, fp.updated, fp.removed) to false
     }
+    val leftOut = listOfNotNull(
+        plan.networks?.skipped?.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.sync_preview_skipped, names(it)) },
+        plan.hosts?.skipped?.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.sync_preview_hosts_skipped, names(it)) },
+        plan.fingerprints?.skipped?.takeIf { it > 0 }?.let { pluralStringResource(R.plurals.sync_preview_fingerprints_skipped, it, it) },
+        if (plan.selectable) stringResource(R.string.sync_preview_select_more) else null,
+    )
+    leftOut.forEach { lines += it to true }
     if (plan.settings) lines += stringResource(R.string.sync_preview_settings) to false
     if (plan.danglingKeyRefs > 0) lines += pluralStringResource(R.plurals.sync_preview_dangling_keys, plan.danglingKeyRefs, plan.danglingKeyRefs) to true
     if (plan.danglingNetworkRefs > 0) lines += pluralStringResource(R.plurals.sync_preview_dangling, plan.danglingNetworkRefs, plan.danglingNetworkRefs) to true
     // Without other changes, keep only the notes about what stays out.
-    val skippedNote = plan.networks?.skipped?.takeIf { it.isNotEmpty() }
-        ?.let { stringResource(R.string.sync_preview_skipped, names(it)) }
-    if (!plan.hasChanges) lines.retainAll { it.first == skippedNote || it.first in hostsNotes }
+    if (!plan.hasChanges) lines.retainAll { it.first in leftOut }
     if (lines.isEmpty()) {
         Text(stringResource(R.string.sync_preview_none), style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))

@@ -587,7 +587,7 @@ impl Preview {
         let c = &self.changes;
         let mut out = json!({"preview":id,"settings":self.settings,
             "keysRequired":restore_keys_required(file,&self.local),"networksRequired":restore_networks_required(file,&self.local),
-            "danglingKeys":c.dangling_keys,"danglingNetworks":c.dangling_networks});
+            "danglingKeys":c.dangling_keys,"danglingNetworks":c.dangling_networks,"selectable":c.selectable});
         if let Some(p) = &c.hosts {
             out["hosts"] = json!({"added":p.added.iter().map(display_name).collect::<Vec<_>>(),
                 "updated":p.updated.len(),"removed":p.removed.iter().map(display_name).collect::<Vec<_>>(),
@@ -605,8 +605,8 @@ impl Preview {
                 "ended":p.ended().map(|n|&n.id).collect::<Vec<_>>()});
         }
         if let Some(p) = &c.fingerprints {
-            out["fingerprints"] =
-                json!({"added":p.added,"updated":p.updated,"removed":p.removed_keys.len()});
+            out["fingerprints"] = json!({"added":p.added,"updated":p.updated,"removed":p.removed_keys.len(),
+                "skipped":p.skipped});
         }
         out
     }
