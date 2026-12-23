@@ -6,8 +6,11 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
 	"sync"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -90,6 +93,45 @@ func connect(t *testing.T, addr, user, pass, host string, port int) (net.Conn, b
 	}
 	c.SetDeadline(time.Time{})
 	return c, reply[1]
+}
+
+type scriptedListener struct {
+	net.Listener
+	accept func() (net.Conn, error)
+}
+
+func (l scriptedListener) Accept() (net.Conn, error) { return l.accept() }
+
+func TestServeWaitsOutAcceptErrorsAndEndsWithItsListener(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, server := net.Pipe()
+		defer client.Close()
+		var waits []time.Duration // In milliseconds, before each call.
+		last := time.Now()
+		err := (&Server{}).Serve(scriptedListener{accept: func() (net.Conn, error) {
+			waits = append(waits, time.Since(last)/time.Millisecond)
+			last = time.Now()
+			switch len(waits) {
+			case 11:
+				return server, nil
+			case 13:
+				return nil, &net.OpError{Op: "accept", Err: net.ErrClosed}
+			}
+			return nil, syscall.EMFILE
+		}})
+		if !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("ended with %v", err)
+		}
+		if want := []time.Duration{0, 5, 10, 20, 40, 80, 160, 320, 640, 1000, 1000, 0, 5}; !slices.Equal(waits, want) {
+			t.Fatalf("waits %v, want %v", waits, want)
+		}
+		// The connection accepted after the errors is served.
+		client.Write([]byte{5, 1, 2})
+		var choice [2]byte
+		if _, err := io.ReadFull(client, choice[:]); err != nil || choice != [2]byte{5, 2} {
+			t.Fatalf("method: %v %v", choice, err)
+		}
+	})
 }
 
 func TestConnectRelaysAndKeepsNameUnresolved(t *testing.T) {

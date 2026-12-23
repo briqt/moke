@@ -10,6 +10,7 @@ package socks
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
@@ -55,12 +56,22 @@ type Server struct {
 }
 
 // Serve accepts until ln is closed. Close the listener, then CloseAll, to stop.
+// Any other error, such as no descriptors left, is waited out: 5 ms, doubling
+// to 1 s, until an accept succeeds. Closing ln does not cut that wait short, so
+// Serve may return up to 1 s later.
 func (s *Server) Serve(ln net.Listener) error {
+	var delay time.Duration
 	for {
 		conn, err := ln.Accept()
-		if err != nil {
+		if errors.Is(err, net.ErrClosed) {
 			return err
 		}
+		if err != nil {
+			delay = min(max(2*delay, 5*time.Millisecond), time.Second)
+			time.Sleep(delay)
+			continue
+		}
+		delay = 0
 		if !s.track(conn) {
 			conn.Close()
 			continue
