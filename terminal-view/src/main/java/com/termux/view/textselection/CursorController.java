@@ -25,6 +25,9 @@ public interface CursorController extends ViewTreeObserver.OnTouchModeChangeList
      */
     void updatePosition(TextSelectionHandleView handle, int x, int y);
 
+    /** End the drag of either handle, until it is touched anew: only the last finger to come down has a say. */
+    void endDrag();
+
     /**
      * This method is called by {@link #onTouchEvent(MotionEvent)} and gives the cursors
      * a chance to become active and/or visible.

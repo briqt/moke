@@ -292,6 +292,7 @@ public class TextSelectionHandleView extends View {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN: {
                 terminalView.mokeCancelScroll();
+                mCursorController.endDrag();
                 final float rawX = event.getRawX();
                 final float rawY = event.getRawY();
                 lastTouchX = rawX;
@@ -307,6 +308,7 @@ public class TextSelectionHandleView extends View {
             }
 
             case MotionEvent.ACTION_MOVE: {
+                if (!mIsDragging) break;
                 final float rawX = event.getRawX();
                 final float rawY = event.getRawY();
 
@@ -320,9 +322,10 @@ public class TextSelectionHandleView extends View {
                 break;
             }
 
+            case MotionEvent.ACTION_POINTER_DOWN:
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
-                mIsDragging = false;
+                if (mIsDragging) mCursorController.endDrag();
         }
         return true;
     }
@@ -354,6 +357,10 @@ public class TextSelectionHandleView extends View {
 
     public boolean isDragging() {
         return mIsDragging;
+    }
+
+    void endDrag() {
+        mIsDragging = false;
     }
 
 }

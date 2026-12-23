@@ -37,8 +37,8 @@ public abstract class SelectionContent {
     public void onDismissTap() {}
 
     /**
-     * For a selection the engine holds: a handle was dragged to view pixel (x, y), and [scrolled] when that moved
-     * the viewport. Endpoints follow drawn frames.
+     * For a selection the engine holds: a handle was dragged to view pixel (x, y), or with [scrolled] is still there
+     * after the viewport moved. Endpoints follow drawn frames.
      */
     public void onHandleDragged(boolean startHandle, float x, float y, boolean scrolled) {}
 

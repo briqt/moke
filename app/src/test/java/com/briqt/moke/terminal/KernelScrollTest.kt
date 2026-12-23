@@ -12,6 +12,7 @@ import android.view.accessibility.AccessibilityManager
 import android.widget.FrameLayout
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
+import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.*
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.HostProtocol
@@ -489,6 +490,168 @@ class KernelScrollTest {
         assertEquals(address.take(40), pressed())
     }
 
+    /** The terminal in a window, with its last line drawn. */
+    private inner class Shown(private val hand: Hand, val view: TerminalView) {
+        private val canvas = Canvas(Bitmap.createBitmap(600, 400, Bitmap.Config.ARGB_8888))
+        private val screen = hand.screen
+        private var began = 0L
+        /** Whether the window is drawn when it wants to be. */
+        var seen = true
+            set(value) {
+                field = value
+                view.invalidate()
+            }
+
+        fun draw() = view.draw(canvas)
+        fun exact(): Boolean {
+            draw()
+            return screen.drawnRow == view.topRow && checkNotNull(screen.drawn).fraction() == view.viewportFraction()
+        }
+        fun touch(action: Int, y: Float) {
+            if (action == MotionEvent.ACTION_DOWN) began = SystemClock.uptimeMillis()
+            val event = MotionEvent.obtain(began, SystemClock.uptimeMillis(), action, 300f, y, 0)
+            event.source = InputDevice.SOURCE_TOUCHSCREEN
+            try { view.onTouchEvent(event) } finally { event.recycle() }
+        }
+        fun press() {
+            val event = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, view.mRenderer.fontWidth * 2,
+                view.getPointY(view.topRow + 3) + view.mRenderer.fontLineSpacing / 2f, 0)
+            event.source = InputDevice.SOURCE_TOUCHSCREEN
+            try { assertTrue(hand.session.controller.onLongPress(event)) } finally { event.recycle() }
+        }
+        /** Output that comes between two refreshes. */
+        suspend fun unseen(lines: Int, word: String) {
+            seen = false
+            val title = hand.mark((1..lines).joinToString("") { "\r\n$word $it" })
+            soon("the output") { screen.title == title }
+        }
+        val start by lazy { handle("mStartHandle") }
+        val end by lazy { handle("mEndHandle") }
+        private fun handle(name: String): TextSelectionHandleView {
+            val cursors = TerminalView::class.java.getDeclaredMethod("getTextSelectionCursorController")
+                .apply { isAccessible = true }.invoke(view)
+            return TextSelectionCursorController::class.java.getDeclaredField(name)
+                .apply { isAccessible = true }.get(cursors) as TextSelectionHandleView
+        }
+    }
+
+    private suspend fun Hand.window(test: suspend Shown.() -> Unit) {
+        val window = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = window.get()
+        val controller = session.controller
+        val shown = Shown(this, TerminalView(activity, null))
+        val previousPaused = ShadowChoreographer.isPaused()
+        val previousDelay = ShadowChoreographer.getFrameDelay()
+        try {
+            // Refreshes come with the clock, or an animation would run to its end within one call.
+            ShadowChoreographer.setPaused(true)
+            ShadowChoreographer.setFrameDelay(Duration.ofMillis(15))
+            controller.view = shown.view
+            shown.view.apply {
+                setTerminalViewClient(controller)
+                setTextSize(16)
+                isFocusableInTouchMode = true
+                activity.setContentView(this, FrameLayout.LayoutParams(600, 400))
+                window.windowFocusChanged(true)
+                layout(0, 0, 600, 400)
+                attachSession(session.session)
+                viewTreeObserver.addOnPreDrawListener { shown.seen }
+            }
+            until("the last line") { shown.draw(); screen.visibleText(0).contains("line 400") && settled() }
+            ShadowToast.reset()
+            shown.test()
+        } finally {
+            ShadowChoreographer.setPaused(previousPaused)
+            ShadowChoreographer.setFrameDelay(previousDelay)
+            controller.view = null
+            window.pause().stop().destroy()
+        }
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test(timeout = 60_000) fun aHandlePastTheEdgeSelectsWhatItWasLetGoOnAndNothingAfter() = terminal(400) { window {
+        fun drawn() = checkNotNull(screen.drawn)
+        /** The last row selected, by its text, and the last one drawn. */
+        fun selected() = drawn().run { line(selectionEndRow()).text() }
+        fun last() = drawn().run { line(firstRow() + rowCount() - 1).text() }
+        fun rest(message: String) {
+            val at = view.contentPosition()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300))
+            assertEquals(message, at, view.contentPosition(), 0.0)
+        }
+        view.setTopRow(-200)
+        until("rows with more below") { exact() }
+        press()
+        until("handles") { draw(); view.isSelectingText && end.isShowing }
+        suspend fun beyond(rows: Int) {
+            val from = view.contentPosition()
+            until("rows under a finger that rests") { draw(); view.contentPosition() > from + rows }
+        }
+        /** Scrolls on by a step that is not drawn, and lets go there. */
+        suspend fun letGoUnseen() {
+            seen = false
+            val from = view.contentPosition()
+            until("one step more") { view.contentPosition() > from }
+            end.touch(MotionEvent.ACTION_UP, 400f)
+        }
+
+        // Output between the last step and its frame moves the rows, and the handle has the same ones.
+        end.touch(MotionEvent.ACTION_DOWN)
+        end.touch(MotionEvent.ACTION_MOVE, 400f)
+        beyond(3)
+        letGoUnseen()
+        val row = view.topRow
+        unseen(5, "next")
+        soon("other row numbers") { view.topRow == row - 5 }
+        seen = true
+        until("the last row where it was let go") { exact() && selected() == last() }
+
+        // Scrolled away before that frame came, what is there later is not what it was let go on.
+        end.touch(MotionEvent.ACTION_DOWN)
+        end.touch(MotionEvent.ACTION_MOVE, 400f)
+        beyond(3)
+        until("the last row selected") { exact() && selected() == last() }
+        letGoUnseen()
+        val target = view.contentPosition()
+        val before = selected()
+        touch(MotionEvent.ACTION_DOWN, 100f)
+        touch(MotionEvent.ACTION_MOVE, 160f)
+        assertTrue(view.contentPosition() < target)
+        seen = true
+        until("rows elsewhere") { exact() }
+        touch(MotionEvent.ACTION_MOVE, 160f - ((target - view.contentPosition()) * view.mRenderer.fontLineSpacing).toFloat())
+        assertEquals(target, view.contentPosition(), 0.001)
+        until("the rows it was let go on") { exact() && settled() }
+        repeat(5) { settle(); draw() }
+        assertEquals(before, selected())
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
+        touch(MotionEvent.ACTION_CANCEL, 160f)
+
+        // Another finger ends a drag, wherever it comes down, and what the first does then is nothing.
+        fun move() = end.touch(MotionEvent.ACTION_MOVE, 420f)
+        for ((name, another) in listOf<Pair<String, () -> Unit>>(
+            "the same handle" to {
+                end.touch(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 400f, 2)
+                rest("two fingers")
+                end.touch(MotionEvent.ACTION_POINTER_UP, 400f, 2)
+            },
+            "the other handle" to { start.touch(MotionEvent.ACTION_DOWN) },
+            "the rows" to { touch(MotionEvent.ACTION_DOWN, 200f) },
+        )) {
+            end.touch(MotionEvent.ACTION_DOWN)
+            end.touch(MotionEvent.ACTION_MOVE, 400f)
+            beyond(1)
+            another()
+            assertFalse(name, end.isDragging)
+            rest(name)
+            move()
+            rest("$name, and a move")
+            end.touch(MotionEvent.ACTION_UP, 420f)
+            start.touch(MotionEvent.ACTION_CANCEL)
+            touch(MotionEvent.ACTION_CANCEL, 200f)
+        }
+    } }
+
     @Test(timeout = 60_000) fun aFrameTooLargeWithTheRowsAroundIsMadeWithoutThem() = terminal(400) {
         gated { gate, _ ->
             gate.refuse = { it.extraRows > 1u }
@@ -636,6 +799,8 @@ class KernelScrollTest {
             .apply { isAccessible = true }.invoke(view) as TextSelectionCursorController
         val end = TextSelectionCursorController::class.java.getDeclaredField("mEndHandle")
             .apply { isAccessible = true }.get(cursors) as TextSelectionHandleView
+        val previousPaused = ShadowChoreographer.isPaused()
+        val previousDelay = ShadowChoreographer.getFrameDelay()
         var y = 0f
         var began = 0L
         fun touch(action: Int, by: Float = 0f) {
@@ -712,13 +877,44 @@ class KernelScrollTest {
             press.source = InputDevice.SOURCE_TOUCHSCREEN
             try { assertTrue(controller.onLongPress(press)) } finally { press.recycle() }
             until("handles") { drawn(); cursors.isActive && end.isShowing }
-            // Pulled along at the edge, the end stays on the last row that is drawn.
-            repeat(4) { step ->
-                val top = view.topRow
-                cursors.updatePosition(end, 60, view.height - 1)
-                until("step $step") { exact() && drawn().run { selectionEndRow() == firstRow() + screen.rows - 1 } }
-                assertEquals(top + 1, view.topRow)
+            // Refreshes come with the clock from here on, or an animation would run to its end within one call.
+            ShadowChoreographer.setPaused(true)
+            ShadowChoreographer.setFrameDelay(Duration.ofMillis(15))
+            // Held past the edge without a move, it has the rows come up under it and stays on the last one drawn.
+            fun atTheEnd() = exact() && drawn().run { selectionEndRow() == firstRow() + rowCount() - 1 }
+            val edge = view.topRow
+            end.touch(MotionEvent.ACTION_DOWN)
+            cursors.updatePosition(end, 60, view.height + 40)
+            until("rows under a finger that rests") { drawn(); view.topRow > edge + 3 }
+            // Back over the rows it only selects, and after it lifts nothing moves either.
+            fun still(message: String, y: Int?) {
+                if (y != null) cursors.updatePosition(end, 60, y)
+                val at = view.topRow to view.viewportFraction()
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300))
+                assertEquals(message, at, view.topRow to view.viewportFraction())
             }
+            still("back over the rows", view.height / 2)
+            until("the row under the finger") { exact() && drawn().run { selectionEndRow() < firstRow() + rowCount() - 1 } }
+            cursors.updatePosition(end, 60, view.height + 40)
+            until("the last row again") { drawn(); view.topRow > edge + 6 }
+            end.touch(MotionEvent.ACTION_UP)
+            still("lifted past the edge", null)
+            until("the end where it was let go") { atTheEnd() }
+            // Up again it goes no farther than the start: there is nothing to select above it.
+            end.touch(MotionEvent.ACTION_DOWN)
+            cursors.updatePosition(end, 60, -40)
+            until("the start") { drawn().run { firstRow() <= selectionStartRow() } }
+            still("past the start", null)
+            assertTrue(view.topRow > -screen.screen.activeTranscriptRows)
+            cursors.updatePosition(end, 60, view.getPointY(view.topRow + screen.rows - 1) + 2)
+            // Its frame has no rows around the screen and must not come after the next touch, which counts on them.
+            until("the last row") {
+                drawn().run {
+                    selectionEndRow() >= firstRow() + screen.rows - 1 && selectionRevision() == screen.held?.revision
+                } && !(FETCHING.get(screen) as Boolean)
+            }
+            ShadowChoreographer.setPaused(previousPaused)
+            ShadowChoreographer.setFrameDelay(previousDelay)
             // Scrolled below the screen, it takes its handle along, though the frame still has its row.
             slide(7f, 30)
             until("the last move") { exact() }
@@ -727,11 +923,22 @@ class KernelScrollTest {
             assertTrue(below.selectionEndRow() < below.stamp.firstRow + below.stamp.rowCount)
             assertFalse(end.isShowing)
         } finally {
+            ShadowChoreographer.setPaused(previousPaused)
+            ShadowChoreographer.setFrameDelay(previousDelay)
             view.dismissTextSelectionMode()
             session.dispose()
             window.pause().stop().destroy()
         }
     }
+}
+
+/** A finger on this handle, [by] pixels below where it came down, and [fingers] in all. */
+private fun TextSelectionHandleView.touch(action: Int, by: Float = 0f, fingers: Int = 1) {
+    val event = MotionEvent.obtain(0, SystemClock.uptimeMillis(), action, fingers,
+        Array(fingers) { MotionEvent.PointerProperties().apply { id = it } },
+        Array(fingers) { MotionEvent.PointerCoords().apply { x = it * 5f; y = by } },
+        0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+    try { onTouchEvent(event) } finally { event.recycle() }
 }
 
 private const val ROWS = 12

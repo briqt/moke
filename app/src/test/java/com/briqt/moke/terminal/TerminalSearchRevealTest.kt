@@ -751,30 +751,33 @@ class TerminalSearchRevealTest {
             }
             val initialRevision = checkNotNull(screen.held).revision
 
-            // Drag the end handle once to the visible canvas bottom (local y = 1000 - 212 = 788), then stop moving.
-            val localBottomY = Math.round(viewHeight - view.translationY)
-            assertEquals(788, localBottomY)
-            cursors().updatePosition(endHandle(cursors()), Math.round(view.mRenderer.fontWidth * 3f), localBottomY)
-            assertEquals(-history + 1, view.topRow)
+            // Drag the end handle once past the visible canvas bottom (local y = 1000 - 212 = 788), then stop moving.
+            assertEquals(788, Math.round(viewHeight - view.translationY))
+            cursors().updatePosition(endHandle(cursors()), Math.round(view.mRenderer.fontWidth * 3f), 788 + 20)
             val gesturesAfterMove = screen.gestures
+            until("rows moved under the finger until the view no longer shifts") {
+                draw()
+                view.topRow > -history + 1 && view.translationY == 0f
+            }
+            view.stopEdgeScroll()
 
             until("scrolled frame drawn and follow-up drag settled without another MOVE") {
                 draw()
                 val drawn = screen.drawn
                 val held = screen.held
                 drawn != null && held != null &&
-                    drawn.firstRow() == -history + 1 &&
+                    screen.drawnRow == view.topRow && drawn.fraction() == view.viewportFraction() &&
                     view.translationY == 0f &&
                     screen.gestures > gesturesAfterMove &&
                     held.revision >= initialRevision + 2 &&
                     drawn.selectionId() == held.id &&
-                    drawn.selectionRevision() == held.revision
+                    drawn.selectionRevision() == held.revision &&
+                    drawn.selectionEndRow() == drawn.firstRow() + drawn.rowCount() - 1
             }
             val settled = checkNotNull(screen.drawn)
             assertEquals(0f, view.translationY, 0.01f)
             val expectedEndRow = view.frameRowAt(settled, viewHeight.toFloat())
                 .coerceIn(settled.firstRow(), settled.firstRow() + settled.rowCount() - 1)
-            assertEquals(-446, expectedEndRow)
             assertEquals(expectedEndRow, settled.selectionEndRow())
         } finally {
             session.dispose()
