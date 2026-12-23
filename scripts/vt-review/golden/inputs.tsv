@@ -127,8 +127,8 @@ key	66	ENTER	0	0d	0d	0d	0d	0d	0d	0d	0d	1b0d	1b0d	1b0d	1b0d	1b0d	1b0d	1b0d	1b0d
 key	66	ENTER	1	0d	0d	0d	0d	0d	0d	0d	0d	1b0d	1b0d	1b0d	1b0d	1b0d	1b0d	1b0d	1b0d
 key	66	ENTER	2	0d	0d	0d	0d	0d	0d	0d	0d	1b0d	1b0d	1b0d	1b0d	1b0d	1b0d	1b0d	1b0d
 key	66	ENTER	3	0d	0d	0d	0d	0d	0d	0d	0d	1b0d	1b0d	1b0d	1b0d	1b0d	1b0d	1b0d	1b0d
-key	160	NUMPAD_ENTER	0	0a	0a	0a	0a	0a	0a	0a	0a	0a	0a	0a	0a	0a	0a	0a	0a
-key	160	NUMPAD_ENTER	1	0a	0a	0a	0a	0a	0a	0a	0a	0a	0a	0a	0a	0a	0a	0a	0a
+key	160	NUMPAD_ENTER	0	0d	0d	0d	0d	0d	0d	0d	0d	0d	0d	0d	0d	0d	0d	0d	0d
+key	160	NUMPAD_ENTER	1	0d	0d	0d	0d	0d	0d	0d	0d	0d	0d	0d	0d	0d	0d	0d	0d
 key	160	NUMPAD_ENTER	2	1b4f4d	1b4f4d	1b4f3b324d	1b4f3b324d	1b4f3b354d	1b4f3b354d	1b4f3b364d	1b4f3b364d	1b4f3b334d	1b4f3b334d	1b4f3b344d	1b4f3b344d	1b4f3b374d	1b4f3b374d	1b4f3b384d	1b4f3b384d
 key	160	NUMPAD_ENTER	3	1b4f4d	1b4f4d	1b4f3b324d	1b4f3b324d	1b4f3b354d	1b4f3b354d	1b4f3b364d	1b4f3b364d	1b4f3b334d	1b4f3b334d	1b4f3b344d	1b4f3b344d	1b4f3b374d	1b4f3b374d	1b4f3b384d	1b4f3b384d
 key	155	NUMPAD_MULTIPLY	0	2a	2a	2a	2a	2a	2a	2a	2a	2a	2a	2a	2a	2a	2a	2a	2a

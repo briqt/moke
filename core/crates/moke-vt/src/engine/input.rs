@@ -208,7 +208,7 @@ fn physical(key: &str, mods: u8, state: u32) -> Option<Vec<u8>> {
         "NUMPAD_9" if !num => return named("PageUp", 0, app),
         _ if key.starts_with("NUMPAD_") => {
             let (normal, last) = match &key[7..] {
-                "ENTER" => (10, 'M'),
+                "ENTER" => (13, 'M'),
                 "MULTIPLY" => (b'*', 'j'),
                 "ADD" => (b'+', 'k'),
                 "SUBTRACT" => (b'-', 'm'),
