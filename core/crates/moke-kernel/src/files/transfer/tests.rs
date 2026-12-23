@@ -50,6 +50,24 @@ struct Fixture {
     path: PathBuf,
     /// How often an existing file was opened.
     opened: std::cell::Cell<u32>,
+    /// What is wrong the next time one is.
+    trouble: std::cell::Cell<Option<Trouble>>,
+    /// How often the destination was asked for.
+    asked: std::cell::Cell<u32>,
+    /// Those of them that are answered too late, or without saying where.
+    late: std::cell::Cell<(u32, u32)>,
+    /// The first write after this one of them fails.
+    broken_after: std::cell::Cell<u32>,
+}
+#[derive(PartialEq, Eq, Copy, Clone, Debug)]
+enum Trouble {
+    Refused,
+    /// No more files may be open.
+    Full,
+    /// It is opened, but reading it fails.
+    Reading,
+    /// What is opened is shorter than what was asked about.
+    Shorter,
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -70,6 +88,12 @@ enum Change {
     Replace,
     Before,
     After,
+    /// The host has another address by now.
+    Moved,
+    /// The task is cancelled while the destination is asked for.
+    Cancel,
+    /// The host cannot tell the destination.
+    Unknown,
 }
 impl Fixture {
     fn new() -> Self {
@@ -96,6 +120,10 @@ impl Fixture {
             fs: Fs::new(),
             path: dir.join("actual"),
             opened: Default::default(),
+            trouble: Default::default(),
+            asked: Default::default(),
+            late: Default::default(),
+            broken_after: Default::default(),
         }
     }
     fn task(&self, upload: bool) -> Row {
@@ -134,9 +162,20 @@ impl Fixture {
         let (result, observed) = self
             .drive(change, self.attempt(&job, &owner).execute(&*conn))
             .await;
+        self.finish(&job, result, observed).await
+    }
+    /// As [Self::upload_once], but dialing as an attempt does.
+    async fn dial_once(&self, change: Change) -> Row {
+        let (job, owner) = self.next(2);
+        let attempt = self.attempt(&job, &owner);
+        let connector = self.fs.connector();
+        let (result, observed) = self.drive(change, attempt.run(&connector)).await;
+        self.finish(&job, result, observed).await
+    }
+    async fn finish(&self, job: &Job, result: ResultOf<i64>, observed: Option<SftpAttrs>) -> Row {
         let result = result.map_err(|e| match e {
             Error::Reason(reason) => reason,
-            Error::File(_) => Failure::Interrupted,
+            _ => Failure::Interrupted,
         });
         settle(&self.files, &job.ticket, result, observed);
         self.files.cancel(root(2));
@@ -261,6 +300,11 @@ impl Fixture {
                                 length: (change != Change::ShortOutput).then_some(len),
                             }
                         }
+                        HostRequest::FileOpen { .. }
+                            if self.trouble.get() == Some(Trouble::Refused) =>
+                        {
+                            refused(LocalRefusal::Unreadable)
+                        }
                         HostRequest::FileOpen { .. } | HostRequest::FileCreate { .. } => {
                             let mut options = fs::OpenOptions::new();
                             match req {
@@ -273,6 +317,13 @@ impl Fixture {
                                 _ => {
                                     options.create_new(true).write(true);
                                 }
+                            }
+                            match self.trouble.get() {
+                                Some(Trouble::Reading) => {
+                                    options.read(false).write(true);
+                                }
+                                Some(Trouble::Shorter) => fs::write(&self.path, b"a").unwrap(),
+                                _ => (),
                             }
                             let fd = options.open(&self.path).unwrap();
                             if change == Change::Swap {
@@ -317,11 +368,35 @@ impl Fixture {
                             if change == Change::Replace {
                                 self.fs.file("/item", b"third party");
                             }
-                            Answer::Destination {
-                                target: target(),
+                            let asked = self.asked.get() + 1;
+                            self.asked.set(asked);
+                            if asked == self.broken_after.get() {
+                                self.fs.fail("write", reset());
+                            }
+                            let mut target = target();
+                            if change == Change::Moved {
+                                target.host.endpoint.port += 1;
+                            }
+                            let answer = Answer::Destination {
+                                target,
                                 epoch: 0,
                                 binding: root(1),
+                            };
+                            let (first, last) = self.late.get();
+                            let missed = (first..=last).contains(&asked);
+                            if missed && change != Change::Unknown {
+                                if change == Change::Cancel {
+                                    let id = "id".into();
+                                    self.files
+                                        .command(1, super::super::queue::Command::Cancel { id });
+                                }
+                                // As if the process had been suspended.
+                                tokio::time::advance(Duration::from_secs(61)).await;
+                                let late = port.host_answer(id, answer).await.unwrap();
+                                assert_eq!(late, Decision::Rejected);
+                                continue;
                             }
+                            if missed { Answer::Failed } else { answer }
                         }
                         _ => panic!("unexpected request"),
                     };
@@ -919,6 +994,313 @@ async fn after_rejected_create_restoring_the_old_source_requires_confirmation() 
         );
         assert!(result.restart.is_some());
         assert!(matches!(f.fs.node("/item"), Some(Node::File { bytes, .. }) if bytes == b"bbbb"));
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upload_goes_on_once_its_source_can_be_read_again() {
+    bounded(async {
+        let mut bytes = vec![b'a'; UPLOAD_BATCH_BYTES as usize];
+        bytes.extend(b"tail");
+        // The connection was lost with the first batch, or with the second.
+        for (broken_after, done) in [(2, 0), (3, UPLOAD_BATCH_BYTES)] {
+            for (trouble, change) in [
+                (Some(Trouble::Refused), Change::None),
+                (Some(Trouble::Full), Change::None),
+                (Some(Trouble::Reading), Change::None),
+                // This is another file, or one that cannot be gone on with.
+                (Some(Trouble::Shorter), Change::None),
+                (None, Change::Unseekable),
+                (None, Change::NewSource),
+            ] {
+                let case = format!("{done} {trouble:?} {}", change == Change::NewSource);
+                // Nothing is read of a file no byte of which has to be compared.
+                if done == 0 && trouble == Some(Trouble::Reading) {
+                    continue;
+                }
+                let mut f = Fixture::new();
+                f.local.lane = Lane::with(
+                    f.pools.cleanup().clone(),
+                    1,
+                    Arc::new(crate::files::local::close),
+                );
+                fs::write(&f.path, &bytes).unwrap();
+                f.files
+                    .enqueue(1, vec![(f.task(true), None)], None)
+                    .unwrap();
+                f.broken_after.set(broken_after);
+                let cut = f.upload_once(Change::None).await;
+                assert_eq!((cut.done, cut.restart), (done, None), "{case}");
+                let (left, log) = (f.fs.node("/item"), f.fs.log());
+
+                f.files.retry(1, "id", None, None);
+                f.trouble.set(trouble);
+                let other = Owner::default();
+                let held = (trouble == Some(Trouble::Full))
+                    .then(|| f.local.lane.reserve(&other).unwrap());
+                let kept = f.upload_once(change).await;
+                drop(held);
+                f.trouble.set(None);
+                assert_eq!(kept.state, moke_domain::CheckpointState::Failed, "{case}");
+                assert_eq!(kept.done, done, "{case}");
+                assert_eq!((f.fs.node("/item"), f.fs.log()), (left, log), "{case}");
+                let differs = trouble.is_none() || trouble == Some(Trouble::Shorter);
+                assert_eq!(kept.restart.is_some(), differs, "{case}");
+                if differs {
+                    continue;
+                }
+                f.files.retry(1, "id", None, None);
+                let row = f.upload_once(Change::None).await;
+                assert_eq!(row.state, moke_domain::CheckpointState::Done, "{case}");
+                assert!(
+                    matches!(f.fs.node("/item"), Some(Node::File { bytes: now, .. }) if now == bytes)
+                );
+                // No byte was sent twice.
+                assert_eq!(
+                    f.fs.log(),
+                    [
+                        "create /item".into(),
+                        format!("write /item 0+{UPLOAD_BATCH_BYTES}"),
+                        format!("write /item {UPLOAD_BATCH_BYTES}+4"),
+                    ],
+                    "{case}"
+                );
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_another_place_says_that_the_destination_changed() {
+    // Each answer that comes too late takes a minute.
+    let test = async {
+        for upload in [false, true] {
+            // The last question before the only write.
+            let last = if upload { 2 } else { 3 };
+            for at in 1..=last {
+                for (count, change, asked, error) in [
+                    (2, Change::None, last + 2, None),
+                    (99, Change::None, at + 2, Some(Failure::Interrupted)),
+                    (1, Change::Unknown, last + 1, None),
+                    (99, Change::Unknown, at + 2, Some(Failure::Interrupted)),
+                    (
+                        1,
+                        Change::Moved,
+                        at + 1,
+                        Some(Failure::Destination {
+                            upload,
+                            missing: false,
+                        }),
+                    ),
+                    (99, Change::Cancel, at, None),
+                ] {
+                    if change == Change::Moved && at > 1 {
+                        continue;
+                    }
+                    let unknown = change == Change::Unknown;
+                    let case = format!("{upload} {at} {count} {unknown}");
+                    let f = Fixture::new();
+                    if upload {
+                        fs::write(&f.path, b"abcd").unwrap();
+                    } else {
+                        f.fs.file("/item", b"abcd");
+                    }
+                    let row = f.task(upload);
+                    f.files.enqueue(1, vec![(row, None)], None).unwrap();
+                    f.late.set((at, at + count - 1));
+                    let row = f.upload_once(change).await;
+                    assert_eq!(row.error, error, "{case}");
+                    assert_eq!(f.asked.get(), asked, "{case}");
+                    let written = if upload {
+                        match f.fs.node("/item") {
+                            Some(Node::File { bytes, .. }) => bytes,
+                            _ => vec![],
+                        }
+                    } else {
+                        fs::read(&f.path).unwrap_or_default()
+                    };
+                    let done = row.state == moke_domain::CheckpointState::Done;
+                    assert_eq!(done, error.is_none() && change != Change::Cancel, "{case}");
+                    assert_eq!(written, if done { &b"abcd"[..] } else { b"" }, "{case}");
+                }
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(3600), test)
+        .await
+        .unwrap();
+}
+
+/// A new task over four bytes, and the first question it asks the server.
+fn fresh(upload: bool) -> (Fixture, &'static str) {
+    let f = Fixture::new();
+    if upload {
+        fs::write(&f.path, b"abcd").unwrap();
+    } else {
+        f.fs.file("/item", b"abcd");
+    }
+    let row = f.task(upload);
+    f.files.enqueue(1, vec![(row, None)], None).unwrap();
+    (f, if upload { "lstat" } else { "stat" })
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attempt_begins_again_once_if_the_network_fails_before_its_first_answer() {
+    use moke_domain::CheckpointState::{Cancelled, Done, Failed};
+    let dial = |error| Dialed {
+        error,
+        host: false,
+        dial: None,
+    };
+    let unreachable = || SshError::Io {
+        kind: moke_ssh::IoKind::Unreachable,
+    };
+    let denied = || SshError::Sftp { status: 3 };
+    let refused = || SshError::Protocol {
+        reason: String::new(),
+    };
+    bounded(async {
+        for upload in [false, true] {
+            // What a transfer asks when nothing is wrong.
+            let all = if upload { 2 } else { 3 };
+            // The dials that fail, the first questions that do, then how
+            // often each was tried and how the attempt ended.
+            for (dials, questions, change, dialed, asked, state) in [
+                (vec![], vec![], Change::None, 1, all, Done),
+                (vec![unreachable()], vec![], Change::None, 2, all, Done),
+                (vec![], vec![reset()], Change::None, 2, all + 1, Done),
+                (vec![unreachable(); 2], vec![], Change::None, 2, 0, Failed),
+                (vec![], vec![reset(); 2], Change::None, 2, 2, Failed),
+                (
+                    vec![unreachable()],
+                    vec![reset()],
+                    Change::None,
+                    2,
+                    1,
+                    Failed,
+                ),
+                // An answer, or something other than the network.
+                (vec![], vec![denied()], Change::None, 1, 1, Failed),
+                (vec![], vec![refused()], Change::None, 1, 1, Failed),
+                (vec![refused()], vec![], Change::None, 1, 0, Failed),
+                (vec![SshError::Callback], vec![], Change::None, 1, 0, Failed),
+                (
+                    vec![SshError::AuthFailed],
+                    vec![],
+                    Change::None,
+                    1,
+                    0,
+                    Failed,
+                ),
+                // The task leads elsewhere by now.
+                (vec![unreachable()], vec![], Change::Moved, 1, 0, Failed),
+                (vec![], vec![reset()], Change::Moved, 1, 1, Failed),
+            ] {
+                let case = format!("{upload} {dials:?} {questions:?} {}", change == Change::Moved);
+                let (f, ask) = fresh(upload);
+                for error in dials {
+                    f.fs.fail_dial(dial(error));
+                }
+                for error in questions {
+                    f.fs.fail(ask, error);
+                }
+                let row = f.dial_once(change).await;
+                assert_eq!(row.state, state, "{case}");
+                assert_eq!(
+                    (f.fs.calls("connect"), f.fs.calls(ask)),
+                    (dialed, asked),
+                    "{case}"
+                );
+                assert_eq!(f.fs.connections(), f.fs.aborts(), "{case}");
+                if state == Done {
+                    assert_eq!(fs::read(&f.path).unwrap(), b"abcd", "{case}");
+                    assert!(
+                        matches!(f.fs.node("/item"), Some(Node::File { bytes, .. }) if bytes == b"abcd"),
+                        "{case}"
+                    );
+                } else {
+                    // Not a byte was written, here or there.
+                    assert_eq!((f.fs.calls("open"), f.fs.log()), (0, vec![]), "{case}");
+                    assert_eq!(f.path.exists(), upload, "{case}");
+                    let moved = (change == Change::Moved).then(|| row.changed());
+                    assert_eq!(
+                        row.error,
+                        moved.or(Some(Failure::Interrupted)),
+                        "{case}"
+                    );
+                }
+            }
+
+            // Nothing after the first answer begins again.
+            let (f, ask) = fresh(upload);
+            f.fs.fail(if upload { "write" } else { "read" }, reset());
+            assert_eq!(f.dial_once(Change::None).await.state, Failed);
+            let asked = if upload { 1 } else { 3 };
+            assert_eq!((f.fs.calls("connect"), f.fs.calls(ask)), (1, asked));
+            assert_eq!(f.fs.calls("write"), usize::from(upload));
+
+            // Another machine is there the second time, whether or not the
+            // task was already known to be for the first.
+            for known in [true, false] {
+                let (mut f, ask) = fresh(upload);
+                if !known {
+                    let old = Row {
+                        server: None,
+                        ..f.task(upload)
+                    };
+                    f.files = Registry::default();
+                    f.files.start_queue("").unwrap();
+                    let mut book = f.files.book.lock().unwrap();
+                    book.queue.restore(1, vec![], None, false);
+                    book.queue.add(f.task(upload), None, None, true);
+                    book.queue.entries[0].row = old;
+                }
+                f.fs.fail(ask, reset());
+                let remote = f.fs.clone();
+                f.fs.stall(ask, move || remote.host_keys(server("second")));
+                let row = f.dial_once(Change::None).await;
+                assert_eq!(row.error, Some(Failure::OtherServer));
+                assert_eq!(row.server, Some(server("first")));
+                assert_eq!((f.fs.calls("connect"), f.fs.calls(ask)), (2, 1));
+            }
+
+            let (f, ask) = fresh(upload);
+            f.fs.hold(ask);
+            let (row, ()) = tokio::join!(f.dial_once(Change::None), async {
+                f.fs.entered(ask, 1).await;
+                f.files
+                    .command(1, super::super::queue::Command::Cancel { id: "id".into() });
+            });
+            assert_eq!((f.fs.calls("connect"), row.state), (1, Cancelled));
+        }
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attempt_that_renamed_a_file_does_not_begin_again() {
+    bounded(async {
+        let f = Fixture::new();
+        f.approve_new_source().await;
+        // It is not known whether the rename at the end was done.
+        let (job, _, _) = f.cancel_replacement_at("rename", None).await;
+        f.files.book.lock().unwrap().targets.exit(&job.ticket);
+        f.files.cancel(root(2));
+        assert!(f.files.drain(root(2)).await);
+        f.files.retry(1, "id", None, None);
+        let restart = f.dial_once(Change::NewSource).await.restart;
+        assert!(restart.is_some());
+        f.files.retry(1, "id", restart, None);
+        let calls = |f: &Fixture| ["connect", "rename", "lstat", "write"].map(|op| f.fs.calls(op));
+        let before = calls(&f);
+        // The file is moved out of the way before the first question.
+        f.fs.fail("lstat", reset());
+        let row = f.dial_once(Change::NewSource).await;
+        assert_eq!(row.state, moke_domain::CheckpointState::Failed);
+        let [connects, renames, asked, writes] = before;
+        assert_eq!(calls(&f), [connects + 1, renames + 1, asked + 1, writes]);
     })
     .await;
 }

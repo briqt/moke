@@ -24,7 +24,7 @@ use tokio::sync::Mutex;
 use tokio::time::timeout;
 
 use crate::runtime::SshExecutor;
-use crate::{SshError, session::Stop};
+use crate::{IoKind, SshError, session::Stop};
 
 const MAX_BATCH: usize = 2 * 1024 * 1024;
 const BLOCK: usize = 32 * 1024;
@@ -150,7 +150,13 @@ impl SftpClient {
             match channel.wait().await {
                 Some(ChannelMsg::Success) => break,
                 Some(ChannelMsg::WindowAdjusted { .. }) => continue,
-                _ => return Err(SshError::protocol("SFTP subsystem unavailable")),
+                Some(_) => return Err(SshError::protocol("SFTP subsystem unavailable")),
+                // Without an answer, the connection ended.
+                None => {
+                    return Err(SshError::Io {
+                        kind: IoKind::Reset,
+                    });
+                }
             }
         }
         let (stream, transport) = SftpTransport::new(channel.into_stream());

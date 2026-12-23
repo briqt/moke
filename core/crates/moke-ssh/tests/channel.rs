@@ -86,6 +86,18 @@ struct Server {
     controls: Option<Arc<Credits>>,
     /// Forwarding opens to `unanswered` that never get a reply.
     unanswered: Vec<server::ChannelOpenHandle>,
+    /// How each request for a subsystem ends, the last one first.
+    subsystems: Vec<Subsystem>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Subsystem {
+    Refused,
+    /// The program that should serve it ends at once.
+    Ended,
+    Lost,
+    /// The connection is lost at the first byte.
+    LostLater,
 }
 
 impl server::Handler for Server {
@@ -174,13 +186,34 @@ impl server::Handler for Server {
         }
     }
 
+    async fn subsystem_request(
+        &mut self,
+        id: ChannelId,
+        _: &str,
+        session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        match self.subsystems.pop().unwrap() {
+            Subsystem::Refused => session.channel_failure(id),
+            Subsystem::Ended => {
+                session.channel_success(id)?;
+                session.exit_status_request(id, 127)?;
+                session.eof(id)?;
+                session.close(id)
+            }
+            Subsystem::Lost => session.disconnect(russh::Disconnect::ByApplication, "", "en"),
+            Subsystem::LostLater => session.channel_success(id),
+        }
+    }
+
     async fn data(
         &mut self,
         id: ChannelId,
         data: &[u8],
         session: &mut server::Session,
     ) -> Result<(), Self::Error> {
+        const SFTP_INIT: &[u8] = &[0, 0, 0, 5, 1, 0, 0, 0, 3];
         match data {
+            SFTP_INIT => session.disconnect(russh::Disconnect::ByApplication, "", "en"),
             b"pause" => {
                 tokio::time::sleep(Duration::from_secs(11)).await;
                 Ok(())
@@ -236,13 +269,17 @@ fn peer_config() -> Arc<server::Config> {
 }
 
 fn with_session(check: impl AsyncFnOnce(SshSession)) {
+    with_server(Server::default(), check);
+}
+
+fn with_server(server: Server, check: impl AsyncFnOnce(SshSession)) {
     block_on(async {
         timeout(Duration::from_secs(16), async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
             let task = tokio::spawn(async move {
                 let (socket, _) = listener.accept().await.unwrap();
-                let run = server::run_stream(peer_config(), socket, Server::default())
+                let run = server::run_stream(peer_config(), socket, server)
                     .await
                     .unwrap();
                 let _ = run.await;
@@ -336,6 +373,30 @@ fn transport_loss_is_not_channel_eof() {
             }
         );
     });
+}
+
+#[test]
+fn a_server_without_sftp_is_not_a_lost_connection() {
+    for lost in [Subsystem::Lost, Subsystem::LostLater] {
+        let server = Server {
+            subsystems: vec![lost, Subsystem::Ended, Subsystem::Refused],
+            ..Default::default()
+        };
+        with_server(server, async |session| {
+            for case in [Subsystem::Refused, Subsystem::Ended] {
+                let error = session.open_sftp().await.err().unwrap();
+                assert!(
+                    matches!(error, SshError::Protocol { .. }),
+                    "{case:?} {error:?}"
+                );
+                assert!(session.alive());
+            }
+            let reset = SshError::Io {
+                kind: IoKind::Reset,
+            };
+            assert_eq!(session.open_sftp().await.err(), Some(reset), "{lost:?}");
+        });
+    }
 }
 
 #[test]

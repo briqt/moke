@@ -20,7 +20,7 @@ use tokio::sync::watch;
 use tokio::time::timeout;
 
 use crate::dial::{self, CONNECT_TIMEOUT};
-use crate::{ExecChannel, Hop, HostKeyInfo, HostKeyVerdict, HostKeys, SshError, auth};
+use crate::{ExecChannel, Hop, HostKeyInfo, HostKeyVerdict, HostKeys, IoKind, SshError, auth};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 const TRUST_TIMEOUT: Duration = Duration::from_secs(150);
@@ -610,7 +610,14 @@ impl SshSession {
         tokio::select! {
             biased;
             _ = self.route.target.cancelled() => Err(SshError::Cancelled),
-            result = timeout(HANDSHAKE_TIMEOUT, open) => result?,
+            result = timeout(HANDSHAKE_TIMEOUT, open) => match result? {
+                // The server ended the channel, as when it has no program to
+                // serve it. A lost connection is known before its channels end.
+                Err(SshError::Io { kind: IoKind::Reset }) if self.alive() => {
+                    Err(SshError::protocol("SFTP subsystem ended"))
+                }
+                result => result,
+            },
         }
     }
 
@@ -624,7 +631,7 @@ impl SshSession {
 mod tests {
     use super::*;
     use crate::hooks::{GatewayLease, Hook};
-    use crate::{DialTicket, IoKind, runtime::block_on};
+    use crate::{DialTicket, runtime::block_on};
     use std::sync::mpsc;
 
     struct Never;

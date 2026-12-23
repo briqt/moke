@@ -7,10 +7,11 @@ use super::{
     Dialed, FileError, LocalRefusal, Registry,
     attach::Sources,
     checkpoint,
+    fault::network_lost,
     local::{CreateKind, HostFiles, OpenMode, Opened},
     queue::{Discard, Discarded, Extent, Failure, Job, Removal, Row, Storage, Ticket, extent},
     registry::Stamp,
-    remote::{Dialer, Remote, RemoteFile, SshHandshake, Stop, connect_expecting},
+    remote::{Connector, Dialer, Remote, RemoteFile, SshHandshake, Stop, connect_expecting},
     targets::{Evidence, Key, Operation, Outcome, Purpose, Refused},
 };
 use crate::{
@@ -557,26 +558,11 @@ async fn acquire(kernel: &'static Kernel, source: OperationId, job: Job) {
         pools: &kernel.pools,
         started: Instant::now(),
     };
-    let server = row.server.as_ref();
-    let dialed = connect_expecting(&owner, &connector, &Stop::default(), server).await;
-    let (result, observed) = match dialed {
-        Err(Dialed {
-            error: SshError::OtherHostKey,
-            ..
-        }) => (Err(Error::Reason(Failure::OtherServer)), None),
-        Err(d) => (
-            Err(Error::File(FileError::Connect {
-                error: d.error,
-                dial: d.dial,
-            })),
-            None,
-        ),
-        Ok(connection) => attempt.execute(&*connection).await,
-    };
+    let (result, observed) = attempt.run(&connector).await;
     let result = match result {
         Ok(pos) => Ok(pos),
         Err(Error::Reason(f)) => Err(f),
-        Err(Error::File(error)) => {
+        Err(Error::File(error) | Error::Lost(error)) => {
             let notice = connector.notice.lock().unwrap().take();
             registry.book.lock().unwrap().errors.insert(root, error);
             let reply = kernel
@@ -628,6 +614,9 @@ async fn drain_host(port: &crate::port::Port, root: OperationId, call: TransferC
 enum Error {
     Reason(Failure),
     File(FileError),
+    /// The network failed before the server answered the first question.
+    /// Nothing was changed there or here, so the attempt may begin again.
+    Lost(FileError),
 }
 type ResultOf<T> = Result<T, Error>;
 fn confirm() -> Error {
@@ -673,6 +662,16 @@ struct Attempt<'a> {
     started: Instant,
 }
 
+/// The answer to the first question of an attempt that changed nothing yet.
+fn first<T>(answer: ResultOf<T>) -> ResultOf<T> {
+    answer.map_err(|e| match e {
+        Error::File(FileError::Operation { error }) if network_lost(&error) => {
+            Error::Lost(FileError::Operation { error })
+        }
+        e => e,
+    })
+}
+
 async fn inspect(remote: &impl Remote, path: &str) -> ResultOf<Option<SftpAttrs>> {
     match remote.lstat(path).await {
         Ok(a)
@@ -707,30 +706,42 @@ impl Attempt<'_> {
             Err(interrupted())
         }
     }
+    /// Whether the task still leads to the same place, asked before anything
+    /// is written. Only another place can say that it does not. Without one,
+    /// as when the process was suspended meanwhile or the host cannot tell,
+    /// nothing is known, so it is asked again, a few times at most.
     async fn destination(&self) -> ResultOf<()> {
-        self.check()?;
         let row = &self.job.row;
-        let request = TransferCall::Destination {
-            host: row.host.clone(),
-        };
-        if let Ok((
-            Answer::Destination {
-                target,
-                binding,
-                epoch,
-            },
-            _,
-        )) = self
-            .local
-            .port
-            .ask(self.local.root, request.request())
-            .await
-            && stamp(binding, &target, epoch) == self.job.stamp
-            && authorized(row, &target)
-        {
-            return self.check();
+        for left in (0..3).rev() {
+            self.check()?;
+            let request = TransferCall::Destination {
+                host: row.host.clone(),
+            };
+            let port = &self.local.port;
+            match port.try_ask(self.local.root, request.request()).await {
+                Ok((
+                    Answer::Destination {
+                        target,
+                        binding,
+                        epoch,
+                    },
+                    _,
+                )) => {
+                    let same = stamp(binding, &target, epoch) == self.job.stamp
+                        && authorized(row, &target);
+                    if !same {
+                        return Err(Error::Reason(row.changed()));
+                    }
+                    return self.check();
+                }
+                Ok(_) | Err(Unanswered::Refused) if left > 0 => {
+                    tokio::time::sleep(crate::platform::RETRY).await;
+                }
+                Ok(_) | Err(Unanswered::Refused | Unanswered::Dropped) => (),
+                Err(Unanswered::Closed) => break,
+            }
         }
-        Err(Error::Reason(row.changed()))
+        Err(interrupted())
     }
     async fn claim(&self, key: Key) -> ResultOf<()> {
         let mut signal = self.files.changes();
@@ -900,18 +911,25 @@ fn can_position(opened: &Opened) -> bool {
     opened.seekable && (!opened.adapted || opened.syncable)
 }
 
-// Sample and position the same descriptor used for the subsequent copy.
+// Sample and position the same descriptor used for the subsequent copy. A
+// failure to read says nothing about the contents, unlike a file that ends.
 fn position(opened: &Opened, length: i64, plan: &TransferPlan) -> ResultOf<Vec<u8>> {
     use std::os::unix::fs::FileExt;
+    let unreadable = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::UnexpectedEof => confirm(),
+        _ => Error::File(FileError::Local {
+            kind: LocalRefusal::Unreadable,
+        }),
+    };
     let mut fd = opened.descriptor.file();
-    let metadata = fd.metadata().map_err(|_| confirm())?;
+    let metadata = fd.metadata().map_err(unreadable)?;
     if !can_position(opened) || !metadata.is_file() || metadata.len() != length as u64 {
         return Err(confirm());
     }
     let offset = plan.offset as u64;
     let mut sample = vec![0; plan.sample_size as usize];
     fd.read_exact_at(&mut sample, offset - u64::from(plan.sample_size))
-        .map_err(|_| confirm())?;
+        .map_err(unreadable)?;
     if fd.seek(SeekFrom::Start(offset)).map_err(|_| confirm())? != offset {
         return Err(confirm());
     }
@@ -1012,6 +1030,54 @@ impl Attempt<'_> {
         }
     }
 
+    /// Runs on a connection of its own, and once more on another one if the
+    /// network failed before anything was changed. The second one has to lead
+    /// to the same place, and to the same server if one was reached.
+    async fn run<C: Connector>(&self, connector: &C) -> (ResultOf<i64>, Option<SftpAttrs>) {
+        let mut server = self.job.row.server.clone();
+        let ended = self.run_once(connector, &mut server).await;
+        if !matches!(ended.0, Err(Error::Lost(_))) {
+            return ended;
+        }
+        let same = tokio::select! {
+            biased;
+            _ = self.owner.cancelled() => Err(interrupted()),
+            same = self.destination() => same,
+        };
+        match same {
+            Ok(()) => self.run_once(connector, &mut server).await,
+            Err(error) => (Err(error), None),
+        }
+    }
+
+    async fn run_once<C: Connector>(
+        &self,
+        connector: &C,
+        server: &mut Option<HostKeys>,
+    ) -> (ResultOf<i64>, Option<SftpAttrs>) {
+        let stop = Stop::default();
+        let error = match connect_expecting(self.owner, connector, &stop, server.as_ref()).await {
+            Ok(connection) => {
+                server.get_or_insert_with(|| connection.host_keys());
+                return self.execute(&*connection).await;
+            }
+            Err(Dialed {
+                error: SshError::OtherHostKey,
+                ..
+            }) => Error::Reason(Failure::OtherServer),
+            Err(Dialed { error, dial, .. }) => {
+                let lost = network_lost(&error);
+                let error = FileError::Connect { error, dial };
+                if lost {
+                    Error::Lost(error)
+                } else {
+                    Error::File(error)
+                }
+            }
+        };
+        (Err(error), None)
+    }
+
     async fn execute(&self, remote: &impl Remote) -> (ResultOf<i64>, Option<SftpAttrs>) {
         if let Err(error) = self.keep_to(remote.host_keys()) {
             return (Err(error), None);
@@ -1098,12 +1164,14 @@ impl Attempt<'_> {
             e.guard(self.ticket(), purpose)?;
             Ok((e.rename().map(str::to_owned), e.retained()))
         })?;
-        if purpose == Purpose::Replace
+        let current = if purpose == Purpose::Replace
             && let Some(old) = rename
         {
             self.isolate(remote, &old).await?;
-        }
-        let current = inspect(remote, path).await?;
+            inspect(remote, path).await?
+        } else {
+            first(inspect(remote, path).await)?
+        };
         if purpose == Purpose::Replace && current != self.job.replace {
             return Err(confirm());
         }
@@ -1159,14 +1227,7 @@ impl Attempt<'_> {
                 uri: row.uri.clone(),
                 mode: OpenMode::Read,
             })
-            .await
-            .map_err(|e| {
-                if purpose == Purpose::Resume {
-                    confirm()
-                } else {
-                    e
-                }
-            })?;
+            .await?;
         let (input, sample, plan) = if purpose == Purpose::Resume {
             let length = plan.total.ok_or_else(confirm)?;
             self.blocking(move || {
@@ -1452,7 +1513,7 @@ impl Attempt<'_> {
     async fn download(&self, remote: &impl Remote) -> ResultOf<i64> {
         let row = &self.job.row;
         let path = &row.path;
-        let initial = remote.stat(path).await?;
+        let initial = first(remote.stat(path).await.map_err(Error::from))?;
         if initial.mode.is_some_and(|m| m & 0o170000 != 0o100000) {
             return Err(unverified());
         }
@@ -1516,7 +1577,7 @@ impl Attempt<'_> {
                 .await
                 .map_err(|_| confirm())?;
             self.blocking(move || {
-                let sample = position(&opened, plan.offset, &plan)?;
+                let sample = position(&opened, plan.offset, &plan).map_err(|_| confirm())?;
                 Ok((opened, sample, plan))
             })
             .await?

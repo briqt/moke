@@ -4,7 +4,7 @@
 //! What a file owner reports, and which failures a browse may retry once on
 //! a new connection.
 use moke_domain::network::codes::NetCode;
-use moke_ssh::SshError;
+use moke_ssh::{IoKind, SshError};
 
 /// Why the host refused to hand over a local file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +80,31 @@ pub fn browse_retry(error: &SshError, host_reported: bool) -> bool {
     }
 }
 
+/// Whether the network failed on the way to the server, as when it has just
+/// changed. Stricter than [browse_retry]: what the server answered or refused
+/// is not that, nor is a failure whose cause is not known.
+pub fn network_lost(error: &SshError) -> bool {
+    match error {
+        SshError::Io { kind } => match kind {
+            IoKind::Timeout | IoKind::Unreachable | IoKind::UnknownHost | IoKind::Reset => true,
+            IoKind::Refused | IoKind::Other => false,
+        },
+        SshError::Dial { code } => matches!(
+            NetCode::parse(code),
+            NetCode::ProxyUnreachable | NetCode::TargetUnreachable | NetCode::Timeout
+        ),
+        SshError::Sftp { status } => matches!(*status, NO_CONNECTION | CONNECTION_LOST),
+        SshError::Cancelled
+        | SshError::HostKeyRejected
+        | SshError::HostKeyChanged
+        | SshError::OtherHostKey
+        | SshError::AuthFailed
+        | SshError::TailscaleAuth { .. }
+        | SshError::Callback
+        | SshError::Protocol { .. } => false,
+    }
+}
+
 impl FileError {
     /// See [browse_retry]. A local failure inside a pass restarts that pass.
     pub fn browse_retry(&self, host_reported: bool) -> bool {
@@ -106,7 +131,7 @@ impl FileError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use moke_ssh::{IoKind, TailscaleAuthKind};
+    use moke_ssh::TailscaleAuthKind;
 
     fn error(value: &serde_json::Value) -> SshError {
         let kind = value["kind"].as_str().unwrap();
@@ -144,6 +169,53 @@ mod tests {
                 reason: "x".into(),
             },
             other => panic!("unknown error {other}"),
+        }
+    }
+
+    #[test]
+    fn only_a_failure_on_the_way_is_a_lost_network() {
+        let io = |kind| SshError::Io { kind };
+        let dial = |code: &str| SshError::Dial { code: code.into() };
+        for lost in [
+            io(IoKind::Timeout),
+            io(IoKind::Unreachable),
+            io(IoKind::UnknownHost),
+            io(IoKind::Reset),
+            dial("TARGET_UNREACHABLE"),
+            dial("PROXY_UNREACHABLE"),
+            dial("TIMEOUT"),
+            SshError::Sftp { status: 6 },
+            SshError::Sftp { status: 7 },
+        ] {
+            assert!(network_lost(&lost), "{lost:?}");
+        }
+        for kept in [
+            io(IoKind::Refused),
+            io(IoKind::Other),
+            dial("TARGET_REFUSED"),
+            dial("PROXY_AUTH"),
+            dial("NEEDS_LOGIN"),
+            dial("ROUTE_CHANGED"),
+            dial("INTERNAL"),
+            dial("unknown"),
+            SshError::Sftp { status: 2 },
+            SshError::Sftp { status: 3 },
+            SshError::Sftp { status: 4 },
+            SshError::HostKeyRejected,
+            SshError::HostKeyChanged,
+            SshError::OtherHostKey,
+            SshError::AuthFailed,
+            SshError::TailscaleAuth {
+                kind: TailscaleAuthKind::TimedOut,
+                detail: String::new(),
+            },
+            SshError::Callback,
+            SshError::Cancelled,
+            SshError::Protocol {
+                reason: "SFTP subsystem unavailable".into(),
+            },
+        ] {
+            assert!(!network_lost(&kept), "{kept:?}");
         }
     }
 
