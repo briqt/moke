@@ -311,7 +311,7 @@
         <item quantity="other">覆盖服务器上的文件？</item>
     </plurals>
     <plurals name="files_overwrite_message">
-        <item quantity="other">这个目录里已经有同名文件，上传会将其替换：\n\n%1$s</item>
+        <item quantity="other">这个目录里已经有同名文件，上传会将其替换。传输中断时，原文件可能只剩部分新内容。\n\n%1$s</item>
     </plurals>
     <string name="files_overwrite_confirm">覆盖</string>
     <string name="files_download">下载</string>

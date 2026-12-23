@@ -1039,9 +1039,11 @@ fn read_next(opened: &Opened, limit: i64) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Bytes of a source that were read but not sent, and what is left of it.
+/// Bytes of a source that were read but not sent.
 struct Block {
-    input: Opened,
+    /// What is left of it. `None` if these are its last bytes, which its
+    /// provider confirmed.
+    input: Option<Opened>,
     bytes: Vec<u8>,
     /// What the server has once it confirmed them.
     sent: Sent,
@@ -1362,20 +1364,10 @@ impl Attempt<'_> {
         for (_, bytes) in &batches {
             resent.push(bytes);
         }
-        let length = resent.length();
-        let next = self.read_on(input, resent, unreadable()).await?;
-        // Nor before it is clear that it can still be as long as it was said to be.
-        let (read, more) = next
-            .as_ref()
-            .map_or((length, false), |b| (b.sent.length(), true));
-        if let Some(expected) = plan.total
-            && (read > expected || !more && read != expected)
-        {
-            return Err(Error::Reason(Failure::Result(ResultKind::LengthMismatch {
-                expected,
-                actual: read,
-            })));
-        }
+        let replaces = purpose == Purpose::Write && current.is_some();
+        let next = self
+            .first_block(input, resent, plan.total, replaces)
+            .await?;
         if self.stat(&row.uri).await?.0 != source {
             return Err(confirm());
         }
@@ -1647,9 +1639,67 @@ impl Attempt<'_> {
                 .await?;
             pos = end;
             let broken = failed(TransferStage::Read, pos, TransferEffect::PossiblyPartial);
-            next = self.read_on(block.input, sent.clone(), broken).await?;
+            next = match block.input {
+                Some(input) => {
+                    self.read_on(input, sent.clone(), UPLOAD_BATCH_BYTES, broken)
+                        .await?
+                }
+                None => None,
+            };
         }
         Ok(pos)
+    }
+    /// What follows `sent` in a source, before anything is changed for it. If
+    /// this `replaces` a file, as much is read as fits into one write, and a
+    /// source that ends within that has to be whole. Only a longer one can
+    /// still turn out to be incomplete after the file was emptied.
+    async fn first_block(
+        &self,
+        mut input: Opened,
+        mut sent: Sent,
+        total: Option<i64>,
+        replaces: bool,
+    ) -> ResultOf<Option<Block>> {
+        let mut bytes = Vec::new();
+        loop {
+            // One byte more than fits shows that it does not end where it should.
+            let limit = (UPLOAD_BATCH_BYTES - bytes.len() as i64).max(1);
+            let next = self
+                .read_on(input, sent.clone(), limit, unreadable())
+                .await?;
+            let ended = next.is_none();
+            let rest = next.and_then(|block| {
+                bytes.extend_from_slice(&block.bytes);
+                sent = block.sent;
+                block.input
+            });
+            let length = sent.length();
+            if let Some(expected) = total
+                && (length > expected || ended && length != expected)
+            {
+                return Err(Error::Reason(Failure::Result(ResultKind::LengthMismatch {
+                    expected,
+                    actual: length,
+                })));
+            }
+            let Some(rest) = rest else {
+                let last = (!bytes.is_empty()).then_some(Block {
+                    input: None,
+                    bytes,
+                    sent,
+                });
+                return Ok(last);
+            };
+            let full = bytes.len() as i64 == UPLOAD_BATCH_BYTES && total != Some(length);
+            if !replaces || full {
+                return Ok(Some(Block {
+                    input: Some(rest),
+                    bytes,
+                    sent,
+                }));
+            }
+            input = rest;
+        }
     }
     /// Reads on in a source of which `sent` was read. `None` at its end, once
     /// its provider confirmed that this was all of it.
@@ -1657,20 +1707,25 @@ impl Attempt<'_> {
         &self,
         input: Opened,
         mut sent: Sent,
+        limit: i64,
         broken: Error,
     ) -> ResultOf<Option<Block>> {
-        let block = self
+        let (input, bytes, sent) = self
             .blocking(move || {
-                let bytes = read_next(&input, UPLOAD_BATCH_BYTES).map_err(|_| broken)?;
+                let bytes = read_next(&input, limit).map_err(|_| broken)?;
                 sent.push(&bytes);
-                Ok(Block { input, bytes, sent })
+                Ok((input, bytes, sent))
             })
             .await?;
-        if !block.bytes.is_empty() {
-            return Ok(Some(block));
+        if bytes.is_empty() {
+            self.close(input, false, sent.length()).await?;
+            return Ok(None);
         }
-        self.close(block.input, false, block.sent.length()).await?;
-        Ok(None)
+        Ok(Some(Block {
+            input: Some(input),
+            bytes,
+            sent,
+        }))
     }
     async fn write_batch(
         &self,

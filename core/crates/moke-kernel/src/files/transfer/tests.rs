@@ -78,7 +78,7 @@ enum Trouble {
 }
 impl Change {
     fn streams(self) -> bool {
-        matches!(self, Self::Stream | Self::Blocks)
+        matches!(self, Self::Stream | Self::Blocks | Self::Untold)
     }
 }
 impl Drop for Fixture {
@@ -97,6 +97,8 @@ enum Change {
     Stream,
     /// As [Self::Stream], but it always comes in whole blocks.
     Blocks,
+    /// As [Self::Stream], from a provider that does not tell its length.
+    Untold,
     CloseError,
     Fallback,
     NewSource,
@@ -337,7 +339,7 @@ impl Fixture {
                                 1
                             };
                             Answer::Stat {
-                                size: Some(len),
+                                size: (change != Change::Untold).then_some(len),
                                 modified: Some(modified),
                                 length: (change != Change::ShortOutput).then_some(len),
                             }
@@ -355,7 +357,7 @@ impl Fixture {
                                 Some(_) => bytes.truncate(self.sent.get()),
                                 None => (),
                             }
-                            let fd = if change == Change::Stream {
+                            let fd = if change != Change::Blocks {
                                 let (fd, mut end) = std::io::pipe().unwrap();
                                 std::thread::spawn(move || end.write_all(&bytes));
                                 OwnedFd::from(fd)
@@ -1233,23 +1235,41 @@ async fn an_upload_from_a_stream_goes_on_where_it_was_cut_off() {
 #[tokio::test(start_paused = true)]
 async fn a_file_is_replaced_only_by_a_source_that_can_be_read() {
     bounded(async {
-        for (change, trouble, contents) in [
-            // It is opened, but reading it fails, or its provider is offline.
-            (Change::None, Some(Trouble::Reading), "new"),
-            (Change::Stream, Some(Trouble::Reading), "new"),
-            // It has nothing or more, though its provider told a length.
-            (Change::Stream, Some(Trouble::Shorter), "new"),
-            (Change::Stream, Some(Trouble::Longer), "new"),
-            // It really is empty now.
-            (Change::Stream, None, ""),
-            (Change::Stream, None, "new"),
-            (Change::None, None, ""),
-            (Change::None, None, "new"),
+        let block = "b".repeat(UPLOAD_BATCH_BYTES as usize);
+        let long = "l".repeat(UPLOAD_BATCH_BYTES as usize + 9);
+        for (change, trouble, sent, contents) in [
+            // It is opened, but reading it fails, at once or after a byte.
+            (Change::None, Some(Trouble::Reading), 0, "new"),
+            (Change::Stream, Some(Trouble::Reading), 0, "new"),
+            (Change::Stream, Some(Trouble::Reading), 1, "new"),
+            (Change::Untold, Some(Trouble::Reading), 1, "new"),
+            (Change::Stream, Some(Trouble::Reading), block.len(), &long),
+            // It has less or more, though its provider told a length.
+            (Change::Stream, Some(Trouble::Shorter), 0, "new"),
+            (Change::Stream, Some(Trouble::Shorter), 1, "new"),
+            (Change::Stream, Some(Trouble::Shorter), 1, &block),
+            (Change::Stream, Some(Trouble::Longer), 0, "new"),
+            (Change::Stream, Some(Trouble::Longer), 0, &block),
+            // It really is as it was said to be.
+            (Change::Stream, None, 0, ""),
+            (Change::Stream, None, 0, "new"),
+            (Change::Stream, None, 0, &block),
+            (Change::Stream, None, 0, &long),
+            (Change::Untold, None, 0, "new"),
+            (Change::None, None, 0, ""),
+            (Change::None, None, 0, "new"),
+            (Change::None, None, 0, &block),
+            (Change::None, None, 0, &long),
         ] {
-            let case = format!("{} {trouble:?} {contents:?}", change.streams());
+            let case = format!(
+                "{} {} {trouble:?} {sent} of {}",
+                change.streams(),
+                change == Change::Untold,
+                contents.len()
+            );
             let f = Fixture::new();
             fs::write(&f.path, contents).unwrap();
-            f.sent.set(0);
+            f.sent.set(sent);
             f.fs.file("/item", b"original");
             let approved = Some(Fs::attrs(&f.fs.node("/item").unwrap()));
             f.files
@@ -1260,13 +1280,21 @@ async fn a_file_is_replaced_only_by_a_source_that_can_be_read() {
             let Some(Node::File { bytes, .. }) = f.fs.node("/item") else {
                 panic!("{case}")
             };
-            if trouble.is_some() {
+            if sent == block.len() {
+                // Only a source that is longer than what is read ahead can
+                // still break off later. That upload goes on where it was.
+                assert_eq!(row.state, moke_domain::CheckpointState::Failed, "{case}");
+                assert_eq!(row.done, sent as i64, "{case}");
+                assert!(bytes == long.as_bytes()[..sent], "{case}");
+            } else if trouble.is_some() {
                 assert_eq!(row.state, moke_domain::CheckpointState::Failed, "{case}");
                 assert_eq!(f.fs.log(), [""; 0], "{case}");
                 assert_eq!(bytes, b"original", "{case}");
             } else {
                 assert_eq!(row.state, moke_domain::CheckpointState::Done, "{case}");
-                assert_eq!(bytes, fs::read(&f.path).unwrap(), "{case}");
+                assert!(bytes == contents.as_bytes(), "{case}");
+                let writes = contents.len().div_ceil(block.len());
+                assert_eq!(f.fs.calls("write"), writes, "{case}");
             }
         }
     })

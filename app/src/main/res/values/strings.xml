@@ -318,8 +318,8 @@
         <item quantity="other">Overwrite files on the server?</item>
     </plurals>
     <plurals name="files_overwrite_message">
-        <item quantity="one">This file already exists in this folder and will be replaced:\n\n%1$s</item>
-        <item quantity="other">These files already exist in this folder and will be replaced:\n\n%1$s</item>
+        <item quantity="one">This file already exists in this folder and will be replaced. If the transfer is interrupted, it may be left with only part of the new content.\n\n%1$s</item>
+        <item quantity="other">These files already exist in this folder and will be replaced. If the transfer is interrupted, a file may be left with only part of the new content.\n\n%1$s</item>
     </plurals>
     <string name="files_overwrite_confirm">Overwrite</string>
     <string name="files_download">Download</string>
