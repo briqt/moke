@@ -234,7 +234,8 @@ class TransferBlockTest {
             }
             try {
                 restore(current.dropLast(1) + ",null]", 1, current)
-                restore("[$legacy,null,{},$legacy]", 3, old)
+                // A record that does not say whether its source was verified still does not.
+                restore("[$legacy,null,{},$legacy]", 3, old.replace("\"sourceVerified\":false,", ""))
                 restore("\uFEFF$current", 0, "\uFEFF$current")
                 val row = current.drop(1).dropLast(1)
                 restore("[$row,]", 1, current)

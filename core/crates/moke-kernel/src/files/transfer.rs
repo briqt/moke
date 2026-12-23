@@ -1490,7 +1490,7 @@ impl Attempt<'_> {
             done: row.done,
             expected: row.total,
             source: source.clone(),
-            saved: row.verified.then(|| TransferSource {
+            saved: (row.verified != Some(false)).then(|| TransferSource {
                 path: path.clone(),
                 size: row.size,
                 modified: row.modified,
@@ -1540,25 +1540,33 @@ impl Attempt<'_> {
         if existing && uri != row.uri {
             return Err(confirm());
         }
-        self.update(|e| {
-            e.row.uri = uri.clone();
+        let verified = |e: &mut super::queue::Entry| {
             e.row.total = plan.total;
-            e.row.verified = true;
+            e.row.verified = Some(true);
             e.row.size = source.size;
             e.row.modified = source.modified;
             e.row.uid = source.uid;
             e.row.gid = source.gid;
-            if !existing {
+        };
+        if !existing {
+            self.update(|e| {
+                e.row.uri = uri.clone();
                 e.row.append = can_position(&output);
                 e.row.actual_tree.clone_from(&output.actual_tree);
-            }
-        })?;
+                verified(e);
+            })?;
+        }
         self.destination().await?;
         if !remote
             .verify_download(&file, path, &attrs, plan.offset as u64, &sample)
             .await?
         {
             return Err(confirm());
+        }
+        // A file from before may be deleted with its task once this is said, so
+        // its contents have to be of this source first.
+        if existing {
+            self.update(verified)?;
         }
         let mut pos = plan.offset;
         self.progress(pos);

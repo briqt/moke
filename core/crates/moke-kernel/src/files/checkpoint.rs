@@ -97,7 +97,6 @@ fn row(o: &Object, downloads: &str) -> Option<Row> {
             .map(str::to_owned)
     };
     let text = |k| o.get(k).map_or(Some(""), Value::as_str).map(str::to_owned);
-    let flag = |k, default| o.get(k).map_or(Some(default), Value::as_bool);
     let length = |k| match o.get(k).map_or(Some(-1), Value::as_i64)? {
         -1 => Some(None),
         n if n >= 0 => Some(Some(n)),
@@ -164,8 +163,12 @@ fn row(o: &Object, downloads: &str) -> Option<Row> {
         modified: length("remoteMtime")?,
         uid: owner("remoteUid")?,
         gid: owner("remoteGid")?,
-        verified: flag("sourceVerified", false)?,
-        append: flag("appendSupported", true)?,
+        verified: match o.get("sourceVerified") {
+            None => None,
+            Some(v) => Some(v.as_bool()?),
+        },
+        // What is opened to go on has to support it, whatever this says.
+        append: o.get("appendSupported").map_or(Some(true), Value::as_bool)?,
         created: o
             .get("createdAt")
             .and_then(|v| v.as_i64().or_else(|| quoted_number(v).map(|n| n as i64)))
@@ -368,7 +371,7 @@ mod tests {
         let first = &loaded.rows[0];
         assert_eq!(first.actual_tree.as_deref(), Some(""));
         assert_eq!(first.uid, Some(0));
-        assert!(first.verified);
+        assert_eq!(first.verified, Some(true));
         assert_eq!(encode(&loaded.rows), CURRENT);
 
         let mut old = parse(OLD.as_bytes()).unwrap()[0].take();
@@ -380,9 +383,14 @@ mod tests {
         let mixed = json!([old, null, {}, duplicate]);
         let recovered = decode(mixed.to_string().as_bytes(), DOWNLOADS).unwrap();
         assert_eq!(recovered.discarded, Some(3));
-        assert_eq!(encode(&recovered.rows), OLD);
+        // It is still an old one when it is written again.
+        let kept = OLD.replace(r#""sourceVerified":false,"#, "");
+        assert_eq!(encode(&recovered.rows), kept);
+        let said = decode(OLD.as_bytes(), DOWNLOADS).unwrap();
+        assert_eq!(said.rows[0].verified, Some(false));
+        assert_eq!(encode(&said.rows), OLD);
         assert!(recovered.rows[0].append);
-        assert!(!recovered.rows[0].verified);
+        assert_eq!(recovered.rows[0].verified, None);
         assert_eq!(recovered.rows[0].actual_tree, None);
         for bad in ["[", "[] garbage", "{}"] {
             assert!(decode(bad.as_bytes(), DOWNLOADS).is_none());

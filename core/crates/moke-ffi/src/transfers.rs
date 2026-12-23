@@ -37,7 +37,7 @@ pub struct TransferRow {
     pub error: Option<TransferProblem>,
     pub size: Option<i64>,
     pub modified: Option<i64>,
-    pub verified: bool,
+    pub verified: Option<bool>,
     pub uid: Option<u32>,
     pub gid: Option<u32>,
     pub append: bool,

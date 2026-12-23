@@ -48,6 +48,8 @@ struct Fixture {
     local: HostFiles,
     fs: Arc<Fs>,
     path: PathBuf,
+    /// How often an existing file was opened.
+    opened: std::cell::Cell<u32>,
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -59,6 +61,8 @@ enum Change {
     None,
     Swap,
     ShortOutput,
+    /// Its length is known, but what is opened cannot be positioned.
+    Unseekable,
     CloseError,
     Fallback,
     NewSource,
@@ -91,6 +95,7 @@ impl Fixture {
             local,
             fs: Fs::new(),
             path: dir.join("actual"),
+            opened: Default::default(),
         }
     }
     fn task(&self, upload: bool) -> Row {
@@ -260,6 +265,7 @@ impl Fixture {
                             let mut options = fs::OpenOptions::new();
                             match req {
                                 HostRequest::FileOpen { mode, .. } => {
+                                    self.opened.set(self.opened.get() + 1);
                                     options
                                         .read(true)
                                         .write(matches!(mode, OpenMode::ReadWrite));
@@ -279,7 +285,10 @@ impl Fixture {
                                 fd: HostFd::from(OwnedFd::from(fd)),
                                 uri,
                                 token: 0,
-                                seekable: change != Change::ShortOutput,
+                                seekable: !matches!(
+                                    change,
+                                    Change::ShortOutput | Change::Unseekable
+                                ),
                                 syncable: change != Change::ShortOutput,
                                 adapted: matches!(change, Change::ShortOutput | Change::CloseError),
                                 actual_tree: (change == Change::Fallback).then(String::new),
@@ -368,7 +377,7 @@ async fn seekable_downloads_still_require_the_provider_receipt() {
                 row.done = 2;
                 row.size = Some(4);
                 row.modified = Some(100);
-                row.verified = true;
+                row.verified = Some(true);
             }
             let (job, owner) = f.start(row);
             let conn = connect_owned(&owner, &f.fs.connector(), &Stop::default())
@@ -522,6 +531,101 @@ async fn cancelled_download_notifies_after_the_write_and_descriptor_close() {
     .unwrap();
 }
 
+/// As version 0.2.6 left it when it was stopped, but for the values.
+const FROM_0_2_6: &str = r#"[{"destination":{"host":"server","port":22,"username":"user"},"id":"6df1080a-82ca-4818-a94d-dff252e81193","hostId":"host","hostLabel":"main","direction":"DOWNLOAD","remotePath":"\/item","name":"item","localUri":"FILE","treeUri":"","total":4,"done":0,"state":"RUNNING","error":"","remoteSize":4,"remoteMtime":100,"appendSupported":true,"createdAt":1797998941089}]"#;
+
+#[tokio::test(start_paused = true)]
+async fn an_older_record_goes_on_only_where_everything_it_says_still_holds() {
+    use crate::files::checkpoint::{decode, encode};
+    use crate::files::queue::{Leftover, leftover};
+    const DOWNLOADS: &str = "content://media/external/downloads/";
+    bounded(async {
+        let appends = r#""appendSupported":true"#;
+        let time = r#""remoteMtime":100"#;
+        for (said, instead, local, change, resumed) in [
+            ("", "", "ab", Change::None, true),
+            (appends, r#""x":0"#, "ab", Change::None, true),
+            // The file that is opened decides whether it can be added to.
+            (appends, r#""x":0"#, "ab", Change::Unseekable, false),
+            (appends, r#""appendSupported":false"#, "ab", Change::None, false),
+            // Another source, or none that was ever seen.
+            (r#""remoteSize":4"#, r#""remoteSize":5"#, "ab", Change::None, false),
+            (time, r#""remoteMtime":99"#, "ab", Change::None, false),
+            (time, r#""remoteMtime":-1"#, "ab", Change::None, false),
+            // Another file, or none of it.
+            ("", "", "xb", Change::None, false),
+            ("", "", "abcde", Change::None, false),
+            ("", "", "", Change::None, false),
+            // A later version did say, and it was not.
+            (time, r#""remoteMtime":100,"sourceVerified":false"#, "ab", Change::None, false),
+        ] {
+            let case = format!("{instead} {local:?} {}", change == Change::None);
+            let f = Fixture::new();
+            f.fs.file("/item", b"abcd");
+            fs::write(&f.path, local).unwrap();
+            let record = FROM_0_2_6
+                .replace("FILE", &f.path.display().to_string())
+                .replace(said, instead);
+            // The list is written again before anybody asks to go on.
+            let written = encode(&decode(record.as_bytes(), "").unwrap().rows);
+            let mut rows = decode(written.as_bytes(), "").unwrap().rows;
+            assert!(rows[0].destination.is_some());
+            rows[0].destination = f.task(false).destination;
+            let id = rows[0].id.clone();
+            f.files.stop_queue(1);
+            let run = f.files.start_queue("").unwrap();
+            f.files
+                .book
+                .lock()
+                .unwrap()
+                .queue
+                .restore(run, rows, None, false);
+            f.files.retry(run, &id, None, None);
+            let job = f.files.claim_task(run).unwrap();
+            let owner = f.files.accept_attempt(&job.ticket, root(2), None).unwrap();
+            let conn = connect_owned(&owner, &f.fs.connector(), &Stop::default())
+                .await
+                .unwrap();
+            let (result, _) = f
+                .drive(change, f.attempt(&job, &owner).execute(&*conn))
+                .await;
+            let row = f.files.snapshot(run).unwrap().rows[0].clone();
+            // From here on it is for the server that was reached.
+            assert!(row.server.is_some(), "{case}");
+            if resumed {
+                assert_eq!(result.unwrap(), 4, "{case}");
+                assert_eq!(fs::read(&f.path).unwrap(), b"abcd", "{case}");
+                assert_eq!((row.verified, row.modified), (Some(true), Some(100)));
+                assert_eq!(f.opened.get(), 1);
+            } else {
+                let confirm = ResultKind::NeedsConfirmation;
+                assert!(
+                    matches!(result, Err(Error::Reason(Failure::Result(r))) if r == confirm),
+                    "{case}"
+                );
+                assert_eq!(fs::read(&f.path).unwrap(), local.as_bytes(), "{case}");
+                // Only a look into the file settles these two.
+                let looked = local == "xb" || change == Change::Unseekable;
+                assert_eq!(f.opened.get(), u32::from(looked), "{case}");
+                // The task has learned nothing by which the file may be
+                // deleted with it, now or when the list is read again.
+                let failure = Failure::Result(confirm);
+                settle(&f.files, &job.ticket, Err(failure), None);
+                let mut rows = f.files.book.lock().unwrap().queue.checkpoint().unwrap().1;
+                rows[0].error = None;
+                rows.extend(decode(encode(&rows).as_bytes(), "").unwrap().rows);
+                let said = instead.contains("sourceVerified").then_some(false);
+                for mut row in rows {
+                    assert_eq!(row.verified, said, "{case}");
+                    row.uri = format!("{DOWNLOADS}21");
+                    assert_eq!(leftover(&row, DOWNLOADS), Some(Leftover::Kept), "{case}");
+                }
+            }
+        }
+    })
+    .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn interrupted_read_only_verification_never_grants_append_on_restore() {
     bounded(async {
@@ -533,7 +637,7 @@ async fn interrupted_read_only_verification_never_grants_append_on_restore() {
         row.done = 4;
         row.size = Some(4);
         row.modified = Some(100);
-        row.verified = true;
+        row.verified = Some(true);
         row.append = false;
         let (job, owner) = f.start(row);
         let conn = connect_owned(&owner, &f.fs.connector(), &Stop::default())
@@ -596,7 +700,7 @@ async fn resume_verifies_and_writes_through_the_same_descriptor() {
                 row.done = 2;
                 row.size = Some(4);
                 row.modified = Some(100);
-                row.verified = true;
+                row.verified = Some(true);
             }
             let (job, owner) = f.start(row);
             let attempt = f.attempt(&job, &owner);
@@ -943,7 +1047,7 @@ async fn a_task_stays_with_the_server_it_was_made_for() {
                 row.done = 2;
                 row.size = Some(4);
                 row.modified = Some(100);
-                row.verified = true;
+                row.verified = Some(true);
             }
             let before = row.clone();
             f.files.enqueue(1, vec![(row, None)], None).unwrap();
@@ -1241,7 +1345,7 @@ fn failures() -> (Arc<Registry>, Port, u64) {
         done: 2,
         total: Some(4),
         size: Some(4),
-        verified: true,
+        verified: Some(true),
         ..row(id)
     };
     let rows = vec![failed("a", OWNED), failed("b", "content://documents/b")];

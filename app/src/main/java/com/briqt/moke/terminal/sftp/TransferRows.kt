@@ -17,7 +17,7 @@ internal fun TransferRow.task(strings: TransferStrings, leftover: TransferLeftov
     id, host, label, if (upload) TransferDirection.UPLOAD else TransferDirection.DOWNLOAD, path, name,
     uri, tree, total ?: -1L, done, TransferState.valueOf(state.name),
     error.message(strings),
-    size ?: -1L, modified ?: -1L, verified, uid, gid, restart?.toLong(), append, created,
+    size ?: -1L, modified ?: -1L, verified == true, uid, gid, restart?.toLong(), append, created,
     if (upload) null else destination?.let { UploadDestination.fromCore(it) }, actualTree, leftover,
 )
 

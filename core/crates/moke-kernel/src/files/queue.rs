@@ -41,7 +41,10 @@ pub struct Row {
     pub error: Option<Failure>,
     pub size: Option<i64>,
     pub modified: Option<i64>,
-    pub verified: bool,
+    /// Whether these are of the source as opened. A record from before this
+    /// was kept does not say: they are good enough to go on from, together
+    /// with the contents, but not to delete a file by.
+    pub verified: Option<bool>,
     pub uid: Option<u32>,
     pub gid: Option<u32>,
     pub append: bool,
@@ -59,7 +62,7 @@ impl Row {
     /// The length of the source as opened. A length from a directory listing
     /// is only a hint.
     fn source_length(&self) -> Option<i64> {
-        self.size.filter(|_| self.verified)
+        self.size.filter(|_| self.verified == Some(true))
     }
     fn compatible_source(&self, other: &Self) -> bool {
         let size = self.size.or(self.total);
@@ -83,7 +86,7 @@ impl Row {
         self.modified = None;
         self.uid = None;
         self.gid = None;
-        self.verified = false;
+        self.verified = Some(false);
         self.append = true;
         if !self.upload {
             self.uri.clear();
@@ -754,7 +757,7 @@ pub(crate) fn row(id: &str) -> Row {
         error: None,
         size: None,
         modified: None,
-        verified: false,
+        verified: Some(false),
         uid: None,
         gid: None,
         append: true,
@@ -1135,7 +1138,7 @@ mod tests {
             done: 2,
             total: Some(4),
             size: Some(4),
-            verified: true,
+            verified: Some(true),
             ..row(id)
         }
     }
@@ -1190,7 +1193,14 @@ mod tests {
             ),
             (
                 Row {
-                    verified: false,
+                    verified: Some(false),
+                    ..failed("a", &entry)
+                },
+                Some(Kept),
+            ),
+            (
+                Row {
+                    verified: None,
                     ..failed("a", &entry)
                 },
                 Some(Kept),
