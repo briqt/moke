@@ -25,7 +25,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/briqt/moke/netbridge/internal/codes"
@@ -443,7 +442,7 @@ func (c Config) AssociateUDP(ctx context.Context) (*Association, error) {
 			return errors.New("invalid SOCKS5 reply")
 		}
 		if head[1] != 0 {
-			return codes.New(codes.ProxyNoUDP, fmt.Sprintf("SOCKS5 UDP ASSOCIATE refused (code %d)", head[1]))
+			return deny(codes.ProxyNoUDP, fmt.Sprintf("SOCKS5 UDP ASSOCIATE refused (code %d)", head[1]))
 		}
 		addr, err := readSOCKSAddr(control, head[3])
 		if err != nil {
@@ -487,17 +486,20 @@ func (c Config) AssociateUDP(ctx context.Context) (*Association, error) {
 	return a, nil
 }
 
-// Denied reports whether err, from AssociateUDP, is the proxy's own answer: it
-// refused the association or the login, or hung up instead of answering, as
-// proxies do that limit how many an account may hold. False if the proxy could
-// not be reached or did not answer in time.
+// denial marks an answer in which a SOCKS5 proxy itself turns the client down.
+type denial struct{ error }
+
+func (d denial) Unwrap() error { return d.error }
+
+func deny(code codes.Code, detail string) error { return denial{codes.New(code, detail)} }
+
+// Denied reports whether err, from AssociateUDP, is a well-formed answer of the
+// proxy that turns down the login or the association. RFC 1928 has a proxy send
+// one before it hangs up. An answer that is malformed or cut short denies
+// nothing, and neither does a connection that ends without one.
 func Denied(err error) bool {
-	var e *codes.Error
-	if errors.As(err, &e) {
-		return e.Code == codes.ProxyNoUDP || e.Code == codes.ProxyAuth
-	}
-	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
+	var d denial
+	return errors.As(err, &d)
 }
 
 func socks5Greeting(conn net.Conn, user, password string) error {
@@ -512,8 +514,11 @@ func socks5Greeting(conn net.Conn, user, password string) error {
 	if _, err := io.ReadFull(conn, choice[:]); err != nil {
 		return err
 	}
-	if choice[0] != 5 || choice[1] != method {
-		return codes.New(codes.ProxyAuth, "SOCKS5 authentication method not accepted")
+	if choice == [2]byte{5, 0xff} {
+		return deny(codes.ProxyAuth, "SOCKS5 authentication method not accepted")
+	}
+	if choice != [2]byte{5, method} {
+		return codes.New(codes.ProxyAuth, "invalid SOCKS5 method selection")
 	}
 	if method == 2 {
 		message := append([]byte{1, byte(len(user))}, user...)
@@ -526,7 +531,10 @@ func socks5Greeting(conn net.Conn, user, password string) error {
 			return err
 		}
 		if status[1] != 0 {
-			return codes.New(codes.ProxyAuth, "SOCKS5 authentication failed")
+			if status[0] != 1 {
+				return codes.New(codes.ProxyAuth, "invalid SOCKS5 authentication reply")
+			}
+			return deny(codes.ProxyAuth, "SOCKS5 authentication failed")
 		}
 	}
 	return nil

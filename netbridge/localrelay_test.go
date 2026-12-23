@@ -115,42 +115,33 @@ func loopbackFrame(key []byte, source, relay uint16, datagram []byte) []byte {
 	return mac.Sum(append([]byte{1}, datagram...))
 }
 
-// soloProxy lets one UDP association at a time through to the SOCKS5 server at
-// upstream. Beside it, another is refused, or cut off without an answer. counts
-// returns how many were let through and how many were not.
-func soloProxy(t *testing.T, upstream string, cut bool) (address string, counts func() [2]int) {
+// soloProxy is a SOCKS5 proxy that serves one UDP association at a time. Beside
+// it, down answers the greeting of any other. counts returns how many were
+// served and how many were not.
+func soloProxy(t *testing.T, down func(net.Conn)) (port string, counts func() [2]int) {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { ln.Close() })
+	upstream, ln := listenTCP(t), listenTCP(t)
+	go (&socks5.Server{Logf: logger.Discard}).Serve(upstream)
 	var mu sync.Mutex
 	var seen [2]int
 	open := false
 	serve := func(conn net.Conn) {
 		defer conn.Close()
-		greeting, request := make([]byte, 3), make([]byte, 10)
+		greeting := make([]byte, 3)
 		if _, err := io.ReadFull(conn, greeting); err != nil {
 			return
 		}
-		conn.Write([]byte{5, 0})
-		if _, err := io.ReadFull(conn, request); err != nil {
-			return
-		}
 		mu.Lock()
-		denied := open
-		if denied {
-			seen[1]++
-		} else {
+		first := !open
+		if first {
 			seen[0]++
 			open = true
+		} else {
+			seen[1]++
 		}
 		mu.Unlock()
-		if denied {
-			if !cut {
-				conn.Write([]byte{5, 2, 0, 1, 0, 0, 0, 0, 0, 0})
-			}
+		if !first {
+			down(conn)
 			return
 		}
 		defer func() {
@@ -158,18 +149,14 @@ func soloProxy(t *testing.T, upstream string, cut bool) (address string, counts 
 			open = false
 			mu.Unlock()
 		}()
-		up, err := net.Dial("tcp", upstream)
+		up, err := net.Dial("tcp", upstream.Addr().String())
 		if err != nil {
 			return
 		}
 		defer up.Close()
 		up.Write(greeting)
-		if _, err := io.ReadFull(up, make([]byte, 2)); err != nil {
-			return
-		}
-		up.Write(request)
 		go io.Copy(conn, up)
-		io.Copy(io.Discard, conn)
+		io.Copy(up, conn)
 	}
 	go func() {
 		for {
@@ -180,15 +167,124 @@ func soloProxy(t *testing.T, upstream string, cut bool) (address string, counts 
 			go serve(conn)
 		}
 	}()
-	return ln.Addr().String(), func() [2]int {
+	_, port, _ = net.SplitHostPort(ln.Addr().String())
+	return port, func() [2]int {
 		mu.Lock()
 		defer mu.Unlock()
 		return seen
 	}
 }
 
+func listenTCP(t *testing.T) net.Listener {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	return ln
+}
+
+// answering accepts the login without a password and answers the request.
+func answering(reply ...byte) func(net.Conn) {
+	return func(conn net.Conn) {
+		conn.Write([]byte{5, 0})
+		if _, err := io.ReadFull(conn, make([]byte, 10)); err == nil {
+			conn.Write(reply)
+		}
+	}
+}
+
+// relayClient is the in-process end of a local relay.
+type relayClient struct {
+	*testing.T
+	net.PacketConn
+	key   []byte
+	relay *net.UDPAddr
+}
+
+func newRelayClient(t *testing.T, port int, key []byte) *relayClient {
+	t.Helper()
+	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	return &relayClient{t, conn, key, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port}}
+}
+
+func (c *relayClient) send(seq uint64) []byte {
+	c.Helper()
+	datagram := fmt.Appendf(binary.BigEndian.AppendUint64(nil, seq), "%024d", seq)
+	source := uint16(c.LocalAddr().(*net.UDPAddr).Port)
+	if _, err := c.WriteTo(loopbackFrame(c.key, source, uint16(c.relay.Port), datagram), c.relay); err != nil {
+		c.Fatal(err)
+	}
+	return datagram
+}
+
+func (c *relayClient) reply(want []byte) {
+	c.Helper()
+	buf := make([]byte, 2048)
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	n, from, err := c.ReadFrom(buf)
+	if err != nil || from.String() != c.relay.String() || !bytes.Equal(buf[:n], append([]byte("re:"), want...)) {
+		c.Fatalf("reply %q from %v, %v; want %q", buf[:n], from, err, want)
+	}
+}
+
+// Whatever is not an answer that turns the association down says nothing about
+// the one in use, even if nothing can be sent over it at the time.
+func TestLocalRelayKeepsItsAssociationWithoutADenial(t *testing.T) {
+	for name, down := range map[string]func(net.Conn){
+		"cut short after success": answering(5, 0, 0, 1, 127, 0),
+		"another version":         func(conn net.Conn) { conn.Write([]byte{4, 0xff}) },
+		"another version replies": answering(4, 2, 0, 1, 0, 0, 0, 0, 0, 0),
+		"hung up":                 answering(),
+		"reset": func(conn net.Conn) {
+			answering()(conn)
+			conn.(*net.TCPConn).SetLinger(0)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tb := newTestBridge(t)
+			t.Cleanup(func() { tb.relays.CloseAll() })
+			server := newMutedServer(t)
+			port, counts := soloProxy(t, down)
+			if err := tb.startProxy(fmt.Sprintf(`{"id":"net","type":"socks5","host":"127.0.0.1","port":%s}`, port)); err != nil {
+				t.Fatal(err)
+			}
+			info, err := tb.openUDPRelay(`{"id":"r","networkID":"net","targetHost":"127.0.0.1"}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := make([]byte, 32)
+			rand.Read(key)
+			if err := tb.startLocalUDPRelay("r", server.port(), bytes.Clone(key)); err != nil {
+				t.Fatal(err)
+			}
+			client := newRelayClient(t, info.LocalPort, key)
+			d1 := client.send(1)
+			from := server.next(t).from
+			client.reply(d1)
+			if backend, err := tb.refreshLocalUDPRelay("r", 1, 1, true); err == nil {
+				t.Fatalf("refresh = %d", backend)
+			}
+			if n := counts(); n[0] != 1 || n[1] < 2 || tb.relays.Reopens() != 0 {
+				t.Fatalf("associations = %v, reopens = %d", n, tb.relays.Reopens())
+			}
+			d2 := client.send(2)
+			if a := server.next(t); a.from != from {
+				t.Fatalf("moved from %v to %v", from, a.from)
+			}
+			client.reply(d2)
+		})
+	}
+}
+
 func TestLocalRelayRefreshReplacesASilentBackend(t *testing.T) {
-	for _, kind := range []string{"tailnet", "socks5", "one association", "one association, cut off"} {
+	for _, kind := range []string{"tailnet", "socks5", "one association", "one login"} {
 		t.Run(kind, func(t *testing.T) {
 			tb := newTestBridge(t)
 			t.Cleanup(func() { tb.relays.CloseAll() })
@@ -208,26 +304,19 @@ func TestLocalRelayRefreshReplacesASilentBackend(t *testing.T) {
 					return &peerConn{PacketConn: conn, peer: peer, server: real}, nil
 				}})
 			case "socks5":
-				ln, err := net.Listen("tcp", "127.0.0.1:0")
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { ln.Close() })
+				ln := listenTCP(t)
 				go (&socks5.Server{Logf: logger.Discard, Username: "u", Password: "p"}).Serve(ln)
 				host, port, _ := net.SplitHostPort(ln.Addr().String())
 				if err := tb.startProxy(fmt.Sprintf(`{"id":"net","type":"socks5","host":%q,"port":%s,"username":"u","password":"p"}`, host, port)); err != nil {
 					t.Fatal(err)
 				}
 			default:
-				ln, err := net.Listen("tcp", "127.0.0.1:0")
-				if err != nil {
-					t.Fatal(err)
+				down := answering(5, 2, 0, 1, 0, 0, 0, 0, 0, 0)
+				if kind == "one login" {
+					down = func(conn net.Conn) { conn.Write([]byte{5, 0xff}) }
 				}
-				t.Cleanup(func() { ln.Close() })
-				go (&socks5.Server{Logf: logger.Discard}).Serve(ln)
-				var address string
-				address, counts = soloProxy(t, ln.Addr().String(), kind == "one association, cut off")
-				_, port, _ := net.SplitHostPort(address)
+				var port string
+				port, counts = soloProxy(t, down)
 				if err := tb.startProxy(fmt.Sprintf(`{"id":"net","type":"socks5","host":"127.0.0.1","port":%s}`, port)); err != nil {
 					t.Fatal(err)
 				}
@@ -247,30 +336,8 @@ func TestLocalRelayRefreshReplacesASilentBackend(t *testing.T) {
 				t.Fatalf("start: %v; key cleared: %v", err, bytes.Equal(given, make([]byte, 32)))
 			}
 
-			client, err := net.ListenPacket("udp4", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer client.Close()
-			source := uint16(client.LocalAddr().(*net.UDPAddr).Port)
-			relayAddr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: info.LocalPort}
-			send := func(seq uint64) []byte {
-				datagram := fmt.Appendf(binary.BigEndian.AppendUint64(nil, seq), "%024d", seq)
-				if _, err := client.WriteTo(loopbackFrame(key, source, uint16(info.LocalPort), datagram), relayAddr); err != nil {
-					t.Fatal(err)
-				}
-				return datagram
-			}
-			reply := func(want []byte) {
-				t.Helper()
-				buf := make([]byte, 2048)
-				client.SetReadDeadline(time.Now().Add(5 * time.Second))
-				n, from, err := client.ReadFrom(buf)
-				if err != nil || from.String() != relayAddr.String() || !bytes.Equal(buf[:n], append([]byte("re:"), want...)) {
-					t.Fatalf("reply %q from %v, %v; want %q", buf[:n], from, err, want)
-				}
-			}
-
+			client := newRelayClient(t, info.LocalPort, key)
+			send, reply := client.send, client.reply
 			d1 := send(1)
 			old := server.next(t)
 			if !bytes.Equal(old.data, d1) {
