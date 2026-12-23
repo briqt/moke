@@ -14,6 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import com.briqt.moke.ui.theme.mokeTextFieldColors
@@ -38,6 +39,7 @@ internal fun FormTextField(
     visualTransformation: VisualTransformation = VisualTransformation.None,
     trailingIcon: @Composable (() -> Unit)? = null,
 ) {
+    if (showsSecret(value, keyboardOptions, visualTransformation)) KeepOutOfRecents()
     FormTextFieldFeedback(modifier, error, submitted, hint) { fieldModifier, isError, supportingText ->
         OutlinedTextField(
             colors = mokeTextFieldColors(),
@@ -79,6 +81,7 @@ internal fun FormTextField(
     visualTransformation: VisualTransformation = VisualTransformation.None,
     trailingIcon: @Composable (() -> Unit)? = null,
 ) {
+    if (showsSecret(value.text, keyboardOptions, visualTransformation)) KeepOutOfRecents()
     FormTextFieldFeedback(modifier, error, submitted, hint) { fieldModifier, isError, supportingText ->
         OutlinedTextField(
             colors = mokeTextFieldColors(),
@@ -99,6 +102,9 @@ internal fun FormTextField(
         )
     }
 }
+
+private fun showsSecret(value: String, keyboard: KeyboardOptions, shown: VisualTransformation) =
+    value.isNotEmpty() && keyboard.keyboardType == KeyboardType.Password && shown == VisualTransformation.None
 
 @Composable
 private fun FormTextFieldFeedback(
