@@ -239,7 +239,7 @@ async fn a_control_replay_does_not_duplicate_work_or_consume_screen_slots() {
         .unwrap();
     let packet = port.tmux_delivery(sequence).await.unwrap().unwrap();
     let id = packet.tasks[0].id;
-    let TmuxClaim::Claimed { execution } = port.tmux_claim(id, None).await.unwrap() else {
+    let TmuxClaim::Claimed { execution, .. } = port.tmux_claim(id, None).await.unwrap() else {
         panic!("claim refused")
     };
     assert_eq!(port.tmux_execution(id).await.unwrap(), Some(execution));
@@ -264,6 +264,52 @@ async fn a_control_replay_does_not_duplicate_work_or_consume_screen_slots() {
         port.ack(1, batch.sequence).await.unwrap();
     }
     assert!(port.tmux_finish().await.unwrap());
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_is_opened_for_a_connection_whose_server_is_not_known() {
+    let port = Port::start(
+        &tokio::runtime::Handle::current(),
+        1,
+        Arc::new(crate::port::SystemClock(tokio::time::Instant::now())),
+    );
+    port.tmux_start().await.unwrap();
+    // It ended before it was there, so nobody knows where it would have been.
+    let connection = reg("a");
+    let scope = connection.scope.clone();
+    port.tmux_fact(I::Register { connection }).await.unwrap();
+    let gone = I::Eof {
+        scope: scope.clone(),
+    };
+    port.tmux_fact(gone).await.unwrap();
+    let create = TmuxAction::Create { name: "x".into() };
+    let admitted = port.tmux_submit(op(1), scope, create).await.unwrap();
+    assert_eq!(admitted, Admission::Accepted);
+    let id = port
+        .dispatch(|l, _| task(l.tmux.as_ref().unwrap()))
+        .await
+        .unwrap();
+    let saved = route().map(|target| TmuxClaimRoute { target, lineage: 0 });
+    assert_eq!(
+        port.tmux_claim(id, saved).await.unwrap(),
+        TmuxClaim::Rejected
+    );
+    // The host gives the step up like any other it could not claim.
+    assert!(
+        port.tmux_answer(id, None, TmuxAnswer::Failed)
+            .await
+            .unwrap()
+    );
+    while port.dispatch(|l, _| l.has_delivery()).await.unwrap() {
+        let batch = port.next_control().await.unwrap();
+        port.ack(1, batch.sequence).await.unwrap();
+    }
+    assert!(matches!(
+        port.tmux_result(op(1)).await.unwrap(),
+        Some(TmuxOutcome::Session {
+            connection_id: None
+        })
+    ));
 }
 
 #[test]
@@ -344,13 +390,14 @@ fn stale_route_preserves_the_step_until_retried_or_failed() {
         };
         let current = AtomicU64::new(3);
         for _ in 0..3 {
-            assert_eq!(t.claim(id, checked(2), &current), TmuxClaim::Stale);
+            assert_eq!(t.claim(id, checked(2), &current, None), TmuxClaim::Stale);
             assert!(t.lookup(id).unwrap().execution.is_none());
         }
         let execution = if exhaust {
             None
         } else {
-            let TmuxClaim::Claimed { execution } = t.claim(id, checked(3), &current) else {
+            let TmuxClaim::Claimed { execution, .. } = t.claim(id, checked(3), &current, None)
+            else {
                 panic!("fresh claim refused")
             };
             Some(execution)

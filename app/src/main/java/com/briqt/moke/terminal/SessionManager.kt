@@ -3,6 +3,7 @@ package com.briqt.moke.terminal
 import android.content.Context
 import android.os.SystemClock
 import com.briqt.moke.MokeApplication
+import com.briqt.moke.core.uniffi.HostKeys
 import com.briqt.moke.core.uniffi.OperationId
 import com.briqt.moke.core.uniffi.StoreEdit
 import com.briqt.moke.core.uniffi.ReorderList
@@ -209,6 +210,8 @@ class SessionManager internal constructor(
         suppressLogin: Boolean = false,
         sshInsteadOfMosh: Boolean = false,
         temporaryObserver: Boolean = false,
+        /** Where the terminal that asked for this one is. This one connects there or not at all. */
+        server: HostKeys? = null,
     ): TermSession {
         if (temporaryObserver) require(ephemeral && observeTmux && host.forwardPorts.isBlank() && suppressLogin)
         val fallbackToSsh = sshInsteadOfMosh && host.useMosh && !host.isTelnet
@@ -276,8 +279,8 @@ class SessionManager internal constructor(
         val transport: KernelTerminal = when {
             refusal != null -> RefusedTransport(appContext, refusal)
             host.isTelnet -> telnetTransport(host, jumpHost, network, scopeKey.networkEpoch, suppressLogin, onRecovery)
-            mosh -> moshTransport(host, jumpHost, network, scopeKey.networkEpoch, suppressLogin, onRecovery, command, observer, autoPorts)
-            else -> sshTransport(host, jumpHost, network, scopeKey.networkEpoch, suppressLogin, onRecovery, command, observer, observeTmux, autoPorts)
+            mosh -> moshTransport(host, jumpHost, network, scopeKey.networkEpoch, suppressLogin, onRecovery, command, observer, autoPorts, server)
+            else -> sshTransport(host, jumpHost, network, scopeKey.networkEpoch, suppressLogin, onRecovery, command, observer, observeTmux, autoPorts, server)
         }
         controller.engineId = id
         val session = HostTerminalSession(transport, controller)
@@ -331,20 +334,21 @@ class SessionManager internal constructor(
     private fun moshTransport(
         host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?, epoch: Long, suppressLogin: Boolean,
         onRecovery: (NetworkRecovery) -> Unit, command: String?, observer: String?, autoForward: List<Int>,
+        server: HostKeys?,
     ): KernelTransport = KernelMoshTransport(
         host = host, context = appContext, jumpHost = jumpHost, network = network, onRecovery = onRecovery,
         startupCommand = command, observerNonce = observer, suppressLogin = suppressLogin,
-        access = connectionAccess, expectedEpoch = epoch, autoForward = autoForward,
+        access = connectionAccess, expectedEpoch = epoch, autoForward = autoForward, server = server,
     )
 
     private fun sshTransport(
         host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?, epoch: Long, suppressLogin: Boolean,
         onRecovery: (NetworkRecovery) -> Unit, command: String?, observer: String?, observeTmux: Boolean,
-        autoForward: List<Int>,
+        autoForward: List<Int>, server: HostKeys?,
     ): KernelTransport = KernelSshTransport(
         host = host, context = appContext, jumpHost = jumpHost, network = network,
         expectedEpoch = epoch, access = connectionAccess, suppressLogin = suppressLogin, onRecovery = onRecovery, startupCommand = command,
-        observerNonce = observer, observeDefaultShell = observeTmux, autoForward = autoForward,
+        observerNonce = observer, observeDefaultShell = observeTmux, autoForward = autoForward, server = server,
     )
 
     internal fun routeMatches(ts: TermSession, saved: StoredRoute): Boolean =

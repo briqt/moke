@@ -31,6 +31,8 @@ internal class KernelSshTransport(
     expectedEpoch: Long? = null,
     /** Validated remote ports the kernel forwards once the terminal is ready. */
     private val autoForward: List<Int> = emptyList(),
+    /** The only server to connect to, for a terminal opened on behalf of another one. */
+    private val server: HostKeys? = null,
 ) : KernelTransport(host, context, jumpHost, network, onRecovery, access, expectedEpoch), TmuxConnection, KernelForwardSource {
     @Volatile override var tmuxNonce: String? = null
         private set
@@ -42,7 +44,7 @@ internal class KernelSshTransport(
     override suspend fun open(kernel: Kernel, op: OperationId, seed: KernelSeed): Admission =
         kernel.openTerminal(op, TerminalOpen(seed.id, target, epoch, startupCommand, observerNonce,
             observeDefaultShell, suppressLogin, seed.text, seed.size, seed.cursor, seed.colors,
-            autoForward.map { it.toUShort() }))
+            autoForward.map { it.toUShort() }, server))
 
     override fun text(): TerminalText {
         val target = buildString {
@@ -63,6 +65,7 @@ internal class KernelSshTransport(
             "Cancelled" to R.string.tailscale_ssh_auth_cancelled,
             "TimedOut" to R.string.tailscale_ssh_auth_timed_out,
             "Rejected" to R.string.tailscale_ssh_auth_rejected,
+            "OtherServer" to R.string.session_other_server,
         ).mapValues { TerminalStatusText.connectFailed(app, app.localized(it.value)) }
         return TerminalText(connecting, TerminalStatusText.connectFailed(app, app.localized(R.string.session_connect_failed)), errors, app.sshDisconnectText(null),
             TerminalStatusText.sessionEnded(app, 0), TerminalStatusText.sessionEnded(app, 1),

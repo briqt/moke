@@ -18,6 +18,7 @@ use crate::{
     platform::{DialApproval, HostAnswer, HostRequest, Platform},
     port::{Closed, Port},
     rules::*,
+    tmux::Lifecycle,
 };
 pub use display::{Display, Input, Snapshot};
 use link::Closer;
@@ -460,7 +461,15 @@ async fn run_screen(
         None => Outcome::Denied,
     };
     display.dirty();
-    let _ = port.dispatch(move |l, _| l.close(op, outcome)).await;
+    let elsewhere = matches!(display.failure, Some(SshError::OtherHostKey));
+    let _ = port
+        .dispatch(move |l, _| {
+            if elsewhere && let Some(t) = &mut l.tmux {
+                t.lifecycle(op, Lifecycle::OtherServer);
+            }
+            l.close(op, outcome)
+        })
+        .await;
     // EOF leaves a readable terminal until the application disposes it.
     while !*inbox.cancel.borrow() {
         tokio::select! {
@@ -721,7 +730,7 @@ async fn serve(
     port.dispatch(move |l, _| {
         l.connected(op);
         if let (Some(t), Some(ready)) = (&mut l.tmux, ready) {
-            t.lifecycle(op, Some((ready, dial)));
+            t.lifecycle(op, Lifecycle::Ready(ready, dial));
         }
     })
     .await
@@ -901,7 +910,7 @@ async fn serve(
 async fn end_observation(port: &Port, op: OperationId) -> moke_vt::Result<()> {
     port.dispatch(move |l, _| {
         if let Some(t) = &mut l.tmux {
-            t.lifecycle(op, None);
+            t.lifecycle(op, Lifecycle::Ended);
         }
     })
     .await
@@ -939,6 +948,7 @@ mod tests {
             observe_default: false,
             cursor: 0,
             palette: None,
+            server: None,
             forwards: Vec::new(),
             size: Size {
                 cols: 80,

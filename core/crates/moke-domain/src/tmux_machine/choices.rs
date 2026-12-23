@@ -181,6 +181,13 @@ impl TmuxHub {
             return false;
         }
         let j = self.jobs.remove(&step.op_id).unwrap();
+        // The host opened it before it answers, so it may even have ended.
+        if let Some(id) = &connection_id
+            && let Some(c) = self.connections.get_mut(id)
+        {
+            c.origin = Some(j.source.clone());
+            self.tell_origin(id);
+        }
         self.finish(j, Outcome::Session { connection_id });
         true
     }

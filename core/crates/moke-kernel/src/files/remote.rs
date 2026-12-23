@@ -16,7 +16,7 @@ use moke_domain::{EffectiveTarget, RouteHost};
 use moke_ssh::{
     ConnectOptions, ExecOutcome, HostKeys, SftpAttrs, SftpClient, SftpEntry, SftpFile, SshConnect,
     SshError, SshSession, TailscaleAuthKind, Target,
-    hooks::{AsyncHooks, Expecting},
+    hooks::Expecting,
     runtime::SshExecutor,
     save::{SaveEvidence, SaveRequest, SaveResult},
 };
@@ -419,13 +419,7 @@ impl Handshake for SshHandshake {
             keepalive: true,
             trust_wait,
         };
-        let hooks: Arc<dyn AsyncHooks> = match server {
-            Some(server) => Arc::new(Expecting {
-                server,
-                hooks: platform,
-            }),
-            None => platform,
-        };
+        let hooks = Expecting::over(server, platform);
         let connect = SshConnect::with_provider(target, jump, options, hooks);
         let dial = connect.connect(self.executor.clone());
         tokio::pin!(dial);
@@ -587,7 +581,7 @@ mod tests {
     use crate::control::{Notice, RequestId};
     use crate::files::fake::{FakeRemote, Fs};
     use crate::port::SystemClock;
-    use moke_ssh::Hop;
+    use moke_ssh::{Hop, hooks::AsyncHooks};
 
     #[tokio::test(start_paused = true)]
     async fn closing_during_connect_closes_a_late_connection_once() {

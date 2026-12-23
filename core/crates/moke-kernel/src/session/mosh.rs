@@ -31,6 +31,8 @@ pub struct MoshOptions {
     pub observer: Option<String>,
     pub suppress_login: bool,
     pub text: MoshText,
+    /// The only server to connect to, as in `SshOptions`.
+    pub server: Option<HostKeys>,
 }
 
 const BOOTSTRAP: Duration = Duration::from_secs(10);
@@ -232,10 +234,7 @@ impl Dialer {
                 keepalive,
                 trust_wait,
             };
-            let hooks = Arc::new(Expecting {
-                server,
-                hooks: dialing.clone(),
-            });
+            let hooks = Expecting::over(Some(server), dialing.clone());
             let connect = SshConnect::with_provider(address, jump, options, hooks);
             let route = connect.connect(executor).await?;
             dialing.ask(dialing.authenticated()).await?;
@@ -564,7 +563,7 @@ impl Start {
                 keepalive: true,
                 trust_wait,
             },
-            platform.clone(),
+            Expecting::over(self.options.server.clone(), platform.clone()),
         );
         let route = Arc::new(connect.connect(self.executor.clone()).await?);
         let _ = self.server.set(route.host_keys());

@@ -210,6 +210,11 @@ pub enum TmuxInput {
     Eof {
         scope: TmuxScope,
     },
+    /// The connection ended before it was there: what answered was not the
+    /// server that it was opened for.
+    OtherServer {
+        scope: TmuxScope,
+    },
     Close {
         scope: TmuxScope,
     },

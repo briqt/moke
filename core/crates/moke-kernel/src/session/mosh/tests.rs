@@ -1005,6 +1005,7 @@ mod admission {
             observer: None,
             suppress_login: true,
             text: MoshText::default(),
+            server: None,
         }
     }
 

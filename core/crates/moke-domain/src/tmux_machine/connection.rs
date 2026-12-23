@@ -23,6 +23,8 @@ pub(super) struct Connection {
     pub tracking: Option<u64>,
     pub polling: bool,
     pub next_poll: Option<u64>,
+    /// The connection whose user's choice opened this one.
+    pub origin: Option<TmuxScope>,
 }
 
 impl TmuxView {
@@ -159,6 +161,7 @@ impl Connection {
             tracking: None,
             polling: false,
             next_poll: None,
+            origin: None,
         }
     }
 
@@ -173,7 +176,7 @@ impl Connection {
         self.view.can_open = matches && !self.view.target_changed;
     }
 
-    pub fn end(&mut self) {
+    pub fn end(&mut self, problem: Problem) {
         self.terminated = true;
         self.epoch += 1;
         self.next_poll = None;
@@ -196,7 +199,7 @@ impl Connection {
         };
         v.reason = None;
         if !remote_ended {
-            v.problem = Some(Problem::ConnectionEnded);
+            v.problem = Some(problem);
         }
     }
 

@@ -152,12 +152,16 @@ pub struct Failure {
 }
 impl From<SshError> for Failure {
     fn from(error: SshError) -> Self {
-        let rejected = matches!(error, SshError::HostKeyRejected | SshError::HostKeyChanged);
+        let rejected = matches!(
+            error,
+            SshError::HostKeyRejected | SshError::HostKeyChanged | SshError::OtherHostKey
+        );
         let key = match &error {
             SshError::Io { kind } => format!("{kind:?}"),
             SshError::AuthFailed => "Auth".into(),
             SshError::TailscaleAuth { kind, .. } => format!("{kind:?}"),
             SshError::Protocol { .. } => "Protocol".into(),
+            SshError::OtherHostKey => "OtherServer".into(),
             _ => String::new(),
         };
         Self {

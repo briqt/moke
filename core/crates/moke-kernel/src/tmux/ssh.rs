@@ -21,6 +21,16 @@ impl From<Result<String, Unreached>> for TmuxAnswer {
     }
 }
 
+/// What the kernel reports about a connection it serves.
+pub(crate) enum Lifecycle {
+    /// The address the link dialed comes with it, if it was not the name.
+    Ready(TmuxReady, Option<String>),
+    Ended,
+    /// It ended before it was there: what answered was not the server that
+    /// it was opened for.
+    OtherServer,
+}
+
 #[derive(Clone)]
 pub(super) struct Native {
     pub session: Session,
@@ -78,11 +88,7 @@ impl Driver {
             });
         }
     }
-    pub(crate) fn lifecycle(
-        &mut self,
-        op: OperationId,
-        ready: Option<(TmuxReady, Option<String>)>,
-    ) {
+    pub(crate) fn lifecycle(&mut self, op: OperationId, now: Lifecycle) {
         let Some(native) = self
             .links
             .values_mut()
@@ -91,17 +97,18 @@ impl Driver {
         else {
             return;
         };
-        native.ended = ready.is_none();
-        let ready = ready.map(|(ready, dial)| {
-            native.dial = dial;
-            ready
-        });
         let scope = native.scope.clone();
+        let input = match now {
+            Lifecycle::Ready(ready, dial) => {
+                native.dial = dial;
+                I::Ready { scope, ready }
+            }
+            Lifecycle::Ended => I::Eof { scope },
+            Lifecycle::OtherServer => I::OtherServer { scope },
+        };
+        native.ended = !matches!(input, I::Ready { .. });
         self.tick();
-        self.input(match ready {
-            Some(ready) => I::Ready { scope, ready },
-            None => I::Eof { scope },
-        });
+        self.input(input);
     }
     pub(super) fn native(&self, scope: &TmuxScope) -> Option<Native> {
         self.links
@@ -199,10 +206,7 @@ impl Native {
                     keepalive: false,
                     trust_wait,
                 },
-                Arc::new(Expecting {
-                    server,
-                    hooks: platform.clone(),
-                }),
+                Expecting::over(Some(server), platform.clone()),
             );
             let route = connect.connect(self.executor.clone()).await?;
             platform.ask(platform.authenticated()).await?;
@@ -272,8 +276,8 @@ impl Port {
             if !native.session.approved() {
                 return TmuxWrite::Rejected;
             }
-            let execution = match t.claim(id, route, &port.lineage) {
-                TmuxClaim::Claimed { execution } => execution,
+            let execution = match t.claim(id, route, &port.lineage, None) {
+                TmuxClaim::Claimed { execution, .. } => execution,
                 TmuxClaim::Rejected => return TmuxWrite::Rejected,
                 TmuxClaim::Stale => return TmuxWrite::Stale,
             };

@@ -230,8 +230,13 @@ impl TmuxHub {
                     }
                 }
             }
-            Eof { scope } => self.end(&scope, false),
-            Close { scope } => self.end(&scope, true),
+            Eof { scope } => self.end(&scope, false, Problem::ConnectionEnded),
+            OtherServer { scope } => {
+                let accepted = self.end(&scope, false, Problem::OtherServer);
+                self.tell_origin(&scope.connection_id);
+                accepted
+            }
+            Close { scope } => self.end(&scope, true, Problem::ConnectionEnded),
         };
         self.batch(accepted)
     }
@@ -370,15 +375,15 @@ impl TmuxHub {
                         scope: reg.scope.clone(),
                     });
                 }
-                self.end(&reg.scope, true);
+                self.end(&reg.scope, true, Problem::ConnectionEnded);
             }
         }
     }
-    fn end(&mut self, scope: &TmuxScope, close: bool) -> bool {
+    fn end(&mut self, scope: &TmuxScope, close: bool, problem: Problem) -> bool {
         let Some(c) = self.get_mut(scope) else {
             return false;
         };
-        c.end();
+        c.end(problem);
         self.publish(scope);
         if close {
             let c = self.get_mut(scope).unwrap();
@@ -413,6 +418,22 @@ impl TmuxHub {
             }
         }
         true
+    }
+    /// A terminal opened from another one that did not reach its server says so
+    /// there as well.
+    fn tell_origin(&mut self, id: &str) {
+        let Some(origin) = self
+            .connections
+            .get(id)
+            .filter(|c| c.view.problem == Some(Problem::OtherServer))
+            .and_then(|c| c.origin.clone())
+        else {
+            return;
+        };
+        if let Some(c) = self.get_mut(&origin) {
+            c.view.problem = Some(Problem::OtherServer);
+            self.publish(&origin);
+        }
     }
     fn cancel(&mut self, id: u64) {
         let Some(j) = self.jobs.remove(&id) else {
@@ -580,7 +601,7 @@ impl TmuxHub {
             self.out.effects.push(Effect::DisposeTemp {
                 scope: scope.clone(),
             });
-            self.end(&scope, true);
+            self.end(&scope, true, Problem::ConnectionEnded);
         }
         if j.host_request {
             self.out.effects.push(Effect::Done {

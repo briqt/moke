@@ -215,6 +215,10 @@ pub enum TmuxInput {
     Eof {
         scope: TmuxScope,
     },
+    /// Only the kernel reports it, for a connection it serves.
+    OtherServer {
+        scope: TmuxScope,
+    },
     Close {
         scope: TmuxScope,
     },

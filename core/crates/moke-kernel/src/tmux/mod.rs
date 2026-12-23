@@ -13,6 +13,9 @@ use crate::{
 use TmuxEffect as E;
 use TmuxInput as I;
 use moke_domain::{TmuxBinding, TmuxIntent, TmuxScope, tmux_machine::*};
+use moke_ssh::HostKeys;
+#[cfg(feature = "vt")]
+pub(crate) use ssh::Lifecycle;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{
     collections::{HashMap, VecDeque},
@@ -30,9 +33,14 @@ pub struct TmuxClaimRoute {
     pub lineage: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TmuxClaim {
-    Claimed { execution: u64 },
+    /// Whoever opens a connection for the step has to reach `server`, the one
+    /// its source is on, and no other. `None` for a step that opens none.
+    Claimed {
+        execution: u64,
+        server: Option<HostKeys>,
+    },
     Rejected,
     Stale,
 }
@@ -248,6 +256,17 @@ impl Driver {
         {
             let _ = scope;
             false
+        }
+    }
+    /// The server that a connection the kernel serves is on. Stays after its
+    /// end, until the host has closed it.
+    fn server(&self, scope: &TmuxScope) -> Option<HostKeys> {
+        #[cfg(feature = "vt")]
+        return self.native(scope)?.session.server();
+        #[cfg(not(feature = "vt"))]
+        {
+            let _ = scope;
+            None
         }
     }
     #[cfg(test)]
@@ -529,6 +548,7 @@ impl Driver {
         id: OperationId,
         route: Option<TmuxClaimRoute>,
         lineage: &AtomicU64,
+        server: Option<HostKeys>,
     ) -> TmuxClaim {
         if route
             .as_ref()
@@ -537,7 +557,7 @@ impl Driver {
             return TmuxClaim::Stale;
         }
         match self.claim_current(id, route.map(|v| v.target)) {
-            Some(execution) => TmuxClaim::Claimed { execution },
+            Some(execution) => TmuxClaim::Claimed { execution, server },
             None => TmuxClaim::Rejected,
         }
     }
@@ -685,7 +705,7 @@ mod traces {
         };
         let current = super::AtomicU64::new(2);
         assert_eq!(
-            driver.claim(id, Some(checked), &current),
+            driver.claim(id, Some(checked), &current, None),
             super::TmuxClaim::Stale
         );
         assert_eq!(driver.hub.lock().unwrap().assigned(&candidate), Some(0));

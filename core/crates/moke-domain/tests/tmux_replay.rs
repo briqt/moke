@@ -165,6 +165,87 @@ fn withdrawn_source_or_timeout_releases_the_temporary_owner_once() {
     }
 }
 
+/// What the user started from tells why, whichever connection was opened for
+/// it: one to create a session with, or the terminal that shows the result.
+#[test]
+fn a_derived_connection_that_met_another_server_says_so_at_its_origin() {
+    let mut r = prefix(CREATE, 13);
+    let (a, b) = (r.scopes["a"].clone(), r.scopes["b"].clone());
+    let batch = r.hub.dispatch(I::OtherServer { scope: b.clone() });
+    assert!(matches!(
+        batch.effects.last(),
+        Some(E::Done {
+            outcome: O::Session {
+                connection_id: None
+            },
+            ..
+        })
+    ));
+    assert!(r.hub.snapshot(&b).is_none());
+    let view = r.hub.snapshot(&a).unwrap().1;
+    assert_eq!(view.problem, Some(TmuxProblem::OtherServer));
+
+    for early in [false, true] {
+        let mut r = prefix(CHOICE, 13);
+        let (_, decoder) = r.io.remove(&("a".into(), false)).unwrap();
+        let reply = r.hub.apply(&mut decoder.prepare(Some(&frame(CHOICE, 39))));
+        let Some(E::OpenSession {
+            step,
+            target,
+            ticket,
+            ..
+        }) = reply.effects.last().cloned()
+        else {
+            panic!()
+        };
+        let origin = step.scope.clone();
+        let route = TmuxRoute {
+            stamp: origin.target_stamp.clone(),
+            epoch: origin.network_epoch,
+        };
+        assert!(r.hub.claim(step.clone(), Some(route)).accepted);
+        let scope = TmuxScope {
+            connection_id: "derived".into(),
+            ..origin.clone()
+        };
+        let connection = TmuxRegistration {
+            scope: scope.clone(),
+            host_id: "shared".into(),
+            network_id: None,
+            intent: TmuxIntent::Open {
+                target,
+                take_over: true,
+            },
+            ready: None,
+            ticket,
+            persistent: true,
+            uses_mosh: false,
+            ssh_fallback: false,
+        };
+        assert!(r.hub.dispatch(I::Register { connection }).accepted);
+        let opened = I::Opened {
+            step,
+            connection_id: Some("derived".into()),
+        };
+        let ended = I::OtherServer {
+            scope: scope.clone(),
+        };
+        let mut order = [opened, ended];
+        if early {
+            order.reverse();
+        }
+        for input in order {
+            assert!(r.hub.dispatch(input).accepted);
+        }
+        for scope in [&scope, &origin] {
+            let view = r.hub.snapshot(scope).unwrap().1;
+            assert_eq!(view.problem, Some(TmuxProblem::OtherServer));
+        }
+        let view = r.hub.snapshot(&origin).unwrap().1;
+        assert!(!view.ended() && view.current().is_some());
+    }
+}
+
 #[test]
 fn stale_candidate_cannot_commit_or_return_as_a_reuse() {
     let mut r = prefix(CHOICE, 32);

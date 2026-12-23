@@ -10,6 +10,7 @@ use moke_kernel::{
     rules::{Context as TerminalContext, InputResult, Source, Stage},
     session::{Connector, Input, Membership, Seed, Session, SshOptions, Text as TerminalText},
 };
+use moke_ssh::HostKeys;
 use std::sync::Arc;
 
 #[uniffi::remote(Enum)]
@@ -72,6 +73,9 @@ pub struct TerminalOpen {
     pub colors: Vec<i32>,
     /// Remote ports forwarded as `localhost:port` once the terminal is ready.
     pub forwards: Vec<u16>,
+    /// The only server to connect to, for a terminal opened on behalf of
+    /// another one. The claim of the step that opens it says which.
+    pub server: Option<HostKeys>,
 }
 
 #[uniffi::remote(Enum)]
@@ -182,6 +186,7 @@ impl Kernel {
             observer: spec.observer,
             observe_default: spec.observe_default,
             suppress_login: spec.suppress_login,
+            server: spec.server,
         };
         let (membership, connector) = options.link(crate::runtime::kernel().ssh.clone());
         let seed = TerminalSeed {
