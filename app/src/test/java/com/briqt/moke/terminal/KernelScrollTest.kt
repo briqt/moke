@@ -42,6 +42,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowToast
 
 /**
@@ -492,6 +493,38 @@ class KernelScrollTest {
         }
     }
 
+    /** An update often comes in pieces. They are drawn together if they come within a refresh, and a flood stays paced. */
+    @Test(timeout = 60_000) fun whatFollowsAnUpdateAtOnceDoesNotWaitForARefresh() = terminal(400) {
+        gated { gate, now ->
+            val main = shadowOf(Looper.getMainLooper())
+            var version = now.update.textVersion
+            /** Whether the frame of the next update is asked for without a refresh. */
+            suspend fun atOnce(): Boolean {
+                screen.project(gate, now.copy(update = now.update.copy(textVersion = ++version)))
+                main.idle()
+                val asked = !(DIRTY.get(screen) as Boolean)
+                if (!asked) main.idleFor(Duration.ofMillis(20))
+                val limit = System.nanoTime() + 20_000_000_000L
+                while (!settled()) {
+                    check(System.nanoTime() < limit) { "its frame" }
+                    main.idle()
+                    yield()
+                }
+                return asked
+            }
+            // A refresh comes when its time has come, and not as soon as somebody waits for it.
+            ShadowChoreographer.setPaused(true)
+            try {
+                repeat(2) {
+                    main.idleFor(Duration.ofSeconds(1))
+                    assertEquals(listOf(true, true, false, false, false), List(5) { atOnce() })
+                }
+            } finally {
+                ShadowChoreographer.setPaused(false)
+            }
+        }
+    }
+
     /** Shows the terminal in a view of a window. */
     private suspend fun Hand.shown(test: suspend (TerminalView) -> Unit) {
         val window = Robolectric.buildActivity(Activity::class.java).setup()
@@ -650,4 +683,5 @@ class KernelScrollTest {
 
 private const val ROWS = 12
 private val FETCHING = KernelScreen::class.java.getDeclaredField("fetching").apply { isAccessible = true }
+private val DIRTY = KernelScreen::class.java.getDeclaredField("dirty").apply { isAccessible = true }
 private val STATE = KernelScreen::class.java.getDeclaredField("state").apply { isAccessible = true }

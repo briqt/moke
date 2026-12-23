@@ -222,6 +222,11 @@ internal class KernelScreen(
 
     /** Completes at the display refresh after the last confirmation: at most one confirmation per refresh. */
     private var refresh: CompletableDeferred<Unit>? = null
+    /**
+     * That confirmation was the first after a rest. The next one does not wait then, so that what follows an update at
+     * once, as the rest of it does, is drawn together with it.
+     */
+    private var leading = false
     private fun paced() {
         val next = CompletableDeferred<Unit>()
         refresh = next
@@ -235,7 +240,8 @@ internal class KernelScreen(
         scope.launch {
             try {
                 while (dirty && !dead && binding > 0) {
-                    refresh?.await()
+                    val rested = refresh?.isCompleted != false
+                    if (!leading) refresh?.await()
                     if (!dirty || dead || binding <= 0) break
                     dirty = false
                     val native = handle ?: break
@@ -257,6 +263,7 @@ internal class KernelScreen(
                             reader.read(q, old) { native.framePart(it) }.also { native.confirm(it.stamp) }
                         }
                         if (owner != binding || dead) continue
+                        leading = rested
                         paced()
                         retryMillis = 16L
                         oversized = false
