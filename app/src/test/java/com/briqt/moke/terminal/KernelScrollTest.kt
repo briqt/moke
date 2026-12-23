@@ -91,6 +91,8 @@ class KernelScrollTest {
         fun number() = lines - ROWS + 1 + top + (screen.screen.historyShift - origin)
         fun right() = first() == "line ${number()}"
         fun feed(text: String) { peer.write(text.toByteArray()); peer.flush() }
+        /** The far end is gone. The screen stays, and nothing changes it any more but the test. */
+        fun end() = peer.close()
 
         private var mark = 0
         /** Ends [text] with a title of its own, which the screen has once it has all that came before. */
@@ -344,6 +346,8 @@ class KernelScrollTest {
         var confirm = CompletableDeferred(Unit)
         val asked = mutableListOf<VtFrameRequest>()
         var refuse: (VtFrameRequest) -> Boolean = { false }
+        /** So many confirmations come too late. */
+        var late = 0
         /** The thread that draws made a call for a frame itself. */
         @Volatile var onMain = false
         private fun note() { if (Looper.getMainLooper().isCurrentThread) onMain = true }
@@ -358,6 +362,10 @@ class KernelScrollTest {
         override suspend fun confirm(stamp: VtFrameStamp) {
             note()
             confirm.await()
+            if (late > 0) {
+                late--
+                throw VtException.Stale()
+            }
             real.confirm(stamp)
         }
     }
@@ -490,6 +498,19 @@ class KernelScrollTest {
             }
             assertEquals("asked once, then not again", 1, gate.asked.count(gate.refuse))
             assertNull(ShadowToast.getTextOfLatestToast())
+        }
+    }
+
+    @Test(timeout = 60_000) fun aFirstFrameConfirmedTooLateIsAskedForAgain() = terminal(400) {
+        end()
+        until("the end") { !session.session.isRunning }
+        gated { gate, _ ->
+            screen.detachView(1)
+            gate.late = 2
+            screen.viewport(2, 0, 0f)
+            soon("a frame") { screen.frame(2, 0, 0f) != null && settled() }
+            assertEquals(3, gate.asked.size)
+            assertTrue(gate.asked.all { it.binding == 2L && it.baseId == 0L })
         }
     }
 

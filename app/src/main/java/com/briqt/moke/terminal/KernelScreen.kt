@@ -292,13 +292,14 @@ internal class KernelScreen(
                                 oversized = true
                             }
                             old != null -> dirty = true
-                            failure is VtException.FrameBusy -> {
-                                // The last change may already be behind us. Retry even for a still screen.
+                            failure is VtException.FrameBusy || failure is VtException.Stale -> {
+                                // The last change may already be behind us. Retry even for a still screen, also when
+                                // the process stood still for so long that its confirmation came too late.
                                 delay(retryMillis)
                                 retryMillis = (retryMillis * 2).coerceAtMost(500L)
                                 if (owner == binding && !dead) dirty = true
                             }
-                            failure !is VtException.Stale && failure !is VtException.Bounds -> session.onEngineFailure()
+                            failure !is VtException.Bounds -> session.onEngineFailure()
                         }
                     }
                 }
