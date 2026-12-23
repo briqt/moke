@@ -40,6 +40,7 @@ import com.briqt.moke.core.uniffi.SaveEvidence
 import com.briqt.moke.core.uniffi.SaveResult
 import com.briqt.moke.core.uniffi.SaveStage
 import com.briqt.moke.core.uniffi.SftpAttrs
+import com.briqt.moke.core.uniffi.TransferLeftover
 import com.briqt.moke.data.GroupBy
 import com.briqt.moke.data.KeyboardMode
 import com.briqt.moke.data.SortBy
@@ -75,6 +76,7 @@ import com.briqt.moke.terminal.sftp.SftpAttributes
 import com.briqt.moke.terminal.sftp.TextCharset
 import com.briqt.moke.terminal.sftp.TransferStorage
 import com.briqt.moke.terminal.sftp.ViewerFormat
+import com.briqt.moke.terminal.sftp.testRow
 import com.briqt.moke.terminal.TerminalController
 import com.briqt.moke.terminal.sftp.FileOrigin
 import com.briqt.moke.ui.theme.fitting
@@ -296,6 +298,28 @@ class RecoveryUiTest {
                 assertTrue(button.config[SemanticsActions.OnClick].action!!.invoke())
             }
             assertEquals(listOf("write 7", "leave 7"), answers)
+        }
+    }
+
+    /** A file is only deleted after the user saw its own name, which its provider may have changed. */
+    @Test fun aTransferTakesItsFileAlongOnlyIfThatCanBeNamed() {
+        for ((leftover, name) in listOf(
+            TransferLeftover.OWNED to "item (1)", TransferLeftover.OWNED to null, TransferLeftover.KEPT to "item (1)",
+        )) {
+            val task = testRow("one").copy(leftover = leftover)
+            val answer = CompletableDeferred<String?>()
+            val taken = mutableListOf<Boolean>()
+            steps({ RemoveTransferDialog(task, { answer.await() }, onDismiss = {}) { taken += it } }) { rendered ->
+                val delete = leftover == TransferLeftover.OWNED && name != null
+                val asks = app.getString(R.string.files_transfer_remove)
+                assertEquals("$leftover $name", leftover != TransferLeftover.OWNED, rendered().any { it.text() == asks })
+                answer.complete(name)
+                val dialog = rendered()
+                val text = app.getString(if (delete) R.string.transfer_remove_delete else R.string.transfer_remove_keep)
+                assertTrue("$leftover $name", dialog.any { it.text() == (if (delete) name else task.name) + "\n" + text })
+                dialog.tap(R.string.files_transfer_remove)
+                assertEquals(listOf(delete), taken)
+            }
         }
     }
 

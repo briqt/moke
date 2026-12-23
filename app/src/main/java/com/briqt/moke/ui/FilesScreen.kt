@@ -677,24 +677,10 @@ fun FilesScreen(
             )
         }
         removal?.takeIf { it in tasks }?.let { task ->
-            val delete = task.leftover == TransferLeftover.OWNED
-            // The remote name may be that of another, complete file. A deletion names its own file or none.
-            var name by remember(task) { mutableStateOf(task.name.takeUnless { delete }) }
-            LaunchedEffect(task) { if (delete) name = taskFileName(task) }
-            ConfirmDialog(
-                title = stringResource(R.string.transfer_remove),
-                message = listOfNotNull(
-                    name,
-                    stringResource(if (delete) R.string.transfer_remove_delete else R.string.transfer_remove_keep),
-                ).joinToString("\n"),
-                confirmLabel = stringResource(R.string.files_transfer_remove),
-                destructive = delete,
-                onConfirm = {
-                    removal = null
-                    if (delete) onTaskDiscard(task.id) else onTaskRemove(task.id)
-                },
-                onDismiss = { removal = null },
-            )
+            RemoveTransferDialog(task, taskFileName, onDismiss = { removal = null }) { delete ->
+                removal = null
+                if (delete) onTaskDiscard(task.id) else onTaskRemove(task.id)
+            }
         }
         TransferQueueSheet(
             tasks = tasks,
@@ -714,6 +700,30 @@ fun FilesScreen(
             onDismiss = { restart = null; removal = null; showQueue = false },
         )
     }
+}
+
+/**
+ * The remote name may be that of another, complete file, so a deletion names the file it is about. If that has no name to
+ * show, only the transfer goes. The question comes with the answer, so that it does not change under a finger.
+ */
+@Composable
+internal fun RemoveTransferDialog(
+    task: TransferTask, fileName: suspend (TransferTask) -> String?, onDismiss: () -> Unit, onConfirm: (delete: Boolean) -> Unit,
+) {
+    val owned = task.leftover == TransferLeftover.OWNED
+    var name by remember(task) { mutableStateOf<String?>(null) }
+    var asks by remember(task) { mutableStateOf(!owned) }
+    LaunchedEffect(task) { if (owned) { name = fileName(task); asks = true } }
+    if (!asks) return
+    val delete = name != null
+    ConfirmDialog(
+        title = stringResource(R.string.transfer_remove),
+        message = (name ?: task.name) + "\n" + stringResource(if (delete) R.string.transfer_remove_delete else R.string.transfer_remove_keep),
+        confirmLabel = stringResource(R.string.files_transfer_remove),
+        destructive = delete,
+        onConfirm = { onConfirm(delete) },
+        onDismiss = onDismiss,
+    )
 }
 
 @androidx.compose.runtime.Stable
