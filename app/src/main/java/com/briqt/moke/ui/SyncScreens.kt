@@ -84,6 +84,7 @@ import com.briqt.moke.sync.SyncSettings
 import com.briqt.moke.sync.WebDavConfig
 import com.briqt.moke.sync.WebDavFailure
 import com.briqt.moke.ui.theme.MokeDimens
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.time.Instant
@@ -332,6 +333,7 @@ fun WebDavEditScreen(
     var showPassword by remember { mutableStateOf(false) }
     var submitted by remember { mutableStateOf(false) }
     var submitting by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf<Job?>(null) }
     var error by remember { mutableStateOf<SyncError?>(null) }
     var confirmRemove by remember { mutableStateOf(false) }
     val baseline = remember { listOf(url, username, password, directory, "", "") }
@@ -353,7 +355,9 @@ fun WebDavEditScreen(
         error = null
         if (listOf(urlError, userError, passError, syncError, confirmError).any { it != null }) return
         submitting = true
-        scope.launch {
+        val stopped = saving
+        saving = scope.launch {
+            stopped?.join()
             val dir = directory.trim().ifEmpty { WebDavConfig.DEFAULT_DIRECTORY }
             val result = onSave(WebDavConfig(url.trim(), username.trim(), password, dir), syncPassword.takeIf { needSync })
             submitting = false
@@ -371,6 +375,8 @@ fun WebDavEditScreen(
         onLeave = onClose,
         onSave = ::submit,
         submittingLabel = R.string.sync_connecting,
+        // The server may take long. The settings are stored in one write once it has answered, or not at all.
+        onStop = saving?.takeIf { it.isActive }?.let { job -> { job.cancel(); submitting = false } },
     ) { padding ->
         CenteredScrollColumn(
             contentPadding = padding,

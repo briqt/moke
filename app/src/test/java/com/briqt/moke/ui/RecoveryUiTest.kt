@@ -59,6 +59,9 @@ import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.net.TailnetDevice
 import com.briqt.moke.net.describe
+import com.briqt.moke.sync.SyncOutcome
+import com.briqt.moke.sync.SyncSettings
+import com.briqt.moke.sync.WebDavConfig
 import com.briqt.moke.terminal.HostTerminalSession
 import com.briqt.moke.terminal.PreviewTransport
 import com.briqt.moke.terminal.sftp.DecodedText
@@ -79,6 +82,7 @@ import java.io.IOException
 import java.time.Duration
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -90,6 +94,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowDialog
+import kotlinx.coroutines.CancellationException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
@@ -153,6 +158,54 @@ class RecoveryUiTest {
         fun text(code: String) = NetworkException(code, NetworkEntry(id = "n", name = "Home").summary(), "").describe(app)
         assertEquals("“Home” is temporarily unavailable. Try again shortly.", text("BUSY"))
         assertEquals("Too many networks are in use at once. Try again shortly or close some sessions.", text("LIMIT"))
+    }
+
+    /** The server may take long, so going back stops the save first and then does what it always does. */
+    @Test fun goingBackStopsASaveThatIsUnderWay() {
+        val settings = SyncSettings(WebDavConfig("https://example.invalid", "u", "p"), "backup-password")
+        for (edited in listOf(false, true)) {
+            val saves = mutableListOf<Pair<String, CompletableDeferred<SyncOutcome<Unit>>>>()
+            var stopped = 0
+            var closed = 0
+            fun back() = page.onBackPressedDispatcher.onBackPressed()
+            fun List<SemanticsNode>.save() = single { node ->
+                SemanticsActions.OnClick in node.config && nodes(node).any { it.text() in listOf(app.getString(R.string.action_save), app.getString(R.string.sync_connecting)) }
+            }
+            fun List<SemanticsNode>.saving() = SemanticsProperties.Disabled in save().config
+            steps({
+                WebDavEditScreen(settings, onSave = { config, _ ->
+                    val answer = CompletableDeferred<SyncOutcome<Unit>>()
+                    saves += config.url to answer
+                    try { answer.await() } catch (e: CancellationException) { stopped++; throw e }
+                }, onRemove = { false }, onClose = { closed++ })
+            }) { rendered ->
+                if (edited) {
+                    val url = rendered().first { it.config.getOrNull(SemanticsProperties.EditableText)?.text == "https://example.invalid" }
+                    url.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("https://other.invalid"))
+                }
+                rendered().tap(R.string.action_save)
+                assertTrue(rendered().saving())
+                back()
+                val after = rendered()
+                assertEquals(1 to 1, saves.size to stopped)
+                if (!edited) {
+                    assertEquals(1, closed)
+                    return@steps
+                }
+                // What was entered is still there, to be corrected and saved again.
+                after.tap(R.string.action_keep_editing)
+                val form = rendered()
+                assertEquals(0, closed)
+                assertFalse(form.saving())
+                assertTrue(form.any { it.config.getOrNull(SemanticsProperties.EditableText)?.text == "https://other.invalid" })
+                form.tap(R.string.action_save)
+                assertTrue(rendered().saving())
+                assertEquals("https://other.invalid", saves.last().first)
+                saves.last().second.complete(SyncOutcome.Ok(Unit))
+                rendered()
+                assertEquals(Triple(2, 1, 1), Triple(saves.size, stopped, closed))
+            }
+        }
     }
 
     /** The system enlarges small text more than large text, so a bar cannot be sized by its lines' nominal height. */

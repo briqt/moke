@@ -38,17 +38,25 @@ internal fun EditorScaffold(
     onLeave: () -> Unit,
     onSave: (() -> Unit)? = null,
     submittingLabel: Int = R.string.action_saving,
+    /** Stops the submission under way. Without it the page cannot be left until that has ended. */
+    onStop: (() -> Unit)? = null,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     var confirmLeave by remember { mutableStateOf(false) }
-    val leave = { if (!submitting) { if (dirty) confirmLeave = true else onLeave() } }
+    val held = submitting && onStop == null
+    val leave = {
+        if (!held) {
+            if (submitting) onStop?.invoke()
+            if (dirty) confirmLeave = true else onLeave()
+        }
+    }
     BackHandler(onBack = leave)
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { TopBarTitle(title) },
                 navigationIcon = {
-                    IconButton(onClick = leave, enabled = !submitting) {
+                    IconButton(onClick = leave, enabled = !held) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
                     }
                 },

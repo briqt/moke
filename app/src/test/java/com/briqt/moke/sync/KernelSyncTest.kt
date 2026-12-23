@@ -218,6 +218,61 @@ class KernelSyncTest {
         }
     }
 
+    @Test fun aSaveThatIsStoppedChangesNothingAndTheNextOneIsTaken(): Unit = runBlocking {
+        withTimeout(20_000) {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val host = app.kernelHost
+            val original = host.syncRequests
+            val sync = KernelSync(app)
+            val dir = tmp.newFolder()
+            val files = (Block.entries - Block.TRUST).associateWith { block ->
+                PreferenceDataStoreFactory.create(scope = scope) { dir.resolve("$block.preferences_pb") }
+            }
+            val saved = SyncConfigStore(files.getValue(Block.SYNC)) { it }
+            val old = WebDavConfig("https://old.invalid", "old", "old", "/old/")
+            val new = WebDavConfig("https://new.invalid", "new", "new", "/new/")
+            val asked = CompletableDeferred<Unit>()
+            val interrupted = CompletableDeferred<Unit>()
+            val answer = CompletableDeferred<Unit>()
+            host.syncRequests = SyncRequests { call, waiter ->
+                val url = JSONObject((call as SyncCall.Dav).config.decodeToString()).getString("url")
+                if (url == new.url && !answer.isCompleted) {
+                    waiter.onCancel { interrupted.complete(Unit) }
+                    asked.complete(Unit)
+                    answer.await()
+                }
+                SyncReply.Done
+            }
+            host.storeRequests = LegacyBlobs(files, app.knownHosts, { it }, { it })
+            try {
+                assertTrue(sync.testAndSave(old, "old-password") is SyncOutcome.Ok)
+                val before = saved.settings.first()
+                assertEquals(old, before?.webDav)
+                val saving = launch(Dispatchers.Default) { sync.testAndSave(new, "new-password") }
+                asked.await()
+                saving.cancelAndJoin()
+                interrupted.await()
+                // The page may save again before the host has given up the first request.
+                assertTrue(sync.testAndSave(old, null) is SyncOutcome.Ok)
+                // An answer that comes after all is not one to a save any more.
+                answer.complete(Unit)
+                assertTrue(sync.testAndSave(old, null) is SyncOutcome.Ok)
+                assertEquals(before, saved.settings.first())
+                assertTrue(sync.testAndSave(new, "new-password") is SyncOutcome.Ok)
+                assertEquals(new to "new-password", saved.settings.first()?.let { it.webDav to it.syncPassword })
+            } finally {
+                answer.complete(Unit)
+                try {
+                    finishKernelHost(host)
+                } finally {
+                    host.storeRequests = null
+                    host.syncRequests = original
+                    scope.coroutineContext.job.cancelAndJoin()
+                }
+            }
+        }
+    }
+
     @Test fun whatIsShownIsTheVersionThatIsDeleted(): Unit = runBlocking {
         withTimeout(20_000) {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
