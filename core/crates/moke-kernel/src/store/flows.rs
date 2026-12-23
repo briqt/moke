@@ -226,7 +226,7 @@ impl<B: Blobs> Flow<B> {
         let view = tokio::select! {
             biased;
             _=self.stopped()=>return Err(StoreStatus::Cancelled),
-            reply=self.store.view(self.root,names.to_vec(),false,refresh)=>reply.ok_or(StoreStatus::Busy)?,
+            reply=self.store.read_view(self.root,names.to_vec(),exec::ReadPolicy::Retry,refresh)=>reply.ok_or(StoreStatus::Busy)?,
         };
         for block in &view.blocks {
             match block.state {
