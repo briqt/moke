@@ -94,8 +94,12 @@
     <string name="sync_preview_none">Nothing to change</string>
     <string name="sync_preview_relogin">%1$s will use a different control server and must log in again on this device</string>
     <string name="sync_preview_skipped">Over the Tailscale network limit, not restored: %1$s</string>
-    <string name="sync_preview_hosts_skipped">Hosts not restored: %1$s. The network or key they use is not on this device, or is not the one in the backup.</string>
-    <string name="sync_preview_hosts_skipped_select">To restore them too, select “Networks” and “SSH keys”.</string>
+    <string name="sync_preview_hosts_skipped">Hosts not restored: %1$s. Check that their jump host, network, and key are available.</string>
+    <plurals name="sync_preview_fingerprints_skipped">
+        <item quantity="one">%d fingerprint is not restored: its network is not on this device, or is not the one in the backup.</item>
+        <item quantity="other">%d fingerprints are not restored: their networks are not on this device, or are not the ones in the backup.</item>
+    </plurals>
+    <string name="sync_preview_select_more">Select “Networks” and “SSH keys” as well to restore some of what is left out.</string>
     <plurals name="sync_preview_dangling_keys">
         <item quantity="one">%d host uses a key that is not on this device. Choose a key for it after restoring.</item>
         <item quantity="other">%d hosts use keys that are not on this device. Choose a key for them after restoring.</item>
@@ -125,7 +129,7 @@
     <string name="sync_result_line_skipped">%1$s: not written; %2$s</string>
     <string name="sync_result_line_failed">%1$s: could not be written</string>
     <string name="sync_reason_stale">local data changed after the preview</string>
-    <string name="sync_reason_dependency">a network or key it relies on is not on this device, or is not the one in the backup</string>
+    <string name="sync_reason_dependency">a jump host, network, or key it relies on is not available, or is not the one in the backup</string>
     <string name="sync_reason_capacity">the tailnet limit was reached</string>
     <string name="sync_reason_cleanup">some networks could not be cleaned up on this device, so their changes were not applied</string>
     <string name="sync_reason_layout">the group layout could not be saved</string>

@@ -363,17 +363,17 @@ class NetworkConfirmationTest {
 
     /** Also when nothing else would change, or the page would claim there is nothing to say. */
     @Test(timeout = 60_000)
-    fun aRestoreNamesTheHostsItLeavesOut(): Unit = runBlocking {
-        val file = BackupFile(OperationId(1uL, 1uL), 1uL, 1, 0, 1, 0, 0)
-        val all = RestoreCategory.entries.toSet()
-        for (categories in listOf(setOf(RestoreCategory.HOSTS), all)) page({
+    fun aRestoreNamesWhatItLeavesOut(): Unit = runBlocking {
+        val file = BackupFile(OperationId(1uL, 1uL), 1uL, 1, 0, 1, 2, 0)
+        for (selectable in listOf(true, false)) page({
             BackupScreen(
                 backup = RemoteBackup(RemoteFile("backup", 1, null), null),
                 onDownload = { SyncOutcome.Ok(Downloaded(it, ByteArray(0))) }, onDecrypt = { _, _ -> OpenOutcome.Ready(file) }, onRelease = {},
                 onPlan = { _, categories, _ ->
                     SyncOutcome.Ok(BackupPreview(file, categories, JSONObject("""{"preview":1,"settings":false,"keysRequired":false,
-                        "networksRequired":false,"danglingKeys":0,"danglingNetworks":0,
-                        "hosts":{"added":[],"updated":0,"removed":[],"skipped":["Router"],"layoutChanged":false}}""")))
+                        "networksRequired":false,"danglingKeys":0,"danglingNetworks":0,"selectable":$selectable,
+                        "hosts":{"added":[],"updated":0,"removed":[],"skipped":["Router"],"layoutChanged":false},
+                        "fingerprints":{"added":0,"updated":0,"removed":0,"skipped":2}}""")))
                 },
                 liveSessionsUsing = { 0 }, fileNetworks = emptySet(),
                 run = null, busy = null, onStartRestore = { false }, onClearRun = {}, onDelete = { null },
@@ -382,7 +382,8 @@ class NetworkConfirmationTest {
             )
         }) {
             until { nodes -> nodes.show(app.localized(R.string.sync_preview_hosts_skipped, "Router")) }
-            assertEquals(categories != all, shown().show(app.localized(R.string.sync_preview_hosts_skipped_select)))
+            assertTrue(shown().show(app.resources.getQuantityString(R.plurals.sync_preview_fingerprints_skipped, 2, 2)))
+            assertEquals(selectable, shown().show(app.localized(R.string.sync_preview_select_more)))
         }
     }
 

@@ -5,6 +5,7 @@
 
 use crate::restore_apply::blocked_in_preview;
 use std::collections::{HashMap, HashSet};
+use zeroize::Zeroize;
 
 impl std::fmt::Debug for RestoreKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -197,10 +198,13 @@ pub struct RestoreFingerprintPlan {
     pub upserts: HashMap<String, String>,
     pub added: i32,
     pub updated: i32,
+    /// Records of the backup that would change something here but stay out, because the network
+    /// they were made in would not be the one on this device.
+    pub skipped: i32,
     pub removed_keys: Vec<String>,
 }
 
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct RestoreChanges {
     pub hosts: Option<RestoreHostPlan>,
     pub keys: Option<RestoreKeyPlan>,
@@ -208,6 +212,88 @@ pub struct RestoreChanges {
     pub fingerprints: Option<RestoreFingerprintPlan>,
     pub dangling_keys: i32,
     pub dangling_networks: i32,
+    /// Some of what is skipped would be restored along with the networks and keys of the backup.
+    pub selectable: bool,
+}
+
+fn wipe_hosts(rows: &mut [RestoreHost]) {
+    for row in rows {
+        row.username.zeroize();
+        row.password.zeroize();
+        row.private_key_pem.zeroize();
+        row.passphrase.zeroize();
+        row.startup_command.zeroize();
+        row.login_command.zeroize();
+        row.forward_ports.zeroize();
+    }
+}
+
+fn wipe_keys(rows: &mut [RestoreKey]) {
+    for row in rows {
+        row.private_key_pem.zeroize();
+        row.passphrase.zeroize();
+        row.public_key.zeroize();
+    }
+}
+
+fn wipe_networks(rows: &mut [RestoreNetwork]) {
+    for row in rows {
+        row.username.zeroize();
+        row.password.zeroize();
+        row.control_url.zeroize();
+        row.extra_ca_pem.zeroize();
+    }
+}
+
+/// Only the fields that hold credentials.
+impl Zeroize for RestoreSnapshot {
+    fn zeroize(&mut self) {
+        wipe_hosts(&mut self.hosts);
+        wipe_networks(&mut self.networks);
+        wipe_keys(&mut self.keys);
+    }
+}
+
+impl RestoreChanges {
+    /// How many hosts and fingerprints stay out for what they rely on.
+    fn skipped(&self) -> usize {
+        self.hosts.as_ref().map_or(0, |p| p.skipped.len())
+            + self.fingerprints.as_ref().map_or(0, |p| p.skipped as usize)
+    }
+}
+
+/// Only the fields that hold credentials, including the copies in the change lists.
+impl Zeroize for RestoreChanges {
+    fn zeroize(&mut self) {
+        if let Some(p) = &mut self.hosts {
+            for rows in [
+                &mut p.result,
+                &mut p.added,
+                &mut p.updated,
+                &mut p.removed,
+                &mut p.skipped,
+            ] {
+                wipe_hosts(rows);
+            }
+        }
+        if let Some(p) = &mut self.keys {
+            for rows in [&mut p.result, &mut p.added, &mut p.updated, &mut p.removed] {
+                wipe_keys(rows);
+            }
+        }
+        if let Some(p) = &mut self.networks {
+            for rows in [
+                &mut p.result,
+                &mut p.added,
+                &mut p.updated,
+                &mut p.removed,
+                &mut p.identity_reset,
+                &mut p.skipped,
+            ] {
+                wipe_networks(rows);
+            }
+        }
+    }
 }
 
 const MAX_TAILNET_ENTRIES: usize = 8;
@@ -682,18 +768,35 @@ fn plan_fingerprints(
         .cloned()
         .collect();
     removed_keys.sort_unstable();
-    let added = remapped.keys().filter(|k| !local.contains_key(*k)).count() as i32;
-    let updated = remapped
-        .iter()
-        .filter(|(k, v)| local.get(*k).is_some_and(|old| old != *v))
-        .count() as i32;
     let result = reconcile_fingerprints(local, &remapped, &removed_keys);
-    RestoreFingerprintPlan {
+    let mut plan = RestoreFingerprintPlan {
         result,
         upserts: remapped,
-        added,
-        updated,
+        added: 0,
+        updated: 0,
+        skipped: 0,
         removed_keys,
+    };
+    count_fingerprints(&mut plan, local, &[]);
+    plan
+}
+
+/// The records in `blocked` stay in the plan, or a replacement would take them for ones the backup
+/// does not have and remove them. Applying it holds them back.
+fn count_fingerprints(plan: &mut RestoreFingerprintPlan, local: &Mapping, blocked: &[String]) {
+    (plan.added, plan.updated, plan.skipped) = (0, 0, 0);
+    for (key, value) in &plan.upserts {
+        let old = local.get(key);
+        if old == Some(value) {
+            continue;
+        }
+        *(if blocked.contains(key) {
+            &mut plan.skipped
+        } else if old.is_some() {
+            &mut plan.updated
+        } else {
+            &mut plan.added
+        }) += 1;
     }
 }
 
@@ -713,14 +816,14 @@ pub fn restore_plan(
     let hosts = opts
         .hosts
         .then(|| plan_hosts(file, local, &km, &nm, opts.replace, &[]));
-    let fingerprints = opts.fingerprints.then(|| {
-        let local = local
-            .fingerprints
-            .iter()
-            .map(|f| (f.key.clone(), f.value.clone()))
-            .collect();
-        plan_fingerprints(&file.fingerprints, &local, &nm, opts.replace)
-    });
+    let trusted: Mapping = local
+        .fingerprints
+        .iter()
+        .map(|f| (f.key.clone(), f.value.clone()))
+        .collect();
+    let fingerprints = opts
+        .fingerprints
+        .then(|| plan_fingerprints(&file.fingerprints, &trusted, &nm, opts.replace));
     let mut changes = RestoreChanges {
         hosts,
         keys,
@@ -728,12 +831,30 @@ pub fn restore_plan(
         fingerprints,
         dangling_keys: 0,
         dangling_networks: 0,
+        selectable: false,
     };
     // Applying the plan holds these back in any case. The preview says so instead of counting them.
-    let skipped = blocked_in_preview(&changes, file, local).host_ids;
-    if !skipped.is_empty() {
-        let replan = |_| plan_hosts(file, local, &km, &nm, opts.replace, &skipped);
-        changes.hosts = changes.hosts.map(replan);
+    let blocked = blocked_in_preview(&changes, file, local);
+    if !blocked.host_ids.is_empty() {
+        let next = plan_hosts(file, local, &km, &nm, opts.replace, &blocked.host_ids);
+        let mut first = RestoreChanges {
+            hosts: changes.hosts.replace(next),
+            ..Default::default()
+        };
+        first.zeroize();
+    }
+    if let Some(plan) = &mut changes.fingerprints {
+        count_fingerprints(plan, &trusted, &blocked.fingerprint_keys);
+    }
+    if changes.skipped() > 0 && !(opts.networks && opts.keys) {
+        let wider = RestoreOptions {
+            networks: true,
+            keys: true,
+            ..opts.clone()
+        };
+        let mut wider = restore_plan(file, local, &wider);
+        changes.selectable = wider.skipped() < changes.skipped();
+        wider.zeroize();
     }
     let RestoreChanges {
         hosts,
@@ -1127,6 +1248,7 @@ mod tests {
                 let hosts = plan.hosts.unwrap();
                 assert!(hosts.removed.is_empty(), "{case}");
                 assert_eq!(plan.dangling_networks, 0, "{case}");
+                assert_eq!(plan.selectable, !hosts.skipped.is_empty(), "{case}");
                 // One more entry only for another account, however often it was made.
                 if let Some(networks) = &plan.networks {
                     let added = networks.added.iter().map(|n| n.name.as_str());
@@ -1156,6 +1278,109 @@ mod tests {
                     assert_eq!(restore_networks_required(&file, &local), id != "ours");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn fingerprints_of_another_account_are_neither_counted_nor_removed() {
+        let trust = |rows: &[(&str, &str)]| {
+            rows.iter()
+                .map(|(key, value)| RestoreFingerprint {
+                    key: (*key).into(),
+                    value: (*value).into(),
+                })
+                .collect::<Vec<_>>()
+        };
+        for (id, replace) in [("ours", false), ("ours", true), ("theirs", false)] {
+            let mut file = snapshot();
+            file.networks = vec![proxy("ours", "alice")];
+            file.fingerprints = trust(&[
+                ("ours/new:22", "a"),
+                ("ours/changed:22", "a"),
+                ("ours/same:22", "a"),
+                ("direct:22", "a"),
+            ]);
+            let mut local = snapshot();
+            local.networks = vec![proxy(id, "bob")];
+            local.fingerprints = trust(&[
+                ("ours/changed:22", "b"),
+                ("ours/same:22", "a"),
+                ("ours/gone:22", "b"),
+            ]);
+            let plan = |networks| {
+                let opts = RestoreOptions {
+                    replace,
+                    hosts: false,
+                    networks,
+                    keys: false,
+                    fingerprints: true,
+                    default_device_name: String::new(),
+                };
+                restore_plan(&file, &local, &opts)
+            };
+            let counts = |plan: &RestoreChanges| {
+                let p = plan.fingerprints.as_ref().unwrap();
+                (p.added, p.updated, p.skipped)
+            };
+            let alone = plan(false);
+            assert_eq!(counts(&alone), (1, 0, 2), "{id} {replace}");
+            assert!(alone.selectable);
+            let both = plan(true);
+            assert_eq!(counts(&both), (2, 1, 0), "{id} {replace}");
+            assert!(!both.selectable);
+            // Only what the backup does not have goes, and a record held back keeps its value.
+            let p = alone.fingerprints.unwrap();
+            let removed: &[&str] = if replace { &["ours/gone:22"] } else { &[] };
+            assert_eq!(p.removed_keys, removed);
+            let blocked = ["ours/new:22".into(), "ours/changed:22".into()];
+            let map: Mapping = local
+                .fingerprints
+                .iter()
+                .map(|f| (f.key.clone(), f.value.clone()))
+                .collect();
+            let next = crate::restore_apply::apply_fingerprint_plan(
+                &map,
+                &map,
+                &p.upserts,
+                &p.removed_keys,
+                &blocked,
+            );
+            assert_eq!(next.result["ours/changed:22"], "b");
+            assert!(!next.result.contains_key("ours/new:22"));
+            assert_eq!(next.result.contains_key("ours/gone:22"), !replace);
+        }
+    }
+
+    #[test]
+    fn selecting_more_is_only_suggested_where_it_helps() {
+        let options = RestoreOptions {
+            replace: false,
+            hosts: true,
+            networks: false,
+            keys: false,
+            fingerprints: false,
+            default_device_name: String::new(),
+        };
+        let full: Vec<_> = (0..8)
+            .map(|i| tailnet(&i.to_string(), &format!("group{i}")))
+            .collect();
+        for (network, jump, local, helps) in [
+            ("ours", "", vec![], true),
+            // The jump host is in neither place.
+            ("ours", "nowhere", vec![], false),
+            // The backup does not have the network either.
+            ("lost", "", vec![], false),
+            // There is no room for one more.
+            ("extra", "", full, false),
+        ] {
+            let mut file = snapshot();
+            file.networks = vec![proxy("ours", "alice"), tailnet("extra", "extra")];
+            file.hosts = vec![telnet("h", network, jump)];
+            let mut here = snapshot();
+            here.networks = local;
+            let plan = restore_plan(&file, &here, &options);
+            assert_eq!(plan.hosts.unwrap().skipped.len(), 1);
+            assert_eq!(plan.selectable, helps, "{network} {jump}");
         }
     }
 
