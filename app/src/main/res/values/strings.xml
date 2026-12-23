@@ -270,7 +270,13 @@
     <string name="about_share_chooser">Share Moke</string>
     <string name="about_share_text">Moke · 墨客, an open-source SSH / mosh terminal for Android\n%1$s</string>
     <string name="licenses_header">Open source &amp; licenses</string>
-    <string name="licenses_body">Moke is built on several open-source projects; see the project THIRD_PARTY_NOTICES for the full license list.</string>
+    <string name="licenses_body">Moke is released under GPL-3.0-or-later and includes the third-party components below.</string>
+    <string name="licenses_app">App and fonts</string>
+    <string name="licenses_terminal">Terminal engine</string>
+    <string name="licenses_core">Core library</string>
+    <string name="licenses_network">Built-in network</string>
+    <string name="licenses_viewer">File viewer</string>
+    <string name="licenses_unreadable">These licenses could not be read.</string>
 
     <!-- ViewModel / 数据 -->
     <string name="license_local">Local</string>

@@ -264,7 +264,13 @@
     <string name="about_share_chooser">分享墨客</string>
     <string name="about_share_text">推荐一个开源的 Android SSH / mosh 终端：Moke · 墨客\n%1$s</string>
     <string name="licenses_header">开源与许可</string>
-    <string name="licenses_body">本应用基于多个开源项目构建，完整许可清单见项目 THIRD_PARTY_NOTICES。</string>
+    <string name="licenses_body">本应用以 GPL-3.0-or-later 发布，包含以下第三方组件。</string>
+    <string name="licenses_app">应用与字体</string>
+    <string name="licenses_terminal">终端引擎</string>
+    <string name="licenses_core">核心库</string>
+    <string name="licenses_network">内置网络</string>
+    <string name="licenses_viewer">文件查看器</string>
+    <string name="licenses_unreadable">无法读取这部分许可文本。</string>
 
     <!-- ViewModel / 数据 -->
     <string name="license_local">本地</string>

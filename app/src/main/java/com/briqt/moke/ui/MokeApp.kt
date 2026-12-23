@@ -76,6 +76,7 @@ sealed interface Screen {
     data object ExtraKeysSettings : Screen
     data object Fonts : Screen
     data object About : Screen
+    data object Licenses : Screen
     data class Diagnostics(val initialReportId: String? = null, val back: Screen = About) : Screen
 
     /** 设置 → 网络（tailnet 与代理）。 */
@@ -231,7 +232,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
             is Screen.TerminalSettings -> com.briqt.moke.diag.Breadcrumb.TERMINAL_SETTINGS
             is Screen.ExtraKeysSettings -> com.briqt.moke.diag.Breadcrumb.EXTRA_KEYS_SETTINGS
             is Screen.Fonts -> com.briqt.moke.diag.Breadcrumb.FONTS
-            is Screen.About -> com.briqt.moke.diag.Breadcrumb.ABOUT
+            is Screen.About, is Screen.Licenses -> com.briqt.moke.diag.Breadcrumb.ABOUT
             is Screen.Diagnostics -> com.briqt.moke.diag.Breadcrumb.DIAGNOSTICS
             is Screen.Networks -> com.briqt.moke.diag.Breadcrumb.NETWORKS
             is Screen.NetworkEdit -> com.briqt.moke.diag.Breadcrumb.NETWORK_EDIT
@@ -454,6 +455,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
             is Screen.Appearance -> { screen = Screen.Home; homeTab = HomeTab.Settings }
             is Screen.TerminalSettings -> { screen = Screen.Home; homeTab = HomeTab.Settings }
             is Screen.About -> { screen = Screen.Home; homeTab = HomeTab.Settings }
+            is Screen.Licenses -> screen = Screen.About
             is Screen.Diagnostics -> {
                 returnTo((screen as Screen.Diagnostics).back)
             }
@@ -1133,8 +1135,11 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
             onIncludePrerelease = { vm.setIncludePrerelease(it) },
             crashReportCount = crashReports.size,
             onOpenDiagnostics = { screen = Screen.Diagnostics(back = Screen.About) },
+            onOpenLicenses = { screen = Screen.Licenses },
             onBack = { screen = Screen.Home; homeTab = HomeTab.Settings },
         )
+
+        is Screen.Licenses -> LicensesScreen(onBack = { screen = Screen.About })
 
         is Screen.Diagnostics -> DiagnosticsScreen(
             reports = crashReports,

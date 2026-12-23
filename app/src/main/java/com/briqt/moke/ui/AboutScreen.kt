@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.RateReview
 import androidx.compose.material.icons.filled.Share
@@ -71,6 +72,7 @@ fun AboutScreen(
     onIncludePrerelease: (Boolean) -> Unit = {},
     crashReportCount: Int = 0,
     onOpenDiagnostics: () -> Unit = {},
+    onOpenLicenses: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -191,6 +193,13 @@ fun AboutScreen(
                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(UpdateChecker.REPO_URL)))
                         }
                     },
+                )
+
+                NavRow(
+                    Icons.Filled.Description,
+                    stringResource(R.string.licenses_header),
+                    "GPL-3.0-or-later",
+                    onClick = onOpenLicenses,
                 )
             }
 
