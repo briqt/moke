@@ -73,6 +73,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -782,8 +783,10 @@ fun SliderSettingRow(
     onMinus: () -> Unit,
     onPlus: () -> Unit,
 ) {
+    // The slider says both the name and the value.
     val name: @Composable (Modifier) -> Unit = {
-        Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface, modifier = it)
+        Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface,
+            modifier = it.semantics { hideFromAccessibility() })
     }
     val number: @Composable () -> Unit = {
         Text(
@@ -792,7 +795,7 @@ fun SliderSettingRow(
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = androidx.compose.ui.text.style.TextAlign.End,
-            modifier = Modifier.widthIn(min = 36.dp),
+            modifier = Modifier.widthIn(min = 36.dp).semantics { hideFromAccessibility() },
         )
     }
     val controls: @Composable RowScope.(Modifier) -> Unit = { button ->

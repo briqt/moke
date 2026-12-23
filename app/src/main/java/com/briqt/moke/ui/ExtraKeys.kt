@@ -101,6 +101,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
@@ -1032,6 +1033,10 @@ fun TextBlockComposer(
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val requestKeyboard by rememberUpdatedState(onKeyboardRequest)
+    val rowHeight = 36.dp.fitting(MaterialTheme.typography.labelLarge, around = 12.dp)
+    // In a low window a long text leaves room for both rows of buttons, the bars and a few lines of the terminal.
+    // Without it the send buttons end up below the edge.
+    val tallest = (LocalWindowInfo.current.containerDpSize.height - rowHeight * 2 - 160.dp).coerceIn(40.dp, 120.dp)
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth().topHairline()) {
         CenteredItem(
             maxWidth = MokeDimens.terminalControlsMaxWidth,
@@ -1051,7 +1056,7 @@ fun TextBlockComposer(
                     )
                     TextButton(
                         onClick = { onValueChange("") },
-                        modifier = Modifier.height(36.dp.fitting(MaterialTheme.typography.labelLarge, around = 12.dp)),
+                        modifier = Modifier.height(rowHeight),
                         contentPadding = PaddingValues(horizontal = 8.dp),
                     ) { Text(stringResource(R.string.composer_clear)) }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
@@ -1064,7 +1069,7 @@ fun TextBlockComposer(
                     onValueChange = onValueChange,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 40.dp, max = 120.dp)
+                        .heightIn(min = 40.dp, max = tallest)
                         .focusRequester(focusRequester)
                         .pointerInput(Unit) {
                             awaitEachGesture {
@@ -1085,12 +1090,12 @@ fun TextBlockComposer(
                     Spacer(Modifier.weight(1f))
                     FilledTonalButton(
                         onClick = { onSend(value, false) },
-                        modifier = Modifier.height(36.dp.fitting(MaterialTheme.typography.labelLarge, around = 12.dp)),
+                        modifier = Modifier.height(rowHeight),
                         contentPadding = PaddingValues(horizontal = 12.dp),
                     ) { Text(stringResource(R.string.composer_send)) }
                     Button(
                         onClick = { onSend(value, true) },
-                        modifier = Modifier.height(36.dp.fitting(MaterialTheme.typography.labelLarge, around = 12.dp)),
+                        modifier = Modifier.height(rowHeight),
                         contentPadding = PaddingValues(horizontal = 12.dp),
                     ) { Text(stringResource(R.string.composer_send_enter)) }
                 }

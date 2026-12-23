@@ -54,6 +54,7 @@ import com.briqt.moke.data.summary
 import com.briqt.moke.net.NetworkException
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
+import com.briqt.moke.net.TailnetDevice
 import com.briqt.moke.net.describe
 import com.briqt.moke.terminal.HostTerminalSession
 import com.briqt.moke.terminal.PreviewTransport
@@ -71,6 +72,7 @@ import com.briqt.moke.terminal.TerminalController
 import com.briqt.moke.terminal.sftp.FileOrigin
 import com.briqt.moke.ui.theme.fitting
 import com.termux.view.TerminalView
+import java.io.IOException
 import java.time.Duration
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
@@ -485,6 +487,45 @@ class RecoveryUiTest {
         assertEquals(4, sent.size)
     }
 
+    private fun devicePicker(fails: () -> Boolean, script: (rendered: () -> List<SemanticsNode>) -> Unit) = steps({
+        TailnetDevicePicker(tailnet.summary(), load = {
+            if (fails()) throw IOException("offline")
+            List(40) { TailnetDevice("$it", "device-$it", "device-$it.example.", listOf("100.64.0.$it"), "linux", online = true, tailscaleSsh = false) }
+        }, onSelect = { error("Unexpected choice") }, onOpenNetwork = {}, onDismiss = {})
+    }, script)
+    private fun List<SemanticsNode>.scrollTo(index: Int) =
+        assertTrue(single { SemanticsActions.ScrollToIndex in it.config }.config[SemanticsActions.ScrollToIndex].action!!.invoke(index))
+    /** The height in dp of what is visible of the button. */
+    private fun List<SemanticsNode>.visible(label: Int): Float = filter { node ->
+        SemanticsActions.OnClick in node.config && nodes(node).any { it.text() == app.getString(label) }
+    }.maxOfOrNull { it.boundsInRoot.height / app.resources.displayMetrics.density } ?: 0f
+
+    @Test @Config(qualifiers = "w360dp-h780dp") fun aRefreshThatFailedShowsWhyThoughTheDevicesWereScrolled() {
+        var fails = false
+        devicePicker({ fails }) { rendered ->
+            rendered().scrollTo(30)
+            assertTrue(rendered().none { it.text() == app.getString(R.string.tailnet_devices_scope) })
+            fails = true
+            val refresh = rendered().single {
+                SemanticsActions.OnClick in it.config && it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf(app.getString(R.string.action_refresh))
+            }
+            assertTrue(refresh.config[SemanticsActions.OnClick].action!!.invoke())
+            val all = rendered()
+            val reason = all.single { it.text() == app.getString(R.string.tailnet_devices_error) }
+            assertTrue(generateSequence(reason) { it.parent }.any { SemanticsProperties.LiveRegion in it.config })
+            assertTrue(all.any { it.text() == app.getString(R.string.tailnet_devices_stale) })
+            assertTrue(all.visible(R.string.action_retry) >= 40f)
+        }
+    }
+
+    /** As little as a keyboard leaves in landscape. */
+    @Test @Config(qualifiers = "w640dp-h180dp") fun aLowDeviceListScrollsToTheWayOut() {
+        devicePicker({ true }) { rendered ->
+            rendered().scrollTo(2)
+            assertTrue("${rendered().visible(R.string.action_retry)}", rendered().visible(R.string.action_retry) >= 40f)
+        }
+    }
+
     /** A saved fingerprint outlives its network, whose ID means nothing to the user. */
     @Test fun aFingerprintOfADeletedNetworkIsNamedByItsAddress() {
         val host = Host(host = "server", username = "me", networkId = "gone-id")
@@ -494,6 +535,15 @@ class RecoveryUiTest {
             rendered().tap(R.string.hostkey_clear)
             val question = app.getString(R.string.hostkey_clear_confirm, "server:22 · " + app.getString(R.string.network_missing_option))
             assertTrue(rendered().any { it.text() == question })
+        }
+    }
+
+    /** Otherwise the send buttons end up below the edge of a small split screen. */
+    @Test @Config(qualifiers = "w360dp-h300dp") fun aLongTextLeavesRoomForTheTerminalInALowWindow() {
+        screen({ TextBlockComposer(List(20) { "line $it" }.joinToString("\n"), {}, {}, { _, _ -> }) }) { all ->
+            val send = all.single { node -> SemanticsActions.OnClick in node.config && nodes(node).any { it.text() == app.getString(R.string.composer_send_enter) } }
+            val bottom = (send.positionInRoot.y + send.size.height) / app.resources.displayMetrics.density
+            assertTrue("$bottom", bottom in 100f..300f - 44 - 24 - 68)
         }
     }
 
