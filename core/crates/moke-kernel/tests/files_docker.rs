@@ -584,6 +584,7 @@ fn transfer_resumes_after_abort_through_the_same_descriptor(){
     std::fs::write(&source,vec![b'a';len]).unwrap();
     fixture.run(async{
         let home=fixture.page.home().await.unwrap();
+        let server=Some(fixture.page.list(home.clone()).await.unwrap().server);
         let path=format!("{home}/resume-{}",fixture.root.instance);
         let root=OperationId{serial:7,..fixture.root};
         let binding=OperationId{serial:8,..root};
@@ -595,7 +596,7 @@ fn transfer_resumes_after_abort_through_the_same_descriptor(){
             name:"resume".into(),uri:source.display().to_string(),tree:String::new(),actual_tree:None,
             total:Some(len as i64),done:0,state:State::Queued,error:None,size:None,modified:None,
             verified:false,uid:None,gid:None,append:true,created:0,
-            destination:Some(transfer_destination(target().host.endpoint,None,None)),restart:None,
+            destination:Some(transfer_destination(target().host.endpoint,None,None)),server,restart:None,
         };
         files.enqueue(queue.run,vec![(row,None)],None).unwrap();
         for pass in 0..2{

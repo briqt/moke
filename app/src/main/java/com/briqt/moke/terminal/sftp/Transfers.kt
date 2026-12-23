@@ -1,6 +1,7 @@
 package com.briqt.moke.terminal.sftp
 
 import android.net.Uri
+import com.briqt.moke.core.uniffi.HostKeys
 import com.briqt.moke.core.uniffi.TransferDiscard
 import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.Route
@@ -23,11 +24,13 @@ internal interface Transfers {
     val networks: StateFlow<Set<String>>
     val storage: StateFlow<TransferStorage>
     val uploadCompletions: Flow<UploadCompletion>
+    /** To [server] only, however long the upload waits. */
     suspend fun enqueueUpload(
         host: HostSummary, uris: List<Uri>, remoteDir: String,
-        names: List<String>? = null, destination: UploadDestination,
+        names: List<String>? = null, destination: UploadDestination, server: HostKeys,
         confirmed: Map<String, SftpAttributes> = emptyMap(), current: () -> Boolean = { true },
     ): EnqueueResult
+    /** From the server of [entry] only. */
     suspend fun enqueueDownload(host: HostSummary, entry: RemoteEntry, treeUri: Uri?, destination: UploadDestination): EnqueueResult
     suspend fun retry(id: String, restartId: Long? = null)
     fun retryStorage()

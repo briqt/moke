@@ -17,6 +17,7 @@ internal interface TransferStrings {
     fun downloadDestinationChanged(): String
     fun downloadDestinationUnverified(): String
     fun destinationChanged(): String
+    fun otherServer(): String
     fun remoteChanged(): String
     fun remoteMissing(): String
     fun localUnwritable(): String
@@ -36,6 +37,7 @@ internal class TransferMessages(private val context: Context) : TransferStrings 
     override fun downloadDestinationChanged(): String = context.localized(R.string.transfer_download_destination_changed)
     override fun downloadDestinationUnverified(): String = context.localized(R.string.transfer_download_destination_unverified)
     override fun destinationChanged(): String = context.localized(R.string.transfer_destination_changed)
+    override fun otherServer(): String = context.localized(R.string.transfer_other_server)
     override fun remoteChanged(): String = context.localized(R.string.transfer_source_changed)
     override fun remoteMissing(): String = context.localized(R.string.transfer_remote_missing)
     override fun localUnwritable(): String = context.localized(R.string.transfer_local_unwritable)

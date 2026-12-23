@@ -4,13 +4,13 @@
 //! A queue run has one checkpoint writer and one current attempt. A cancelled
 //! attempt can drain in parallel, keeping its destination and quota until exit.
 use super::{
-    FileError, LocalRefusal, Registry,
+    Dialed, FileError, LocalRefusal, Registry,
     attach::Sources,
     checkpoint,
     local::{CreateKind, HostFiles, OpenMode, Opened},
     queue::{Discard, Discarded, Extent, Failure, Job, Removal, Row, Storage, Ticket, extent},
     registry::Stamp,
-    remote::{Dialer, Remote, RemoteFile, SshHandshake, Stop, connect_owned},
+    remote::{Dialer, Remote, RemoteFile, SshHandshake, Stop, connect_expecting},
     targets::{Evidence, Key, Operation, Outcome, Purpose, Refused},
 };
 use crate::{
@@ -27,7 +27,7 @@ use moke_domain::{
     TransferPlan, TransferResult as ResultKind, TransferSource, TransferStage, UPLOAD_BATCH_BYTES,
     finish_transfer, plan_transfer, transfer_authorized,
 };
-use moke_ssh::{SftpAttrs, SshError};
+use moke_ssh::{HostKeys, SftpAttrs, SshError};
 use std::{
     io::{Read, Seek, SeekFrom, Write},
     sync::Arc,
@@ -548,7 +548,13 @@ async fn acquire(kernel: &'static Kernel, source: OperationId, job: Job) {
         pools: &kernel.pools,
         started: Instant::now(),
     };
-    let (result, observed) = match connect_owned(&owner, &connector, &Stop::default()).await {
+    let server = row.server.as_ref();
+    let dialed = connect_expecting(&owner, &connector, &Stop::default(), server).await;
+    let (result, observed) = match dialed {
+        Err(Dialed {
+            error: SshError::OtherHostKey,
+            ..
+        }) => (Err(Error::Reason(Failure::OtherServer)), None),
         Err(d) => (
             Err(Error::File(FileError::Connect {
                 error: d.error,
@@ -985,7 +991,22 @@ impl Temporary {
 }
 
 impl Attempt<'_> {
+    /// Before anything is read or written: a task stays with its server.
+    fn keep_to(&self, reached: HostKeys) -> ResultOf<()> {
+        let row = &self.job.row;
+        let jump = row.destination.as_ref().is_some_and(|d| d.jump.is_some());
+        match &row.server {
+            Some(server) if server.same_servers(&reached) => Ok(()),
+            Some(_) => Err(Error::Reason(Failure::OtherServer)),
+            None if reached.complete(jump) => self.update(|e| e.row.server = Some(reached)),
+            None => Err(unverified()),
+        }
+    }
+
     async fn execute(&self, remote: &impl Remote) -> (ResultOf<i64>, Option<SftpAttrs>) {
+        if let Err(error) = self.keep_to(remote.host_keys()) {
+            return (Err(error), None);
+        }
         if !self.job.row.upload {
             let result = tokio::select! {
                 biased;
@@ -1051,6 +1072,7 @@ impl Attempt<'_> {
         let path = &row.path;
         self.claim(Key::remote(
             row.destination.clone().ok_or_else(unverified)?,
+            remote.host_keys().target,
             path,
         ))
         .await?;

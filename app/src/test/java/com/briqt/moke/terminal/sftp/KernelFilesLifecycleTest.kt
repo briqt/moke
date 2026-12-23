@@ -62,7 +62,7 @@ class KernelFilesLifecycleTest {
         val kernel = app.kernelHost
         val (root, queue) = kernel.submit(KernelOwner()) { _, op -> op to startTransfers(op, "") }
         try {
-            val row = testRow("first").copy(localUri = "", done = 0, state = TransferState.QUEUED).row()
+            val row = testRow("first").copy(localUri = "", done = 0, state = TransferState.QUEUED).row(server = anyServer)
             val rows = listOf(row, row.copy(id = "duplicate"), row.copy(id = "other", tree = "other"))
             withTimeout(10_000) {
                 queue.enqueue(rows.map { TransferItem(it, null) }, null)
@@ -96,7 +96,7 @@ class KernelFilesLifecycleTest {
                 }
             }
             val rows = listOf("partial" to partial, "complete" to complete).map { (id, uri) ->
-                TransferItem(testRow(id).copy(localUri = uri.toString(), actualTreeUri = "", done = 2, total = 4, remoteSize = 4).row(), null)
+                TransferItem(testRow(id).copy(localUri = uri.toString(), actualTreeUri = "", done = 2, total = 4, remoteSize = 4).row(server = anyServer), null)
             }
             // A stamp from another binding fails the rows at admission, before any attempt.
             val stale = TransferStamp(OperationId(root.instance, root.serial + 1000u), "network", 0u)

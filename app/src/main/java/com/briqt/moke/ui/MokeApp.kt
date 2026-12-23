@@ -1103,20 +1103,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                 onConfirmConflictOverwrite = { vm.confirmFileViewerConflictOverwrite(it) },
                 onDismissConflict = { vm.dismissFileViewerConflict(it) },
                 onClearSaveError = { vm.clearFileViewerSaveError() },
-                onDownload = { snap ->
-                    val saved = treeUri.takeIf { it.isNotBlank() }
-                    val entry = com.briqt.moke.terminal.sftp.RemoteEntry(
-                        name = snap.name,
-                        path = snap.path,
-                        isDir = false,
-                        isLink = snap.isSymlink,
-                        size = snap.size,
-                        mtime = snap.mtime,
-                        permissions = snap.permissions,
-                        origin = fileViewerState.origin?.let { com.briqt.moke.terminal.sftp.FileOrigin(it) },
-                    )
-                    vm.download(entry, saved?.toUri())
-                },
+                onDownload = { vm.downloadViewed(it, treeUri.takeIf(String::isNotBlank)?.toUri()) },
                 onDownloadExternal = { path, name -> vm.downloadFileForExternalApp(path, name, fileViewerState.origin) },
                 onRecover = recoverFromViewer,
                 onBack = {

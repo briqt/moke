@@ -77,7 +77,7 @@ class TransferFacadeTest {
             try {
                 val enqueue = async {
                     commands.call { it.enqueue(listOf("one", "two").map { id ->
-                        TransferItem(testRow(id).copy(state = TransferState.QUEUED).row(), null)
+                        TransferItem(testRow(id).copy(state = TransferState.QUEUED).row(server = anyServer), null)
                     }, null) }
                 }
                 entered.await()

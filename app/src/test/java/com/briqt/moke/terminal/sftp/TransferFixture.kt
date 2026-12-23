@@ -4,12 +4,26 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.Block
+import com.briqt.moke.core.uniffi.EffectiveTarget
+import com.briqt.moke.core.uniffi.HostKeys
 import com.briqt.moke.core.uniffi.StoreCall
 import com.briqt.moke.core.uniffi.StoreReply
+import com.briqt.moke.data.Host
+import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.kernel.LegacyBlobs
+import com.briqt.moke.data.routeSpec
+import com.briqt.moke.data.summary
 import com.briqt.moke.terminal.KernelHost
 import java.io.File
 import org.json.JSONObject
+
+internal val anyServer = HostKeys("SHA256:any", null)
+
+/** The file at [path] as a listing of [host] shows it, whose server is [anyServer]. */
+internal fun listed(host: Host, path: String, network: NetworkEntry? = null) = RemoteEntry(
+    path.substringAfterLast('/'), path, false, false, 1, 1, "",
+    FileOrigin(EffectiveTarget(host.summary().routeSpec(), null, network?.summary()?.routeSpec()), anyServer),
+)
 
 /** Install an isolated checkpoint file without changing the application's other stores. */
 internal fun MokeApplication.transferFixture(data: DataStore<Preferences>, file: File? = null): KernelHost.StoreRequests {

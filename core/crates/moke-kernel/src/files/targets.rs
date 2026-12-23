@@ -9,12 +9,21 @@ use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Key {
-    Remote(Box<TransferDestination>, String),
+    /// With the host key of the machine that was there.
+    Remote(Box<TransferDestination>, String, String),
     Local(String),
 }
 impl Key {
-    pub fn remote(destination: TransferDestination, path: &str) -> Self {
-        Self::Remote(Box::new(destination), normalize_remote_path(path))
+    pub fn remote(destination: TransferDestination, server: String, path: &str) -> Self {
+        Self::Remote(Box::new(destination), server, normalize_remote_path(path))
+    }
+    /// Whether only one of the two may be written at a time. Which machine
+    /// is at an address says nothing about what is still under way there.
+    fn excludes(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Remote(a, _, from), Self::Remote(b, _, to)) => a == b && from == to,
+            _ => self == other,
+        }
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,6 +188,10 @@ pub struct Targets {
 impl Targets {
     pub fn claim(&mut self, key: &Key, t: &Ticket) -> Result<(), Refused> {
         self.clock += 1;
+        let taken = |e: &Evidence| e.holder.as_ref().is_some_and(|h| h != t);
+        if self.slots.iter().any(|(k, e)| k.excludes(key) && taken(e)) {
+            return Err(Refused::Wait);
+        }
         let e = if let Some(i) = self.slots.iter().position(|(k, _)| k == key) {
             &mut self.slots[i].1
         } else {
@@ -188,9 +201,6 @@ impl Targets {
             self.slots.push((key.clone(), Evidence::default()));
             &mut self.slots.last_mut().unwrap().1
         };
-        if e.holder.as_ref().is_some_and(|h| h != t) {
-            return Err(Refused::Wait);
-        }
         e.holder = Some(t.clone());
         e.age = self.clock;
         Ok(())
@@ -373,6 +383,31 @@ mod tests {
             .unwrap();
         e.end(Outcome::Unknown);
         assert!(e.guard(&other, Purpose::Resume).is_err());
+    }
+    #[test]
+    fn machines_at_one_address_take_turns_but_keep_what_is_unsettled_apart() {
+        use moke_domain::{RouteEndpoint, transfer_destination};
+        let endpoint = RouteEndpoint {
+            address: "server".into(),
+            port: 22,
+            username: "u".into(),
+        };
+        let destination = transfer_destination(endpoint, None, None);
+        let key = |server: &str| Key::remote(destination.clone(), server.into(), "/item");
+        let mut targets = Targets::default();
+        let (a, b) = (ticket(1), ticket(2));
+        targets.claim(&key("first"), &a).unwrap();
+        let e = targets.held(&a).unwrap();
+        e.begin(&a, Purpose::Replace, Operation::Commit("old".into()))
+            .unwrap();
+        assert_eq!(targets.claim(&key("second"), &b), Err(Refused::Wait));
+        targets.exit(&a);
+        targets.claim(&key("second"), &b).unwrap();
+        assert_eq!(targets.claim(&key("first"), &a), Err(Refused::Wait));
+        assert!(!targets.held(&b).unwrap().dirty());
+        targets.exit(&b);
+        targets.claim(&key("first"), &b).unwrap();
+        assert_eq!(targets.held(&b).unwrap().rename(), Some("old"));
     }
     #[test]
     fn lost_buffers_never_allow_automatic_reuse() {

@@ -188,7 +188,7 @@ internal class KernelTransfers(
 
     override suspend fun enqueueUpload(
         host: HostSummary, uris: List<Uri>, remoteDir: String, names: List<String>?, destination: UploadDestination,
-        confirmed: Map<String, SftpAttributes>, current: () -> Boolean,
+        server: HostKeys, confirmed: Map<String, SftpAttributes>, current: () -> Boolean,
     ): EnqueueResult = withContext(Dispatchers.IO) {
         if (names != null && names.size != uris.size || uris.any { !Attachments.acceptable(app, it) }) {
             return@withContext EnqueueResult.InvalidNames
@@ -207,7 +207,7 @@ internal class KernelTransfers(
                 remotePath = RemotePath.join(remoteDir, name), name = name, localUri = uri.toString(),
                 total = metadata[index].second, createdAt = System.currentTimeMillis(),
             )
-            TransferItem(task.row(destination), confirmed[name]?.wire())
+            TransferItem(task.row(destination, server), confirmed[name]?.wire())
         }
         enqueue(host, destination, items, current)
     }
@@ -222,7 +222,7 @@ internal class KernelTransfers(
             total = size, remoteSize = size, remoteMtime = if (entry.isLink) -1L else entry.mtime,
             createdAt = System.currentTimeMillis(),
         )
-        return enqueue(host, destination, listOf(TransferItem(task.row(), null))) { true }
+        return enqueue(host, destination, listOf(TransferItem(task.row(destination, checkNotNull(entry.origin).server), null))) { true }
     }
 
     override suspend fun retry(id: String, restartId: Long?) = commands.call { queue ->

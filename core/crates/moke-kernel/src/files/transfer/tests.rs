@@ -8,6 +8,7 @@ use crate::{
         fake::{Fs, Node, bounded, reset},
         local::{HostFd, Lane},
         queue::{Leftover, row},
+        remote::connect_owned,
     },
     port::{Port, SystemClock},
 };
@@ -897,7 +898,11 @@ async fn cancelling_a_replacement_cleans_only_an_uncommitted_temporary() {
             if op == "rename" {
                 let mut b = f.files.book.lock().unwrap();
                 b.targets.exit(&job.ticket);
-                let key = Key::remote(job.row.destination.clone().unwrap(), "/item");
+                let key = Key::remote(
+                    job.row.destination.clone().unwrap(),
+                    "first".into(),
+                    "/item",
+                );
                 b.targets.claim(&key, &job.ticket).unwrap();
                 let source = b.targets.held(&job.ticket).unwrap().rename().unwrap();
                 assert_eq!(source, tmp);
@@ -912,6 +917,145 @@ async fn cancelling_a_replacement_cleans_only_an_uncommitted_temporary() {
                 assert_eq!(f.fs.calls("remove"), 1);
             }
         }
+    })
+    .await;
+}
+
+fn server(key: &str) -> HostKeys {
+    HostKeys {
+        target: key.into(),
+        jump: None,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_task_stays_with_the_server_it_was_made_for() {
+    bounded(async {
+        for upload in [false, true] {
+            let f = Fixture::new();
+            let mut row = f.task(upload);
+            if upload {
+                fs::write(&f.path, b"abcd").unwrap();
+            } else {
+                f.fs.file("/item", b"abcd");
+                fs::write(&f.path, b"ab").unwrap();
+                row.uri = f.path.display().to_string();
+                row.done = 2;
+                row.size = Some(4);
+                row.modified = Some(100);
+                row.verified = true;
+            }
+            let before = row.clone();
+            f.files.enqueue(1, vec![(row, None)], None).unwrap();
+            for _ in 0..2 {
+                // Another machine holds the same name, or has it free.
+                f.fs.host_keys(server("second"));
+                let kept = f.upload_once(Change::None).await;
+                assert_eq!(kept.state, moke_domain::CheckpointState::Failed);
+                assert_eq!(kept.error, Some(Failure::OtherServer));
+                // Nothing but the right server helps, so nothing else is offered.
+                assert_eq!((kept.restart, &kept.server), (None, &before.server));
+                assert_eq!((kept.done, &kept.uri), (before.done, &before.uri));
+                for op in ["lstat", "stat", "open", "read", "write", "rename", "remove"] {
+                    assert_eq!(f.fs.calls(op), 0, "{op}");
+                }
+                f.files.retry(1, "id", None, None);
+            }
+            f.fs.host_keys(server("first"));
+            let done = f.upload_once(Change::None).await;
+            assert_eq!(
+                done.state,
+                moke_domain::CheckpointState::Done,
+                "{:?}",
+                done.error
+            );
+            assert_eq!(fs::read(&f.path).unwrap(), b"abcd");
+            assert!(
+                matches!(f.fs.node("/item"), Some(Node::File { bytes, .. }) if bytes == b"abcd")
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_old_record_takes_the_first_server_it_reaches() {
+    bounded(async {
+        let mut f = Fixture::new();
+        f.fs.file("/item", b"abcd");
+        let old = Row {
+            server: None,
+            ..f.task(false)
+        };
+        f.files = Registry::default();
+        f.files.start_queue("").unwrap();
+        f.files
+            .book
+            .lock()
+            .unwrap()
+            .queue
+            .restore(1, vec![old], None, false);
+        let once = async |keys: HostKeys| {
+            f.fs.host_keys(keys);
+            f.files.retry(1, "id", None, None);
+            f.upload_once(Change::None).await
+        };
+        // Known are all hops, or it is nobody in particular.
+        let kept = once(server("")).await;
+        assert_eq!(kept.server, None);
+        assert_eq!(kept.error, Some(Failure::Result(ResultKind::Unverifiable)));
+        assert_eq!(f.fs.calls("stat"), 0);
+        // It is known from then on, however the attempt ends.
+        f.fs.fail("open", reset());
+        assert_eq!(once(server("first")).await.server, Some(server("first")));
+        let saved = f.files.book.lock().unwrap().queue.checkpoint().unwrap().1;
+        assert_eq!(saved[0].server, Some(server("first")));
+        assert_eq!(
+            once(server("second")).await.error,
+            Some(Failure::OtherServer)
+        );
+        let done = once(server("first")).await;
+        assert_eq!(done.state, moke_domain::CheckpointState::Done);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_one_machine_left_unsettled_is_not_settled_on_the_next() {
+    bounded(async {
+        let f = Fixture::new();
+        f.approve_new_source().await;
+        let (job, tmp, _) = f.cancel_replacement_at("rename", None).await;
+        f.files.book.lock().unwrap().targets.exit(&job.ticket);
+        f.files.cancel(root(2));
+        assert!(f.files.drain(root(2)).await);
+        // The next machine at the address holds the same names.
+        f.fs.host_keys(server("second"));
+        let next = Row {
+            id: "next".into(),
+            server: Some(server("second")),
+            ..f.task(true)
+        };
+        f.files.enqueue(1, vec![(next, None)], None).unwrap();
+        let shown = |f: &Fixture| f.files.snapshot(1).unwrap().rows.remove(1);
+        f.upload_once(Change::None).await;
+        let restart = shown(&f).restart;
+        assert!(restart.is_some());
+        f.files.retry(1, "next", restart, None);
+        let before = f.fs.calls("rename");
+        f.upload_once(Change::None).await;
+        assert_eq!(shown(&f).state, moke_domain::CheckpointState::Done);
+        assert_eq!(f.fs.calls("rename"), before);
+        assert!(f.fs.node(&tmp).is_some());
+        let mut b = f.files.book.lock().unwrap();
+        let destination = job.row.destination.clone().unwrap();
+        b.targets
+            .claim(
+                &Key::remote(destination, "first".into(), "/item"),
+                &job.ticket,
+            )
+            .unwrap();
+        assert_eq!(b.targets.held(&job.ticket).unwrap().rename(), Some(&*tmp));
     })
     .await;
 }

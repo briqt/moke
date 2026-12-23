@@ -123,7 +123,7 @@ class TransferDiscardTest {
                 TransferItem(testRow(id).copy(
                     localUri = "${TransferDocuments.systemDownloads()}${index + 1}", actualTreeUri = "",
                     done = 2, total = 4, remoteSize = 4,
-                ).row(), null)
+                ).row(server = anyServer), null)
             }
             withTimeout(10_000) { queue.enqueue(rows, stale) }
             block(queue)
@@ -173,7 +173,7 @@ class TransferDiscardTest {
                 val row = testRow("running").copy(
                     hostId = host.id, localUri = "", done = 0, state = TransferState.QUEUED,
                     destination = UploadDestination.from(host.summary(), null, null),
-                ).row()
+                ).row(server = anyServer)
                 queue.enqueue(listOf(TransferItem(row, null)), app.fileRoute(host.id).stamp)
                 // The attempt waits for a greeting that never comes, so stopping has to drain it.
                 val peer = runInterruptible(Dispatchers.IO) { server.accept() }

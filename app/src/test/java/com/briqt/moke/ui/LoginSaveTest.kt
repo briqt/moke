@@ -1,6 +1,8 @@
 package com.briqt.moke.ui
 
 import android.content.SharedPreferences
+import android.content.pm.ProviderInfo
+import android.net.Uri
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
@@ -26,9 +28,13 @@ import com.briqt.moke.terminal.HostKeyPrompt
 import com.briqt.moke.net.NetHost
 import com.briqt.moke.net.NetHostTest
 import com.briqt.moke.terminal.KnownHosts
+import com.briqt.moke.terminal.sftp.DecodedText
 import com.briqt.moke.terminal.sftp.KernelFiles
+import com.briqt.moke.terminal.sftp.LineEnding
 import com.briqt.moke.terminal.sftp.RemoteEntry
 import com.briqt.moke.terminal.sftp.RemoteFileContent
+import com.briqt.moke.terminal.sftp.RemoteFileSnapshot
+import com.briqt.moke.terminal.sftp.TextCharset
 import com.briqt.moke.terminal.sftp.fileRoute
 import com.briqt.moke.terminal.withTrustedHostKey
 import java.io.DataInputStream
@@ -459,6 +465,91 @@ class LoginSaveTest {
                 }
             }
         } finally {
+            pages.forEach { it.close() }
+            answering.cancel()
+        }
+    }
+
+    /** What is on show stays there while another machine takes the address over. It is downloaded from where it was read. */
+    @Test(timeout = 120_000)
+    fun aFileOnShowIsDownloadedFromItsServerOnly(): Unit = runBlocking {
+        val servers = listOf("MOKE_SSH_IT", "MOKE_SSH_IT_JUMP").map { System.getenv(it) }
+        assumeTrue(servers.all { it != null })
+        val id = KnownHosts.idOf(host.host, host.port, network.id)
+        val direct = servers.map { Host(host = it.substringBeforeLast(':'), port = it.substringAfterLast(':').toInt(), username = "dev", password = "devpass") }
+        for (it in direct + host) assertTrue(app.kernelStores.putHost(it, false) is Saved)
+        login(first = true)
+        val answering = launch(Dispatchers.Default) { HostKeyPrompt.pending.collect { if (it != null) HostKeyPrompt.resolve(it.id, true) } }
+        val pages = direct.map { KernelFiles(it.summary(), null, app) }
+        val elsewhere = app.localized(R.string.transfer_other_server)
+        fun shown() = checkNotNull(state.content)
+        suspend fun lead(to: Int) {
+            relay.lead(servers[to])
+            app.knownHosts.stored(id)?.let { assertTrue(vm.clearFingerprint(host.summary(), it)) }
+        }
+        suspend fun opened() {
+            vm.openFiles(host.summary())
+            until { list.path.isNotEmpty() && !list.loading }
+        }
+        suspend fun read(work: () -> Unit) {
+            work()
+            until { !state.loading && !state.refreshing && state.content != null }
+        }
+        suspend fun added(add: () -> Unit): String {
+            val before = app.transfers.tasks.value.size
+            add()
+            until { app.transfers.tasks.value.let { it.size > before && !it.last().active } }
+            return app.transfers.tasks.value.last().error
+        }
+        suspend fun download(content: RemoteFileContent = shown()) = added { vm.downloadViewed(content, null) }
+        val made = mutableListOf<Pair<Int, String>>()
+        try {
+            val keys = pages.map { page -> ended { page.list(page.homePath()).origin.server } }
+            val home = ended { pages[0].homePath() }
+            for (body in listOf("text", "\u0000binary")) {
+                val name = "shown-${UUID.randomUUID()}"
+                for ((at, page) in pages.withIndex()) {
+                    val file = ended { page.createEmptyFile(home, name, keys[at]) }.first
+                    made += at to file.path
+                    ended { page.saveTextFile(file.path, checkNotNull(file.evidence), body, DecodedText("", TextCharset.UTF_8, false, LineEnding.LF), false, keys[at]) }
+                }
+                lead(0)
+                opened()
+                read { vm.openFileViewer(list.entries.single { it.name == name }) }
+                assertEquals(body == "text", shown() is RemoteFileContent.Text)
+                assertEquals(keys[0], shown().origin?.server)
+                lead(1)
+                val first = shown()
+                assertEquals(elsewhere, download())
+                // Its text is read again from there only. Anything else is read from the next machine, and is of that one then.
+                if (body == "text") read { vm.loadFileViewerTail() } else read { vm.refreshFileViewer() }
+                assertEquals(keys[1], shown().origin?.server)
+                assertNotEquals(elsewhere, download())
+                // A button that was drawn before is still about what was there then.
+                assertEquals(elsewhere, download(first))
+                lead(0)
+                assertEquals(elsewhere, download())
+                vm.closeFiles()
+            }
+            // What is uploaded into a list goes to the server of the list. There are no documents on this side, and what
+            // gets as far as that was let on.
+            lead(1)
+            shadowOf(app.packageManager).addOrUpdateProvider(ProviderInfo().apply {
+                authority = "documents"
+                packageName = "documents"
+                name = "documents.Provider"
+            })
+            opened()
+            assertEquals(app.localized(R.string.transfer_local_unreadable), added {
+                assertTrue(vm.prepareUpload(list.path, list.origin))
+                vm.uploadHere(listOf(Uri.parse("content://documents/upload")))
+            }.lines().last())
+            // Nothing says where this would be from.
+            opened()
+            vm.downloadViewed(RemoteFileContent.Binary(RemoteFileSnapshot("/a", "a", 1, 1, false, false, 0, "")), null)
+            assertEquals(app.localized(R.string.files_listing_elsewhere), vm.networkNotice.value)
+        } finally {
+            for ((at, path) in made) runCatching { ended { pages[at].deleteEntry(path, isDir = false, isLink = false, pages[at].list("/").origin.server) } }
             pages.forEach { it.close() }
             answering.cancel()
         }

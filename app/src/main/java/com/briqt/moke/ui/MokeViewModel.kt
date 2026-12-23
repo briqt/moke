@@ -1176,7 +1176,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val added = transfers.enqueueUpload(
-            route.host, uris, target.directory, names = inspection.names, destination = target.destination,
+            route.host, uris, target.directory, names = inspection.names, destination = target.destination, server = target.server,
             confirmed = if (confirmed) inspection.confirmedTargets else emptyMap(),
             current = { filesController.isUploadTargetCurrent(target) },
         )
@@ -1202,6 +1202,18 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
                 ?.use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null }
         }.getOrNull()
         return fromCursor ?: uri.lastPathSegment?.substringAfterLast('/') ?: "file"
+    }
+
+    /**
+     * The file whose [content] was on show, from the server that was read from. The viewer may show something newer by now,
+     * so nothing of this is looked up there.
+     */
+    fun downloadViewed(content: com.briqt.moke.terminal.sftp.RemoteFileContent, treeUri: android.net.Uri?) {
+        val file = content.snapshot
+        download(com.briqt.moke.terminal.sftp.RemoteEntry(
+            name = file.name, path = file.path, isDir = false, isLink = file.isSymlink, size = file.size, mtime = file.mtime,
+            permissions = file.permissions, origin = content.origin,
+        ), treeUri)
     }
 
     /** [treeUri] 为 null=用默认落点（下载/Moke）。 */

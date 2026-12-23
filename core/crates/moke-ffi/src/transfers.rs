@@ -9,12 +9,14 @@ use moke_kernel::{
         transfer::TransferCall,
     },
 };
+use moke_ssh::HostKeys;
 
 #[uniffi::remote(Enum)]
 pub enum TransferProblem {
     Text(String),
     Interrupted,
     Destination { upload: bool, missing: bool },
+    OtherServer,
     Result(TransferResult),
 }
 
@@ -41,6 +43,7 @@ pub struct TransferRow {
     pub append: bool,
     pub created: i64,
     pub destination: Option<TransferDestination>,
+    pub server: Option<HostKeys>,
     pub restart: Option<u64>,
 }
 

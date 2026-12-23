@@ -7,7 +7,7 @@ use crate::control::OperationId;
 use moke_domain::{
     CheckpointState as State, TransferDestination, TransferResult, TransferSource, remote_parent,
 };
-use moke_ssh::SftpAttrs;
+use moke_ssh::{HostKeys, SftpAttrs};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     time::Duration,
@@ -18,6 +18,8 @@ pub enum Failure {
     Text(String),
     Interrupted,
     Destination { upload: bool, missing: bool },
+    /// Another machine was at the address. Nothing was read or written there.
+    OtherServer,
     Result(TransferResult),
 }
 
@@ -45,6 +47,9 @@ pub struct Row {
     pub append: bool,
     pub created: i64,
     pub destination: Option<TransferDestination>,
+    /// The only server the task is for. A record from before this was kept
+    /// has none, and takes the first one it reaches.
+    pub server: Option<HostKeys>,
     pub restart: Option<u64>,
 }
 impl Row {
@@ -283,6 +288,10 @@ impl Queue {
         approval: Option<SftpAttrs>,
         valid: bool,
     ) {
+        // Only what an earlier version recorded may go to a server nobody named.
+        if row.server.is_none() {
+            row.destination = None;
+        }
         // The provider assigns a URI after admission. Match the requested
         // directory until creation reports where the file was actually placed.
         if !row.upload
@@ -294,6 +303,7 @@ impl Queue {
                     && entry.stamp == stamp
                     && other.host == row.host
                     && other.destination == row.destination
+                    && other.server == row.server
                     && other.path == row.path
                     && other.compatible_source(&row)
                     && other.name == row.name
@@ -750,6 +760,10 @@ pub(crate) fn row(id: &str) -> Row {
         append: true,
         created: 0,
         destination: None,
+        server: Some(HostKeys {
+            target: "first".into(),
+            jump: None,
+        }),
         restart: None,
     }
 }
@@ -817,16 +831,34 @@ mod tests {
                 ..item.clone()
             },
             Row {
+                server: Some(HostKeys {
+                    target: "second".into(),
+                    jump: None,
+                }),
+                ..item.clone()
+            },
+            Row {
                 upload: true,
                 ..item.clone()
             },
         ] {
             q.add(other, None, None, true);
         }
-        assert_eq!(q.entries.len(), 6);
-        q.entries[0].interrupt();
-        q.add(item, None, None, true);
         assert_eq!(q.entries.len(), 7);
+        q.entries[0].interrupt();
+        q.add(item.clone(), None, None, true);
+        assert_eq!(q.entries.len(), 8);
+        // A new task has to say which server it is for, or it goes nowhere.
+        item.server = None;
+        for upload in [false, true] {
+            let row = Row {
+                upload,
+                ..item.clone()
+            };
+            q.add(row, None, None, true);
+            assert!(q.entries.last().unwrap().row.destination.is_none());
+        }
+        assert_eq!(q.entries.len(), 10);
     }
 
     #[test]

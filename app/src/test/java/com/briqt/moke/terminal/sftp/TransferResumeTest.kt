@@ -30,7 +30,7 @@ class TransferResumeTest {
             state = TransferState.FAILED,
             error = "boom", sourceVerified = true, remoteUid = 0u, remoteGid = UInt.MAX_VALUE,
         )
-        val back = t.row().task(TransferTestStrings)
+        val back = t.row(server = null).task(TransferTestStrings)
         org.junit.Assert.assertEquals(t.downloadSource(), back.downloadSource())
         // 断点信息丢一个，重启后就要么续错、要么白传一遍。
         assertTrue(back.done == 123L && back.remoteSize == 456L && back.remoteMtime == 789L)

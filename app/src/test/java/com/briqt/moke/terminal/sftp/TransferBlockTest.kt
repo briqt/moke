@@ -36,6 +36,7 @@ internal object TransferTestStrings : TransferStrings {
         override fun downloadDestinationChanged() = "download_changed"
         override fun downloadDestinationUnverified() = "download_unverified"
         override fun destinationChanged(): String = "changed"
+        override fun otherServer(): String = "other_server"
         override fun remoteChanged(): String = "remote_changed"
         override fun remoteMissing(): String = "missing"
         override fun localUnwritable(): String = "unwritable"

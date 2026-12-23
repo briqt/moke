@@ -7,6 +7,7 @@ use moke_domain::{
     CheckpointState as State, RouteEndpoint, TransferDestination, control_url_has_private_parts,
     store::{Object, Value, parse},
 };
+use moke_ssh::HostKeys;
 use std::collections::HashSet;
 use std::fmt::Write;
 
@@ -122,6 +123,19 @@ fn row(o: &Object, downloads: &str) -> Option<Row> {
         None => None,
     };
     let error = text("error")?;
+    let destination = match o.get("destination") {
+        None => None,
+        Some(v) => destination(v.as_object()?)?,
+    };
+    // Only a record without the field is one from before it was kept. What
+    // cannot be made out leaves the row without anywhere to go.
+    let (destination, server) = match (destination, o.get("hostKeys")) {
+        (Some(d), Some(v)) => match host_keys(v, d.jump.is_some()) {
+            Some(server) => (Some(d), Some(server)),
+            None => (None, None),
+        },
+        (d, _) => (d, None),
+    };
     Some(Row {
         id: required("id")?,
         host: required("hostId")?,
@@ -158,11 +172,28 @@ fn row(o: &Object, downloads: &str) -> Option<Row> {
             .unwrap_or_default(),
         restart: None,
         error: (!error.is_empty()).then_some(Failure::Text(error)),
-        destination: match o.get("destination") {
-            None => None,
-            Some(v) => destination(v.as_object()?)?,
-        },
+        destination,
+        server,
     })
+}
+
+fn host_keys(value: &Value, jump: bool) -> Option<HostKeys> {
+    let key = |v: &Value| {
+        let hash = v.as_str()?.strip_prefix("SHA256:")?;
+        let base64 = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/');
+        // The last of 43 digits holds four bits of the 32 bytes, and two of nothing.
+        let ends = hash.ends_with(|c| "AEIMQUYcgkosw048".contains(c));
+        (hash.len() == 43 && hash.bytes().all(base64) && ends).then(|| format!("SHA256:{hash}"))
+    };
+    let o = value.as_object()?;
+    let keys = HostKeys {
+        target: key(o.get("target")?)?,
+        jump: match o.get("jump") {
+            None => None,
+            Some(v) => Some(key(v)?),
+        },
+    };
+    keys.complete(jump).then_some(keys)
 }
 
 fn destination(o: &Object) -> Option<Option<TransferDestination>> {
@@ -270,6 +301,12 @@ pub(super) fn encode(rows: &[Row]) -> String {
         if let Some(d) = r.destination.as_ref().filter(|d| persistable(d)) {
             out.push_str(r#","destination":"#);
             identity(&mut out, d);
+            if let Some(keys) = &r.server {
+                out.push_str(r#","hostKeys":{"#);
+                field(&mut out, "target", keys.target.as_str());
+                field(&mut out, "jump", keys.jump.as_deref());
+                out.push('}');
+            }
         }
         field(&mut out, "hostId", r.host.as_str());
         field(&mut out, "actualTreeUri", r.actual_tree.as_deref());
@@ -411,6 +448,67 @@ mod tests {
             let mut invalid = row.clone();
             invalid[field] = value;
             assert!(read(&invalid).is_empty(), "{field}");
+        }
+    }
+
+    #[test]
+    fn a_record_keeps_its_server_and_only_an_old_one_has_none() {
+        let key = |c: &str| format!("SHA256:+/{}8", c.repeat(40));
+        let record = |jump: bool, keys: Option<Value>| {
+            let mut row = parse(CURRENT.as_bytes()).unwrap()[0].take();
+            if jump {
+                row["destination"]["jumpHost"] = json!("jump");
+                row["destination"]["jumpPort"] = json!(22);
+                row["destination"]["jumpUsername"] = json!("user");
+            }
+            if let Some(keys) = keys {
+                row["hostKeys"] = keys;
+            }
+            row
+        };
+        for (jump, keys) in [
+            (false, json!({"target": key("a")})),
+            (true, json!({"target": key("a"), "jump": key("b")})),
+        ] {
+            let item = record(jump, Some(keys.clone()));
+            let loaded = decode(json!([item]).to_string().as_bytes(), DOWNLOADS).unwrap();
+            let server = loaded.rows[0].server.clone().unwrap();
+            assert_eq!(server.target, key("a"));
+            assert_eq!(server.jump, jump.then(|| key("b")));
+            assert_eq!(rewrite(item.clone()), item);
+            // Written before there was a field for it.
+            let old = record(jump, None);
+            let loaded = decode(json!([old]).to_string().as_bytes(), DOWNLOADS).unwrap();
+            assert!(loaded.rows[0].server.is_none() && loaded.rows[0].destination.is_some());
+            assert_eq!(rewrite(old.clone()), old);
+        }
+        // What is there but says nothing is not taken for an old record,
+        // now or once it was written again. The row itself stays.
+        for (jump, keys) in [
+            (false, Value::Null),
+            (false, json!({})),
+            (false, json!(key("a"))),
+            (false, json!({"target": null})),
+            (false, json!({"target": ""})),
+            (false, json!({"target": "SHA256:short"})),
+            (false, json!({"target": key("a").replace('8', "/")})),
+            (
+                false,
+                json!({"target": format!("SHA256:{}", "-".repeat(43))}),
+            ),
+            (false, json!({"target": key("a"), "jump": null})),
+            (false, json!({"target": key("a"), "jump": key("b")})),
+            (true, json!({"target": key("a")})),
+            (true, json!({"target": key("a"), "jump": ""})),
+        ] {
+            let mut item = record(jump, Some(keys.clone()));
+            for _ in 0..2 {
+                let loaded = decode(json!([item]).to_string().as_bytes(), DOWNLOADS).unwrap();
+                assert_eq!(loaded.discarded, None, "{keys}");
+                assert!(loaded.rows[0].destination.is_none(), "{keys}");
+                assert_eq!(loaded.rows[0].done, 12);
+                item = rewrite(item);
+            }
         }
     }
 

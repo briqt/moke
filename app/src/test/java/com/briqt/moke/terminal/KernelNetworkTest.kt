@@ -33,7 +33,6 @@ import com.briqt.moke.terminal.sftp.EnqueueResult
 import com.briqt.moke.terminal.sftp.FileEvidence
 import com.briqt.moke.terminal.sftp.KernelFiles
 import com.briqt.moke.terminal.sftp.LineEnding
-import com.briqt.moke.terminal.sftp.RemoteEntry
 import com.briqt.moke.terminal.sftp.RemoteFileContent
 import com.briqt.moke.terminal.sftp.RemoteFileSnapshot
 import com.briqt.moke.terminal.sftp.TextCharset
@@ -41,6 +40,8 @@ import com.briqt.moke.terminal.sftp.TransferOwner
 import com.briqt.moke.terminal.sftp.TransferState
 import com.briqt.moke.terminal.sftp.TransferStorage
 import com.briqt.moke.terminal.sftp.UploadDestination
+import com.briqt.moke.terminal.sftp.anyServer
+import com.briqt.moke.terminal.sftp.listed
 import com.briqt.moke.ui.DocViewMode
 import com.briqt.moke.ui.FileViewerUiState
 import com.briqt.moke.ui.FilesController
@@ -358,7 +359,7 @@ class KernelNetworkTest {
             val transfers = app.transfers
             until { transfers.storage.value is TransferStorage.Ready }
             suspend fun download(on: Host, via: NetworkEntry) = assertEquals(EnqueueResult.Added, transfers.enqueueDownload(
-                on.summary(), RemoteEntry(on.id, "/${on.id}", false, false, 1, 1, "", null), null,
+                on.summary(), listed(on, "/${on.id}", via), null,
                 UploadDestination.from(on.summary(), null, via.summary())))
             fun task(on: Host) = transfers.tasks.value.single { it.hostId == on.id }
             // Admissions wait here, so the first transfer stays between its claim and its root.
@@ -433,7 +434,7 @@ class KernelNetworkTest {
         val transfers = app.transfers
         fun task(on: Host) = transfers.tasks.value.single { it.hostId == on.id }
         suspend fun download(on: Host, via: NetworkEntry?) = assertEquals(EnqueueResult.Added, transfers.enqueueDownload(
-            on.summary(), RemoteEntry("a", "/a", false, false, 1, 1, "", null), null, UploadDestination.from(on.summary(), null, via?.summary())))
+            on.summary(), listed(on, "/a", via), null, UploadDestination.from(on.summary(), null, via?.summary())))
         // Accepts a connection and never answers, so the transfer in front keeps running without any network.
         ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { silent ->
             val front = Host(host = "127.0.0.1", port = silent.localPort, username = "user")
@@ -461,7 +462,7 @@ class KernelNetworkTest {
 
                 // An upload counts without a file page, waiting as well as running, and no longer than that.
                 assertEquals(EnqueueResult.Added, transfers.enqueueUpload(uploader.summary(), listOf(Uri.parse("content://documents/a")), "/",
-                    destination = UploadDestination.from(uploader.summary(), null, network.summary())))
+                    destination = UploadDestination.from(uploader.summary(), null, network.summary()), server = anyServer))
                 assertEquals(TransferState.QUEUED, task(uploader).state)
                 assertEquals(setOf(sibling.id, network.id), vm.usedNetworks())
                 hold.set(true)
