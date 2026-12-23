@@ -157,9 +157,10 @@ fun AboutScreen(
                     is UpdateStatus.Failed -> TextButton(onClick = {
                         update = UpdateStatus.Checking
                         scope.launch { update = UpdateChecker.check(version, context, includePrerelease) }
-                    }) { Text(stringResource(R.string.retry_with_msg, u.message)) }
+                    }) { Text(stringResource(R.string.action_retry)) }
                 }
             }
+            (update as? UpdateStatus.Failed)?.let { InfoNote(it.message, error = true) }
 
             SettingsGroup {
                 SwitchRow(

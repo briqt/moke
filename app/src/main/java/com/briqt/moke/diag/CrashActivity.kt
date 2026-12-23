@@ -69,6 +69,7 @@ class CrashActivity : Activity() {
         val hairlineColor = if (dark) Color.parseColor("#2E2F33") else Color.parseColor("#DFDDD5")
         val textColor = if (dark) Color.parseColor("#ECEAE4") else Color.parseColor("#17181A")
         val mutedColor = if (dark) Color.parseColor("#A6A59F") else Color.parseColor("#55544E")
+        val errorColor = if (dark) Color.parseColor("#F07892") else Color.parseColor("#A8244D")
         val primaryBtnBg = textColor
         val primaryBtnFg = bgColor
         val secondaryBtnBg = if (dark) Color.parseColor("#2A2B2F") else Color.parseColor("#E6E4DD")
@@ -167,7 +168,7 @@ class CrashActivity : Activity() {
 
         val statusView = TextView(this).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setTextColor(mutedColor)
+            setTextColor(errorColor)
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -260,14 +261,14 @@ class CrashActivity : Activity() {
                                     text = getString(R.string.diag_send_retry)
                                     isEnabled = true
                                     alpha = 1f
-                                    statusView.text = getString(R.string.diag_send_failed, "HTTP ${result.code}")
+                                    statusView.text = getString(R.string.diag_send_failed, getString(R.string.sync_err_server, result.code))
                                     statusView.visibility = View.VISIBLE
                                 }
                                 is CrashUploader.UploadResult.NetworkError -> {
                                     text = getString(R.string.diag_send_retry)
                                     isEnabled = true
                                     alpha = 1f
-                                    statusView.text = getString(R.string.diag_send_failed, result.message)
+                                    statusView.text = getString(R.string.diag_send_failed, getString(result.reason))
                                     statusView.visibility = View.VISIBLE
                                 }
                                 CrashUploader.UploadResult.NotConfigured -> {

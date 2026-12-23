@@ -129,6 +129,7 @@ import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.KeyboardMode
 import com.briqt.moke.data.ThemeMode
 import com.briqt.moke.data.SortBy
+import com.briqt.moke.terminal.KnownHosts
 import com.briqt.moke.terminal.TermSession
 import com.briqt.moke.terminal.TmuxSelection
 import com.briqt.moke.ui.theme.MokeDimens
@@ -230,7 +231,7 @@ fun HomeScreen(
             } else onCloseSession(id)
         }
     }
-    // 删除主机会连同密码 / 私钥 / 指纹一起删掉且无法恢复：一律二次确认（危险操作不走"撤销"）。
+    // 删除主机无法恢复：一律二次确认（危险操作不走"撤销"），连带删掉的东西见 [removedWithHost]。
     var pendingDeleteHost by remember { mutableStateOf<HostSummary?>(null) }
     val showAddHostFab = tab == HomeTab.Connections && hostsState is ListState.Ready
     var addHostFabTop by remember { mutableStateOf<Float?>(null) }
@@ -395,8 +396,13 @@ fun HomeScreen(
         val jumpUsers = hosts.count { it.id != host.id && it.jumpHostId == host.id }
         ConfirmDialog(
             title = stringResource(R.string.host_delete_title),
-            message = stringResource(R.string.host_delete_confirm, host.displayName) +
-                (if (jumpUsers > 0) "\n" + pluralStringResource(R.plurals.host_delete_jump_users, jumpUsers, jumpUsers) else ""),
+            message = listOfNotNull(
+                stringResource(R.string.host_delete_confirm, host.displayName),
+                removedWithHost(host, hosts).map { stringResource(it) }.takeIf { it.isNotEmpty() }
+                    ?.let { stringResource(R.string.host_delete_also, it.joinToString(stringResource(R.string.sync_list_separator))) },
+                if (host.usesKeyStore() && host.keyId.isNotBlank()) stringResource(R.string.host_delete_key_kept) else null,
+                if (jumpUsers > 0) pluralStringResource(R.plurals.host_delete_jump_users, jumpUsers, jumpUsers) else null,
+            ).joinToString("\n"),
             confirmLabel = stringResource(R.string.action_delete),
             destructive = true,
             onConfirm = { pendingDeleteHost = null; onDeleteHost(host) },
@@ -439,6 +445,15 @@ fun HomeScreen(
             )
         }
     }
+}
+
+/** What goes with [host] when it is deleted. Keys on the SSH keys page stay, as does a fingerprint another host needs. */
+internal fun removedWithHost(host: HostSummary, hosts: List<HostSummary>): List<Int> = buildList {
+    if (host.isTelnet) return@buildList
+    fun HostSummary.fingerprint() = KnownHosts.idOf(this.host, port, fingerprintNamespace)
+    if (host.hasPassword) add(R.string.host_delete_password)
+    if (host.hasInlineKey && host.keyId.isBlank()) add(R.string.host_delete_private_key)
+    if (hosts.none { it.id != host.id && !it.isTelnet && it.fingerprint() == host.fingerprint() }) add(R.string.host_delete_fingerprint)
 }
 
 private data class NavSpec(val tab: HomeTab, val icon: ImageVector, val label: String, val count: Int?, val dot: Boolean)

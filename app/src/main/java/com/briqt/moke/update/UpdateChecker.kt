@@ -6,6 +6,7 @@ import com.briqt.moke.core.uniffi.FfiReleaseCandidate
 import com.briqt.moke.core.uniffi.semverIsNewer
 import com.briqt.moke.core.uniffi.semverPickLatest
 import com.briqt.moke.localized
+import com.briqt.moke.net.requestFailure
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -60,7 +61,7 @@ object UpdateChecker {
                 val code = conn.responseCode
                 // 404 = 仓库私有或尚无 Release（公开 REST API 不可见）——给出可读提示而非裸 HTTP 码。
                 if (code == 404) return@withTimeoutOrNull UpdateStatus.Failed(context.localized(R.string.update_none))
-                if (code !in 200..299) return@withTimeoutOrNull UpdateStatus.Failed("HTTP $code")
+                if (code !in 200..299) return@withTimeoutOrNull UpdateStatus.Failed(context.localized(R.string.sync_err_server, code))
                 val body = conn.inputStream.bufferedReader().use { it.readText() }
                 val entries = if (includePrerelease) parseList(body) else listOf(parseOne(JSONObject(body)))
                 val picked = pickLatest(entries, includePrerelease)
@@ -70,7 +71,7 @@ object UpdateChecker {
                 else UpdateStatus.UpToDate(current)
             } catch (e: Throwable) {
                 // 捕获 Throwable（含 Error），否则未捕获异常会让上层 spinner 永转。
-                UpdateStatus.Failed(e.message ?: e.javaClass.simpleName)
+                UpdateStatus.Failed(context.localized(e.requestFailure() ?: R.string.update_parse_failed))
             } finally {
                 runCatching { conn?.disconnect() }
             }

@@ -92,7 +92,7 @@ import java.time.format.FormatStyle
 fun syncErrorText(error: SyncError): String = when (error) {
     SyncError.LocalUnreadable -> stringResource(R.string.sync_err_local_unreadable)
     SyncError.NotConfigured -> stringResource(R.string.sync_err_not_configured)
-    SyncError.Unavailable -> stringResource(R.string.action_retry)
+    SyncError.Unavailable -> stringResource(R.string.sync_err_unavailable)
     SyncError.Storage -> stringResource(R.string.sync_err_storage)
     is SyncError.WebDav -> when (error.failure) {
         WebDavFailure.INVALID_URL -> stringResource(R.string.sync_err_invalid_url)
@@ -786,11 +786,12 @@ private fun RestoreResultView(
         when (outcome) {
             StepOutcome.Committed, StepOutcome.Unchanged -> Unit
             StepOutcome.NotStarted -> InfoNote(stringResource(R.string.sync_result_line_skipped, name,
-                stringResource(R.string.sync_result_repreview)), error = true)
+                stringResource(R.string.sync_reason_busy)), error = true)
             is StepOutcome.Partial -> {
                 val detail = if (c == RestoreCategory.NETWORKS && result.networkListCommitConfirmed == false) {
-                    result.clearedNames.filter(String::isNotBlank).joinToString(stringResource(R.string.sync_list_separator))
-                        .ifEmpty { stringResource(R.string.sync_result_repreview) }
+                    result.clearedNames.filter(String::isNotBlank).takeIf { it.isNotEmpty() }
+                        ?.let { stringResource(R.string.sync_reason_network_list, it.joinToString(stringResource(R.string.sync_list_separator))) }
+                        ?: stringResource(R.string.sync_reason_busy)
                 } else reason(outcome.reason)
                 InfoNote(stringResource(R.string.sync_result_line_partial, name, detail), error = true)
             }

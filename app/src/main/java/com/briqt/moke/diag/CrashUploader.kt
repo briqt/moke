@@ -1,13 +1,15 @@
 package com.briqt.moke.diag
 
+import androidx.annotation.StringRes
 import com.briqt.moke.BuildConfig
+import com.briqt.moke.R
+import com.briqt.moke.net.requestFailure
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -23,7 +25,7 @@ object CrashUploader {
         data object NotConfigured : UploadResult
         data object RateLimited : UploadResult
         data class ServerError(val code: Int) : UploadResult
-        data class NetworkError(val message: String) : UploadResult
+        data class NetworkError(@param:StringRes val reason: Int) : UploadResult
     }
 
     private const val MAX_RESPONSE_PEEK_BYTES = 4096L
@@ -91,10 +93,8 @@ object CrashUploader {
                     else -> UploadResult.ServerError(resp.code)
                 }
             }
-        } catch (e: IOException) {
-            UploadResult.NetworkError(CrashSanitizer.sanitizeSummary(e.message ?: e.javaClass.simpleName))
         } catch (t: Throwable) {
-            UploadResult.NetworkError(CrashSanitizer.sanitizeSummary(t.message ?: t.javaClass.simpleName))
+            UploadResult.NetworkError(t.requestFailure() ?: R.string.sync_err_network)
         }
     }
 }

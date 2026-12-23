@@ -1,0 +1,25 @@
+package com.briqt.moke.net
+
+import android.system.ErrnoException
+import android.system.OsConstants
+import androidx.annotation.StringRes
+import com.briqt.moke.R
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.security.cert.CertificateException
+import javax.net.ssl.SSLPeerUnverifiedException
+
+private fun Throwable.causes() = generateSequence(this) { it.cause }.take(8)
+
+internal fun Throwable.outOfSpace(): Boolean = causes().any { it is ErrnoException && it.errno == OsConstants.ENOSPC }
+
+/** Why a request to a public server failed, by kind rather than in the words of the exception; null for anything else. */
+@StringRes
+internal fun Throwable.requestFailure(): Int? = when {
+    outOfSpace() -> R.string.store_failure_io
+    causes().any { it is InterruptedIOException } -> R.string.update_timeout
+    // A handshake that only broke off says nothing about the certificate.
+    causes().any { it is CertificateException || it is SSLPeerUnverifiedException } -> R.string.sync_err_certificate
+    this is IOException -> R.string.sync_err_network
+    else -> null
+}

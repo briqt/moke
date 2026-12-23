@@ -19,7 +19,7 @@
     <string name="diag_report_id_card">报告编号：%1$s（点击复制，点「GitHub 反馈」将自动填入）</string>
     <string name="diag_id_copied">已复制报告编号</string>
     <string name="diag_send_rate_limited">提交过于频繁，请稍后再试。</string>
-    <string name="diag_send_failed">发送失败（%1$s），可复制报告或点击「GitHub 反馈」提交。</string>
+    <string name="diag_send_failed">发送失败：%1$s\n可复制报告或点击「GitHub 反馈」提交。</string>
     <string name="diag_copy">复制</string>
     <string name="diag_copied">已复制报告</string>
     <string name="diag_github_issue">GitHub 反馈</string>

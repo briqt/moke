@@ -519,7 +519,9 @@ fun HostEditScreen(
         }
     }
     confirmFingerprint?.let { (target, shown) ->
-        ConfirmDialog(title = stringResource(R.string.hostkey_clear), message = KnownHosts.idOf(target.host, target.port, target.fingerprintNamespace),
+        val label = hostKeyTargetLabel(KnownHosts.idOf(target.host, target.port, target.fingerprintNamespace), loadedNetworks)
+        ConfirmDialog(title = stringResource(R.string.hostkey_clear),
+            message = stringResource(R.string.hostkey_clear_confirm, listOfNotNull(label.address, label.networkName).joinToString(" · ")),
             confirmLabel = stringResource(R.string.action_clear_fingerprint), destructive = true,
             onConfirm = {
                 confirmFingerprint = null

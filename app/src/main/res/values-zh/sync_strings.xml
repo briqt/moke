@@ -45,6 +45,7 @@
     <string name="sync_err_protocol">服务器返回了无法识别的响应</string>
     <string name="sync_err_too_large">文件过大</string>
     <string name="sync_err_local_unreadable">暂时无法读取本机配置，请重试</string>
+    <string name="sync_err_unavailable">本机存储暂时没有响应，请稍后重试</string>
     <string name="sync_err_not_configured">还没有设置 WebDAV</string>
     <string name="sync_err_storage">无法保存设置</string>
 
@@ -112,6 +113,8 @@
     <string name="sync_reason_capacity">已达 tailnet 数量上限</string>
     <string name="sync_reason_cleanup">部分网络未能退出登录，已保留原样</string>
     <string name="sync_reason_layout">分组布局未能保存</string>
+    <string name="sync_reason_busy">本机存储正忙，恢复已中止</string>
+    <string name="sync_reason_network_list">已退出 %1$s 的登录，但网络列表可能没有更新</string>
     <string name="sync_result_repreview">重新预览</string>
     <string name="sync_result_login">需要在本机登录的网络</string>
     <string name="sync_result_login_hint">每台设备在 Tailscale 里都是独立的设备，需要各自登录一次。</string>

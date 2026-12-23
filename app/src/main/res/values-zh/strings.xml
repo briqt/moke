@@ -256,7 +256,6 @@
     <string name="check_update">检查更新</string>
     <string name="up_to_date">已是最新</string>
     <string name="new_version">新版 %1$s</string>
-    <string name="retry_with_msg">重试（%1$s）</string>
     <string name="about_pitch_title">一起把它做好</string>
     <string name="about_pitch_body">墨客是一个开源项目，目标是做 Android 上最好用的 SSH 客户端。遇到问题或有什么建议，欢迎随时反馈；觉得好用的话，不妨分享给身边的朋友。</string>
     <string name="about_feedback">反馈意见</string>
@@ -384,6 +383,7 @@
     <string name="menu_auto_trust_hostkey">自动信任新主机</string>
     <string name="hostkey_clear">清除已保存的主机指纹</string>
     <string name="hostkey_clear_hint">当前记录：%1$s</string>
+    <string name="hostkey_clear_confirm">清除为 %1$s 保存的主机指纹？下次连接时会按新主机处理。</string>
     <string name="hostkey_none">尚未记录该主机的指纹</string>
     <string name="hostkey_cleared">已清除</string>
     <string name="hostkey_clear_failed">未能清除主机指纹，请重试</string>
@@ -484,14 +484,19 @@
     <string name="font_invalid">不是有效的字体文件（需 TTF / OTF）</string>
     <!-- 危险操作的二次确认 -->
     <string name="host_delete_title">删除主机</string>
-    <string name="host_delete_confirm">删除「%1$s」？\n保存的密码 / 私钥和主机指纹会一并删除，无法恢复。</string>
+    <string name="host_delete_confirm">删除「%1$s」？此操作无法恢复。</string>
+    <string name="host_delete_also">一并删除：%1$s。</string>
+    <string name="host_delete_password">保存的密码</string>
+    <string name="host_delete_private_key">私钥</string>
+    <string name="host_delete_fingerprint">主机指纹</string>
+    <string name="host_delete_key_kept">SSH 密钥会保留。</string>
     <string name="sessions_clear_ended_title">清理已结束会话</string>
     <string name="sessions_clear_ended_confirm">清理 %1$d 个已结束的会话？它们的终端输出会一并丢弃。</string>
     <string name="action_clear">清理</string>
     <string name="font_delete_title">删除字体</string>
     <string name="font_delete_confirm">删除「%1$s」？之后要用需重新下载或导入。</string>
     <string name="action_clear_fingerprint">清除</string>
-    <string name="reset_default_confirm">把外观设置全部恢复为默认值？当前的字体、配色、字号与光标设置会被覆盖。</string>
+    <string name="reset_default_confirm">把终端的字体、字号、间距、配色和光标恢复为默认值？应用主题和壁纸取色不变。</string>
     <!-- 终端链接操作条 -->
     <string name="terminal_preview_unavailable">当前会话无法预览此文件。</string>
     <string name="link_copy">复制链接</string>

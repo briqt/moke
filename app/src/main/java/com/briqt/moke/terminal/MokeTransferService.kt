@@ -96,8 +96,7 @@ class MokeTransferService : Service() {
     private fun active() = transfers.tasks.value.filter { it.active }
 
     private fun build(active: List<TransferTask>): android.app.Notification {
-        val running = active.firstOrNull { it.state == TransferState.RUNNING }
-            ?: active.firstOrNull()
+        val (running, waiting) = notifiedTransfer(active)
         val b = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(localized(R.string.notif_transfer_title))
@@ -111,8 +110,8 @@ class MokeTransferService : Service() {
             )
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
         if (running != null) {
-            val text = if (active.size > 1) {
-                localized(R.string.notif_transfer_multi, running.name, active.size)
+            val text = if (waiting > 0) {
+                localized(R.string.notif_transfer_multi, running.name, waiting)
             } else {
                 running.name
             }
@@ -159,4 +158,10 @@ class MokeTransferService : Service() {
             }
         }
     }
+}
+
+/** The transfer the notification names, and how many others wait for their turn. */
+internal fun notifiedTransfer(active: List<TransferTask>): Pair<TransferTask?, Int> {
+    val named = active.firstOrNull { it.state == TransferState.RUNNING } ?: active.firstOrNull()
+    return named to active.count { it !== named && it.state == TransferState.QUEUED }
 }

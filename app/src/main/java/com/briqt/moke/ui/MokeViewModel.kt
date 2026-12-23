@@ -146,7 +146,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     suspend fun uploadCrashReport(reportId: String): CrashUploader.UploadResult = withContext(Dispatchers.IO) {
         val report = crashStorageMutex.withLock { crashStorage.get(reportId) }
-            ?: return@withContext CrashUploader.UploadResult.NetworkError("Report missing")
+            ?: return@withContext CrashUploader.UploadResult.NetworkError(R.string.diag_report_missing)
         val result = CrashUploader.upload(report)
         if (result is CrashUploader.UploadResult.Success) {
             val updated = crashStorageMutex.withLock {
