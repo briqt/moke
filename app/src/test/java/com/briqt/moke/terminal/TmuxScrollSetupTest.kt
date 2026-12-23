@@ -42,6 +42,38 @@ class TmuxScrollSetupTest {
         "bind-key -T $table $key select-pane \\; send-keys -X -N $n ${if (key == "WheelUpPane") "scroll-up" else "scroll-down"}\n"
     private val copyKeys = listOf("copy-mode", "copy-mode-vi").flatMap { t -> listOf("WheelUpPane", "WheelDownPane").map { t to it } }
 
+    /**
+     * Waits for a script that logs every call it makes of tmux. A call takes it a few processes, and how long those take
+     * is up to the machine, so a hang is not told by the clock: it is no further call while this starts two hundred
+     * processes of its own. A script that loops makes too many calls.
+     */
+    private fun awaitSteps(process: Process, vararg logs: File) {
+        fun steps() = logs.sumOf { log -> if (log.exists()) log.readLines().size else 0 }
+        var before = -1
+        while (!process.waitFor(1, TimeUnit.SECONDS)) {
+            val now = steps()
+            if (now == before || now > 100) {
+                end(process)
+                fail("The script ${if (now == before) "hangs" else "loops"} after $now calls")
+            }
+            before = now
+            repeat(200) { if (process.isAlive) ProcessBuilder("/bin/sh", "-c", ":").start().waitFor() }
+        }
+    }
+
+    /** Ends [process] with what it started so far, which would go on without it. */
+    private fun end(process: Process) {
+        // The tests are compiled against Android's Process, which does not tell.
+        val pid = Process::class.java.getMethod("pid").invoke(process).toString()
+        val kill = """
+            all=${'$'}1; next=${'$'}1
+            while [ -n "${'$'}next" ]; do next=${'$'}(pgrep -P "${'$'}next" | paste -s -d , -); all=${'$'}all,${'$'}next; done
+            kill -9 ${'$'}(echo "${'$'}all" | tr , ' ')
+        """.trimIndent()
+        ProcessBuilder("/bin/sh", "-c", kill, "end", pid).start().waitFor(10, TimeUnit.SECONDS)
+        process.waitFor(10, TimeUnit.SECONDS)
+    }
+
     private data class Run(val result: TmuxOperationResult?, val commands: List<String>, val writes: List<String>)
     private fun scripted(
         up: String = old("WheelUpPane", 1), down: String = old("WheelDownPane", 1),
@@ -143,7 +175,7 @@ class TmuxScrollSetupTest {
             val builder = ProcessBuilder("/bin/sh", script.path).redirectErrorStream(true)
             builder.environment()["TMUX_TMPDIR"] = temp.path
             val process = builder.start()
-            assertTrue("script timeout", process.waitFor(10, TimeUnit.SECONDS))
+            awaitSteps(process, File(dir, "commands"), File(dir, "probes"))
             val output = process.inputStream.bufferedReader().readText()
             assertEquals(output, 0, process.exitValue())
             assertEquals("A probe left its socket behind", emptyList<String>(), temp.list()!!.toList())
