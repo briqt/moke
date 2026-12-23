@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -44,6 +45,7 @@ func sendSealed(f *fakePacketConn, key, d []byte, source string) {
 type datagram struct {
 	data []byte
 	addr net.Addr
+	err  error // What reading it returns instead.
 }
 
 type fakePacketConn struct {
@@ -67,7 +69,7 @@ func fakeConn(address string) *fakePacketConn {
 func (f *fakePacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 	select {
 	case d := <-f.reads:
-		return copy(p, d.data), d.addr, nil
+		return copy(p, d.data), d.addr, d.err
 	case <-f.closed:
 		return 0, nil, net.ErrClosed
 	}
@@ -491,6 +493,36 @@ func TestTransientSendFailureDropsDatagramOnly(t *testing.T) {
 	if got := m.Dropped(); got != 3 {
 		t.Fatalf("closing a relay lost its drop count: %d", got)
 	}
+}
+
+func TestAFailedLoopbackReadKeepsTheRelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, local, remote := newFixture(t)
+		fail := func() { local.reads <- datagram{err: syscall.EPERM} }
+		for seq := range uint64(2) {
+			start := time.Now()
+			fail()
+			fail()
+			d := moshDatagram(seq, false, "after")
+			sendSealed(local, testKey, d, "127.0.0.1:40000")
+			receivePacket(t, remote, d, "100.64.0.2:60000")
+			// The wait doubles, and starts over once a read succeeds.
+			if waited := time.Since(start); waited != 15*time.Millisecond {
+				t.Fatalf("waited %v", waited)
+			}
+		}
+		for range 10 {
+			fail()
+		}
+		time.Sleep(2 * time.Second) // Into the longest wait, which closing interrupts.
+		start := time.Now()
+		if err := m.Close("s1"); err != nil {
+			t.Fatalf("a failed read was reported as the end: %v", err)
+		}
+		if waited := time.Since(start); waited != 0 {
+			t.Fatalf("closing waited %v", waited)
+		}
+	})
 }
 
 func TestClosedSocketEndsRelay(t *testing.T) {

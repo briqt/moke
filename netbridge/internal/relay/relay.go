@@ -821,16 +821,29 @@ func (s *session) admit(frame []byte, from netip.AddrPort) ([]byte, uint16, bool
 	return datagram, s.port, true
 }
 
+// fromLocal ends the session only when its loopback socket is closed. Any other
+// read error is waited out, 5 ms doubling to 1 s, or until the session closes:
+// the lease and the client's port stay valid, and mosh sends again.
 func (s *session) fromLocal() {
 	defer s.wg.Done()
 	defer s.shutdown()
 	buffer := make([]byte, maxPayload+1)
+	var delay time.Duration
 	for s.ctx.Err() == nil {
 		n, addr, err := s.local.ReadFrom(buffer)
-		if err != nil {
+		if errors.Is(err, net.ErrClosed) {
 			s.fail("read UDP loopback", err)
 			return
 		}
+		if err != nil {
+			delay = min(max(2*delay, 5*time.Millisecond), time.Second)
+			select {
+			case <-s.ctx.Done():
+			case <-time.After(delay):
+			}
+			continue
+		}
+		delay = 0
 		if n < 0 || n > maxPayload {
 			continue
 		}
