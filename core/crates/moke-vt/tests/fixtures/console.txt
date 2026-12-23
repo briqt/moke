@@ -1,0 +1,45 @@
+size 50 60
+out \e[?9001h\e[?1004h\e[?25l\e[2J\e[m\e[H\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\e[H\e[?25h\r\n>
+out cd /d %TEMP%\\moke-winscr\r\n
+out \r\n>
+out cls\r\n\e[?25l\e[H\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\e[5;1H\e[?25h\e[3J
+out \e[?25l\e[2;1H>\e[?25h
+out for /l %i in (1001,1,1200) do @echo %i\r\n
+out 1001\r\n1002\r\n1003\r\n1004\r\n1005\r\n1006\r\n1007\r\n1008\r\n1009\r\n1010\r\n1011\r\n1012\r\n1013\r\n1014\r\n1015\r\n1016\r\n1017\r\n1018\r\n1019\r\n1020\r\n1021\r\n1022\r\n1023\r\n1024\r\n1025\r\n1026\r\n1027\r\n1028\r\n1029\r\n1030\r\n1031\r\n1032\r\n1033\r\n1034\r\n1035\r\n1036\r\n1037\r\n1038\r\n1039\r\n1040\r\n1041\r\n1042\r\n1043\r\n1044\r\n1045\r\n1046\r\n1047\r\n1048\r\n1049\r\n1050\r\n1051\r\n1052\r\n1053\r\n1054\r\n1055\r\n1056\r\n1057\r\n1058\r\n1059\r\n1060\r\n1061\r\n1062\r\n1063\r\n1064\r\n1065\r\n1066\r
+out \n1067\r
+out \n1068\r\n1069\r\n1070\r\n1071\r\n1072\r\n1073\r\n1074\r\n1075\r\n1076\r\n1077\r\n1078\r\n1079\r\n1080\r
+out \n1081\r\n1082\r\n1083\r\n1084\r\n1085\r\n1086\r\n1087\r\n1088\r
+out \n1089\r
+out \n1090\r\n1091\r\n1092\r
+out \n1093\r\n1094\r\n1095\r\n1096\r\n1097\r\n1098\r\n1099\r\n1100\r\n1101\r\n1102\r\n1103\r\n1104\r
+out \n1105\r\n1106\r
+out \n1107\r\n1108\r\n1109\r\n1110\r\n1111\r
+out \n1112\r
+out \n1113\r\n1114\r\n1115\r\n1116\r\n1117\r\n1118\r
+out \n1119\r\n1120\r\n1121\r\n1122\r\n1123\r
+out \n1124\r\n1125\r\n1126\r\n1127\r\n1128\r\n1129\r
+out \n1130\r\n1131\r\n1132\r\n1133\r\n1134\r\n1135\r\n1136\r\n1137\r\n1138\r\n1139\r\n1140\r\n1141\r\n1142\r\n1143\r
+out \n1144\r\n1145\r\n1146\r\n1147\r\n1148\r\n1149\r\n1150\r\n1151\r\n1152\r\n1153\r
+out \n1154\r\n1155\r\n1156\r\n1157\r\n1158\r\n1159\r\n1160\r\n1161\r
+out \n1162\r\n1163\r\n1164\r\n1165\r
+out \n1166\r\n1167\r\n1168\r\n1169\r\n1170\r\n1171\r\n1172\r\n1173\r\n1174\r\n1175\r\n1176\r\n1177\r\n1178\r\n1179\r\n1180\r\n1181\r
+out \n1182\r\n1183\r
+out \n1184\r\n1185\r
+out \n1186\r
+out \n1187\r\n1188\r\n1189\r\n1190\r\n1191\r\n1192\r\n1193\r\n1194\r\n1195\r\n1196\r\n1197\r\n1198\r\n1199\r\n1200\r\n
+out \n>
+mark printed
+size 50 30
+out \e[?25l\e[8;30;50t\e[H1173\e[K\r\n1174\e[K\r\n1175\e[K\r\n1176\e[K\r\n1177\e[K\r\n1178\e[K\r\n1179\e[K\r\n1180\e[K\r\n1181\e[K\r\n1182\e[K\r\n1183\e[K\r\n1184\e[K\r\n1185\e[K\r\n1186\e[K\r\n1187\e[K\r\n1188\e[K\r\n1189\e[K\r\n1190\e[K\r\n1191\e[K\r\n1192\e[K\r\n1193\e[K\r\n1194\e[K\r\n1195\e[K\r\n1196\e[K\r\n1197\e[K\r\n1198\e[K\r\n1199\e[K\r\n1200\e[K\r\n\e[K\r\n>\e[K\e[?25h
+out \e[?25l\e[H1173\e[K\r\n1174\e[K\r\n1175\e[K\r\n1176\e[K\r\n1177\e[K\r\n1178\e[K\r\n1179\e[K\r\n1180\e[K\r\n1181\e[K\r\n1182\e[K\r\n1183\e[K\r\n1184\e[K\r\n1185\e[K\r\n1186\e[K\r\n1187\e[K\r\n1188\e[K\r\n1189\e[K\r\n1190\e[K\r\n1191\e[K\r\n1192\e[K\r\n1193\e[K\r\n1194\e[K\r\n1195\e[K\r\n1196\e[K\r\n1197\e[K\r\n1198\e[K\r\n1199\e[K\r\n1200\e[K\r\n\e[K\r\n>\e[K\e[?25h
+size 50 60
+out \e[?25l\e[H1173\e[K\r\n1174\e[K\r\n1175\e[K\r\n1176\e[K\r\n1177\e[K\r\n1178\e[K\r\n1179\e[K\r\n1180\e[K\r\n1181\e[K\r\n1182\e[K\r\n1183\e[K\r\n1184\e[K\r\n1185\e[K\r\n1186\e[K\r\n1187\e[K\r\n1188\e[K\r\n1189\e[K\r\n1190\e[K\r\n1191\e[K\r\n1192\e[K\r\n1193\e[K\r\n1194\e[K\r\n1195\e[K\r\n1196\e[K\r\n1197\e[K\r\n1198\e[K\r\n1199\e[K\r\n1200\e[K\r\n\e[K\r\n>\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\e[30;2H\e[?25h
+mark toggled once
+out node probe.js z.log set=1000,1006 n=5 alt\r\n
+out \e[?1049h\e[2J\e[?25l\e[H\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\e[H\e[?25h\e[?1000h\e[?1006hL0001 abcdefghij klmnop\r\nL0002 abcdefghij klmnop\r\nL0003 abcdefghij klmnop\r\nL0004 abcdefghij klmnop\r\nL0005 abcdefghij klmnop\r\nREADY
+size 50 30
+out \e[?25l\e[HL0001 abcdefghij klmnop\e[K\r\nL0002 abcdefghij klmnop\e[K\r\nL0003 abcdefghij klmnop\e[K\r\nL0004 abcdefghij klmnop\e[K\r\nL0005 abcdefghij klmnop\e[K\r\nREADY\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\e[6;6H\e[?25h
+size 50 60
+out \e[?25l\e[HL0001 abcdefghij klmnop\e[K\r\nL0002 abcdefghij klmnop\e[K\r\nL0003 abcdefghij klmnop\e[K\r\nL0004 abcdefghij klmnop\e[K\r\nL0005 abcdefghij klmnop\e[K\r\nREADY\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\e[6;6H\e[?25h
+out \e[?1006l\e[?1000l\e[?1049l\e[?25l\e[H1173\e[K\r\n1174\e[K\r\n1175\e[K\r\n1176\e[K\r\n1177\e[K\r\n1178\e[K\r\n1179\e[K\r\n1180\e[K\r\n1181\e[K\r\n1182\e[K\r\n1183\e[K\r\n1184\e[K\r\n1185\e[K\r\n1186\e[K\r\n1187\e[K\r\n1188\e[K\r\n1189\e[K\r\n1190\e[K\r\n1191\e[K\r\n1192\e[K\r\n1193\e[K\r\n1194\e[K\r\n1195\e[K\r\n1196\e[K\r\n1197\e[K\r\n1198\e[K\r\n1199\e[K\r\n1200\e[K\r\n\e[K\r\n>node probe.js z.log set=1000,1006 n=5 alt        \r\nBYE\e[K\r\n\e[K\r\n>\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\e[33;2H\e[?25h
+mark left a full-screen program

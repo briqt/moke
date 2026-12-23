@@ -20,6 +20,9 @@ pub enum Mutation {
     Palette(Box<Palette>),
     CursorStyle(u8),
     PrimaryOnly(bool),
+    /// The host is a console on Windows. It draws its screen again after every
+    /// change of size.
+    Console,
     /// Show this over the screen until it is replaced.
     Shadow(Option<super::Shadow>),
     /// A peer draws the screen while this holds the account its copies use.
@@ -284,6 +287,7 @@ impl Terminal {
             }
             Mutation::Palette(colors) => return self.set_palette(*colors),
             Mutation::PrimaryOnly(enabled) => self.primary_only(enabled)?,
+            Mutation::Console => self.console = Some(Default::default()),
             Mutation::Shadow(shadow) => self.frames.cast(shadow),
             Mutation::Drawn(budget) => {
                 if budget.is_none() {
@@ -296,6 +300,12 @@ impl Terminal {
                 // Mutations are synchronous. All complete effects have already
                 // been handed off before this barrier. Discard incomplete OSC.
                 self.life.eof = true;
+                if self.console.take().is_some() {
+                    self.native
+                        .as_mut()
+                        .ok_or(Error::Closed)?
+                        .pull_history(true)?;
+                }
                 self.frames.cast(None);
                 self.osc = None;
                 self.revoke_visibility();

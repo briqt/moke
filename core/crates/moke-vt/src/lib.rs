@@ -3,6 +3,7 @@
 
 //! Single-owner terminal. No borrowed native view crosses the public boundary.
 
+mod console;
 pub mod engine;
 mod native;
 mod osc;
@@ -193,6 +194,7 @@ pub struct Terminal {
     exported: Option<packed::Baseline>,
     frames: engine::Frames,
     drawn: Option<replica::Drawn>,
+    console: Option<console::Console>,
 }
 
 // A line limit is enforced by removing a whole page. Bound the number
@@ -239,6 +241,7 @@ impl Terminal {
             exported: None,
             frames: engine::Frames::default(),
             drawn: None,
+            console: None,
         })
     }
 
@@ -332,6 +335,9 @@ impl Terminal {
         report: &mut osc::ClipboardReport,
     ) -> Result<Change> {
         self.check_writer()?;
+        if !bytes.is_empty() {
+            self.heard();
+        }
         let mut native = self.native.take().ok_or(Error::Closed)?;
         if !bytes.is_empty()
             && let Some(drawn) = &mut self.drawn
@@ -398,6 +404,11 @@ impl Terminal {
                         ..
                     } = e
                     {
+                        if changed & 128 != 0
+                            && let Some(console) = &mut self.console
+                        {
+                            console.switched(native.view()?.y);
+                        }
                         if matches!(*op, 3 | 7) {
                             native.anchors = [None, None];
                         }
@@ -521,6 +532,7 @@ impl Terminal {
         if let Some(redraw) = &redraw {
             redraw.clear(&mut native)?;
         }
+        self.take_back(&mut native, size)?;
         let mut effects = Vec::new();
         // Increase before reflow and decrease after it, so neither grid
         // prunes using the other grid's smaller reserve.
@@ -538,6 +550,13 @@ impl Terminal {
         }
         self.screen = native.screen()?;
         let (after, alt) = self.screen;
+        if let Some(console) = &mut self.console
+            && size.cols == self.size.cols
+            && size.rows < self.size.rows
+            && !alt
+        {
+            console.gone += after.saturating_sub(history) as u16;
+        }
         self.size = size;
         self.life.generation.iter_mut().for_each(|g| *g += 1);
         self.life.shifts = [0; 2];
