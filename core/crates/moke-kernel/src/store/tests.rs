@@ -1059,3 +1059,64 @@ async fn a_full_store_cannot_prove_that_a_network_disappeared() {
     .await
     .unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn only_a_decoded_array_says_which_networks_are_stored() {
+    use crate::network::NetworkList;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let (store, p, root) = (Storage::default(), port(), id(1));
+        let mut host = start(&store, &p, root);
+        let catalog = store.network_catalog(&p).unwrap();
+        // Identities this list does not name are removed from the device.
+        let list = |raw: &str| (Some(raw.as_bytes().to_vec()), "");
+        let unknown = ["", " \n\t", "null", "{}", "[1]"].map(list);
+        let known = [
+            (None, "missing"),
+            (Some(b"[]".to_vec()), "[]"),
+            (
+                Some(br#"[{"id":"n","kind":"TAILSCALE"},{"id":"p"}]"#.to_vec()),
+                r#"["n"]"#,
+            ),
+        ];
+        for (version, (raw, expected)) in (1..).zip(unknown.into_iter().chain(known)) {
+            let shown = raw.clone();
+            let (stored, ()) = tokio::join!(catalog.tailnets(), async {
+                let (_, tx) = next(&mut host).await;
+                answer(
+                    tx,
+                    match raw {
+                        Some(raw) => StoreReply::Present {
+                            version,
+                            bytes: raw.into(),
+                        },
+                        None => StoreReply::Missing { version },
+                    },
+                );
+            });
+            let stored = match stored {
+                NetworkList::Values(ids) => format!("{:?}", ids.into_iter().collect::<Vec<_>>()),
+                NetworkList::Missing => "missing".into(),
+                NetworkList::Unavailable => String::new(),
+            };
+            assert_eq!(stored, expected, "{shown:?}");
+        }
+        // Nor may an edit replace what could not be read.
+        assert_eq!(store.submit(root, id(2), put_host()), Admission::Accepted);
+        let (call, tx) = next(&mut host).await;
+        assert!(matches!(call, StoreCall::Read { .. }));
+        answer(
+            tx,
+            StoreReply::Present {
+                version: 1,
+                bytes: b" ".to_vec().into(),
+            },
+        );
+        assert_eq!(
+            store.result(root, id(2)).await.unwrap().status,
+            StoreStatus::Unreadable
+        );
+        finish(&store, root, &mut host).await;
+    })
+    .await
+    .unwrap();
+}

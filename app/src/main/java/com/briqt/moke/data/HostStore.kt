@@ -39,7 +39,9 @@ internal data class DecodedHosts(val json: String, val unreadable: Boolean)
  */
 internal fun decodeHosts(raw: String?, decrypt: (String) -> String): DecodedHosts = runCatching {
     val json = when {
-        raw.isNullOrBlank() -> "[]"
+        // 只有键不存在才是「没有」。已存在的空白串说明不了原来有什么，和坏密文一样解不开；
+        // 当成空列表的话，本机的网络身份会被当作没有主人而清掉。
+        raw == null -> "[]"
         // 旧版明文（以 '[' 开头），下次写入时自动加密。
         raw.trimStart().startsWith("[") -> raw
         else -> decrypt(raw)

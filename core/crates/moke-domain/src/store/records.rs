@@ -39,10 +39,9 @@ impl<T: Record> Stored<T> {
 pub fn parse(raw: &[u8]) -> Result<Value, Error> {
     serde_json::from_slice(raw).map_err(|_| Error::Unreadable)
 }
+/// A stored list. Only an array is one: text that is blank says nothing about what
+/// was saved, so it is no more an empty list than damaged text is.
 pub fn rows<T: Record>(raw: &[u8], key_id: KeyId, new_id: NewId) -> Result<Vec<Stored<T>>, Error> {
-    if std::str::from_utf8(raw).is_ok_and(crate::blank) {
-        return Ok(vec![]);
-    }
     let Value::Array(items) = parse(raw)? else {
         return Err(Error::Unreadable);
     };
@@ -257,9 +256,6 @@ pub fn network_rows(
     new_id: NewId,
     default_control: &str,
 ) -> Result<Vec<Stored<RestoreNetwork>>, Error> {
-    if std::str::from_utf8(raw).is_ok_and(crate::blank) {
-        return Ok(vec![]);
-    }
     let Value::Array(items) = parse(raw)? else {
         return Err(Error::Unreadable);
     };

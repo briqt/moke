@@ -17,12 +17,11 @@ class HostStoreDecodeTest {
     private val broken: (String) -> String = { throw IllegalStateException("key gone") }
 
     @Test
-    fun `absent or blank storage is an empty list, not a failure`() {
-        for (raw in listOf(null, "", "   ")) {
-            val d = decodeHosts(raw, broken)
-            assertEquals("raw=$raw", "[]", d.json)
-            assertFalse("raw=$raw", d.unreadable)
-        }
+    fun `only an absent key is an empty list`() {
+        val absent = decodeHosts(null, broken)
+        assertEquals("[]", absent.json)
+        assertFalse(absent.unreadable)
+        for (raw in listOf("", "   ")) assertTrue("raw=$raw", decodeHosts(raw, { it }).unreadable)
     }
 
     @Test
