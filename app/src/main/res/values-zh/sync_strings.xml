@@ -112,6 +112,7 @@
     <string name="sync_delete_backup">删除此备份</string>
     <string name="sync_deleting">正在删除…</string>
     <string name="sync_delete_title">删除这个备份？</string>
+    <string name="sync_delete_unanswered">服务器没有答复删除请求，备份可能已经删除。请先刷新备份列表核对，再决定是否重新删除。</string>
     <string name="sync_delete_message">将从 WebDAV 永久删除 %1$s，无法恢复。本机配置不受影响。</string>
     <string name="sync_delete_by_name">这次无法核对文件的版本，只能按文件名删除。如果其他设备刚换上了同名的新备份，删掉的会是新的那份。</string>
     <string name="sync_delete_replaced">这个备份已被其他设备替换，没有删除。</string>

@@ -664,9 +664,19 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun deleteBackup(file: com.briqt.moke.sync.RemoteFile): com.briqt.moke.sync.SyncOutcome<com.briqt.moke.sync.RemoteBackup?>? {
         if (_backupOp.value != null) return null
         _backupOp.value = BackupOp.DELETE
-        return viewModelScope.async {
-            try { sync.delete(file) } finally { _backupOp.value = null }
-        }.await()
+        var left = false
+        val deletion = viewModelScope.async {
+            val result = try { sync.delete(file) } finally { _backupOp.value = null }
+            // The page that asked would say so itself.
+            if (left) when (result) {
+                is com.briqt.moke.sync.SyncOutcome.Ok -> result.value?.let {
+                    _networkNotice.value = str(if (it.file.etag != null) R.string.sync_delete_replaced else R.string.sync_delete_unverified)
+                }
+                is com.briqt.moke.sync.SyncOutcome.Failed -> if (result.unanswered) _networkNotice.value = str(R.string.sync_delete_unanswered)
+            }
+            result
+        }
+        return try { deletion.await() } catch (e: CancellationException) { left = true; throw e }
     }
 
     /** A restored language waits until the backup page is left, so the result stays readable. */

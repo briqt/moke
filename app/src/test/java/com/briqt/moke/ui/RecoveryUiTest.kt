@@ -220,6 +220,23 @@ class RecoveryUiTest {
         }
     }
 
+    /** A deletion goes on after its page was left. What it did shows once it has ended, without a refresh by hand. */
+    @Test fun theListOfBackupsWaitsForADeletionThatIsUnderWay() {
+        val settings = SyncSettings(WebDavConfig("https://example.invalid", "u", "p"), "backup-password")
+        var deleting by mutableStateOf(true)
+        var lists = 0
+        steps({
+            SyncScreen(MokeViewModel.SyncSettingsState.Ready(settings), deleting, onList = { lists++; SyncOutcome.Ok(emptyList()) },
+                onUpload = { error("Unexpected upload") }, onRetryConfig = {}, onSetup = {}, onOpen = {}, onBack = {})
+        }) { rendered ->
+            assertTrue(rendered().any { it.text() == app.getString(R.string.sync_loading) })
+            assertEquals(0, lists)
+            deleting = false
+            assertTrue(rendered().any { it.text() == app.getString(R.string.sync_no_backups) })
+            assertEquals(1, lists)
+        }
+    }
+
     /** The system enlarges small text more than large text, so a bar cannot be sized by its lines' nominal height. */
     @Test fun aBarKeepsItsUsualHeightAndHoldsItsLinesAtTheLargestSize() {
         for (scale in listOf(1f, 2f)) {

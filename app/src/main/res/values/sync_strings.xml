@@ -118,6 +118,7 @@
     <string name="sync_delete_backup">Delete this backup</string>
     <string name="sync_deleting">Deleting…</string>
     <string name="sync_delete_title">Delete this backup?</string>
+    <string name="sync_delete_unanswered">The server did not answer the deletion, so the backup may be gone already. Refresh the list of backups before you delete it again.</string>
     <string name="sync_delete_message">%1$s will be permanently deleted from WebDAV. Settings on this device are not affected.</string>
     <string name="sync_delete_by_name">The version of this file could not be checked, so it is deleted by name. If another device has just replaced it, the new backup is the one deleted.</string>
     <string name="sync_delete_replaced">Another device has replaced this backup, so it was not deleted.</string>

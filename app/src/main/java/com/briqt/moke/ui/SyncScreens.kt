@@ -180,6 +180,7 @@ private sealed interface Listing {
 @Composable
 fun SyncScreen(
     state: MokeViewModel.SyncSettingsState,
+    deleting: Boolean,
     onList: suspend () -> SyncOutcome<List<RemoteBackup>>,
     onUpload: suspend () -> SyncOutcome<String>,
     onRetryConfig: () -> Unit,
@@ -195,9 +196,11 @@ fun SyncScreen(
     var uploadNote by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var uploadError by remember { mutableStateOf<SyncError?>(null) }
 
-    LaunchedEffect(settings?.webDav, reload) {
+    // The list is only asked for once a deletion has ended that goes on from a page that was left.
+    LaunchedEffect(settings?.webDav, reload, deleting) {
         if (settings == null) return@LaunchedEffect
         listing = Listing.Loading
+        if (deleting) return@LaunchedEffect
         listing = when (val r = onList()) {
             is SyncOutcome.Ok -> Listing.Ready(r.value)
             is SyncOutcome.Failed -> Listing.Failed(r.error)
@@ -489,7 +492,7 @@ fun BackupScreen(
     var detail by remember { mutableStateOf<Detail>(Detail.Loading) }
     var attempt by remember { mutableIntStateOf(0) }
     var deleting by remember { mutableStateOf(false) }
-    var deleteError by remember { mutableStateOf<SyncError?>(null) }
+    var deleteError by remember { mutableStateOf<SyncOutcome.Failed?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
 
     androidx.compose.runtime.DisposableEffect(Unit) {
@@ -558,7 +561,9 @@ fun BackupScreen(
                 InfoNote(stringResource(it), error = true)
                 if (detail is Detail.Ready) InfoNote(stringResource(R.string.sync_delete_check))
             }
-            deleteError?.let { InfoNote(syncErrorText(it), error = true) }
+            deleteError?.let {
+                InfoNote(if (it.unanswered) stringResource(R.string.sync_delete_unanswered) else syncErrorText(it.error), error = true)
+            }
             TextButton(onClick = { confirmDelete = true }, enabled = detail !is Detail.Loading && !deleting && busy == null, modifier = Modifier.padding(top = 12.dp).sizeIn(minHeight = 48.dp)) {
                 Text(stringResource(if (deleting) R.string.sync_deleting else R.string.sync_delete_backup), color = MaterialTheme.colorScheme.error)
             }
@@ -585,7 +590,7 @@ fun BackupScreen(
                             kept = if (now.file.etag != null) R.string.sync_delete_replaced else R.string.sync_delete_unverified
                             attempt++
                         } ?: onBack()
-                        is SyncOutcome.Failed -> deleteError = r.error
+                        is SyncOutcome.Failed -> deleteError = r
                         null -> Unit
                     }
                     deleting = false

@@ -602,6 +602,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
 
         is Screen.Sync -> SyncScreen(
             state = syncSettings,
+            deleting = backupOp == MokeViewModel.BackupOp.DELETE,
             onList = vm.sync::list,
             onUpload = vm.sync::upload,
             onRetryConfig = vm.sync::retryConfig,

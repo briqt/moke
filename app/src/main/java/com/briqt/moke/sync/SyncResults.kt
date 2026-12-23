@@ -31,6 +31,9 @@ sealed interface SyncError {
 sealed interface SyncOutcome<out T> {
     data class Ok<T>(val value: T) : SyncOutcome<T>
     data class Failed(val error: SyncError) : SyncOutcome<Nothing>
+
+    /** The server may have done what was asked all the same. */
+    val unanswered get() = ((this as? Failed)?.error as? SyncError.WebDav)?.failure == WebDavFailure.NETWORK
 }
 
 /** Why a restore step did not complete. */
