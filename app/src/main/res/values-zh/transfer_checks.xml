@@ -6,6 +6,7 @@
     <string name="transfer_partial">传输失败，目标文件可能不完整。</string>
     <string name="transfer_unknown">写入结果未知，请核对目标文件。</string>
     <string name="transfer_other_server">服务器的主机密钥与这项传输之前记下的不同，可能不是同一台机器，没有读写上面的文件。请刷新文件列表，再重新选择文件。</string>
+    <string name="transfer_other_folder">要上传到的文件夹已移走或指向别处，上传已停止。请刷新文件列表，再重新选择文件。</string>
     <string name="transfer_restart">重新传输</string>
     <string name="transfer_restart_upload">从头上传并覆盖已有远端文件？</string>
     <string name="transfer_restart_download">保留原文件并重新下载到新文件？</string>

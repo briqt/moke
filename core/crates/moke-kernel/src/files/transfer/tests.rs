@@ -131,7 +131,8 @@ impl Fixture {
         r.upload = upload;
         r.destination = Some(transfer_destination(target().host.endpoint, None, None));
         if upload {
-            r.uri = self.path.display().to_string()
+            r.uri = self.path.display().to_string();
+            r.folder = Some("/".into());
         }
         r
     }
@@ -1370,6 +1371,58 @@ async fn first_replay_uses_one_read_write_handle_for_a_matching_prefix() {
         assert_eq!(f.fs.calls("read"), 1);
         assert_eq!(f.fs.calls("set_len"), 1);
         assert!(matches!(f.fs.node("/item"), Some(Node::File{bytes,..}) if bytes == b"aaaa"));
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upload_goes_only_to_the_folder_it_was_selected_for() {
+    bounded(async {
+        // By the path that was shown, and by that of the folder itself. The
+        // link is pointed elsewhere, or takes its place, while the file waits.
+        for path in ["/srv/current", "/srv/a"] {
+            for turned in [false, true] {
+                let f = Fixture::new();
+                fs::write(&f.path, b"text").unwrap();
+                for dir in ["/srv/a", "/srv/b"] {
+                    f.fs.dir(dir);
+                }
+                f.fs.link("/srv/current", "/srv/a");
+                let row = Row {
+                    path: format!("{path}/item"),
+                    folder: Some("/srv/a".into()),
+                    ..f.task(true)
+                };
+                f.files.enqueue(1, vec![(row, None)], None).unwrap();
+                if turned {
+                    f.fs.link(path, "/srv/b");
+                }
+                let row = f.upload_once(Change::None).await;
+                let made = |dir: &str| f.fs.node(&format!("{dir}/item")).is_some();
+                let ended = (row.error, made("/srv/a"), made("/srv/b"));
+                let other = Some(Failure::OtherFolder);
+                let expected = if turned {
+                    (other, false, false)
+                } else {
+                    (None, true, false)
+                };
+                assert_eq!(ended, expected, "{path}");
+            }
+        }
+        // It is asked again right before a file takes the place of another.
+        let f = Fixture::new();
+        f.approve_new_source().await;
+        let next = f.fs.calls("chmod") + 1;
+        f.fs.hold("chmod");
+        let (row, ()) = tokio::join!(f.upload_once(Change::NewSource), async {
+            f.fs.entered("chmod", next).await;
+            f.fs.fail("canonicalize", SshError::Sftp { status: 2 });
+            f.fs.release("chmod");
+        });
+        assert_eq!(row.error, Some(Failure::OtherFolder));
+        assert!(matches!(f.fs.node("/item"), Some(Node::File { bytes, .. }) if bytes == b"aaaa"));
+        // The new file is taken away again.
+        assert_eq!(f.fs.calls("remove"), 1);
     })
     .await;
 }

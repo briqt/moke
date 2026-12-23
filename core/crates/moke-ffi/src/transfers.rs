@@ -18,6 +18,7 @@ pub enum TransferProblem {
     Destination { upload: bool, missing: bool },
     OtherServer,
     Result(TransferResult),
+    OtherFolder,
 }
 
 #[uniffi::remote(Record)]
@@ -44,6 +45,7 @@ pub struct TransferRow {
     pub created: i64,
     pub destination: Option<TransferDestination>,
     pub server: Option<HostKeys>,
+    pub folder: Option<String>,
     pub restart: Option<u64>,
 }
 

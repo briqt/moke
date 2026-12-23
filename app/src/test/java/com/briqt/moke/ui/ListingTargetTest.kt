@@ -503,9 +503,12 @@ class ListingTargetTest {
         vm.confirmUploadOverwrite(checkNotNull(vm.uploadConflict.value))
         until { vm.transfers.tasks.value.isNotEmpty() }
         assertEquals("/real/sub/doc", vm.transfers.tasks.value.single().remotePath)
+        val commands = ReflectionHelpers.getField<TransferCommands>(vm.transfers, "commands")
+        var folder: String? = null
+        ended { commands.call { folder = it.snapshot()?.rows?.single()?.folder } }
+        assertEquals("the queue makes sure of it when they are sent", "/real/sub", folder)
 
         // Once they arrived, the list that shows their directory by the other path is read again.
-        val commands = ReflectionHelpers.getField<TransferCommands>(vm.transfers, "commands")
         commands.publish(TransferUpdate(ULong.MAX_VALUE, CheckpointStorage.Loading, emptyList(), emptyMap(), null, false,
             1u, listOf(TransferCompletion(1u, host.id, "/real/sub")), emptyList()))
         until { "old list /sub" in NotedFiles.asked && !state.loading }

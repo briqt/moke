@@ -1177,7 +1177,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         }
         val added = transfers.enqueueUpload(
             route.host, uris, target.place, names = inspection.names, destination = target.destination, server = target.origin.server,
-            confirmed = if (confirmed) inspection.confirmedTargets else emptyMap(),
+            confirmed = if (confirmed) inspection.confirmedTargets else emptyMap(), folder = target.folder,
             current = { filesController.isUploadTargetCurrent(target) },
         )
         handleEnqueue(target.hostId, added)
