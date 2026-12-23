@@ -127,6 +127,22 @@ class DamagedPreferencesTest {
         }
     }
 
+    @Test fun theNoticeStaysWhenItsConfirmationIsNotStored(): Unit = runBlocking {
+        damage()
+        run { store ->
+            var full = true
+            val settings = SettingsStore(tmp.root, object : DataStore<Preferences> by store {
+                override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences =
+                    if (full) throw IOException("no space") else store.updateData(transform)
+            })
+            assertFalse(settings.confirmStartedOver())
+            assertTrue(settings.startedOver.first())
+            full = false
+            assertTrue(settings.confirmStartedOver())
+            assertFalse(settings.startedOver.first())
+        }
+    }
+
     @Test fun nothingIsReplacedWithoutACopy(): Unit = runBlocking {
         val original = damage()
         copies.writeText("in the way")

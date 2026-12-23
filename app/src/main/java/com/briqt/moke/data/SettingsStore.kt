@@ -119,8 +119,12 @@ class SettingsStore internal constructor(
     /** 设置文件损坏后回到了默认值，用户还没有确认。 */
     val startedOver: Flow<Boolean> = safeData.map { it.startedOver }
 
-    suspend fun confirmStartedOver() {
+    /** 没写成（如空间不足）返回 false，提示还在，可以再确认。 */
+    suspend fun confirmStartedOver(): Boolean = try {
         preferencesStore.edit { it.clearStartedOver() }
+        true
+    } catch (_: IOException) {
+        false
     }
 
     /** 终端配色（关闭联动时的唯一选择；开启联动后作为「深色模式用」那一套）。 */
