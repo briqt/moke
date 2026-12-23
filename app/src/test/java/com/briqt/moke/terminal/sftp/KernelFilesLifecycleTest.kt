@@ -3,6 +3,7 @@ package com.briqt.moke.terminal.sftp
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.FileVersion
 import com.briqt.moke.core.uniffi.HostAnswer
 import com.briqt.moke.core.uniffi.OperationId
 import com.briqt.moke.core.uniffi.TransferCall
@@ -79,7 +80,7 @@ class KernelFilesLifecycleTest {
     }
 
     @Test(timeout = 30_000)
-    fun aFailedDownloadLosesItsOwnEntryOnlyWhileTheFileIsIncomplete(): Unit = runBlocking {
+    fun aFailedDownloadLosesItsOwnEntryOnlyAsTheTaskLeftIt(): Unit = runBlocking {
         val kernel = app.kernelHost
         val strings = TransferMessages(app)
         val documents = TransferDocuments(app.contentResolver, strings) { error("Unexpected tree") }
@@ -88,15 +89,17 @@ class KernelFilesLifecycleTest {
             op to startTransfers(op, TransferDocuments.systemDownloads())
         }
         try {
-            // Both rows recorded 2 of 4 bytes. One file has all of them.
-            val (partial, complete) = listOf("partial" to 2, "complete" to 4).map { (name, length) ->
+            // Both tasks left 2 of 4 bytes. One file has other ones by now.
+            val (partial, changed) = listOf("partial" to 2, "changed" to 3).map { (name, length) ->
                 documents.createTarget(name, null).uri.also { uri ->
                     assertTrue(uri.toString().startsWith(TransferDocuments.systemDownloads()))
                     checkNotNull(app.contentResolver.openOutputStream(uri)).use { it.write(ByteArray(length)) }
                 }
             }
-            val rows = listOf("partial" to partial, "complete" to complete).map { (id, uri) ->
-                TransferItem(testRow(id).copy(localUri = uri.toString(), actualTreeUri = "", done = 2, total = 4, remoteSize = 4).row(server = anyServer), null)
+            val left = documents.measure(partial.toString()) as HostAnswer.Stat
+            val rows = listOf("partial" to partial, "changed" to changed).map { (id, uri) ->
+                val row = testRow(id).copy(localUri = uri.toString(), actualTreeUri = "", done = 2, total = 4, remoteSize = 4).row(server = anyServer)
+                TransferItem(row.copy(left = FileVersion(checkNotNull(left.length), checkNotNull(left.modified))), null)
             }
             // A stamp from another binding fails the rows at admission, before any attempt.
             val stale = TransferStamp(OperationId(root.instance, root.serial + 1000u), "network", 0u)
@@ -104,16 +107,16 @@ class KernelFilesLifecycleTest {
                 queue.enqueue(rows, stale)
                 assertEquals(setOf(TransferLeftover.OWNED), queue.snapshot()!!.leftovers.values.toSet())
                 // A withdrawn request deletes nothing.
-                assertEquals(HostAnswer.Failed, transfers.answer(TransferCall.Discard(partial.toString(), 2u), { false }) {})
+                assertEquals(HostAnswer.Failed, transfers.answer(TransferCall.Discard(partial.toString(), 2u, checkNotNull(left.modified)), { false }) {})
                 // The provider chose another name than the one asked for.
                 assertEquals("partial.bin", documents.displayName(partial))
                 assertEquals(TransferDiscard.DELETED, queue.discard("partial"))
-                assertEquals(TransferDiscard.KEPT, queue.discard("complete"))
+                assertEquals(TransferDiscard.KEPT, queue.discard("changed"))
                 assertTrue(queue.snapshot()!!.rows.isEmpty())
             }
             assertEquals(0, app.contentResolver.query(partial, null, null, null, null)?.use { it.count })
             assertEquals(null, documents.displayName(partial))
-            assertEquals(4, app.contentResolver.openInputStream(complete)?.use { it.readBytes().size })
+            assertEquals(3, app.contentResolver.openInputStream(changed)?.use { it.readBytes().size })
         } finally {
             try {
                 withTimeout(10_000) { queue.stop() }

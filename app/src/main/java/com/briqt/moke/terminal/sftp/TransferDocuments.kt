@@ -11,11 +11,14 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.system.Os
 import android.webkit.MimeTypeMap
+import java.io.FileDescriptor
 
 internal class TransferDocuments(
     private val resolver: ContentResolver,
     private val strings: TransferStrings,
+    private val modified: (FileDescriptor) -> Long = { Os.fstat(it).st_mtim.run { tv_sec * 1_000_000_000 + tv_nsec } },
     private val onTreeUnusable: () -> Unit,
 ) {
     data class DownloadTarget(val uri: Uri, val tree: String)
@@ -73,27 +76,30 @@ internal class TransferDocuments(
     private fun touchable(uri: Uri): Boolean =
         runCatching { resolver.openOutputStream(uri)?.use { } != null }.getOrDefault(false)
 
-    /** The length of an entry of system downloads, read from its file since the indexed size may lag behind. */
+    /**
+     * The length of an entry of system downloads and when it last changed, in nanoseconds, read from its file since
+     * the index may lag behind.
+     */
     fun measure(uri: String): HostAnswer {
         val target = Uri.parse(uri)
         if (target.authority != MediaStore.AUTHORITY) return HostAnswer.Refused(LocalRefusal.DENIED)
         if (exists(target) == false) return HostAnswer.Refused(LocalRefusal.MISSING)
-        val length = runCatching {
-            resolver.openFileDescriptor(target, "r")?.use { it.statSize.knownLength() }
-        }.getOrNull()
-        return HostAnswer.Stat(null, null, length?.toULong())
+        val (length, changed) = runCatching {
+            resolver.openFileDescriptor(target, "r")?.use { it.statSize.knownLength() to modified(it.fileDescriptor) }
+        }.getOrNull() ?: (null to null)
+        return HostAnswer.Stat(null, changed, length?.toULong())
     }
 
     /**
-     * Deletes an entry this app inserted into system downloads if its file still has [length] and the
-     * request is still [live]; otherwise answers what it found. The provider cannot delete on a condition,
-     * so a program writing between this check and the deletion still loses its bytes. Without storage
-     * permissions the collection shows and deletes only the app's own entries. Deleting an absent entry
-     * may throw, so success means the entry is no longer there afterwards.
+     * Deletes an entry this app inserted into system downloads if its file still has [length], last
+     * changed at [modified] and the request is still [live]; otherwise answers what it found. The provider
+     * cannot delete on a condition, so a program writing between this check and the deletion still loses
+     * its bytes. Without storage permissions the collection shows and deletes only the app's own entries.
+     * Deleting an absent entry may throw, so success means the entry is no longer there afterwards.
      */
-    fun discard(uri: String, length: ULong, live: () -> Boolean): HostAnswer {
+    fun discard(uri: String, length: ULong, modified: Long, live: () -> Boolean): HostAnswer {
         val now = measure(uri)
-        if (now != HostAnswer.Stat(null, null, length)) return now
+        if (now != HostAnswer.Stat(null, modified, length)) return now
         if (!live()) return HostAnswer.Failed
         val target = Uri.parse(uri)
         runCatching { resolver.delete(target, null, null) }

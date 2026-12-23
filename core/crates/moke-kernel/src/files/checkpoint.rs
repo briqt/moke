@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The on-disk download list is independent of the queue's live tickets.
-use super::queue::{Failure, Row};
+use super::queue::{Failure, Row, Version};
 use moke_domain::{
     CheckpointState as State, RouteEndpoint, TransferDestination, control_url_has_private_parts,
     store::{Object, Value, parse},
@@ -178,6 +178,12 @@ fn row(o: &Object, downloads: &str) -> Option<Row> {
             .and_then(|v| v.as_i64().or_else(|| quoted_number(v).map(|n| n as i64)))
             .unwrap_or_default(),
         restart: None,
+        // Half of it is as good as nothing: the file is kept.
+        left: o
+            .get("localSize")
+            .and_then(Value::as_u64)
+            .zip(o.get("localModified").and_then(Value::as_i64))
+            .map(|(length, modified)| Version { length, modified }),
         error: (!error.is_empty()).then_some(Failure::Text(error)),
         destination,
         server,
@@ -328,6 +334,8 @@ pub(super) fn encode(rows: &[Row]) -> String {
                 _ => unreachable!("checkpoint errors must be localized"),
             },
         );
+        field(&mut out, "localSize", r.left.map(|v| v.length));
+        field(&mut out, "localModified", r.left.map(|v| v.modified));
         field(&mut out, "done", r.done);
         field(&mut out, "remoteGid", r.gid);
         field(&mut out, "createdAt", r.created);

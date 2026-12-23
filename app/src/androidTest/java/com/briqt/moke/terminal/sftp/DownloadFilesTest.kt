@@ -54,19 +54,23 @@ class DownloadFilesTest {
             download(name) { second ->
                 assertNotEquals(name, documents.displayName(second))
                 checkNotNull(resolver.openOutputStream(second)).use { it.write(ByteArray(3)) }
-                assertEquals(HostAnswer.Stat(null, null, 3uL), documents.measure(second.toString()))
+                assertEquals(3uL, (documents.measure(second.toString()) as HostAnswer.Stat).length)
             }
-            // A file that is not as long as expected stays.
-            assertEquals(HostAnswer.Stat(null, null, 0uL), documents.discard(uri.toString(), 1u) { true })
-            assertEquals(HostAnswer.Failed, documents.discard(uri.toString(), 0u) { false })
-            assertEquals(HostAnswer.Done, documents.discard(uri.toString(), 0u) { true })
+            // A file that is not as expected stays.
+            val now = documents.measure(uri.toString()) as HostAnswer.Stat
+            val changed = checkNotNull(now.modified)
+            assertEquals(0uL, now.length)
+            assertEquals(now, documents.discard(uri.toString(), 1u, changed) { true })
+            assertEquals(now, documents.discard(uri.toString(), 0u, changed - 1) { true })
+            assertEquals(HostAnswer.Failed, documents.discard(uri.toString(), 0u, changed) { false })
+            assertEquals(HostAnswer.Done, documents.discard(uri.toString(), 0u, changed) { true })
             assertEquals(HostAnswer.Refused(LocalRefusal.MISSING), documents.measure(uri.toString()))
             assertNull(documents.displayName(uri))
             assertEquals(0, resolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.count } ?: 0)
-            assertEquals(HostAnswer.Refused(LocalRefusal.MISSING), documents.discard(uri.toString(), 0u) { true })
+            assertEquals(HostAnswer.Refused(LocalRefusal.MISSING), documents.discard(uri.toString(), 0u, changed) { true })
         }
         val other = "content://com.android.externalstorage.documents/document/primary%3ADownload%2Fitem"
-        assertEquals(HostAnswer.Refused(LocalRefusal.DENIED), documents.discard(other, 0u) { true })
+        assertEquals(HostAnswer.Refused(LocalRefusal.DENIED), documents.discard(other, 0u, 0) { true })
     }
 
     @Test(timeout = 30_000)
@@ -84,6 +88,7 @@ class DownloadFilesTest {
                 }
                 val id = 1uL
                 copies.register(root, setOf(uri.toString()))
+                var left = 0L
                 try {
                     if (append) assertEquals(prefix.size.toLong(), files.length(uri))
                     val answer = files.output(uri, id, append) {}
@@ -101,6 +106,7 @@ class DownloadFilesTest {
                             assertEquals(prefix.size.toLong(), Os.lseek(fd, prefix.size.toLong(), OsConstants.SEEK_SET))
                         }
                         assertEquals(bytes.size, Os.write(fd, bytes, 0, bytes.size))
+                        left = Os.fstat(fd).st_mtim.run { tv_sec * 1_000_000_000 + tv_nsec }
                         Os.fsync(fd)
                         if (!append) withTimeout(5_000) { copies.drain(root, pipesOnly = true) }
                     }
@@ -113,6 +119,8 @@ class DownloadFilesTest {
                     }
                     val expected = if (append) prefix.size + tail.size else prefix.size
                     assertEquals(expected.toLong(), files.length(uri))
+                    // The writer knows its file by the last write. Closing it, or the provider, must not change that.
+                    assertEquals(HostAnswer.Stat(null, left, expected.toULong()), documents.measure(uri.toString()))
                 } finally {
                     copies.forget(root).forEach { it.close() }
                 }

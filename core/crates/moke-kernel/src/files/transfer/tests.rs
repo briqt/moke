@@ -171,6 +171,7 @@ impl Fixture {
             local: &self.local,
             pools: &self.pools,
             started: Instant::now(),
+            written: Arc::default(),
         }
     }
     async fn upload_once(&self, change: Change) -> Row {
@@ -2156,8 +2157,184 @@ async fn temporary_cleanup_checks_the_last_byte_across_multiple_batches() {
     .await;
 }
 
+/// What the host answers about a file that is really there.
+fn look(path: &std::path::Path) -> Answer {
+    let found = fs::File::open(path).ok().and_then(|file| version(&file));
+    Answer::Stat {
+        size: None,
+        modified: found.map(|v| v.modified),
+        length: found.map(|v| v.length),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_file_that_anything_else_wrote_to_is_not_deleted_with_its_task() {
+    const BLOCK: usize = 128 * 1024;
+    /// Who writes to the file besides the task, and when.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Other {
+        Nobody,
+        /// Before the first byte was there, or while the second block came.
+        First,
+        During,
+        /// Once the task had failed, or before it is taken up again.
+        Shorter,
+        Same,
+        Resumed,
+    }
+    bounded(async {
+        let source: Vec<u8> = (0..3 * BLOCK + 9).map(|n| (n % 251) as u8).collect();
+        for (other, blocks, again) in [
+            // It fails before the first block, after it, and once more.
+            (Other::Nobody, 0, false),
+            (Other::Nobody, 1, false),
+            (Other::Nobody, 2, true),
+            (Other::First, 1, false),
+            (Other::During, 2, false),
+            (Other::Shorter, 1, false),
+            (Other::Same, 1, false),
+            (Other::Resumed, 1, true),
+        ] {
+            let case = format!("{other:?} {blocks} {again}");
+            let mut f = Fixture::new();
+            let dir = f.path.parent().unwrap().to_owned();
+            f.path = dir.join("1");
+            let list = |before, rows| {
+                f.files.stop_queue(before);
+                let run = f.files.start_queue(&format!("{}/", dir.display())).unwrap();
+                let mut book = f.files.book.lock().unwrap();
+                book.queue.restore(run, rows, None, false);
+                run
+            };
+            let run = list(1, vec![]);
+            f.fs.file("/item", &source);
+            let task = f.task(false);
+            f.files.enqueue(run, vec![(task, None)], None).unwrap();
+            // Something else changes a byte, and not how many there are.
+            let touch = |path: PathBuf| {
+                move || {
+                    let mut bytes = fs::read(&path).unwrap();
+                    match bytes.first_mut() {
+                        Some(byte) => *byte ^= 1,
+                        None => bytes.push(1),
+                    }
+                    fs::write(&path, bytes).unwrap();
+                    // Not every file system tells two writes in a row apart.
+                    let later = std::time::SystemTime::now() + Duration::from_secs(1);
+                    let file = fs::File::options().write(true).open(path).unwrap();
+                    file.set_modified(later).unwrap();
+                }
+            };
+            let mut next = None;
+            for attempt in 0..1 + u8::from(again) {
+                // The connection breaks after so many blocks.
+                fn cut(fs: Arc<Fs>, after: u32, mut other: Vec<(u32, Box<dyn FnOnce() + Send>)>) {
+                    let next = fs.clone();
+                    fs.stall("read", move || {
+                        if other.last().is_some_and(|(at, _)| *at == after) {
+                            (other.pop().unwrap().1)()
+                        }
+                        match after {
+                            0 => next.fail("read", reset()),
+                            _ => cut(next, after - 1, other),
+                        }
+                    });
+                }
+                let mut others: Vec<(u32, Box<dyn FnOnce() + Send>)> = vec![];
+                match other {
+                    Other::First => others.push((blocks, Box::new(touch(f.path.clone())))),
+                    Other::During => others.push((blocks - 1, Box::new(touch(f.path.clone())))),
+                    _ => (),
+                }
+                if attempt == 1 {
+                    if other == Other::Resumed {
+                        touch(f.path.clone())();
+                    }
+                    // The sample before the place where it goes on is read first.
+                    cut(f.fs.clone(), 2, others);
+                } else {
+                    cut(f.fs.clone(), blocks, others);
+                }
+                let job = next.take().or_else(|| f.files.claim_task(run)).unwrap();
+                let owner = f.files.accept_attempt(&job.ticket, root(2), None).unwrap();
+                let conn = connect_owned(&owner, &f.fs.connector(), &Stop::default())
+                    .await
+                    .unwrap();
+                let work = f.attempt(&job, &owner);
+                let (result, _) = f.drive(Change::None, work.execute(&*conn)).await;
+                assert!(result.is_err(), "{case}");
+                settle(&f.files, &job.ticket, Err(Failure::Interrupted), None);
+                f.files.cancel(root(2));
+                assert!(f.files.drain(root(2)).await);
+                if again && attempt == 0 {
+                    // It is taken up while the first one still has the file.
+                    f.files.retry(run, "id", None, None);
+                    next = f.files.claim_task(run);
+                } else if !again {
+                    // What it leaves is only known once it let go of it.
+                    let leftovers = f.files.snapshot(run).unwrap().leftovers;
+                    assert_eq!(leftovers.get("id"), Some(&Leftover::Kept), "{case}");
+                }
+                leave(&f.files, &job.ticket, &work.written);
+            }
+            match other {
+                Other::Shorter => fs::write(&f.path, b"somebody's").unwrap(),
+                Other::Same => touch(f.path.clone())(),
+                _ => (),
+            }
+            let left = fs::read(&f.path).unwrap();
+            // What is known has to be the same after the list was read again.
+            let mut rows = f.files.book.lock().unwrap().queue.checkpoint().unwrap().1;
+            rows[0].error = None;
+            let saved = checkpoint::encode(&rows);
+            let rows = checkpoint::decode(saved.as_bytes(), "").unwrap().rows;
+            let run = list(run, rows);
+            let discard = match f.files.begin_discard(run, "id") {
+                Ok(discard) => discard,
+                Err(kept) => {
+                    assert_eq!(kept, Discarded::Unchanged, "{case}");
+                    let known = [Other::First, Other::During, Other::Resumed];
+                    assert!(known.contains(&other), "{case}");
+                    continue;
+                }
+            };
+            let port = &f.local.port;
+            let host = async {
+                loop {
+                    let (id, call) = taken(port).await;
+                    let answer = match (call, look(&f.path)) {
+                        (TransferCall::Measure { .. }, now) => now,
+                        (TransferCall::Discard { length, modified, .. }, now) => {
+                            assert!(
+                                matches!(now, Answer::Stat { length: l, modified: m, .. } if (l, m) == (Some(length), Some(modified)))
+                            );
+                            fs::remove_file(&f.path).unwrap();
+                            Answer::Done
+                        }
+                        _ => panic!("unexpected call"),
+                    };
+                    port.host_answer(id, answer).await.unwrap();
+                }
+            };
+            let ended = tokio::select! {
+                ended = delete(&f.files, port, root(9), discard) => ended,
+                () = host => unreachable!(),
+            };
+            if other == Other::Nobody {
+                assert_eq!(ended, Discarded::Deleted, "{case}");
+                assert!(!f.path.exists(), "{case}");
+            } else {
+                assert_eq!(ended, Discarded::Kept, "{case}");
+                assert_eq!(fs::read(&f.path).unwrap(), left, "{case}");
+            }
+            assert!(f.files.snapshot(run).unwrap().rows.is_empty(), "{case}");
+        }
+    })
+    .await;
+}
+
 const OWNED: &str = "content://media/external/downloads/1";
-/// A queue holding `a`, a failed download with 2 of 4 bytes recorded, and `b`.
+/// A queue holding `a`, a failed download that left 2 of 4 bytes, and `b`.
 fn failures() -> (Arc<Registry>, Port, u64) {
     let files = Arc::new(Registry::default());
     let run = files
@@ -2170,6 +2347,10 @@ fn failures() -> (Arc<Registry>, Port, u64) {
         total: Some(4),
         size: Some(4),
         verified: Some(true),
+        left: Some(Version {
+            length: 2,
+            modified: 7,
+        }),
         ..row(id)
     };
     let rows = vec![failed("a", OWNED), failed("b", "content://documents/b")];
@@ -2207,9 +2388,12 @@ fn shown(files: &Registry, run: u64, id: &str) -> Option<Option<Leftover>> {
     found.then(|| s.leftovers.get(id).copied())
 }
 fn measured(length: Option<u64>) -> Answer {
+    changed_at(length, Some(7))
+}
+fn changed_at(length: Option<u64>, modified: Option<i64>) -> Answer {
     Answer::Stat {
         size: None,
-        modified: None,
+        modified,
         length,
     }
 }
@@ -2218,12 +2402,13 @@ fn refused(reason: LocalRefusal) -> Answer {
 }
 
 #[tokio::test(start_paused = true)]
-async fn only_a_file_measured_as_incomplete_is_deleted() {
+async fn only_a_file_measured_as_it_was_left_is_deleted() {
     bounded(async {
-        // Every row records 2 of 4 bytes, whatever the file really holds.
         for (length, deletion, outcome, left) in [
             (measured(Some(4)), None, Discarded::Kept, None),
-            (measured(Some(5)), None, Discarded::Kept, None),
+            (measured(Some(3)), None, Discarded::Kept, None),
+            (changed_at(Some(2), Some(8)), None, Discarded::Kept, None),
+            (changed_at(Some(2), None), None, Discarded::Kept, None),
             (
                 refused(LocalRefusal::Missing),
                 None,
@@ -2275,9 +2460,9 @@ async fn only_a_file_measured_as_incomplete_is_deleted() {
             ),
             (
                 measured(Some(2)),
-                Some(measured(Some(3))),
-                Discarded::Failed,
-                Some(Leftover::Owned),
+                Some(changed_at(Some(2), Some(8))),
+                Discarded::Kept,
+                None,
             ),
             (
                 measured(Some(2)),
@@ -2299,7 +2484,7 @@ async fn only_a_file_measured_as_incomplete_is_deleted() {
             port.host_answer(id, length).await.unwrap();
             if let Some(answer) = deletion {
                 let (id, call) = taken(&port).await;
-                assert!(matches!(call, TransferCall::Discard { uri, length: 2 } if uri == OWNED));
+                assert!(matches!(call, TransferCall::Discard { uri, length: 2, modified: 7 } if uri == OWNED));
                 port.host_answer(id, answer).await.unwrap();
             }
             let result = tokio::select! {

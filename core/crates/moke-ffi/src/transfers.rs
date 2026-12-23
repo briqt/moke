@@ -5,7 +5,7 @@ use moke_domain::{CheckpointState, TransferDestination, TransferResult};
 use moke_kernel::{
     control::OperationId,
     files::{
-        queue::{Failure as TransferProblem, Row as TransferRow},
+        queue::{Failure as TransferProblem, Row as TransferRow, Version as FileVersion},
         transfer::TransferCall,
     },
 };
@@ -47,6 +47,12 @@ pub struct TransferRow {
     pub server: Option<HostKeys>,
     pub folder: Option<String>,
     pub restart: Option<u64>,
+    pub left: Option<FileVersion>,
+}
+#[uniffi::remote(Record)]
+pub struct FileVersion {
+    pub length: u64,
+    pub modified: i64,
 }
 
 #[uniffi::remote(Enum)]
@@ -79,6 +85,7 @@ pub enum TransferCall {
     Discard {
         uri: String,
         length: u64,
+        modified: i64,
     },
 }
 

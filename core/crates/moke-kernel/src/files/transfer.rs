@@ -9,9 +9,7 @@ use super::{
     checkpoint,
     fault::{network_lost, refused},
     local::{CreateKind, HostFiles, OpenMode, Opened},
-    queue::{
-        Discard, Discarded, Extent, Failure, Job, Removal, Row, Sent, Storage, Ticket, extent,
-    },
+    queue::{Discard, Discarded, Failure, Job, Removal, Row, Sent, Storage, Ticket, Version},
     registry::Stamp,
     remote::{Connector, Dialer, Remote, RemoteFile, SshHandshake, Stop, connect_expecting},
     targets::{Evidence, Key, Operation, Outcome, Purpose, Refused},
@@ -34,7 +32,7 @@ use moke_domain::{
 use moke_ssh::{HostKeys, SftpAttrs, SshError};
 use std::{
     io::{Read, Seek, SeekFrom, Write},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{sync::watch, time::Instant};
@@ -63,20 +61,23 @@ pub enum TransferCall {
     },
     DrainPipes,
     Drain,
-    /// The length now of an entry the queue created in system downloads.
-    /// Refused as missing when the entry is gone.
+    /// The length now of an entry the queue created in system downloads, and
+    /// when its file last changed, in nanoseconds. Refused as missing when
+    /// the entry is gone.
     Measure {
         uri: String,
     },
-    /// Delete that entry if its file still has `length`. The host measures it
-    /// again right before deleting, which catches a change since the last
-    /// measurement but not a program writing at that very moment. Done once
-    /// the entry is gone, answered with the new measurement when it differs,
-    /// refused while the entry is still there after trying. A plain failure
-    /// means that the request ended before anything was tried.
+    /// Delete that entry if its file still has `length` and last changed at
+    /// `modified`. The host measures it again right before deleting, which
+    /// catches a change since the last measurement but not a program writing
+    /// at that very moment. Done once the entry is gone, answered with the
+    /// new measurement when it differs, refused while the entry is still
+    /// there after trying. A plain failure means that the request ended
+    /// before anything was tried.
     Discard {
         uri: String,
         length: u64,
+        modified: i64,
     },
 }
 impl TransferCall {
@@ -433,31 +434,44 @@ async fn delete(
     files.settle_discard(discard, removal)
 }
 
-/// Ask the host to delete a file only after measuring that it is incomplete.
-/// A deletion the host took on is waited for however long it runs. Only a
-/// request the host never took ends without its answer.
+/// Ask the host to delete a file only after measuring that it is still the one
+/// the task left. A deletion the host took on is waited for however long it
+/// runs. Only a request the host never took ends without its answer.
 async fn remove_partial(port: &crate::port::Port, root: OperationId, discard: &Discard) -> Removal {
     let uri = || discard.uri.clone();
+    let left = discard.left;
+    let checked = |length: Option<u64>, modified: Option<i64>| match length {
+        None => Err(Removal::Stuck),
+        Some(length) if (length, modified) == (left.length, Some(left.modified)) => Ok(()),
+        Some(_) => Err(Removal::Changed),
+    };
     let measured = port
         .try_ask(root, TransferCall::Measure { uri: uri() }.request())
         .await;
-    let length = match measured {
-        Ok((Answer::Stat { length, .. }, _)) => length,
+    let same = match measured {
+        Ok((
+            Answer::Stat {
+                length, modified, ..
+            },
+            _,
+        )) => checked(length, modified),
         Ok((
             Answer::Refused {
                 reason: LocalRefusal::Missing,
             },
             _,
-        )) => return Removal::Gone,
-        Ok((Answer::Refused { .. }, _)) => None,
-        Ok(_) | Err(_) => return Removal::NotRun,
+        )) => Err(Removal::Gone),
+        Ok((Answer::Refused { .. }, _)) => Err(Removal::Stuck),
+        Ok(_) | Err(_) => Err(Removal::NotRun),
     };
-    let length = match (extent(length, discard.total), length) {
-        (Extent::Partial, Some(length)) => length,
-        (Extent::Complete, _) => return Removal::Complete,
-        (Extent::Partial | Extent::Unknown, _) => return Removal::Stuck,
+    if let Err(removal) = same {
+        return removal;
+    }
+    let call = TransferCall::Discard {
+        uri: uri(),
+        length: left.length,
+        modified: left.modified,
     };
-    let call = TransferCall::Discard { uri: uri(), length };
     match port.try_ask(root, call.request()).await {
         Ok((
             Answer::Done
@@ -467,11 +481,12 @@ async fn remove_partial(port: &crate::port::Port, root: OperationId, discard: &D
             _,
         )) => Removal::Gone,
         // Not deleted, since the file changed after it was measured.
-        Ok((Answer::Stat { length, .. }, _)) => match extent(length, discard.total) {
-            Extent::Partial => Removal::NotRun,
-            Extent::Complete => Removal::Complete,
-            Extent::Unknown => Removal::Stuck,
-        },
+        Ok((
+            Answer::Stat {
+                length, modified, ..
+            },
+            _,
+        )) => checked(length, modified).err().unwrap_or(Removal::NotRun),
         Ok((Answer::Refused { .. }, _)) => Removal::Stuck,
         Ok(_) | Err(_) => Removal::NotRun,
     }
@@ -481,6 +496,14 @@ fn settle(files: &Registry, t: &Ticket, result: Result<i64, Failure>, attrs: Opt
     if files.book.lock().unwrap().queue.settle(t, result, attrs) {
         files.notify()
     }
+}
+
+/// Let the next one have what an attempt held, once all of it was closed.
+fn leave(files: &Registry, t: &Ticket, written: &Mutex<Written>) {
+    let Written { uri, left } = std::mem::take(&mut *written.lock().unwrap());
+    let mut b = files.book.lock().unwrap();
+    b.queue.leave(t, &uri, left);
+    b.targets.exit(t);
 }
 
 async fn acquire(kernel: &'static Kernel, source: OperationId, job: Job) {
@@ -562,7 +585,9 @@ async fn acquire(kernel: &'static Kernel, source: OperationId, job: Job) {
         local: &local,
         pools: &kernel.pools,
         started: Instant::now(),
+        written: Arc::default(),
     };
+    let written = attempt.written.clone();
     let (result, observed) = attempt.run(&connector).await;
     let result = match result {
         Ok(pos) => Ok(pos),
@@ -588,7 +613,7 @@ async fn acquire(kernel: &'static Kernel, source: OperationId, job: Job) {
     while !kernel.files_drain(root).await && registry.lookup(root).is_some() {
         tokio::time::sleep(crate::platform::RETRY).await;
     }
-    registry.book.lock().unwrap().targets.exit(t);
+    leave(registry, t, &written);
     registry.notify();
     drop(child);
 }
@@ -665,6 +690,26 @@ struct Attempt<'a> {
     local: &'a HostFiles,
     pools: &'a crate::executor::Pools,
     started: Instant,
+    /// Kept by the writer itself, which may outlive a cancelled attempt.
+    written: Arc<Mutex<Written>>,
+}
+/// The local file of a download.
+#[derive(Default)]
+struct Written {
+    uri: String,
+    /// What it was like after the last write, if every write to it so far was
+    /// one of this task.
+    left: Option<Version>,
+}
+/// `None` for what is no file, as when a provider takes a stream.
+fn version(file: &std::fs::File) -> Option<Version> {
+    use std::os::unix::fs::MetadataExt;
+    let data = file.metadata().ok().filter(|m| m.is_file())?;
+    let modified = data.mtime().checked_mul(1_000_000_000)?;
+    Some(Version {
+        length: data.len(),
+        modified: modified.checked_add(data.mtime_nsec())?,
+    })
 }
 
 /// The answer to the first question of an attempt that changed nothing yet.
@@ -1687,6 +1732,13 @@ impl Attempt<'_> {
         let existing = !row.uri.is_empty();
         let length = if existing {
             self.claim(Key::Local(row.uri.clone())).await?;
+            // The attempt before this one may only just have left it.
+            let mut left = None;
+            self.update(|e| left = e.row.left)?;
+            *self.written.lock().unwrap() = Written {
+                uri: row.uri.clone(),
+                left,
+            };
             self.stat(&row.uri).await.map_err(|_| confirm())?.1
         } else {
             None
@@ -1761,6 +1813,15 @@ impl Attempt<'_> {
                 e.row.actual_tree.clone_from(&output.actual_tree);
                 verified(e);
             })?;
+            let written = self.written.clone();
+            let created = uri.clone();
+            output = self
+                .blocking(move || {
+                    let left = version(output.descriptor.file()).filter(|v| v.length == 0);
+                    *written.lock().unwrap() = Written { uri: created, left };
+                    Ok(output)
+                })
+                .await?;
         }
         self.destination().await?;
         if !remote
@@ -1791,6 +1852,7 @@ impl Attempt<'_> {
             self.destination().await?;
             self.evidence(|e| Ok(e.guard(self.ticket(), Purpose::Write)?))?;
             let owner = self.owner.clone();
+            let written = self.written.clone();
             output = self
                 .blocking(move || {
                     let mut fd = output.descriptor.file();
@@ -1801,9 +1863,15 @@ impl Attempt<'_> {
                     if owner.phase() != Phase::Open {
                         return Err(interrupted());
                     }
-                    fd.write_all(&data).map_err(|_| {
+                    // Once anything else has written to it, it stays.
+                    let mut written = written.lock().unwrap();
+                    let own = written.left.is_some() && written.left == version(fd);
+                    let result = fd.write_all(&data);
+                    written.left = version(fd).filter(|_| own);
+                    result.map_err(|_| {
                         failed(TransferStage::Write, pos, TransferEffect::PossiblyPartial)
                     })?;
+                    drop(written);
                     Ok(output)
                 })
                 .await?;

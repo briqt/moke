@@ -142,7 +142,7 @@ internal class KernelTransfers(
     adapter: FileRequests? = null,
 ) : Transfers {
     private val strings = TransferMessages(app)
-    private val documents = TransferDocuments(app.contentResolver, strings, onTreeUnusable)
+    private val documents = TransferDocuments(app.contentResolver, strings, onTreeUnusable = onTreeUnusable)
     private val commands = TransferCommands(strings, ::ensureService)
     override val tasks = commands.tasks
     override val starting = commands.starting

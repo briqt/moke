@@ -10,7 +10,7 @@ internal fun TransferTask.row(target: UploadDestination? = destination, server: 
     id, hostId, hostLabel, direction == TransferDirection.UPLOAD, remotePath, name, localUri, treeUri, actualTreeUri,
     total.knownLength(), done, CheckpointState.valueOf(state.name),
     error.takeIf { it.isNotEmpty() }?.let { TransferProblem.Text(it) }, remoteSize.knownLength(), remoteMtime.knownLength(),
-    sourceVerified, remoteUid, remoteGid, appendSupported, createdAt, target?.toCore(), server, folder, null,
+    sourceVerified, remoteUid, remoteGid, appendSupported, createdAt, target?.toCore(), server, folder, null, null,
 )
 
 internal fun TransferRow.task(strings: TransferStrings, leftover: TransferLeftover? = null) = TransferTask(

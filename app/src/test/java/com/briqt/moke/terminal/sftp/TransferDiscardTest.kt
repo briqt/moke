@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.CheckpointState
+import com.briqt.moke.core.uniffi.FileVersion
 import com.briqt.moke.core.uniffi.OperationId
 import com.briqt.moke.core.uniffi.TransferDiscard
 import com.briqt.moke.core.uniffi.TransferItem
@@ -65,9 +66,12 @@ class TransferDiscardTest {
         @Volatile var gate = CountDownLatch(0)
         val entered = Semaphore(0)
         val deletions = AtomicInteger()
+        /** When [file] last changed. */
+        @Volatile var modified = 7L
         private val opened = AtomicInteger()
 
         private fun step() { if (opened.compareAndSet(1, 2)) measured() }
+        fun again() = opened.set(0)
         private fun hold(stage: String) {
             if (holds != stage) return
             entered.release()
@@ -102,7 +106,7 @@ class TransferDiscardTest {
     @Before fun partialFile() { media.file = tmp.newFile().apply { writeBytes(ByteArray(2)) } }
     @After fun finish() = finishTerminalApplication()
 
-    /** A queue with its own checkpoint, whose [failed] rows each recorded 2 of 4 bytes. */
+    /** A queue with its own checkpoint, whose [failed] rows each left 2 of 4 bytes. */
     private fun withQueue(failed: List<String>, block: suspend CoroutineScope.(TransferQueue) -> Unit): Unit = runBlocking {
         val kernel = app.kernelHost
         val store = SupervisorJob()
@@ -112,7 +116,7 @@ class TransferDiscardTest {
             PreferenceDataStoreFactory.create(scope = CoroutineScope(store + Dispatchers.IO)) { file }, file,
         )
         val strings = TransferMessages(app)
-        val documents = TransferDocuments(app.contentResolver, strings) { error("Unexpected tree") }
+        val documents = TransferDocuments(app.contentResolver, strings, { media.modified }) { error("Unexpected tree") }
         val (root, queue) = kernel.submit(TransferOwner(TransferHost(app, documents, strings, null))) { _, op ->
             op to startTransfers(op, TransferDocuments.systemDownloads())
         }
@@ -123,7 +127,7 @@ class TransferDiscardTest {
                 TransferItem(testRow(id).copy(
                     localUri = "${TransferDocuments.systemDownloads()}${index + 1}", actualTreeUri = "",
                     done = 2, total = 4, remoteSize = 4,
-                ).row(server = anyServer), null)
+                ).row(server = anyServer).apply { left = FileVersion(2u, 7) }, null)
             }
             withTimeout(10_000) { queue.enqueue(rows, stale) }
             block(queue)
@@ -141,11 +145,22 @@ class TransferDiscardTest {
     }
 
     @Test(timeout = 60_000)
-    fun aFileFinishedAfterItWasMeasuredIsKept() = withQueue(listOf("one")) { queue ->
+    fun aFileWrittenToAfterItWasMeasuredIsKept() = withQueue(listOf("one", "two", "three")) { queue ->
+        suspend fun discard(id: String, outcome: TransferDiscard) {
+            assertEquals(outcome, withTimeout(20_000) { queue.discard(id) })
+            assertTrue(queue.snapshot()!!.rows.none { it.id == id })
+        }
+        // It got longer, or only something else.
         media.measured = { media.file.writeBytes(ByteArray(4)) }
-        assertEquals(TransferDiscard.KEPT, withTimeout(20_000) { queue.discard("one") })
+        discard("one", TransferDiscard.KEPT)
+        media.again()
+        media.file.writeBytes(ByteArray(2))
+        media.measured = { media.modified++ }
+        discard("two", TransferDiscard.KEPT)
         assertEquals(0, media.deletions.get())
-        assertTrue(queue.snapshot()!!.rows.isEmpty())
+        media.modified = 7
+        discard("three", TransferDiscard.DELETED)
+        assertEquals(1, media.deletions.get())
     }
 
     @Test(timeout = 60_000)

@@ -24,7 +24,7 @@ internal class TransferHost(
     suspend fun answer(call: TransferCall, live: () -> Boolean, hand: (AutoCloseable) -> Unit): HostAnswer = when (call) {
         is TransferCall.Localize -> HostAnswer.Localized(call.problems.map { it.message(strings) })
         is TransferCall.Measure -> documents.measure(call.uri)
-        is TransferCall.Discard -> documents.discard(call.uri, call.length, live)
+        is TransferCall.Discard -> documents.discard(call.uri, call.length, call.modified, live)
         is TransferCall.Attempt -> offer(call, hand)
         else -> HostAnswer.Failed
     }
