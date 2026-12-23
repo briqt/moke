@@ -87,6 +87,8 @@ data class RemoteEntry(
     val permissions: String,
     /** 从哪个目标、哪台服务器列出来的；页面换了目标，就不能再对它做任何操作，换了服务器，就不能再改动它。 */
     val origin: FileOrigin?,
+    /** 服务器给出的类型与权限。删除前要与那时的类型一致；没给就为空。 */
+    val mode: UInt? = null,
 )
 
 /** 一次列目录的结果。空目录也知道是谁给的。 */

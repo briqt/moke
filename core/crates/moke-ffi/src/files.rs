@@ -47,6 +47,9 @@ pub enum FileError {
     /// sent.
     OtherConnection,
     Cancelled,
+    /// What was listed is no longer what it was, or that cannot be told.
+    /// Nothing was changed.
+    Stale,
 }
 impl std::fmt::Display for FileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -72,6 +75,7 @@ impl From<files::FileError> for FileError {
             E::OtherServer => Self::OtherServer,
             E::OtherConnection => Self::OtherConnection,
             E::Cancelled => Self::Cancelled,
+            E::Stale => Self::Stale,
         }
     }
 }
@@ -85,6 +89,8 @@ pub struct PageEntry {
     pub size: i64,
     pub mtime: i64,
     pub permissions: String,
+    /// As the server told it, the entry's type included.
+    pub mode: Option<u32>,
 }
 
 /// What a directory holds and who said so.
@@ -188,8 +194,8 @@ pub enum PageChange {
     },
     Delete {
         path: String,
-        is_dir: bool,
-        is_link: bool,
+        /// What it was listed with.
+        mode: Option<u32>,
     },
     Save {
         request: SaveRequest,
@@ -347,6 +353,7 @@ impl FilePage {
                 size: e.size,
                 mtime: e.mtime,
                 permissions: e.permissions,
+                mode: e.mode,
             })
             .collect();
         Ok(PageListing {
@@ -476,15 +483,7 @@ impl FilePage {
                 current,
                 name,
             },
-            PageChange::Delete {
-                path,
-                is_dir,
-                is_link,
-            } => C::Delete {
-                path,
-                is_dir,
-                is_link,
-            },
+            PageChange::Delete { path, mode } => C::Delete { path, mode },
             PageChange::Save { request, answers } => C::Save { request, answers },
         };
         kept(&self.0.change(serial, server, change).await?)

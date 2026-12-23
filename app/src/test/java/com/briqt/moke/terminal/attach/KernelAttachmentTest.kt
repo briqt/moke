@@ -18,6 +18,7 @@ import com.briqt.moke.terminal.FileRequests
 import com.briqt.moke.terminal.HostKeyPrompt
 import com.briqt.moke.terminal.sftp.KernelFiles
 import com.briqt.moke.terminal.sftp.RemoteFileContent
+import com.briqt.moke.terminal.sftp.deleteListed
 import com.briqt.moke.ui.PreviewTestStorage
 import com.briqt.moke.ui.finishTerminalApplication
 import com.sun.jna.NativeLibrary
@@ -86,7 +87,7 @@ class KernelAttachmentTest {
                         assertTrue(path.startsWith(result.directory + "/"))
                         val content = reader.inspectAndRead(path, server = null) as RemoteFileContent.Text
                         assertEquals("one batch", content.decoded.text)
-                        reader.deleteEntry(path, isDir = false, isLink = false, checkNotNull(content.origin).server)
+                        reader.deleteListed(path)
                     }
                 }
             }

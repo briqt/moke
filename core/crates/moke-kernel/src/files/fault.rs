@@ -45,6 +45,9 @@ pub enum FileError {
     /// it. Nothing was sent.
     OtherConnection,
     Cancelled,
+    /// What was listed is no longer what it was, or that cannot be told.
+    /// Nothing was changed.
+    Stale,
 }
 
 /// One failed dial: its error, whether the host reported its own failure
@@ -117,7 +120,8 @@ impl FileError {
             | Self::Gone
             | Self::OtherServer
             | Self::OtherConnection
-            | Self::Cancelled => false,
+            | Self::Cancelled
+            | Self::Stale => false,
         }
     }
     pub fn operation(error: SshError) -> Self {

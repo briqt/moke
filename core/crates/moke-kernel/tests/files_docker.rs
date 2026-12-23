@@ -439,8 +439,7 @@ fn page_lists_previews_renames_and_deletes() {
                 server.clone(),
                 Change::Delete {
                     path: dir.clone(),
-                    is_dir: true,
-                    is_link: false,
+                    mode: Some(0o040755),
                 },
             )
             .await
@@ -508,8 +507,7 @@ fn a_conflicting_save_is_not_written() {
                 server.clone(),
                 Change::Delete {
                     path,
-                    is_dir: false,
-                    is_link: false,
+                    mode: Some(0o100644),
                 },
             )
             .await

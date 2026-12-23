@@ -175,7 +175,7 @@ class SftpTransferIntegrationTest {
                         assertEquals(verified.error, TransferState.DONE, verified.state)
                         assertEquals("", verified.actualTreeUri)
                         assertTrue(verified.appendSupported)
-                    } finally { peer.deleteEntry(path, isDir = false, isLink = false, origin.server) }
+                    } finally { peer.deleteListed(path) }
                 }
             }
         } finally {
