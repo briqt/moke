@@ -190,6 +190,8 @@ pub struct Terminal {
     shift: u64,
     osc: Option<Osc>,
     hidden_escape: bool,
+    /// Nothing has been drawn yet, so a mode comes from the host, not a program.
+    opening: bool,
     exported: Option<packed::Baseline>,
     frames: engine::Frames,
     drawn: Option<replica::Drawn>,
@@ -236,6 +238,7 @@ impl Terminal {
             shift: 0,
             osc: None,
             hidden_escape: false,
+            opening: true,
             exported: None,
             frames: engine::Frames::default(),
             drawn: None,
@@ -395,9 +398,15 @@ impl Terminal {
                         changed,
                         state,
                         id,
-                        ..
+                        enabled,
                     } = e
                     {
+                        // ConPTY asks for Win32 input before it draws. It has
+                        // no history and draws its own screen again after a
+                        // resize, over any row pulled back into view.
+                        if self.opening && (*op, *id, *enabled) == (0, 9001, true) {
+                            native.pull_history(false)?;
+                        }
                         if matches!(*op, 3 | 7) {
                             native.anchors = [None, None];
                         }
@@ -414,6 +423,10 @@ impl Terminal {
                     }
                 }
                 self.observe_scroll(&mut native, hard, marker)?;
+                if self.opening {
+                    let view = native.view()?;
+                    self.opening = self.screen == (0, false) && (view.x, view.y) == (0, 0);
+                }
             }
         }
         native.screen()?; // Also check failures from a trailing OSC.
@@ -647,6 +660,8 @@ pub fn link_probe() -> bool {
     .is_ok()
 }
 
+#[cfg(test)]
+mod conpty_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
