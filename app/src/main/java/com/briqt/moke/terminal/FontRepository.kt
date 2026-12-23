@@ -6,6 +6,8 @@ import android.graphics.Typeface
 import androidx.core.content.res.ResourcesCompat
 import com.briqt.moke.R
 import com.briqt.moke.localized
+import com.briqt.moke.net.outOfSpace
+import com.briqt.moke.net.requestFailure
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -35,7 +37,7 @@ class FontRepository(private val context: Context) {
     suspend fun download(spec: FontSpec, onProgress: (Float) -> Unit): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val url = spec.url ?: error(context.localized(R.string.font_no_url))
+                val url = spec.url ?: throw FontFailure(context.localized(R.string.font_no_url))
                 fontsDir.mkdirs()
                 val tmp = File(context.cacheDir, "${spec.id}.dl")
                 var conn = URL(url).openConnection() as HttpURLConnection
@@ -55,7 +57,7 @@ class FontRepository(private val context: Context) {
                     conn.connect()
                     redirects++
                 }
-                if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
+                if (conn.responseCode !in 200..299) throw FontFailure(context.localized(R.string.sync_err_server, conn.responseCode))
                 val total = conn.contentLengthLong.let { if (it > 0) it else spec.approxBytes }
                 conn.inputStream.use { input ->
                     tmp.outputStream().use { out ->
@@ -76,7 +78,7 @@ class FontRepository(private val context: Context) {
                     val actual = sha256Of(tmp)
                     if (!actual.equals(expected, ignoreCase = true)) {
                         tmp.delete()
-                        error(context.localized(R.string.font_checksum_failed))
+                        throw FontFailure(context.localized(R.string.font_checksum_failed))
                     }
                 }
                 if (spec.archive) {
@@ -90,7 +92,7 @@ class FontRepository(private val context: Context) {
             }.onFailure {
                 // 失败清理半成品
                 delete(spec.id)
-            }
+            }.recoverCatching { throw it as? FontFailure ?: FontFailure(context.localized(it.requestFailure() ?: R.string.download_failed)) }
         }
 
     private fun sha256Of(file: File): String {
@@ -121,7 +123,7 @@ class FontRepository(private val context: Context) {
                 zin.closeEntry()
             }
         }
-        error(context.localized(R.string.font_zip_entry_missing, spec.entryHint))
+        throw FontFailure(context.localized(R.string.font_zip_entry_missing, spec.entryHint))
     }
 
     /**
@@ -214,11 +216,14 @@ class FontRepository(private val context: Context) {
             val out = fileFor(id)
             context.contentResolver.openInputStream(uri)?.use { input ->
                 out.outputStream().use { input.copyTo(it) }
-            } ?: error(context.localized(R.string.font_read_failed))
+            } ?: throw FontFailure(context.localized(R.string.font_read_failed))
             if (runCatching { Typeface.createFromFile(out) }.getOrNull() == null) {
-                out.delete(); error(context.localized(R.string.font_invalid))
+                out.delete(); throw FontFailure(context.localized(R.string.font_invalid))
             }
             id
+        }.recoverCatching {
+            throw it as? FontFailure
+                ?: FontFailure(context.localized(if (it.outOfSpace()) R.string.store_failure_io else R.string.font_read_failed))
         }
     }
 
@@ -247,6 +252,9 @@ class FontRepository(private val context: Context) {
         private val typefaceCache = java.util.concurrent.ConcurrentHashMap<String, Typeface>()
     }
 }
+
+/** A failure whose message is already what the user should read. */
+private class FontFailure(message: String) : Exception(message)
 
 internal fun isSafeFontId(id: String): Boolean =
     id.isNotBlank() &&

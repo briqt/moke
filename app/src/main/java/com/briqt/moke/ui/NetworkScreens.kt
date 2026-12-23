@@ -401,7 +401,10 @@ fun NetworkEditScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Column(modifier = Modifier.editorTarget(targets[9])) {
-                failure?.let { InfoNote(stringResource(if (actionFailure) R.string.form_action_failed else R.string.store_save_failed) + "\n" + stringResource(storeFailureMessage(it)), error = true) }
+                failure?.let {
+                    val saving = if (actionFailure) "" else stringResource(R.string.store_save_failed) + "\n"
+                    InfoNote(saving + stringResource(storeFailureMessage(it)), error = true)
+                }
                 when (networkState) {
                     ListState.Loading -> InfoNote(stringResource(R.string.networks_loading))
                     ListState.Unreadable -> {

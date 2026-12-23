@@ -45,6 +45,7 @@
     <string name="sync_err_protocol">The server returned an unexpected response</string>
     <string name="sync_err_too_large">The file is too large</string>
     <string name="sync_err_local_unreadable">Couldn\'t read this device\'s configuration. Try again.</string>
+    <string name="sync_err_unavailable">This device\'s storage is not responding. Try again in a moment.</string>
     <string name="sync_err_not_configured">WebDAV is not set up</string>
     <string name="sync_err_storage">Could not save the settings</string>
 
@@ -117,6 +118,8 @@
     <string name="sync_reason_capacity">the tailnet limit was reached</string>
     <string name="sync_reason_cleanup">some networks could not be signed out and were kept</string>
     <string name="sync_reason_layout">the group layout could not be saved</string>
+    <string name="sync_reason_busy">this device\'s storage was busy, so the restore stopped</string>
+    <string name="sync_reason_network_list">logged out of %1$s, but the network list may not have been updated</string>
     <string name="sync_result_repreview">Preview again</string>
     <string name="sync_result_login">Networks that need to sign in on this device</string>
     <string name="sync_result_login_hint">Each device joins Tailscale as its own device and signs in once.</string>

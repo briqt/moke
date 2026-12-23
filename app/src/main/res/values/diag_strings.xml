@@ -19,7 +19,7 @@
     <string name="diag_report_id_card">Report ID: %1$s (tap to copy; auto-filled in GitHub Issue)</string>
     <string name="diag_id_copied">Report ID copied</string>
     <string name="diag_send_rate_limited">Too many reports recently. Please try again later.</string>
-    <string name="diag_send_failed">Upload failed (%1$s). You can copy the report or open a GitHub Issue.</string>
+    <string name="diag_send_failed">Upload failed: %1$s\nYou can copy the report or open a GitHub Issue.</string>
     <string name="diag_copy">Copy</string>
     <string name="diag_copied">Report copied</string>
     <string name="diag_github_issue">GitHub Issue</string>

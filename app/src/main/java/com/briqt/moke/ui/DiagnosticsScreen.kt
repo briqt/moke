@@ -179,6 +179,12 @@ fun DiagnosticsScreen(
                     )
                 }
 
+                val feedbackText = when (val res = uploadResult) {
+                    CrashUploader.UploadResult.RateLimited -> stringResource(R.string.diag_send_rate_limited)
+                    is CrashUploader.UploadResult.ServerError -> stringResource(R.string.diag_send_failed, stringResource(R.string.sync_err_server, res.code))
+                    is CrashUploader.UploadResult.NetworkError -> stringResource(R.string.diag_send_failed, stringResource(res.reason))
+                    is CrashUploader.UploadResult.Success, CrashUploader.UploadResult.NotConfigured, null -> null
+                }
                 if (uploaderConfigured) {
                     val isUploadingThis = uploadingReportId == selected.reportId
                     Button(
@@ -216,7 +222,11 @@ fun DiagnosticsScreen(
                                 modifier = Modifier.size(ButtonDefaults.IconSize),
                             )
                             Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-                            Text(stringResource(if (selected.uploaded) R.string.diag_sent else R.string.diag_send_report))
+                            Text(stringResource(when {
+                                selected.uploaded -> R.string.diag_sent
+                                feedbackText != null -> R.string.diag_send_retry
+                                else -> R.string.diag_send_report
+                            }))
                         }
                     }
                 }
@@ -258,18 +268,11 @@ fun DiagnosticsScreen(
                     }
                 }
 
-                val feedbackText = when (val res = uploadResult) {
-                    is CrashUploader.UploadResult.Success -> null
-                    CrashUploader.UploadResult.RateLimited -> stringResource(R.string.diag_send_rate_limited)
-                    is CrashUploader.UploadResult.ServerError -> stringResource(R.string.diag_send_failed, "HTTP ${res.code}")
-                    is CrashUploader.UploadResult.NetworkError -> stringResource(R.string.diag_send_failed, res.message)
-                    CrashUploader.UploadResult.NotConfigured, null -> null
-                }
                 feedbackText?.let { msg ->
                     Text(
                         msg,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = MaterialTheme.colorScheme.error,
                     )
                 }
 

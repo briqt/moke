@@ -262,7 +262,6 @@
     <string name="check_update">Check for updates</string>
     <string name="up_to_date">Up to date</string>
     <string name="new_version">Update to %1$s</string>
-    <string name="retry_with_msg">Retry (%1$s)</string>
     <string name="about_pitch_title">Help make it better</string>
     <string name="about_pitch_body">Moke is open source, and our goal is to make it the best SSH client on Android. If you run into a problem or have a suggestion, feedback is always welcome. If you like it, feel free to share it with friends.</string>
     <string name="about_feedback">Feedback</string>
@@ -390,6 +389,7 @@
     <string name="menu_auto_trust_hostkey">Automatically trust new hosts</string>
     <string name="hostkey_clear">Clear saved host fingerprint</string>
     <string name="hostkey_clear_hint">Saved: %1$s</string>
+    <string name="hostkey_clear_confirm">Clear the fingerprint saved for %1$s? The next connection treats it as a new host.</string>
     <string name="hostkey_none">No fingerprint saved for this host yet</string>
     <string name="hostkey_cleared">Cleared</string>
     <string name="hostkey_clear_failed">Couldn\'t clear the host fingerprint. Try again.</string>
@@ -490,14 +490,19 @@
     <string name="font_invalid">Not a valid font file (TTF / OTF required)</string>
     <!-- Confirmations for destructive actions -->
     <string name="host_delete_title">Delete host</string>
-    <string name="host_delete_confirm">Delete “%1$s”?\nIts saved password / private key and host fingerprint are removed too. This can\'t be undone.</string>
+    <string name="host_delete_confirm">Delete “%1$s”? This can\'t be undone.</string>
+    <string name="host_delete_also">Also removed: %1$s.</string>
+    <string name="host_delete_password">saved password</string>
+    <string name="host_delete_private_key">private key</string>
+    <string name="host_delete_fingerprint">host fingerprint</string>
+    <string name="host_delete_key_kept">The SSH key is kept.</string>
     <string name="sessions_clear_ended_title">Clear ended sessions</string>
     <string name="sessions_clear_ended_confirm">Clear %1$d ended sessions? Their terminal output is discarded.</string>
     <string name="action_clear">Clear</string>
     <string name="font_delete_title">Delete font</string>
     <string name="font_delete_confirm">Delete “%1$s”? You\'ll need to download or import it again to use it.</string>
     <string name="action_clear_fingerprint">Clear</string>
-    <string name="reset_default_confirm">Reset all appearance settings to their defaults? Your current font, color scheme, size and cursor settings will be replaced.</string>
+    <string name="reset_default_confirm">Reset the terminal\'s font, size, spacing, color scheme and cursor to their defaults? The app theme and wallpaper colors stay as they are.</string>
     <!-- 终端链接操作条 -->
     <string name="terminal_preview_unavailable">File preview is unavailable for this session.</string>
     <string name="link_copy">Copy link</string>

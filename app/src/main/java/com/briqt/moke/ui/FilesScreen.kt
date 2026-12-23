@@ -2,6 +2,7 @@ package com.briqt.moke.ui
 
 import android.content.ClipData
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -529,7 +530,10 @@ fun FilesScreen(
             onRename = { selected = null; renameTarget = e },
             onCopyPath = {
                 selected = null
-                scope.launch { clipboard.setClipEntry(ClipData.newPlainText("path", e.path).toClipEntry()) }
+                scope.launch {
+                    clipboard.setClipEntry(ClipData.newPlainText("path", e.path).toClipEntry())
+                    Toast.makeText(context, R.string.files_path_copied, Toast.LENGTH_SHORT).show()
+                }
             },
             onSendToTerminal = {
                 selected = null
