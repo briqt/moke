@@ -35,8 +35,7 @@ impl StoreEdit {
     pub(super) fn flow_reads(&self) -> &'static [Block] {
         match self {
             Self::HostDelete { .. } => &[Block::Hosts, Block::Trust],
-            Self::KeysMigrate { .. } => &[Block::Hosts, Block::Keys],
-            Self::Maintain { .. } => &[Block::Hosts, Block::Layout, Block::Keys],
+            Self::KeysMigrate { .. } | Self::Maintain { .. } => &[Block::Hosts, Block::Keys],
             Self::NetworkPrepare { .. }
             | Self::NetworkLogout { .. }
             | Self::NetworkDelete { .. } => &[Block::Networks, Block::Hosts],
@@ -300,26 +299,11 @@ impl<B: Blobs> Flow<B> {
     }
 
     async fn maintain(&self) -> Result<()> {
-        let view = self.view(&[Block::Hosts, Block::Layout], false).await?;
-        let layout = parse(view.raw(Block::Layout)).map_err(|_| StoreStatus::Unreadable)?;
-        let clear = layout["danglingJumpsCleared"] != true;
+        let view = self.view(&[Block::Hosts], false).await?;
         let mut records = hosts(&view)?;
-        maintain_hosts(&mut records, clear);
+        maintain_hosts(&mut records);
         let edit = view.document(Block::Hosts, encode(&records));
         self.step(&view, None, edit).await?;
-        if clear {
-            let current = self.view(&[Block::Layout], false).await?;
-            self.step(
-                &current,
-                None,
-                Some(StoreEdit::LayoutSet {
-                    order: None,
-                    collapsed: None,
-                    cleared: true,
-                }),
-            )
-            .await?;
-        }
         Ok(())
     }
 

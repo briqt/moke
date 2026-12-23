@@ -90,7 +90,7 @@ fn check_layout(o: &Object) -> Result<(), Error> {
 pub(super) fn canonical(name: Block, raw: &[u8], port: &Port) -> Result<Vec<u8>, Error> {
     Ok(match name {
         Block::Transfers => return Err(Error::Invalid),
-        Block::Hosts => encode(&hosts(raw)?),
+        Block::Hosts => host_document(raw, storage_id, random_id)?,
         Block::Networks => encode(&networks(raw, port)?),
         Block::Keys => encode(&credentials(raw)?),
         Block::Sync => bytes(config(raw)?),
