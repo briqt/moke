@@ -24,8 +24,8 @@ android {
         applicationId = "com.briqt.moke"
         minSdk = 30
         targetSdk = 36
-        versionCode = 89
-        versionName = "0.2.7-rc.1"
+        versionCode = 90
+        versionName = "0.3.0-rc.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
         // 原生库只提供 arm64-v8a。
