@@ -12,6 +12,31 @@
 
 请勿在代码、日志或截图中包含密码、私钥、令牌及其他敏感信息。
 
+## 目录结构
+
+| 路径 | 内容 |
+|---|---|
+| `app/` | Android 应用：Jetpack Compose 界面、会话宿主，以及文件、通知、Keystore 等系统能力（Kotlin） |
+| `terminal-view/` | 终端视图：绘制、手势与文字输入，改自 Termux（Java） |
+| `core/` | Rust 工作区，编译为 `libmoke_core.so` |
+| `netbridge/` | 内置网络：Tailscale 节点、代理与 mosh 的 UDP 中继（Go） |
+| `webviewer/` | 文件预览与文本编辑页面（JavaScript），构建产物已入库，位于 `app/src/main/assets/viewer/` |
+| `scripts/` | 构建、校验与巡检脚本 |
+
+`core/crates/` 中的模块：
+
+| 模块 | 内容 |
+|---|---|
+| `moke-vt` | 终端状态、输入编码、滚屏历史与查找，基于 libghostty-vt |
+| `moke-glyph`、`moke-text` | 框线等图形字符的形状；链接与路径识别 |
+| `moke-ssh`、`moke-mosh`、`moke-telnet` | 各协议实现，SFTP 在 `moke-ssh` 中 |
+| `moke-sync` | 备份加密、恢复规划与版本比较 |
+| `moke-domain` | 主机、路由、tmux、文件传输、网络与存储记录的规则 |
+| `moke-kernel` | 会话、端口转发、文件传输、存储与网络的运行时 |
+| `moke-ffi`、`moke-bindgen` | Kotlin 绑定及其生成器（UniFFI） |
+
+`scripts/verify-core-layering.py` 检查这些模块之间的依赖方向。
+
 ## 构建条件
 
 以下命令在仓库根目录执行，需要 Bash、GNU coreutils、Python 3.9 及以上、Git、curl、支持 xz 的 tar 与 unzip。
@@ -20,6 +45,7 @@
 - **Android SDK 平台 37.2**、锁定的 Android Gradle Plugin 所需的 Build-Tools，以及 **NDK r30（`30.0.16248370`）**。应用支持 Android 11 及以上，仅打包 `arm64-v8a`。
 - **Rust**：安装 `core/rust-toolchain.toml` 指定的准确版本并添加 `aarch64-linux-android` 目标；Rust 依赖由 `core/Cargo.toml`、`core/Cargo.lock` 锁定。
 - **Go**：安装 `netbridge/go.mod` 指定的准确版本：优先 `toolchain`，未声明时使用 `go` 行。网络构建脚本发现本机版本不符会报错，不会自动下载工具链。Go 依赖与 gomobile/gobind 由 `netbridge/go.mod`、`netbridge/go.sum` 锁定。
+- **Node.js 与 npm**：仅修改 `webviewer/` 时需要。
 
 设置 SDK、NDK 路径；若尚无 `local.properties`，创建并填写 SDK 路径：
 
@@ -68,6 +94,12 @@ bash scripts/verify-netbridge.sh check
 
 上述脚本分别生成 `app/libs/rust-core` 与 `app/libs/netbridge.aar` 及其内容指纹。已验证且与当前输入一致的产物会直接复用，否则按锁定输入重新构建。Gradle 构建前核对生产源码、依赖锁、构建参数与产物摘要；产物缺失、陈旧或损坏时，须重新运行对应构建脚本，Gradle 不会自动重建。不要只复制产物而遗漏生成的指纹，也不要手工修改指纹。
 
+修改 `webviewer/` 后，须重新构建已入库的产物，并与源码一同提交。产物与源码不符时，Gradle 会拒绝构建。
+
+```bash
+bash scripts/build-webviewer.sh
+```
+
 Debug APK 位于 `app/build/outputs/apk/debug/`。主字体与符号兜底资源已入库；中文默认使用系统字体，也可在字体管理中下载或导入其他字体。
 
 ## Release 构建
@@ -88,27 +120,33 @@ APK 字体校验按内容核对随包资源，拒绝缺失、额外或内容不�
 ./gradlew testDebugUnitTest lintDebug
 (cd core && cargo test --workspace --locked)
 (cd core && cargo clippy --workspace --all-targets --locked -- -D warnings)
+python3 -I scripts/verify-core-layering.py
 (cd netbridge && go test -race -count=1 ./...)
 bash scripts/test-verify-rust-core.sh
 bash scripts/test-verify-netbridge.sh
 ```
 
-不带模块前缀的 Gradle 任务覆盖全部模块。Go race 测试需要主机 C 编译器。
+不带模块前缀的 Gradle 任务覆盖全部模块。Rust 测试链接 `scripts/build-rust-core.sh` 构建的宿主库，请先运行该脚本。Clippy 需在 `core/` 中执行 `rustup component add clippy` 安装。Go race 测试需要主机 C 编译器。
 
-CI 并行构建 Rust 核心和 Go 网络桥接，同时执行 Rust 测试与 Clippy。网络桥接任务包含 Go race 测试。两项构建完成后，CI 组装 Debug APK，校验随包字体、16 KB 对齐、包内核心库和声明文件，再执行 JVM 测试与 Android Lint。
+CI 并行构建 Rust 核心和 Go 网络桥接，同时执行 Rust 测试、Clippy 与模块依赖方向检查。网络桥接任务包含 Go race 测试。两项构建完成后，CI 组装 Debug APK，执行 JVM 测试与 Android Lint，再校验 APK 的随包字体、16 KB 对齐、核心库和声明文件。
 
 拉取请求只读取构建缓存，只有推送到 `main` 时才写入缓存。推送到 `main` 和发版时还会独立重建核心，逐字节比对 Android 核心库、Kotlin 绑定和声明文件。
+
+Android 仪器测试工作流每周在模拟器上运行一次，也可手动启动。
 
 安全巡检工作流每周检查 Rust、Go 和文件预览模块的依赖漏洞。推送到 `main` 的改动涉及受监测的依赖文件或巡检工作流本身时，也会触发检查。
 
 联网执行 `python3 scripts/audit-vt.py` 可核对原生依赖的上游通告，覆盖 Zig 包和内嵌 C/C++。安全巡检也会执行该命令。遇到新增或修订的通告，请按锁定版本和目标架构评估后再更新 `scripts/vt-advisories.json`。公开通告源可能不完整。
 
-发布工作流会签名 APK，并检查包内原生库与字体。
+发布工作流会重新执行 Rust 测试，签名 APK，检查包内原生库与字体，并发布构建来源证明。
 
 ## 代码约定
 
-- 应用定制放在 `app/`，经 `terminal-view/` 的 `TerminalSession` 与 `TerminalEngine` 接口接入；尽量减少对内置 Apache-2.0 终端模块的修改，必要改动在模块 README 中说明。
-- 提交信息使用 [Conventional Commits](https://www.conventionalcommits.org/)，Kotlin 遵循官方代码风格（`kotlin.code.style=official`）。
+- 协议、连接规则、传输与存储数据放在 `core/`。`app/` 负责界面与 Android 系统能力，并实现 `terminal-view/` 的 `TerminalSession` 与 `TerminalEngine` 接口。
+- 尽量减少对内置 Apache-2.0 模块 `terminal-view/` 的修改，必要改动在模块 README 中说明。
+- 构建时会拒绝 `core/` 与 `netbridge/` 引入 GPL、AGPL 或 LGPL 依赖，可选用宽松许可的 Rust crate 除外。依赖变化时更新 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- 提交标题用一句简短的英文祈使句说明改动，正文写原因。发版与文档可用 `chore:`、`docs:` 前缀。
+- Kotlin 遵循官方代码风格（`kotlin.code.style=official`）。
 
 ## 发布规范
 
@@ -119,4 +157,4 @@ CI 并行构建 Rust 核心和 Go 网络桥接，同时执行 Rust 测试与 Cli
 
 ## 许可
 
-贡献采用 **GPL-3.0-or-later**，见 [LICENSE](LICENSE)。第三方组件保留各自许可。
+贡献采用 **GPL-3.0-or-later**，见 [LICENSE](LICENSE)。对 `terminal-view/` 的改动按该模块的 **Apache-2.0** 许可提交，见 [LICENSE-APACHE-2.0.txt](LICENSE-APACHE-2.0.txt)。第三方组件保留各自许可。

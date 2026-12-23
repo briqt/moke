@@ -22,8 +22,8 @@ labels: enhancement
 
 **适用范围 / Where it applies**
 
-- 协议 / Protocol：SSH · mosh · 都涉及 both
-- 位置 / Area：终端 terminal · 会话 sessions · tmux · 文件 files · 外观 appearance · 其他 other
+- 协议 / Protocol：SSH · mosh · Telnet · 不限 any
+- 位置 / Area：终端 terminal · 会话 sessions · tmux · 文件 files · 网络 network · 配置备份 config backup · 外观 appearance · 其他 other
 
 **参考 / Prior art**
 

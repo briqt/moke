@@ -2,7 +2,7 @@
 
 # Moke · 墨客
 
-**Native Android SSH / mosh terminal with built-in Tailscale, proxies, multiple sessions, tmux, and SFTP.**
+**A native Android terminal for reaching servers and looking after remote sessions from a phone or tablet, over SSH, mosh and Telnet.**
 
 [![CI](https://github.com/briqt/moke/actions/workflows/ci.yml/badge.svg)](https://github.com/briqt/moke/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/briqt/moke?sort=semver)](https://github.com/briqt/moke/releases)
@@ -14,25 +14,20 @@
 
 ## Features
 
-- **SSH / mosh / Telnet**: password, SSH key (unified management, on-device generation, and multi-format import) and Tailscale SSH identity authentication, host-key fingerprint confirmation, SSH jump hosts, and per-host startup commands; Telnet support over proxies, built-in Tailscale, and SSH jump hosts with `UTF-8` / `GB18030` encoding selection.
-- **Built-in Tailscale**: select visible devices in the app or connect using Tailscale IP addresses and MagicDNS hostnames, with support for official and self-hosted control servers. The userspace client does not use the system VPN slot.
-- **Proxies**: HTTP / HTTPS / SOCKS4 / SOCKS5 proxies, selectable per host.
-- **Sessions & tmux**: multiple sessions, background connections, remote tmux session management, and port forwarding that listens only on the device's loopback interface.
-- **Files**: SFTP browsing with working-directory tracking, create / rename / delete, uploads and downloads with resume, built-in file preview (code, Markdown, HTML, images, PDF) and lightweight text editing, and sending file paths to the terminal.
-- **Terminal**: scrollback text search, customizable bottom extra keys and key combos, IME input, text-block input, clipboard and notification support, fonts and color schemes, and English / Chinese interfaces.
-- **Terminal links and files** — Long-press a web address to open it in the system browser or a remote path to preview the file. Paste an image or file, share it to Moke, or choose it from the terminal menu to upload it and insert its remote path.
-- **Backup & restore**: upload end-to-end encrypted backups over HTTPS WebDAV, and preview changes before merging or replacing selected categories.
+- **Connections**: SSH, mosh and Telnet, with password, SSH key or Tailscale SSH sign-in, host-key fingerprint confirmation, an SSH jump host, and a startup command per host. Telnet also works over proxies, built-in Tailscale and SSH jump hosts, in `UTF-8` or `GB18030`.
+- **SSH keys**: generate Ed25519 or RSA 4096 keys on the device, or import OpenSSH, PEM, PKCS#8 and PPK keys. Several hosts can share one key.
+- **mosh**: the client is built in. A session carries on after a network change and says why when it cannot reach the server. On slow links, typed text can appear before the server echoes it.
+- **Built-in Tailscale**: pick a device in the app, or connect by Tailscale IP address or MagicDNS name, with the official or a self-hosted control server. It does not use the system VPN slot.
+- **Proxies**: HTTP, HTTPS, SOCKS4 and SOCKS5, selectable per host.
+- **Sessions and tmux**: multiple sessions that stay connected in the background, remote tmux session management, and port forwarding that listens only on the device's loopback interface.
+- **Files**: browse over SFTP from the session's working directory, and create, rename or delete files. Uploads and downloads can resume after checking the part already transferred. Preview code, Markdown, HTML, images and PDF.
+- **Text editing**: edit remote text files up to 5 MB. If the connection drops, reconnect in place and save without losing the draft.
+- **Terminal**: scrollback search, customizable shortcut keys and key combinations, input method support, a text box for longer input, clipboard and notification support, fonts and color schemes.
+- **Links and attachments**: open or copy web addresses and terminal hyperlinks (OSC 8), and preview remote files from their paths. Paste, share or pick images and files to upload them and insert their remote paths.
+- **Config backup**: upload end-to-end encrypted backups to a WebDAV server over HTTPS. Preview the changes, then merge or replace the categories you select.
+- **Interface**: English and Simplified Chinese, light and dark themes, and layouts for phones and tablets.
 
-Host credentials, SSH private keys, network credentials, and tailnet login state are encrypted with the Android Keystore.
-
-## Use built-in Tailscale
-
-1. Open **Settings → Network**, add Tailscale, choose the official or a self-hosted control server, and sign in.
-2. Add or edit a host, select the Tailscale network under **Network**, then choose **Select device**. You can also enter a Tailscale IP address or MagicDNS hostname manually.
-
-If the target has Tailscale SSH enabled and its policy permits the requested system user, choose **Tailscale SSH** authentication without a password or private key. This requires a direct connection over the selected network on port 22, without a jump host. Ordinary SSH still uses the password or private key configured for the host.
-
-The built-in network is used only for Moke connections; it does not provide network access for other apps.
+Saved passwords, SSH private keys, network credentials and the Tailscale login state are encrypted with a key held in the Android Keystore. Crash reports stay on the device unless you choose to send them.
 
 ## Screenshots
 
@@ -45,7 +40,34 @@ The built-in network is used only for Moke connections; it does not provide netw
 
 Requires **Android 11 or newer** and an **arm64-v8a** device. Download the APK from [Releases](https://github.com/briqt/moke/releases) and allow installation from that source. Published APKs use a stable signing key and support in-place upgrades. In-app update checks offer stable releases by default; pre-releases can be enabled in Settings.
 
-mosh requires `mosh-server` on the remote host and a reachable UDP path. Proxy use requires a SOCKS5 server that supports UDP forwarding; HTTP, HTTPS and SOCKS4 proxies cannot carry mosh. SSH jump hosts carry only the bootstrap connection, not mosh UDP traffic, so the target still needs a directly reachable UDP path. Session continuity also depends on network availability and Android background restrictions.
+Release APKs are published with a build provenance attestation, which you can check with the GitHub CLI:
+
+```bash
+gh attestation verify moke-<tag>.apk --repo briqt/moke
+```
+
+## Use built-in Tailscale
+
+1. Open **Settings → Network**, add Tailscale, choose the official or a self-hosted control server, and sign in.
+2. Add or edit a host, select the Tailscale network under **Network**, then choose **Select device**. You can also enter a Tailscale IP address or MagicDNS name manually.
+
+If the target has Tailscale SSH enabled and its policy permits the requested system user, choose **Tailscale SSH** authentication without a password or private key. This requires a direct connection over the selected network on port 22, without a jump host. Ordinary SSH still uses the password or private key configured for the host.
+
+The built-in network is used only for Moke connections; it does not provide network access for other apps.
+
+## Use mosh
+
+Install `mosh-server` on the remote host and make sure the device can reach its UDP ports, 60000–61000 by default. If `mosh-server` is missing or the first connection gets no response, you can switch to SSH for that session.
+
+- **Proxies**: mosh needs a SOCKS5 proxy that supports UDP forwarding. HTTP, HTTPS and SOCKS4 proxies cannot carry it.
+- **SSH jump hosts**: the jump host only carries the SSH connection that starts mosh. UDP traffic goes straight from the device to the target, which must be directly reachable.
+- **Scrollback**: mosh synchronizes the current screen, so output that scrolls by quickly may be missing from the local history. Use tmux on the remote host to keep the full history.
+
+How long a session lasts also depends on network availability and Android background restrictions.
+
+## How it is built
+
+The interface is written in Kotlin with Jetpack Compose. The terminal, the SSH, mosh and Telnet protocols, and file transfer run in a Rust core. The built-in network is written in Go. [CONTRIBUTING](CONTRIBUTING.md#repository-layout) describes the repository layout.
 
 ## Build & feedback
 
@@ -57,4 +79,4 @@ See [CONTRIBUTING](CONTRIBUTING.md) for build instructions and contribution guid
 
 ## License
 
-The product layer (`app/`) is **GPL-3.0-or-later**; see [LICENSE](LICENSE) and [COPYRIGHT.md](COPYRIGHT.md). The vendored terminal modules are Apache-2.0. Component sources, modifications and font licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Distributors must meet the applicable license and corresponding-source requirements.
+Moke is released under **GPL-3.0-or-later**; see [LICENSE](LICENSE). The vendored `terminal-view/` module is under Apache-2.0. [COPYRIGHT.md](COPYRIGHT.md) lists what applies to each directory, and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists third-party components, fonts and their licenses. Anyone distributing Moke must meet the applicable license and corresponding-source requirements.

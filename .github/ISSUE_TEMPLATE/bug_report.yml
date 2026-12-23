@@ -54,7 +54,7 @@ body:
     id: connection
     attributes:
       label: 连接与远端环境（可选） / Connection & server (optional)
-      description: 与连接相关时填写：SSH（密码 / 私钥）/ mosh / Telnet、跳板机、代理或组网、远端发行版与 tmux / Fill in if connection-related
+      description: 与连接相关时填写：SSH（密码、密钥或 Tailscale SSH）/ mosh / Telnet、跳板机、代理或 Tailscale、远端系统与 tmux / If connection-related, protocol and sign-in method, jump host, proxy or Tailscale, remote OS and tmux
     validations:
       required: false
 

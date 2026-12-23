@@ -12,6 +12,31 @@ Bug reports, suggestions and pull requests are welcome.
 
 Do not include passwords, private keys, tokens or other sensitive information in code, logs or screenshots.
 
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `app/` | Android app: Jetpack Compose interface, session hosting, and system services such as files, notifications and the Keystore (Kotlin) |
+| `terminal-view/` | Terminal view: drawing, gestures and text input; adapted from Termux (Java) |
+| `core/` | Rust workspace, built into `libmoke_core.so` |
+| `netbridge/` | Built-in network: Tailscale nodes, proxies and the UDP relay for mosh (Go) |
+| `webviewer/` | File preview and text editor page (JavaScript); the built bundle is checked in under `app/src/main/assets/viewer/` |
+| `scripts/` | Build, verification and audit scripts |
+
+Crates in `core/crates/`:
+
+| Crate | Contents |
+|---|---|
+| `moke-vt` | Terminal state, input encoding, scrollback and search, on libghostty-vt |
+| `moke-glyph`, `moke-text` | Shapes of box-drawing and similar characters; link and path recognition |
+| `moke-ssh`, `moke-mosh`, `moke-telnet` | Protocols; SFTP is in `moke-ssh` |
+| `moke-sync` | Backup encryption, restore planning and version comparison |
+| `moke-domain` | Rules for hosts, routes, tmux, file transfers, networks and stored records |
+| `moke-kernel` | Runtime for sessions, port forwarding, file transfers, storage and networks |
+| `moke-ffi`, `moke-bindgen` | Kotlin bindings and their generator (UniFFI) |
+
+`scripts/verify-core-layering.py` checks the dependency direction between these crates.
+
 ## Build requirements
 
 Run the commands below from the repository root in a Bash environment with GNU coreutils, Python 3.9+, Git, curl, tar with xz support and unzip.
@@ -20,6 +45,7 @@ Run the commands below from the repository root in a Bash environment with GNU c
 - **Android SDK platform 37.2**, with the Build-Tools required by the locked Android Gradle Plugin, and **NDK r30 (`30.0.16248370`)**. The app requires Android 11 or newer and packages only `arm64-v8a`.
 - **Rust**: install the exact version specified in `core/rust-toolchain.toml` with the `aarch64-linux-android` target. Rust dependencies are locked in `core/Cargo.toml` and `core/Cargo.lock`.
 - **Go**: install the exact version selected from `netbridge/go.mod` (`toolchain`, or `go` when omitted). The network builder rejects a different local version rather than downloading a toolchain. Go dependencies and gomobile/gobind are locked in `netbridge/go.mod` and `netbridge/go.sum`.
+- **Node.js and npm**: needed only when changing `webviewer/`.
 
 Set the SDK and NDK paths, and create `local.properties` if it does not exist:
 
@@ -68,6 +94,12 @@ bash scripts/verify-netbridge.sh check
 
 The builders create `app/libs/rust-core` and `app/libs/netbridge.aar` together with their content fingerprints. Each reuses a verified current artifact; otherwise it rebuilds with the locked inputs. Gradle checks production sources, dependency locks, build settings and artifact digests before building. Missing, stale or damaged artifacts must be rebuilt with the corresponding builder; Gradle does not rebuild them automatically. Do not copy build outputs without their generated fingerprints or edit fingerprints manually.
 
+After changing `webviewer/`, rebuild the checked-in bundle and commit it together with the source. Gradle rejects a bundle that does not match the source.
+
+```bash
+bash scripts/build-webviewer.sh
+```
+
 The debug APK is written to `app/build/outputs/apk/debug/`. The primary font and symbol fallbacks are checked in. CJK uses system fonts by default; other fonts can be downloaded or imported through font management.
 
 ## Release build
@@ -88,27 +120,33 @@ Redistribution must meet the license and corresponding-source obligations in [TH
 ./gradlew testDebugUnitTest lintDebug
 (cd core && cargo test --workspace --locked)
 (cd core && cargo clippy --workspace --all-targets --locked -- -D warnings)
+python3 -I scripts/verify-core-layering.py
 (cd netbridge && go test -race -count=1 ./...)
 bash scripts/test-verify-rust-core.sh
 bash scripts/test-verify-netbridge.sh
 ```
 
-The unqualified Gradle tasks cover all modules. Go race tests require a host C compiler.
+The unqualified Gradle tasks cover all modules. Rust tests link the host library built by `scripts/build-rust-core.sh`, so run that first. Clippy needs `rustup component add clippy`, run in `core/`. Go race tests require a host C compiler.
 
-CI builds the Rust core and Go network bridge in parallel with Rust tests and Clippy. The bridge job runs Go race tests. Once both builds finish, CI assembles the debug APK, checks fonts, 16 KB alignment, the packaged core and notices, then runs JVM tests and Android Lint.
+CI builds the Rust core and Go network bridge in parallel with Rust tests, Clippy and the crate layering check. The bridge job runs Go race tests. Once both builds finish, CI assembles the debug APK and runs JVM tests and Android Lint, then checks the APK's fonts, 16 KB alignment, packaged core and notices.
 
 Pull requests can read build caches. Only pushes to `main` populate them. Pushes to `main` and release builds also compare the Android core library, Kotlin bindings and notices against an independent rebuild.
+
+The Android Instrumented Tests workflow runs weekly on an emulator and can be started manually.
 
 The Security Audit workflow checks Rust, Go and web viewer dependencies weekly and whenever a push to `main` changes the monitored dependency files or the workflow itself.
 
 Run `python3 scripts/audit-vt.py` online to check upstream advisories for the native lock, including Zig packages and vendored C/C++. The security workflow runs the same check. Review new or changed advisories against the locked revisions and targets before updating `scripts/vt-advisories.json`. The feeds can be incomplete.
 
-The release workflow signs the APK and verifies the packaged native libraries and fonts.
+The release workflow runs the Rust tests again, signs the APK, verifies the packaged native libraries and fonts, and publishes a build provenance attestation.
 
 ## Code conventions
 
-- Keep app-specific behavior in `app/`, behind the `TerminalSession` and `TerminalEngine` interfaces of `terminal-view/`; minimize changes to the vendored Apache-2.0 terminal modules and document necessary modifications in their READMEs.
-- Use [Conventional Commits](https://www.conventionalcommits.org/) and the official Kotlin code style (`kotlin.code.style=official`).
+- Protocols, connection rules, transfers and stored data belong in `core/`. `app/` holds the interface and Android system services, and implements the `TerminalSession` and `TerminalEngine` interfaces of `terminal-view/`.
+- Minimize changes to the vendored Apache-2.0 module `terminal-view/` and document necessary modifications in its README.
+- Builds reject GPL, AGPL and LGPL dependencies in `core/` and `netbridge/`, unless a permissive license can be chosen for a Rust crate. Update [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) when dependencies change.
+- Write the commit title as a short English sentence in the imperative that says what changes, and give the reason in the body. Releases and documentation may use the `chore:` and `docs:` prefixes.
+- Follow the official Kotlin code style (`kotlin.code.style=official`).
 
 ## Release convention
 
@@ -119,4 +157,4 @@ The release workflow signs the APK and verifies the packaged native libraries an
 
 ## License
 
-Contributions are licensed under **GPL-3.0-or-later**; see [LICENSE](LICENSE). Third-party components retain their own licenses.
+Contributions are licensed under **GPL-3.0-or-later**; see [LICENSE](LICENSE). Changes to `terminal-view/` are contributed under **Apache-2.0**, the license of that module; see [LICENSE-APACHE-2.0.txt](LICENSE-APACHE-2.0.txt). Third-party components retain their own licenses.

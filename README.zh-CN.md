@@ -2,7 +2,7 @@
 
 # Moke · 墨客
 
-**Android 原生 SSH / mosh 终端，内置 Tailscale，支持代理、多会话、tmux 和 SFTP。**
+**Android 原生终端，用手机或平板通过 SSH、mosh 和 Telnet 连接服务器、照看远端会话。**
 
 [![CI](https://github.com/briqt/moke/actions/workflows/ci.yml/badge.svg)](https://github.com/briqt/moke/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/briqt/moke?sort=semver)](https://github.com/briqt/moke/releases)
@@ -14,25 +14,20 @@
 
 ## 功能
 
-- **SSH / mosh / Telnet**：密码、SSH 密钥（统一管理、本机生成与多格式导入）及 Tailscale SSH 身份认证、主机密钥指纹确认、SSH 跳板机、按主机配置启动命令；支持 Telnet 连接内网设备（可复用代理、内置 Tailscale 与跳板机，支持 `UTF-8` / `GB18030` 编码切换）。
-- **内置 Tailscale**：可在应用内选择可见设备，或使用 Tailscale IP 和 MagicDNS 主机名连接，支持官方与自建控制服务器。用户态客户端不占用系统 VPN。
-- **代理**：支持 HTTP / HTTPS / SOCKS4 / SOCKS5，可按主机选择使用的网络。
-- **会话与 tmux**：多会话、后台连接、远端 tmux 会话管理，以及仅监听设备本机回环接口的端口转发。
-- **文件**：SFTP 目录浏览与工作目录跟随、新建 / 重命名 / 删除、支持断点续传的上传下载、内置文件预览（代码、Markdown、HTML、图片、PDF）与文本轻量编辑、发送文件路径到终端。
-- **终端**：滚屏历史文本查找、可自定义底部快捷键与组合键、输入法输入、文本段输入、剪贴板与通知、字体和配色、中英双语界面。
-- **终端链接与文件** — 长按网址可用系统浏览器打开，长按远端路径可预览文件。通过粘贴、系统分享或终端菜单上传图片和文件后，可直接插入远端路径。
-- **配置备份**：支持通过 HTTPS WebDAV 上传端到端加密备份，按类别预览并合并或替换恢复。
+- **连接**：支持 SSH、mosh 和 Telnet，可用密码、SSH 密钥或 Tailscale SSH 登录，确认主机密钥指纹，支持 SSH 跳板机，可按主机设置启动命令。Telnet 也可经代理、内置 Tailscale 和 SSH 跳板机连接，编码可选 `UTF-8` 或 `GB18030`。
+- **SSH 密钥**：可在本机生成 Ed25519 或 RSA 4096 密钥，也可导入 OpenSSH、PEM、PKCS#8 和 PPK 密钥。多台主机可共用一把密钥。
+- **mosh**：客户端已内置。切换网络后会话可以继续，连不上服务器时会显示原因。网络较慢时，输入的文字可先于服务器回显显示。
+- **内置 Tailscale**：可在应用内选择设备，也可用 Tailscale IP 地址或 MagicDNS 名称连接，支持官方与自建控制服务器。不占用系统 VPN。
+- **代理**：支持 HTTP、HTTPS、SOCKS4 和 SOCKS5，可按主机选择。
+- **会话与 tmux**：多个会话可在后台保持连接，可管理远端 tmux 会话，端口转发只监听本机回环接口。
+- **文件**：通过 SFTP 从会话的工作目录开始浏览，可新建、重命名和删除。上传和下载可断点续传，续传前核对已传内容。可预览代码、Markdown、HTML、图片和 PDF。
+- **文本编辑**：可编辑 5 MB 以内的远端文本文件。断线后可原地重连并保存，草稿不会丢失。
+- **终端**：滚屏历史查找、自定义快捷键与组合键、输入法、长文本输入框、剪贴板与通知、字体和配色。
+- **链接与附件**：可打开或复制网址和终端超链接（OSC 8），也可从远端路径预览文件。粘贴、分享或选择图片和文件，上传后会插入远端路径。
+- **配置备份**：通过 HTTPS 将端到端加密的备份上传到 WebDAV 服务器。恢复前可预览改动，再按所选类别合并或替换。
+- **界面**：简体中文与英文，浅色与深色主题，适配手机和平板。
 
-连接凭据、SSH 私钥、网络凭据与 tailnet 登录状态经 Android Keystore 加密保存。
-
-## 使用内置 Tailscale
-
-1. 在「设置 → 网络」添加 Tailscale，选择官方或自建控制服务器并完成登录。
-2. 新建或编辑主机，在「网络」中选择该 Tailscale 网络，点击「选择设备」；也可以手动填写 Tailscale IP 或 MagicDNS 名称。
-
-远端已启用 Tailscale SSH 且允许指定系统用户登录时，可选择「Tailscale SSH」认证，无需填写密码或私钥。此方式需直接通过所选网络访问 22 端口，不经跳板机。普通 SSH 仍使用主机配置的密码或私钥。
-
-内置网络仅供 Moke 的连接使用，不为其他应用提供网络接入。
+保存的密码、SSH 私钥、网络凭据与 Tailscale 登录状态均加密存储，密钥由 Android Keystore 保管。崩溃报告只存在本机，由你决定是否发送。
 
 ## 截图
 
@@ -45,7 +40,34 @@
 
 需要 **Android 11 及以上**、**arm64-v8a** 设备。从 [Releases](https://github.com/briqt/moke/releases) 下载 APK，按系统提示允许安装。发布包使用固定签名，可覆盖升级。应用内默认检查正式版，可在设置中开启包含预览版。
 
-mosh 需要远端安装 `mosh-server`，且 UDP 数据通路可达。经代理使用时，需 SOCKS5 服务端支持 UDP 转发；HTTP、HTTPS 与 SOCKS4 代理不能承载 mosh。SSH 跳板机只承载引导连接，不转发 mosh UDP 数据，目标仍需 UDP 直达。会话能否持续还受网络可用性与 Android 后台限制影响。
+发布的 APK 附有构建来源证明，可用 GitHub CLI 核对：
+
+```bash
+gh attestation verify moke-<tag>.apk --repo briqt/moke
+```
+
+## 使用内置 Tailscale
+
+1. 在「设置 → 网络」添加 Tailscale，选择官方或自建控制服务器并完成登录。
+2. 新建或编辑主机，在「网络」中选择该 Tailscale 网络，点击「选择设备」；也可以手动填写 Tailscale IP 或 MagicDNS 名称。
+
+远端已启用 Tailscale SSH 且允许指定系统用户登录时，可选择「Tailscale SSH」认证，无需填写密码或私钥。此方式需直接通过所选网络访问 22 端口，不经跳板机。普通 SSH 仍使用主机配置的密码或私钥。
+
+内置网络仅供 Moke 的连接使用，不为其他应用提供网络接入。
+
+## 使用 mosh
+
+远端需安装 `mosh-server`，且设备能访问它的 UDP 端口（默认 60000–61000）。未安装 `mosh-server` 或首次连接无响应时，可在本次会话改用 SSH。
+
+- **代理**：需使用支持 UDP 转发的 SOCKS5 代理。HTTP、HTTPS 与 SOCKS4 代理不能承载 mosh。
+- **SSH 跳板机**：跳板机只承载启动 mosh 的 SSH 连接。UDP 数据由设备直接发往目标，目标须能直达。
+- **滚屏历史**：mosh 只同步当前屏幕，快速滚过的输出可能不在本地历史中。需要完整历史时，请在远端使用 tmux。
+
+会话能保持多久，还取决于网络状况与 Android 后台限制。
+
+## 项目构成
+
+界面使用 Kotlin 与 Jetpack Compose 编写。终端、SSH、mosh 与 Telnet 协议以及文件传输由 Rust 核心实现。内置网络使用 Go 编写。目录说明见 [CONTRIBUTING](CONTRIBUTING.zh-CN.md#目录结构)。
 
 ## 构建与反馈
 
@@ -57,4 +79,4 @@ mosh 需要远端安装 `mosh-server`，且 UDP 数据通路可达。经代理�
 
 ## 许可
 
-产品层（`app/`）采用 **GPL-3.0-or-later**，见 [LICENSE](LICENSE) 与 [COPYRIGHT.md](COPYRIGHT.md)。内置的终端模块为 Apache-2.0。组件来源、修改说明与字体许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。分发时须遵守各组件许可及对应源码提供义务。
+Moke 采用 **GPL-3.0-or-later**，见 [LICENSE](LICENSE)。内置的 `terminal-view/` 模块采用 Apache-2.0。各目录适用的许可见 [COPYRIGHT.md](COPYRIGHT.md)，第三方组件、字体及其许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。分发时须遵守各组件许可及对应源码提供义务。
