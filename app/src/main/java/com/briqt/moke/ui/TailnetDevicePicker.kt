@@ -1,7 +1,6 @@
 package com.briqt.moke.ui
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -39,7 +38,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -97,89 +95,86 @@ internal fun TailnetDevicePicker(
     val recovery = (failure as? NetworkException)?.recovery
     val canOpenNetwork = recovery?.kind in setOf(RecoveryKind.LOGIN_NETWORK, RecoveryKind.VIEW_NETWORK, RecoveryKind.EDIT_NETWORK)
     val available = !loading && failure == null
-    // A low window, more so under a keyboard, has no room for a fixed top above the list: all of it scrolls there.
-    val low = LocalWindowInfo.current.containerDpSize.height < 480.dp
     val list = rememberLazyListState()
-    // The reason and the way out are above the devices, which may have been scrolled.
-    LaunchedEffect(failure) { if (failure != null) list.scrollToItem(if (low) 2 else 0) }
-    val title: @Composable () -> Unit = {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.tailnet_choose_device), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.semantics { heading() })
-                Text(network.name, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            val refresh = stringResource(R.string.action_refresh)
-            IconButton(onClick = { revision++ }, enabled = !loading, modifier = Modifier.semantics { contentDescription = refresh }) {
-                if (loading) CircularProgressIndicator(Modifier.size(20.dp).clearAndSetSemantics {}, strokeWidth = 2.dp)
-                else Icon(Icons.Default.Refresh, contentDescription = null)
-            }
-            IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_close)) }
-        }
-    }
-    val search: @Composable () -> Unit = {
-        OutlinedTextField(
-            colors = mokeTextFieldColors(),
-            value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
-            label = { Text(stringResource(R.string.tailnet_search_devices)) },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            trailingIcon = if (query.isNotEmpty()) { {
-                IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, contentDescription = stringResource(R.string.tailnet_devices_clear_search)) }
-            } } else null,
-        )
+    LaunchedEffect(failure) {
+        if (failure == null) return@LaunchedEffect
+        // The reason and the way out may be scrolled away. The title stays in view with them where there is room.
+        list.scrollToItem(0)
+        val shown = list.layoutInfo.visibleItemsInfo.any { it.key == "state" && it.offset + it.size <= list.layoutInfo.viewportEndOffset }
+        if (!shown) list.scrollToItem(2)
     }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(
+        // All of it scrolls: with large text or a keyboard there may be no room for anything fixed above the devices.
+        LazyColumn(
             modifier = Modifier.fillMaxWidth().imePadding().heightIn(max = (LocalConfiguration.current.screenHeightDp * .82f).dp)
                 .padding(horizontal = 16.dp).padding(bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            state = list,
         ) {
-            if (!low) { title(); search() }
-            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), state = list) {
-                if (low) {
-                    item("title") { title() }
-                    item("search") { Box(Modifier.padding(vertical = 12.dp)) { search() } }
+            item("title") {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.tailnet_choose_device), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.semantics { heading() })
+                        Text(network.name, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    val refresh = stringResource(R.string.action_refresh)
+                    IconButton(onClick = { revision++ }, enabled = !loading, modifier = Modifier.semantics { contentDescription = refresh }) {
+                        if (loading) CircularProgressIndicator(Modifier.size(20.dp).clearAndSetSemantics {}, strokeWidth = 2.dp)
+                        else Icon(Icons.Default.Refresh, contentDescription = null)
+                    }
+                    IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_close)) }
                 }
-                item("state") {
-                    Box(Modifier.padding(bottom = 12.dp)) {
-                        when {
-                            failure != null -> Column {
-                                InfoNote((failure as? NetworkException)?.describe(context) ?: stringResource(R.string.tailnet_devices_error), error = true)
-                                if (!devices.isNullOrEmpty()) Text(stringResource(R.string.tailnet_devices_stale), style = MaterialTheme.typography.bodySmall)
-                                TextButton(onClick = { if (canOpenNetwork) onOpenNetwork() else revision++ }) {
-                                    Text(stringResource(if (canOpenNetwork) recoveryActionLabel(recovery!!.kind) else R.string.action_retry))
-                                }
+            }
+            item("search") {
+                OutlinedTextField(
+                    colors = mokeTextFieldColors(),
+                    value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp), singleLine = true,
+                    label = { Text(stringResource(R.string.tailnet_search_devices)) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = if (query.isNotEmpty()) { {
+                        IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, contentDescription = stringResource(R.string.tailnet_devices_clear_search)) }
+                    } } else null,
+                )
+            }
+            item("state") {
+                Box(Modifier.padding(bottom = 12.dp)) {
+                    when {
+                        failure != null -> Column {
+                            InfoNote((failure as? NetworkException)?.describe(context) ?: stringResource(R.string.tailnet_devices_error), error = true)
+                            if (!devices.isNullOrEmpty()) Text(stringResource(R.string.tailnet_devices_stale), style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = { if (canOpenNetwork) onOpenNetwork() else revision++ }) {
+                                Text(stringResource(if (canOpenNetwork) recoveryActionLabel(recovery!!.kind) else R.string.action_retry))
                             }
-                            loading -> Text(stringResource(R.string.tailnet_devices_loading), style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            else -> Text(stringResource(R.string.tailnet_devices_scope), style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        loading -> Text(stringResource(R.string.tailnet_devices_loading), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        else -> Text(stringResource(R.string.tailnet_devices_scope), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                if (!loading && failure == null && filtered.isEmpty()) item("empty") {
-                    Box(Modifier.fillMaxWidth().padding(vertical = 20.dp)) {
-                        Text(stringResource(if (devices.isNullOrEmpty()) R.string.tailnet_devices_empty else R.string.tailnet_devices_no_matches),
-                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+            }
+            if (!loading && failure == null && filtered.isEmpty()) item("empty") {
+                Box(Modifier.fillMaxWidth().padding(vertical = 20.dp)) {
+                    Text(stringResource(if (devices.isNullOrEmpty()) R.string.tailnet_devices_empty else R.string.tailnet_devices_no_matches),
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                items(filtered, key = { "device:" + it.id }) { device ->
-                    ListItem(
-                        headlineContent = { Text(device.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        supportingContent = {
-                            Column {
-                                Text(device.address, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                val details = listOf(device.os, if (device.tailscaleSsh) stringResource(R.string.auth_tailscale_ssh) else "").filter { it.isNotBlank() }
-                                if (details.isNotEmpty()) Text(details.joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        },
-                        trailingContent = { Text(stringResource(if (device.online) R.string.tailnet_device_online else R.string.tailnet_device_offline),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (device.online) MaterialTheme.extra.ok else MaterialTheme.colorScheme.onSurfaceVariant) },
-                        modifier = Modifier.clickable(enabled = available) { onSelect(device) },
-                    )
-                }
+            }
+            items(filtered, key = { "device:" + it.id }) { device ->
+                ListItem(
+                    headlineContent = { Text(device.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    supportingContent = {
+                        Column {
+                            Text(device.address, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            val details = listOf(device.os, if (device.tailscaleSsh) stringResource(R.string.auth_tailscale_ssh) else "").filter { it.isNotBlank() }
+                            if (details.isNotEmpty()) Text(details.joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    },
+                    trailingContent = { Text(stringResource(if (device.online) R.string.tailnet_device_online else R.string.tailnet_device_offline),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (device.online) MaterialTheme.extra.ok else MaterialTheme.colorScheme.onSurfaceVariant) },
+                    modifier = Modifier.clickable(enabled = available) { onSelect(device) },
+                )
             }
         }
     }

@@ -28,6 +28,9 @@ import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.allViews
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.R
@@ -487,42 +490,74 @@ class RecoveryUiTest {
         assertEquals(4, sent.size)
     }
 
-    private fun devicePicker(fails: () -> Boolean, script: (rendered: () -> List<SemanticsNode>) -> Unit) = steps({
-        TailnetDevicePicker(tailnet.summary(), load = {
-            if (fails()) throw IOException("offline")
-            List(40) { TailnetDevice("$it", "device-$it", "device-$it.example.", listOf("100.64.0.$it"), "linux", online = true, tailscaleSsh = false) }
-        }, onSelect = { error("Unexpected choice") }, onOpenNetwork = {}, onDismiss = {})
-    }, script)
-    private fun List<SemanticsNode>.scrollTo(index: Int) =
-        assertTrue(single { SemanticsActions.ScrollToIndex in it.config }.config[SemanticsActions.ScrollToIndex].action!!.invoke(index))
-    /** The height in dp of what is visible of the button. */
-    private fun List<SemanticsNode>.visible(label: Int): Float = filter { node ->
-        SemanticsActions.OnClick in node.config && nodes(node).any { it.text() == app.getString(label) }
-    }.maxOfOrNull { it.boundsInRoot.height / app.resources.displayMetrics.density } ?: 0f
+    private val devices = List(40) { TailnetDevice("$it", "device-$it", "device-$it.example.", listOf("100.64.0.$it"), "linux", online = true, tailscaleSsh = false) }
+    /** Answers the first request; [offline] ends every later one with a failure. */
+    private fun devicePicker(script: (rendered: () -> List<SemanticsNode>, offline: CompletableDeferred<Unit>) -> Unit) {
+        val offline = CompletableDeferred<Unit>()
+        var asked = 0
+        steps({
+            TailnetDevicePicker(tailnet.summary(), load = {
+                if (asked++ > 0) { offline.await(); throw IOException("offline") }
+                devices
+            }, onSelect = { error("Unexpected choice") }, onOpenNetwork = {}, onDismiss = {})
+        }) { rendered -> script(rendered, offline) }
+    }
+    private fun List<SemanticsNode>.list() = single { SemanticsActions.ScrollToIndex in it.config }
+    private fun List<SemanticsNode>.scrollTo(index: Int) = assertTrue(list().config[SemanticsActions.ScrollToIndex].action!!.invoke(index))
+    private fun List<SemanticsNode>.refresh() = assertTrue(single {
+        SemanticsActions.OnClick in it.config && it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf(app.getString(R.string.action_refresh))
+    }.config[SemanticsActions.OnClick].action!!.invoke())
+    /** How much of the text's height is in view, from 0 to 1. */
+    private fun List<SemanticsNode>.inView(text: String) = filter { it.text() == text }.maxOfOrNull { it.boundsInRoot.height / it.size.height } ?: 0f
+    private fun List<SemanticsNode>.inView(text: Int) = inView(app.getString(text))
 
     @Test @Config(qualifiers = "w360dp-h780dp") fun aRefreshThatFailedShowsWhyThoughTheDevicesWereScrolled() {
-        var fails = false
-        devicePicker({ fails }) { rendered ->
+        devicePicker { rendered, offline ->
+            rendered().refresh()
             rendered().scrollTo(30)
-            assertTrue(rendered().none { it.text() == app.getString(R.string.tailnet_devices_scope) })
-            fails = true
-            val refresh = rendered().single {
-                SemanticsActions.OnClick in it.config && it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf(app.getString(R.string.action_refresh))
-            }
-            assertTrue(refresh.config[SemanticsActions.OnClick].action!!.invoke())
+            assertTrue(rendered().inView(R.string.tailnet_choose_device) == 0f)
+            offline.complete(Unit)
             val all = rendered()
+            for (text in listOf(R.string.tailnet_choose_device, R.string.tailnet_devices_error, R.string.tailnet_devices_stale, R.string.action_retry)) {
+                assertTrue(app.getString(text), all.inView(text) > .99f)
+            }
             val reason = all.single { it.text() == app.getString(R.string.tailnet_devices_error) }
             assertTrue(generateSequence(reason) { it.parent }.any { SemanticsProperties.LiveRegion in it.config })
-            assertTrue(all.any { it.text() == app.getString(R.string.tailnet_devices_stale) })
-            assertTrue(all.visible(R.string.action_retry) >= 40f)
         }
     }
 
-    /** As little as a keyboard leaves in landscape. */
-    @Test @Config(qualifiers = "w640dp-h180dp") fun aLowDeviceListScrollsToTheWayOut() {
-        devicePicker({ true }) { rendered ->
-            rendered().scrollTo(2)
-            assertTrue("${rendered().visible(R.string.action_retry)}", rendered().visible(R.string.action_retry) >= 40f)
+    /** The window is not low by itself. Its keyboard and large text leave no room for anything fixed above the devices. */
+    @Test @Config(qualifiers = "w360dp-h500dp") fun aSearchUnderTheKeyboardKeepsItsFocusTheDevicesAndTheWayOut() {
+        RuntimeEnvironment.setFontScale(2f)
+        val density = app.resources.displayMetrics.density
+        fun keyboard(height: Int) = ShadowDialog.getLatestDialog().window!!.decorView.run {
+            ViewCompat.dispatchApplyWindowInsets(this, WindowInsetsCompat.Builder()
+                .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, (height * density).toInt())).setVisible(WindowInsetsCompat.Type.ime(), height > 0).build())
+        }
+        devicePicker { rendered, offline ->
+            fun search() = rendered().single { SemanticsActions.SetText in it.config }
+            fun assertSearching() {
+                assertEquals("device-3", search().config[SemanticsProperties.EditableText].text)
+                assertTrue(search().config[SemanticsProperties.Focused])
+            }
+            assertTrue(search().config[SemanticsActions.RequestFocus].action!!.invoke())
+            keyboard(320)
+            search().type("device-3")
+            assertSearching()
+            val room = rendered().list().boundsInRoot.height / density
+            assertTrue("$room", room in 60f..180f)
+            rendered().scrollTo(3)
+            assertTrue(rendered().inView("device-3") > .99f)
+            assertSearching()
+            rendered().scrollTo(0)
+            rendered().refresh()
+            offline.complete(Unit)
+            assertTrue(rendered().inView(R.string.tailnet_devices_error) > .99f)
+            assertSearching()
+            rendered().list().config[SemanticsActions.ScrollBy].action!!.invoke(0f, 60 * density)
+            assertTrue(rendered().inView(R.string.action_retry) > .99f)
+            keyboard(0)
+            assertSearching()
         }
     }
 
