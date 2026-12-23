@@ -145,7 +145,7 @@ internal fun TailnetDevicePicker(
                         supportingContent = {
                             Column {
                                 Text(device.address, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                val details = listOf(device.os, if (device.tailscaleSsh) "Tailscale SSH" else "").filter { it.isNotBlank() }
+                                val details = listOf(device.os, if (device.tailscaleSsh) stringResource(R.string.auth_tailscale_ssh) else "").filter { it.isNotBlank() }
                                 if (details.isNotEmpty()) Text(details.joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         },

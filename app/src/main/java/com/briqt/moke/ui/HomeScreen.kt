@@ -384,7 +384,7 @@ fun HomeScreen(
     if (confirmClearEnded && endedCount > 0) {
         ConfirmDialog(
             title = stringResource(R.string.sessions_clear_ended_title),
-            message = stringResource(R.string.sessions_clear_ended_confirm, endedCount),
+            message = pluralStringResource(R.plurals.sessions_clear_ended_confirm, endedCount, endedCount),
             confirmLabel = stringResource(R.string.action_clear),
             destructive = true,
             onConfirm = { confirmClearEnded = false; onCloseEndedSessions() },

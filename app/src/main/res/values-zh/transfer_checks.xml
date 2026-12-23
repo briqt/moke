@@ -11,7 +11,7 @@
     <string name="transfer_restart_download">保留原文件并重新下载到新文件？</string>
     <string name="transfer_remove">移除传输</string>
     <string name="transfer_remove_delete">未下载完的文件也会一并删除，无法恢复。</string>
-    <string name="transfer_remove_keep">未下载完的文件会保留在原文件夹。</string>
+    <string name="transfer_remove_keep">未下载完的文件会保留在原目录。</string>
     <string name="transfer_discard_kept">文件看起来已下载完整，已保留在「下载」中。</string>
     <string name="transfer_discard_failed">无法删除未下载完的文件，已保留该传输。</string>
     <string name="transfer_store_read">无法读取传输记录。</string>

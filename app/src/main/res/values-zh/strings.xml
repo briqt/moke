@@ -170,7 +170,7 @@
     <string name="label_protocol">协议</string>
     <string name="field_jump_host">跳板机</string>
     <string name="jump_none">不使用</string>
-    <string name="mosh_jump_hint">跳板机只负责启动 mosh，之后的数据从手机直接发往这台主机。手机直接连不上它时，请改用 SSH。</string>
+    <string name="mosh_jump_hint">跳板机只负责启动 mosh，之后的数据从本机直接发往这台主机。本机直接连不上它时，请改用 SSH。</string>
     <string name="field_startup_command">启动命令</string>
     <string name="startup_command_hint">如 powershell.exe、wsl、zsh -l</string>
     <string name="startup_command_tmux_note">终端复用为 tmux 时不可用</string>
@@ -197,7 +197,7 @@
     <string name="show_keyboard">弹出键盘</string>
     <string name="close_connection">关闭连接</string>
     <string name="reset_default">恢复默认</string>
-    <string name="zoom_hint">字号 %1$ssp · %2$d%%</string>
+    <string name="zoom_hint">字号 %1$s sp · %2$d%%</string>
 
     <!-- 附加键 / 文本段 -->
     <string name="key_text">文本</string>
@@ -299,15 +299,15 @@
     <string name="files_connecting">连接中…</string>
     <string name="files_empty">空目录</string>
     <string name="files_only_hidden">仅有隐藏文件</string>
-    <string name="files_folder_description">文件夹：%1$s</string>
+    <string name="files_folder_description">目录：%1$s</string>
     <string name="files_file_description">文件：%1$s</string>
     <string name="files_parent">上级目录</string>
     <string name="files_new_file">新建文件</string>
     <string name="files_file_name">文件名</string>
     <string name="files_file_name_invalid">输入文件名称，不含斜杠或换行，且不能为 . 或 ..。</string>
-    <string name="files_create_exists">同名文件或文件夹已存在</string>
-    <string name="files_new_folder">新建文件夹</string>
-    <string name="files_folder_name">文件夹名</string>
+    <string name="files_create_exists">同名文件或目录已存在</string>
+    <string name="files_new_folder">新建目录</string>
+    <string name="files_folder_name">目录名</string>
     <string name="files_filter_action">筛选</string>
     <string name="files_filter_hint">筛选当前目录</string>
     <string name="files_filter_empty">没有匹配的文件</string>
@@ -320,8 +320,12 @@
     <string name="files_goto_hint">/var/log</string>
     <string name="files_from_terminal">回到终端当前目录</string>
     <string name="files_upload_here">上传到此目录</string>
-    <string name="files_overwrite_title">覆盖服务器上的文件？</string>
-    <string name="files_overwrite_message">这个目录里已经有同名文件，上传会替换它们：\n\n%1$s</string>
+    <plurals name="files_overwrite_title">
+        <item quantity="other">覆盖服务器上的文件？</item>
+    </plurals>
+    <plurals name="files_overwrite_message">
+        <item quantity="other">这个目录里已经有同名文件，上传会将其替换：\n\n%1$s</item>
+    </plurals>
     <string name="files_overwrite_confirm">覆盖</string>
     <string name="files_download">下载</string>
     <string name="files_copy_path">复制路径</string>
@@ -491,7 +495,9 @@
     <string name="host_delete_fingerprint">主机指纹</string>
     <string name="host_delete_key_kept">SSH 密钥会保留。</string>
     <string name="sessions_clear_ended_title">清理已结束会话</string>
-    <string name="sessions_clear_ended_confirm">清理 %1$d 个已结束的会话？它们的终端输出会一并丢弃。</string>
+    <plurals name="sessions_clear_ended_confirm">
+        <item quantity="other">清理 %1$d 个已结束的会话？终端输出会一并丢弃。</item>
+    </plurals>
     <string name="action_clear">清理</string>
     <string name="font_delete_title">删除字体</string>
     <string name="font_delete_confirm">删除「%1$s」？之后要用需重新下载或导入。</string>
@@ -540,7 +546,7 @@
     <string name="route_jump_chain">这台主机的跳板机自己又设了跳板机，只支持一级跳板。</string>
     <string name="route_unreadable_networks">无法读取已保存的网络。原数据已保留，请重试。</string>
     <string name="route_changed">连接配置已变更，请重新打开连接。</string>
-    <string name="route_loading">连接列表还在读取，请稍后再试。</string>
+    <string name="route_loading">正在读取已保存的主机，请稍后再试。</string>
     <string name="net_via">[moke] 经「%1$s」连接…</string>
     <string name="net_err_needs_login">「%1$s」未登录。</string>
     <string name="net_err_control_changed">「%1$s」的控制服务器已更改，无法复用原登录。请核对网络配置，或添加新网络。</string>
@@ -550,7 +556,7 @@
     <string name="net_err_not_ready">「%1$s」暂时连不上控制服务器。</string>
     <string name="net_err_not_in_tailnet">目标不在「%1$s」中。</string>
     <string name="net_err_name_not_found">「%1$s」中没有这个名字的设备。</string>
-    <string name="net_err_peer_cap_mismatch">「%1$s」的控制服务器下发了不兼容的能力版本，旧版 Tailscale 节点（低于 1.106）无法完成握手。请升级控制服务器，或将目标节点 Tailscale 升至 1.106 以上。</string>
+    <string name="net_err_peer_cap_mismatch">「%1$s」的控制服务器下发了不兼容的能力版本，旧版 Tailscale 节点（低于 1.106）无法完成握手。请升级控制服务器，或将目标节点的 Tailscale 升级到 1.106 或更高版本。</string>
     <string name="net_err_target_unreachable">目标不可达（对端可能离线）。</string>
     <string name="net_err_target_refused">目标拒绝了连接。</string>
     <string name="net_err_timeout">连接超时。</string>
@@ -608,7 +614,7 @@
     <string name="action_reopen_login">打开授权页</string>
     <string name="action_logout">退出登录</string>
     <string name="logout_title">退出「%1$s」？</string>
-    <string name="logout_message">这台手机会离开该 tailnet，再次使用需要重新登录。</string>
+    <string name="logout_message">本机会离开该 tailnet，再次使用需要重新登录。</string>
     <string name="network_name_duplicate">已有同名网络</string>
     <string name="field_proxy_type">类型</string>
     <string name="field_proxy_host">代理地址 *</string>
@@ -628,7 +634,7 @@
         <item quantity="other">经它连接的 %1$d 个会话会被关闭。</item>
     </plurals>
     <string name="network_stops_files">使用相关网络的文件页和传输会中止。</string>
-    <string name="network_delete_tailnet">这台手机也会离开该 tailnet。</string>
+    <string name="network_delete_tailnet">本机也会离开该 tailnet。</string>
     <string name="network_delete_plain">此操作无法撤销。</string>
     <string name="network_logout_offline">已清除本机在「%1$s」的登录，但没能通知控制服务器。请在它的管理控制台移除这台设备。</string>
     <string name="network_saved_sessions_unaffected">已保存。已连接的会话不受影响，新连接使用新设置。</string>
@@ -657,7 +663,7 @@
     <string name="action_cancel_login">取消登录</string>
     <string name="preflight_expired_title">「%1$s」登录已过期</string>
     <string name="preflight_expired_message">重新登录「%1$s」后，请返回此处重试连接。</string>
-    <string name="files_folder_name_invalid">输入文件夹名称，不含斜杠或换行，且不能为 . 或 ..。</string>
+    <string name="files_folder_name_invalid">输入目录名称，不含斜杠或换行，且不能为 . 或 ..。</string>
     <string name="files_path_invalid">输入不含换行的路径。</string>
     <string name="files_upload_name_invalid">文件名无效，无法上传。</string>
     <string name="files_listing_other_key">服务器的主机密钥与列出文件时不同，可能不是同一台机器，没有在上面做任何改动。请刷新以重新打开。</string>
@@ -718,7 +724,7 @@
     <string name="tmux_name_invalid">请填写会话名，不含点、冒号或控制字符。</string>
     <string name="tmux_rename_title">重命名 tmux 会话</string>
     <string name="form_action_failed">操作失败，输入已保留。请重试。</string>
-    <string name="extra_key_slot">第 %1$d 行，第 %2$d 个键：%3$s</string>
+    <string name="extra_key_slot">第 %1$d 排，第 %2$d 格：%3$s</string>
 
     <!-- 文件重命名 / 删除 / 内置预览与编辑 -->
     <string name="files_action_open">打开</string>
@@ -731,7 +737,7 @@
     <string name="files_delete_file_confirm">删除「%1$s」？此操作无法恢复。</string>
     <string name="files_delete_symlink_title">删除符号链接？</string>
     <string name="files_delete_symlink_confirm">删除符号链接「%1$s」？原目标不会被删除，此操作无法恢复。</string>
-    <string name="files_delete_folder_title">删除文件夹？</string>
+    <string name="files_delete_folder_title">删除目录？</string>
     <string name="files_delete_folder_confirm">删除「%1$s」及其中的全部内容？此操作无法恢复。</string>
     <string name="viewer_mode_preview">预览</string>
     <string name="viewer_mode_source">源码</string>
@@ -759,6 +765,7 @@
     <string name="viewer_tail_banner">仅显示末尾 512 KB（只读）</string>
     <string name="viewer_oversized_media_message">超过 %1$s 的文件无法直接预览，请下载后查看。</string>
     <string name="viewer_lossy_readonly_notice">包含无法识别的字符编码 · 只读</string>
+    <string name="viewer_charset_lossy">UTF-8（有损）</string>
     <string name="viewer_other_target">这台主机的连接配置或网络登录已更改，请重新打开文件。</string>
     <string name="viewer_conflict_title">远端文件已变更</string>
     <string name="viewer_conflict_message">此文件在打开后已被远端修改，是否覆盖远端内容？</string>
@@ -827,7 +834,7 @@
         <item quantity="other">上传并插入路径</item>
     </plurals>
     <string name="share_no_session">暂无可上传的会话。连接后请重新选择文件。</string>
-    <string name="share_connect">去连接</string>
+    <string name="share_connect">去主机页</string>
     <string name="attach_upload_in_progress">正在上传</string>
     <string name="attach_connecting">连接中</string>
     <string name="attach_missing_user">缺少远端用户名</string>

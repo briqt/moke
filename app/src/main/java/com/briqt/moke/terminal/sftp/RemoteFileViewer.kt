@@ -30,7 +30,7 @@ enum class TextCharset(val displayName: String) {
     UTF_16LE("UTF-16 LE"),
     UTF_16BE("UTF-16 BE"),
     GB18030("GB18030"),
-    LOSSY_UTF8("UTF-8 (lossy)"),
+    LOSSY_UTF8("UTF-8"),
 }
 
 enum class LineEnding {
