@@ -1317,10 +1317,11 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     fun downloadFont(id: String) {
         val spec = FontCatalog.byId(id)
-        if (spec.bundled || spec.url == null) return
-        if (_downloadStates.value[id] is FontInstallState.Downloading) return
+        if (spec.url == null || fonts.isInstalled(spec)) return
+        // Taken before the work moves to another thread, so that a second request finds it.
+        val before = _downloadStates.getAndUpdate { if (it[id] is FontInstallState.Downloading) it else it + (id to FontInstallState.Downloading(0f)) }
+        if (before[id] is FontInstallState.Downloading) return
         viewModelScope.launch(Dispatchers.IO) {
-            _downloadStates.update { it + (id to FontInstallState.Downloading(0f)) }
             val result = fonts.download(spec) { p -> _downloadStates.update { it + (id to FontInstallState.Downloading(p)) } }
             _downloadStates.update { m ->
                 result.fold(

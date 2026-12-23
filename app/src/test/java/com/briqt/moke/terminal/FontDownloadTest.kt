@@ -16,24 +16,33 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.concurrent.thread
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class FontDownloadTest {
     private val app = ApplicationProvider.getApplicationContext<Application>()
     private val folder = File(app.filesDir, "fonts")
     private val fonts = FontRepository(app)
+    private val font = "abc".toByteArray()
+    private val whole = "Content-Length: ${font.size}"
+    private val brokenZip = ByteArrayOutputStream().also { out ->
+        ZipOutputStream(out).use { it.putNextEntry(ZipEntry("Font-Regular.ttf")); it.write(ByteArray(50_000) { i -> (i * i / 7).toByte() }) }
+    }.toByteArray().let { it.copyOf(it.size / 2) }
 
     /** Downloads what a server on this machine answers with: the headers after the status, and the body. */
-    private fun download(headers: String, body: ByteArray, archive: Boolean = false, onProgress: (Float) -> Unit = {}): Result<Unit> =
+    private fun download(headers: String, body: ByteArray, archive: Boolean = false, sha256: String? = null, onProgress: (Job) -> Unit = {}): Result<Unit> =
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
             thread(isDaemon = true) {
                 runCatching {
@@ -47,39 +56,64 @@ class FontDownloadTest {
                     }
                 }
             }
-            download("http://127.0.0.1:${server.localPort}/font", archive, onProgress)
+            download(server.localPort, archive, sha256, onProgress)
         }
 
-    private fun download(url: String, archive: Boolean = false, onProgress: (Float) -> Unit = {}): Result<Unit> = runBlocking {
+    /** [onProgress] gets the job of the download. */
+    private fun download(port: Int, archive: Boolean = false, sha256: String? = null, onProgress: (Job) -> Unit = {}): Result<Unit> = runBlocking {
+        val job = coroutineContext.job
         fonts.download(FontSpec(id = "font", name = "Font", nameZh = "Font", license = "", cjk = false, bundled = false,
-            url = url, archive = archive, entryHint = "Font", approxBytes = 1), onProgress)
+            url = "http://127.0.0.1:$port/font", archive = archive, entryHint = "Font", approxBytes = 1, sha256 = sha256)) { onProgress(job) }
     }
+
+    private val closedPort get() = ServerSocket(0).use { it.localPort }
+
+    private fun import(name: String) = runBlocking { fonts.importFont(Uri.fromFile(File(app.cacheDir, name))) }
 
     private fun assertFailed(reason: Int, result: Result<*>) = assertEquals(app.localized(reason), result.exceptionOrNull()?.message)
 
     @Test fun onlyTheRequestIsBlamedOnTheNetwork() {
-        val closed = ServerSocket(0).use { it.localPort }
-        assertFailed(R.string.sync_err_network, download("http://127.0.0.1:$closed/font"))
+        assertFailed(R.string.sync_err_network, download(closedPort))
         // The answer breaks off.
         assertFailed(R.string.sync_err_network, download("Transfer-Encoding: chunked", "ff\r\nabc".toByteArray()))
-        val zip = ByteArrayOutputStream().also { out ->
-            ZipOutputStream(out).use { it.putNextEntry(ZipEntry("Font-Regular.ttf")); it.write(ByteArray(50_000) { i -> (i * i / 7).toByte() }) }
-        }.toByteArray()
-        assertFailed(R.string.font_unpack_failed, download("Content-Length: ${zip.size / 2}", zip.copyOf(zip.size / 2), archive = true))
+        assertFailed(R.string.font_unpack_failed, download("Content-Length: ${brokenZip.size}", brokenZip, archive = true))
+        assertFailed(R.string.font_read_failed, import("missing.ttf"))
+        for (content in listOf(font, ByteArray(2000) { 'x'.code.toByte() })) {
+            File(app.cacheDir, "picked.ttf").writeBytes(content)
+            assertFailed(R.string.font_invalid, import("picked.ttf"))
+        }
         // Nothing can be written where the fonts go.
         folder.deleteRecursively()
         folder.writeText("")
-        assertFailed(R.string.font_save_failed, download("Content-Length: 3", "abc".toByteArray()))
-        val picked = File(app.cacheDir, "picked.ttf").apply { writeText("abc") }
-        assertFailed(R.string.font_save_failed, runBlocking { fonts.importFont(Uri.fromFile(picked)) })
-        assertFailed(R.string.font_read_failed, runBlocking { fonts.importFont(Uri.fromFile(File(app.cacheDir, "missing.ttf"))) })
+        assertFailed(R.string.font_save_failed, download(whole, font))
+        assertFailed(R.string.font_save_failed, import("picked.ttf"))
     }
 
-    @Test fun cancellingIsNotAFailureAndLeavesNothingBehind() {
-        assertThrows(CancellationException::class.java) {
-            download("Content-Length: 3", "abc".toByteArray()) { throw CancellationException("closed") }
+    @Test fun givingUpAnImportIsNotAnUnreadableFile() {
+        val uri = Uri.parse("content://fonts/picked")
+        shadowOf(app.contentResolver).registerInputStreamSupplier(uri) { throw CancellationException("closed") }
+        assertThrows(CancellationException::class.java) { runBlocking { fonts.importFont(uri) } }
+        assertEquals(emptyList<File>(), folder.listFiles().orEmpty().toList())
+    }
+
+    @Test fun anInstalledFontStaysUntilTheNextOneIsComplete() {
+        val installed = fonts.fileFor("font").apply { parentFile!!.mkdirs(); writeText("installed") }
+        fun assertHolds(content: String) {
+            assertEquals(content, installed.readText())
+            assertEquals(listOf(installed), folder.listFiles()!!.toList())
+            assertEquals(emptyList<File>(), app.cacheDir.listFiles().orEmpty().toList())
         }
-        assertFalse(File(app.cacheDir, "font.dl").exists())
-        assertFalse(fonts.fileFor("font").exists())
+        assertFailed(R.string.sync_err_network, download(closedPort))
+        assertHolds("installed")
+        assertFailed(R.string.font_checksum_failed, download(whole, font, sha256 = "00"))
+        assertHolds("installed")
+        assertFailed(R.string.font_unpack_failed, download("Content-Length: ${brokenZip.size}", brokenZip, archive = true))
+        assertHolds("installed")
+        for (cancel in listOf<(Job) -> Unit>({ it.cancel() }, { throw CancellationException("closed") })) {
+            assertThrows(CancellationException::class.java) { download(whole, font, onProgress = cancel) }
+            assertHolds("installed")
+        }
+        download(whole, font).getOrThrow()
+        assertHolds("abc")
     }
 }

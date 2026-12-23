@@ -11,12 +11,15 @@ import com.briqt.moke.net.outOfSpace
 import com.briqt.moke.net.requestFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.zip.ZipInputStream
 
 /**
@@ -38,30 +41,41 @@ class FontRepository(private val context: Context) {
     }
 
     /** 下载（archive 则解压提取 Regular ttf）。onProgress 报告 0f..1f。 */
-    suspend fun download(spec: FontSpec, onProgress: (Float) -> Unit): Result<Unit> =
-        withContext(Dispatchers.IO) {
-            val tmp = File(context.cacheDir, "${spec.id}.dl")
-            // 失败清理半成品
-            attempt(R.string.download_failed, cleanUp = { tmp.delete(); delete(spec.id) }) {
-                val url = spec.url ?: throw failure(R.string.font_no_url)
-                fontsDir.mkdirs()
+    suspend fun download(spec: FontSpec, onProgress: (Float) -> Unit): Result<Unit> = withContext(Dispatchers.IO) {
+        attempt(R.string.download_failed) {
+            val url = spec.url ?: throw failure(R.string.font_no_url)
+            temporary(context.cacheDir) { fetched ->
                 val conn = requesting { open(url) }
                 val total = conn.contentLengthLong.let { if (it > 0) it else spec.approxBytes }
                 var readTotal = 0L
                 requesting { conn.inputStream }.use { input ->
-                    input.copyInto(tmp, { it.requestFailure() }) { n ->
+                    input.copyInto(fetched, { it.requestFailure() }) { n ->
                         readTotal += n
                         if (total > 0) onProgress((readTotal.toFloat() / total).coerceIn(0f, 0.98f))
+                        ensureActive()
                     }
                 }
                 conn.disconnect()
                 // 完整性校验：HTTPS 已保证传输，sha256 再防损坏/篡改。
-                if (spec.sha256?.equals(sha256Of(tmp), ignoreCase = true) == false) throw failure(R.string.font_checksum_failed)
-                if (spec.archive) extractTtf(tmp, spec) else tmp.copyTo(fileFor(spec.id), overwrite = true)
-                tmp.delete()
-                onProgress(1f)
+                if (spec.sha256?.equals(sha256Of(fetched), ignoreCase = true) == false) throw failure(R.string.font_checksum_failed)
+                install(spec.id) { if (spec.archive) extractTtf(fetched, spec.entryHint, it) else fetched.copyTo(it, overwrite = true) }
             }
+            onProgress(1f)
         }
+    }
+
+    /** Lends [use] a file nobody else has, and deletes it afterwards. */
+    private inline fun temporary(folder: File, use: (File) -> Unit) {
+        folder.mkdirs()
+        val file = File.createTempFile("font", null, folder)
+        try { use(file) } finally { file.delete() }
+    }
+
+    /** Puts what [write] made in place of the font [id] in one step. A font installed before stays whole until then. */
+    private inline fun install(id: String, write: (File) -> Unit) = temporary(fontsDir) { made ->
+        write(made)
+        Files.move(made.toPath(), fileFor(id).toPath(), StandardCopyOption.ATOMIC_MOVE)
+    }
 
     /** Connects to [url] and returns once the server has answered with the file. */
     private fun open(url: String): HttpURLConnection {
@@ -96,10 +110,9 @@ class FontRepository(private val context: Context) {
      * Runs [work]. An I/O failure it did not put into words itself comes from writing on this device; [unknown] is for
      * anything else. Cancelling is not a failure: it goes on to the caller.
      */
-    private inline fun <T> attempt(@StringRes unknown: Int, cleanUp: () -> Unit, work: () -> T): Result<T> = try {
+    private inline fun <T> attempt(@StringRes unknown: Int, work: () -> T): Result<T> = try {
         Result.success(work())
     } catch (e: Throwable) {
-        cleanUp()
         if (e is CancellationException) throw e
         Result.failure(e as? FontFailure ?: failure(when {
             e.outOfSpace() -> R.string.store_failure_io
@@ -134,21 +147,21 @@ class FontRepository(private val context: Context) {
         return md.digest().joinToString("") { "%02x".format(it) }
     }
 
-    /** 从 zip 里提取匹配 entryHint 的 Regular 直立 ttf（排除 Italic）。 */
-    private fun extractTtf(zip: File, spec: FontSpec) {
+    /** 从 zip 里提取匹配 entryHint 的 Regular 直立 ttf（排除 Italic）到 target。 */
+    private fun extractTtf(zip: File, entryHint: String, target: File) {
         ZipInputStream(zip.inputStream().buffered()).use { zin ->
             while (true) {
                 val e = try { zin.nextEntry } catch (_: IOException) { throw failure(R.string.font_unpack_failed) } ?: break
                 val name = e.name.substringAfterLast('/')
                 if (!e.isDirectory && name.endsWith(".ttf", true) &&
-                    name.contains(spec.entryHint, true) && !name.contains("Italic", true)
+                    name.contains(entryHint, true) && !name.contains("Italic", true)
                 ) {
-                    zin.copyInto(fileFor(spec.id), { R.string.font_unpack_failed })
+                    zin.copyInto(target, { R.string.font_unpack_failed })
                     return
                 }
             }
         }
-        throw failure(R.string.font_zip_entry_missing, spec.entryHint)
+        throw failure(R.string.font_zip_entry_missing, entryHint)
     }
 
     /**
@@ -236,13 +249,14 @@ class FontRepository(private val context: Context) {
     /** 导入本地字体文件（TTF/OTF）：拷进 fonts 目录并校验可加载，返回生成的字体 id。 */
     suspend fun importFont(uri: android.net.Uri): Result<String> = withContext(Dispatchers.IO) {
         val id = "user_" + java.util.UUID.randomUUID().toString().take(8)
-        val out = fileFor(id)
-        attempt(R.string.font_read_failed, cleanUp = { out.delete() }) {
-            fontsDir.mkdirs()
-            val source = try { context.contentResolver.openInputStream(uri) } catch (_: Exception) { null }
-                ?: throw failure(R.string.font_read_failed)
-            source.use { it.copyInto(out, { R.string.font_read_failed }) }
-            if (runCatching { Typeface.createFromFile(out) }.getOrNull() == null) throw failure(R.string.font_invalid)
+        attempt(R.string.font_read_failed) {
+            install(id) { made ->
+                val source = try { context.contentResolver.openInputStream(uri) } catch (_: IOException) { null }
+                    ?: throw failure(R.string.font_read_failed)
+                source.use { it.copyInto(made, { R.string.font_read_failed }) { ensureActive() } }
+                // Typeface.createFromFile would answer with the default font. A file too short for a font throws.
+                try { Typeface.Builder(made).build() } catch (_: IndexOutOfBoundsException) { null } ?: throw failure(R.string.font_invalid)
+            }
             id
         }
     }
