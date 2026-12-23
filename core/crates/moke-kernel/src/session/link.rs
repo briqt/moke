@@ -77,6 +77,15 @@ pub trait Link: Send + Sync + 'static {
 /// Keeps a borrowed connection from being retired while held.
 pub type Hold = Box<dyn Any + Send + Sync>;
 
+/// Why a borrowed connection has nothing to give.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unreached {
+    /// The command did not end by itself in time, so its channel was closed
+    /// from this side.
+    Unfinished,
+    Failed,
+}
+
 /// A provider of secure shell connections that connects on demand.
 pub trait Lend: Send + Sync + 'static {
     /// Runs one command on a connection the provider owns. `None` on any failure.

@@ -257,8 +257,10 @@ impl Port {
         answer: TmuxAnswer,
     ) -> Result<bool, Closed> {
         let prepared = if execution.is_some()
-            && matches!(answer, TmuxAnswer::Output { .. } | TmuxAnswer::Failed)
-        {
+            && matches!(
+                answer,
+                TmuxAnswer::Output { .. } | TmuxAnswer::Unfinished | TmuxAnswer::Failed
+            ) {
             let decoder = self
                 .dispatch(move |l, _| {
                     let t = l.tmux.as_ref()?;
@@ -269,11 +271,10 @@ impl Port {
                     t.hub.lock().unwrap().decoder(p.step.clone())
                 })
                 .await?;
-            decoder.map(|d| {
-                d.prepare(match &answer {
-                    TmuxAnswer::Output { text } => text.as_deref(),
-                    _ => None,
-                })
+            decoder.map(|d| match &answer {
+                TmuxAnswer::Output { text } => d.prepare(text.as_deref()),
+                TmuxAnswer::Unfinished => d.unfinished(),
+                _ => d.prepare(None),
             })
         } else {
             None

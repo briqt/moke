@@ -462,12 +462,17 @@ impl TmuxHub {
         true
     }
     fn poll(&mut self, scope: TmuxScope, read: bool) {
-        let at_ns = self.now.saturating_add(5 * SECOND);
-        self.get_mut(&scope).unwrap().next_poll = Some(at_ns);
-        self.out.effects.push(Effect::Schedule { at_ns });
+        self.schedule_poll(&scope);
         if read {
             self.start(scope, Action::Refresh, false);
         }
+    }
+    pub(super) fn schedule_poll(&mut self, scope: &TmuxScope) {
+        let now = self.now;
+        let c = self.get_mut(scope).unwrap();
+        let at_ns = now.saturating_add(c.pause());
+        c.next_poll = Some(at_ns);
+        self.out.effects.push(Effect::Schedule { at_ns });
     }
     pub(super) fn tick(&mut self, now: u64) -> bool {
         if now < self.now {

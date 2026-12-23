@@ -23,6 +23,8 @@ pub(super) struct Connection {
     pub tracking: Option<u64>,
     pub polling: bool,
     pub next_poll: Option<u64>,
+    /// Reads given up in a row before their command ended by itself.
+    unfinished: u32,
 }
 
 impl TmuxView {
@@ -159,7 +161,26 @@ impl Connection {
             tracking: None,
             polling: false,
             next_poll: None,
+            unfinished: 0,
         }
+    }
+
+    /// How long to wait before the next read that nobody asked for. Each
+    /// unfinished one leaves a record for as long as the connection lasts, so
+    /// after a few of them the pause doubles up to about five minutes.
+    pub fn pause(&self) -> u64 {
+        (5 * SECOND) << self.unfinished.saturating_sub(2).min(6)
+    }
+    /// Returns whether the pace of the reads has to change.
+    pub fn answered(&mut self, reply: &Reply) -> bool {
+        let before = self.unfinished;
+        self.unfinished = match reply {
+            Reply::Unfinished => before.saturating_add(1),
+            // Not sent, or ended without any output. Neither leaves a record.
+            Reply::None => before,
+            _ => 0,
+        };
+        before != self.unfinished
     }
 
     pub fn route(&mut self, matches: bool) {

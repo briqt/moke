@@ -5,11 +5,21 @@ use super::*;
 use crate::{
     identity::SessionNetworkEpoch,
     platform::{DialApproval, HostAnswer, HostRequest, Platform},
-    session::{self, Seed, Session},
+    session::{self, Seed, Session, Unreached},
 };
 use moke_domain::EffectiveTarget;
 use moke_ssh::{ConnectOptions, SshConnect, runtime::SshExecutor};
 use tokio::sync::mpsc;
+
+impl From<Result<String, Unreached>> for TmuxAnswer {
+    fn from(output: Result<String, Unreached>) -> Self {
+        match output {
+            Ok(text) => Self::Output { text: Some(text) },
+            Err(Unreached::Unfinished) => Self::Unfinished,
+            Err(Unreached::Failed) => Self::Output { text: None },
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct Native {
@@ -131,18 +141,15 @@ impl Native {
                 return;
             };
             let session = self.port.session(self.op).await.ok().flatten();
-            let text = if let Some(session) = session {
+            let output = if let Some(session) = session {
                 port.handle
                     .spawn(async move { session.observe(scope, plan).await })
                     .await
-                    .ok()
-                    .flatten()
+                    .unwrap_or(Err(Unreached::Failed))
             } else {
-                None
+                Err(Unreached::Failed)
             };
-            let _ = port
-                .tmux_answer(id, Some(execution), TmuxAnswer::Output { text })
-                .await;
+            let _ = port.tmux_answer(id, Some(execution), output.into()).await;
         });
     }
 

@@ -23,7 +23,7 @@ pub use display::{Display, Input, Snapshot};
 use link::Closer;
 pub use link::{
     Chunk, Connector, Failure, Hold, Io, Lend, Lender, Link, Live, Membership, Opening, Origin,
-    Received, Setting, WriteError,
+    Received, Setting, Unreached, WriteError,
 };
 pub use local::{Local, PREVIEW_LIMIT};
 use moke_domain::{EffectiveTarget, RouteHost, TmuxCapability};
@@ -692,6 +692,7 @@ async fn serve(
         borrow::Access {
             _grant: inbox.forwards.grant(&lender, openings),
             lender,
+            openings: Arc::new(tokio::sync::Semaphore::new(borrow::OPENINGS)),
             scope: seed.scope(),
         }
     });

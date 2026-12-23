@@ -90,6 +90,8 @@ pub enum TmuxAnswer {
     Output {
         text: Option<String>,
     },
+    /// The command did not end by itself, and nothing is known of it.
+    Unfinished,
     Temporary {
         connection: TmuxRegistration,
     },
@@ -617,7 +619,7 @@ impl Driver {
             }
             (
                 E::Observe { .. } | E::Operate { .. },
-                TmuxAnswer::Output { .. } | TmuxAnswer::Failed,
+                TmuxAnswer::Output { .. } | TmuxAnswer::Unfinished | TmuxAnswer::Failed,
             ) if execution.is_some() => {
                 let _pending = self.pending.remove(&id.serial).unwrap();
                 let accepted = prepared.is_some_and(|mut reply| {

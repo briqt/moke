@@ -425,6 +425,52 @@ async fn retiring_before_delivery_reclaims_only_the_cancelled_step() {
     .unwrap();
 }
 
+#[tokio::test(start_paused = true)]
+async fn an_unfinished_read_counts_against_the_next_ones() {
+    use crate::control::Notice;
+    use tokio::time::{Instant, advance, timeout};
+    timeout(Duration::from_secs(600), async {
+        let start = Instant::now();
+        let clock = Arc::new(crate::port::SystemClock(start));
+        let port = Port::start(&tokio::runtime::Handle::current(), 1, clock);
+        port.tmux_start().await.unwrap();
+        let connection = reg("a");
+        let scope = connection.scope.clone();
+        port.tmux_fact(I::Register { connection }).await.unwrap();
+        let visible = I::Visibility {
+            scope,
+            visible: true,
+            panel: false,
+            close_unknown: false,
+        };
+        port.tmux_fact(visible).await.unwrap();
+        let mut reads = Vec::new();
+        while reads.len() < 5 {
+            let batch = port.next_control().await.unwrap();
+            for item in batch.items {
+                let Notice::Tmux { sequence } = item else {
+                    continue;
+                };
+                for task in port.tmux_delivery(sequence).await.unwrap().unwrap().tasks {
+                    reads.push(start.elapsed().as_secs());
+                    let TmuxClaim::Claimed { execution } =
+                        port.tmux_claim(task.id, None).await.unwrap()
+                    else {
+                        panic!("the read is current")
+                    };
+                    advance(Duration::from_secs(10)).await;
+                    let answer = port.tmux_answer(task.id, Some(execution), TmuxAnswer::Unfinished);
+                    assert!(answer.await.unwrap());
+                }
+            }
+            assert!(port.ack(batch.instance, batch.sequence).await.unwrap());
+        }
+        assert_eq!(reads, [0, 15, 30, 50, 80]);
+    })
+    .await
+    .unwrap();
+}
+
 #[cfg(feature = "vt")]
 #[tokio::test(start_paused = true)]
 async fn attachment_key_edges_advance_the_pane_sample() {

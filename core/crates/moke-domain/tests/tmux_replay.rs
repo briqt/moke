@@ -239,6 +239,120 @@ fn polling_never_completes_an_unrequested_operation() {
     }
 }
 
+/// A connection on the screen. The clock only moves to what is due next.
+struct Watched {
+    hub: TmuxHub,
+    scope: TmuxScope,
+    now: u64,
+}
+#[derive(Clone, Copy)]
+enum Answer {
+    Frame,
+    Failure,
+    Unfinished,
+}
+impl Watched {
+    fn dispatch(&mut self, input: I, reads: &mut VecDeque<(TmuxStep, TmuxReadPlan)>) {
+        for effect in self.hub.dispatch(input).effects {
+            if let E::Observe { step, plan, .. } = effect {
+                assert!(self.hub.claim(step.clone(), None).accepted);
+                reads.push_back((step, plan));
+            }
+        }
+    }
+    /// Lets `seconds` pass after `input`. Every read ends after `takes`
+    /// seconds. Returns when each one started, counted from `input`.
+    fn after(&mut self, input: I, seconds: u64, takes: u64, answer: Answer) -> Vec<u64> {
+        const SECOND: u64 = 1_000_000_000;
+        let from = self.now;
+        let mut reads = VecDeque::new();
+        self.dispatch(input, &mut reads);
+        let mut starts = Vec::new();
+        let mut ends = None;
+        loop {
+            if ends.is_none() && !reads.is_empty() {
+                starts.push((self.now - from) / SECOND);
+                ends = Some(self.now + takes * SECOND);
+            }
+            let due = self.hub.deadline().into_iter().chain(ends).min();
+            let Some(due) = due.filter(|at| *at < from + seconds * SECOND) else {
+                self.now = from + seconds * SECOND;
+                return starts;
+            };
+            self.now = due;
+            self.dispatch(I::Tick { now_ns: due }, &mut reads);
+            if ends == Some(due) {
+                ends = None;
+                let (step, plan) = reads.pop_front().unwrap();
+                let decoder = self.hub.decoder(step).unwrap();
+                let raw: String = frame(SCROLL, 6)
+                    .replace("r_1_a", &plan.request_id)
+                    .split_inclusive('\n')
+                    .filter(|line| !line.contains("|OWNER|"))
+                    .collect();
+                let mut reply = match answer {
+                    Answer::Frame => decoder.prepare(Some(&raw)),
+                    Answer::Failure => decoder.prepare(None),
+                    Answer::Unfinished => decoder.unfinished(),
+                };
+                assert!(self.hub.apply(&mut reply).accepted);
+            }
+        }
+    }
+    fn visible(&self, visible: bool) -> I {
+        I::Visibility {
+            scope: self.scope.clone(),
+            visible,
+            panel: false,
+            close_unknown: false,
+        }
+    }
+    fn refresh(&self) -> I {
+        I::Request {
+            scope: self.scope.clone(),
+            action: A::Refresh,
+        }
+    }
+}
+fn watched() -> Watched {
+    let (hub, scope) = ready_session(false, true);
+    Watched { hub, scope, now: 0 }
+}
+
+/// Every read that does not end costs a record for as long as the connection
+/// lasts, so the reads that nobody asked for become rare.
+#[test]
+fn reads_that_never_end_slow_the_polling_until_one_does() {
+    let mut w = watched();
+    let show = w.visible(true);
+    let starts = w.after(show, 3600, 10, Answer::Unfinished);
+    assert_eq!(starts[..3], [0, 15, 30], "a short outage changes nothing");
+    assert!(starts.len() <= 20, "{starts:?}");
+    let gaps: Vec<_> = starts.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(gaps.is_sorted(), "{gaps:?}");
+    assert!(*gaps.last().unwrap() < 360, "it is never given up");
+
+    // Whoever comes back to the page or asks for it is answered at once.
+    let hide = w.visible(false);
+    assert!(w.after(hide, 60, 10, Answer::Unfinished).is_empty());
+    let show = w.visible(true);
+    assert_eq!(w.after(show, 60, 10, Answer::Unfinished), [0]);
+    let refresh = w.refresh();
+    let starts = w.after(refresh, 60, 1, Answer::Frame);
+    assert_eq!(starts[0], 0);
+    assert!(starts.len() >= 10, "its answer brings the pace back");
+    let (_, view) = w.hub.snapshot(&w.scope).unwrap();
+    assert!(view.verified().is_some() && view.problem.is_none());
+}
+
+#[test]
+fn reads_that_end_without_a_result_keep_their_pace() {
+    let mut w = watched();
+    let show = w.visible(true);
+    let starts = w.after(show, 3600, 1, Answer::Failure);
+    assert_eq!(starts.len(), 720);
+}
+
 #[test]
 fn interrupted_refresh_returns_the_registered_view() {
     for close in [false, true] {

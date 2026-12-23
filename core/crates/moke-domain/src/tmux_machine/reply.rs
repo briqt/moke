@@ -26,6 +26,7 @@ pub struct TmuxPrepared {
 
 pub(super) enum Reply {
     None,
+    Unfinished,
     Invalid,
     Observation {
         frame: TmuxWireObservation,
@@ -65,6 +66,15 @@ impl TmuxHub {
 }
 
 impl TmuxDecoder {
+    /// The command was given up before it ended by itself.
+    pub fn unfinished(&self) -> TmuxPrepared {
+        TmuxPrepared {
+            hub: self.hub.clone(),
+            step: self.step.clone(),
+            reply: Some(Reply::Unfinished),
+        }
+    }
+
     /// Pure worker-side decoding. Does not hold or access the hub.
     pub fn prepare(&self, frame: Option<&str>) -> TmuxPrepared {
         let reply = match (&self.kind, frame) {
