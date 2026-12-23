@@ -93,6 +93,16 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
+/** What to tell about a deletion once the page that asked for it is left, or null when the list says it all. */
+internal fun deletionNotice(result: SyncOutcome<RemoteBackup?>): Int? = when (result) {
+    is SyncOutcome.Ok -> result.value?.let { if (it.file.etag != null) R.string.sync_delete_replaced else R.string.sync_delete_unverified }
+    is SyncOutcome.Failed -> when ((result.error as? SyncError.WebDav)?.failure) {
+        WebDavFailure.NETWORK -> R.string.sync_delete_unanswered
+        WebDavFailure.CHANGED -> R.string.sync_delete_unverified
+        else -> null
+    }
+}
+
 /** 备份与恢复失败 → 文案。 */
 @Composable
 fun syncErrorText(error: SyncError): String = when (error) {
