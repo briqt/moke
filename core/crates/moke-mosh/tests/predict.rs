@@ -708,6 +708,48 @@ fn three_equal_letters_after_a_jump_may_put_the_next_in_their_place() {
 }
 
 #[test]
+fn a_letter_shows_the_next_only_if_the_cursor_is_right_after_it() {
+    // Neither a letter nor the cursor, nor the text that they push along.
+    for rest in ["", "yz"] {
+        for (cursor, shows) in [
+            (at(0, 3), true),
+            (at(0, 2), false),
+            (at(0, 5), false),
+            (at(1, 3), false),
+        ] {
+            let mut d = Desk::new(20, 3);
+            d.page.print(rest);
+            d.page.cursor = at(0, 2);
+            d.shown(0);
+            d.each("ab");
+            d.page.print("a");
+            d.page.print(rest);
+            d.page.cursor = cursor;
+            d.shown(1);
+            let shadow = d.shadow();
+            assert_eq!(shadow.cells.len(), usize::from(shows) * (1 + rest.len()));
+            assert_eq!(shadow.cursor, shows.then_some(at(0, 4)), "{cursor:?}");
+        }
+    }
+    // Nor if an earlier key did something else, though further to the right.
+    for (under, shows) in [(' ', 1), ('z', 0)] {
+        let mut d = Desk::new(20, 3);
+        d.page.print("abc");
+        d.shown(0);
+        d.each(" ");
+        d.keys(LEFT.repeat(3));
+        d.each("q");
+        let known = d.typed;
+        d.each("r");
+        d.page.set(at(0, 5), under, 0);
+        d.page.set(at(0, 3), 'q', 0);
+        d.page.cursor = at(0, 4);
+        d.shown(known);
+        assert_eq!(d.shadow().cells.len(), shows, "{under:?}");
+    }
+}
+
+#[test]
 fn what_is_no_evidence_changes_nothing_but_what_shows() {
     // The run is as good as proven for all else: where to go on after a wrong
     // guess, or the letter after a prompt that begins with one would show.
@@ -716,12 +758,13 @@ fn what_is_no_evidence_changes_nothing_but_what_shows() {
         ("\x05", "", 0),
         ("a", "", 0),
         ("b", "", 0),
-        (LEFT, "$ aa|", 4),
-        ("", "$ a|a", 4),
-        ("P", "$ a Password: |", 7),
-        ("S", "$ a Password: |", 8),
+        // The second letter came true, but the cursor is not right after it.
+        (LEFT, "$ aa |", 4),
+        ("", "$ aa|", 4),
+        ("P", "$ aa P|", 7),
+        ("S", "$ aa P|", 8),
     ];
-    assert_eq!(play(&mut Desk::new(20, 3), 0, &steps), "$ a Password: |");
+    assert_eq!(play(&mut Desk::new(20, 3), 0, &steps), "$ aa P|");
     // And prompt answers count, so a fast connection forgets a late one.
     let mut d = Desk::new(80, 3);
     d.interval = 20;
@@ -735,13 +778,17 @@ fn what_is_no_evidence_changes_nothing_but_what_shows() {
         d.now = first + tick;
         if tick >= 100 && tick % 60 == 40 && (tick - 100) / 60 < 28 {
             d.page.print("a");
+            // Beside the letter, so that nothing shows yet.
+            d.page.cursor.col += 1;
             d.shown(2 + (tick - 100) / 60);
+            d.page.cursor.col -= 1;
         }
         if tick % 60 == 0 && tick / 60 < 28 {
             d.keys("a");
         }
     }
     assert_eq!(d.line(0).len(), 32);
+    d.echo("b");
     d.keys("x");
     assert_eq!(d.shadow().cells, []);
 }
