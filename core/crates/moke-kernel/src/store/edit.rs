@@ -80,11 +80,6 @@ fn check_layout(o: &Object) -> Result<(), Error> {
             return Err(Error::Unreadable);
         }
     }
-    if o.get("danglingJumpsCleared")
-        .is_some_and(|v| !v.is_boolean())
-    {
-        return Err(Error::Unreadable);
-    }
     Ok(())
 }
 pub(super) fn canonical(name: Block, raw: &[u8], port: &Port) -> Result<Vec<u8>, Error> {
@@ -100,7 +95,6 @@ pub(super) fn canonical(name: Block, raw: &[u8], port: &Port) -> Result<Vec<u8>,
             // The host materializes these defaults even for a one-field edit.
             map.entry("groupOrder").or_insert_with(|| json!([]));
             map.entry("collapsedGroups").or_insert_with(|| json!([]));
-            map.entry("danglingJumpsCleared").or_insert(false.into());
             bytes(map)
         }
         Block::Trust => {
@@ -408,20 +402,12 @@ impl StoreEdit {
             }
             LayoutSet { .. } | LayoutMerge { .. } => {
                 let mut map = object(raw)?;
-                if let LayoutSet {
-                    order,
-                    collapsed,
-                    cleared,
-                } = self
-                {
+                if let LayoutSet { order, collapsed } = self {
                     if let Some(v) = order {
                         map.insert("groupOrder".into(), json!(v));
                     }
                     if let Some(v) = collapsed {
                         map.insert("collapsedGroups".into(), json!(v));
-                    }
-                    if *cleared {
-                        map.insert("danglingJumpsCleared".into(), true.into());
                     }
                 } else if let LayoutMerge { incoming } = self {
                     let order = map

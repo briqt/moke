@@ -92,7 +92,6 @@ class SettingsStore internal constructor(
     private val downloadTreeKey = stringPreferencesKey("download_tree_uri")
     // 文件页：是否显示隐藏文件 + 排序方式。
     private val filesShowHiddenKey = booleanPreferencesKey("files_show_hidden")
-    private val danglingJumpsClearedKey = booleanPreferencesKey("dangling_jumps_cleared")
     private val filesSortKey = stringPreferencesKey("files_sort")
 
     companion object {
@@ -274,11 +273,6 @@ class SettingsStore internal constructor(
 
     val filesShowHidden: Flow<Boolean> = safeData.map { prefs ->
         prefs[filesShowHiddenKey] ?: false
-    }
-
-    /** 存量失效跳板引用是否已一次性清理。 */
-    val danglingJumpsCleared: Flow<Boolean> = safeData.map { prefs ->
-        prefs[danglingJumpsClearedKey] ?: false
     }
 
     val filesSort: Flow<FilesSort> = safeData.map { prefs ->

@@ -172,8 +172,8 @@ internal class KernelStores(
         for (name in listOf(Block.HOSTS, Block.NETWORKS, Block.KEYS)) refresh(name)
     }
 
-    suspend fun setLayout(order: List<String>? = null, collapsed: List<String>? = null, cleared: Boolean = false) =
-        submit(StoreEdit.LayoutSet(order, collapsed, cleared)).status.saved
+    suspend fun setLayout(order: List<String>? = null, collapsed: List<String>? = null) =
+        submit(StoreEdit.LayoutSet(order, collapsed)).status.saved
 
     suspend fun mergeLayout(incoming: List<String>) =
         submit(StoreEdit.LayoutMerge(incoming)).status.saved
