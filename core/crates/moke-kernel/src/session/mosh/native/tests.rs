@@ -390,7 +390,7 @@ async fn exercise(case: Scenario) {
             let cell = Cell {
                 guard: Default::default(),
                 work: mpsc::unbounded_channel().0,
-                local_relay: Default::default(),
+                relay_asked: Default::default(),
                 guard_root: guard,
                 budget: Default::default(),
                 hooks: Arc::default(),
@@ -586,10 +586,15 @@ async fn exercise(case: Scenario) {
                     }
                     assert_eq!(sent(), before);
                 }
+                // The relay goes back with the client, which may take ten seconds
+                // to say goodbye. The guard may have the server's end to follow
+                // for much longer.
+                let close = |c: &NetCall| matches!(c, NetCall::CloseRelay { .. });
+                let closed = bridge.wait(1, Duration::from_secs(12), close).await;
+                assert!(closed.is_some(), "the guard held the relay back");
                 super::super::finish_guard(&port, guard, &cell).await;
                 assert_eq!(cell.hooks.reclaimed.load(Ordering::Acquire), 1);
-                let closed = bridge.find(|c| matches!(c, NetCall::CloseRelay { .. }));
-                assert_eq!(closed.len(), 1);
+                assert_eq!(bridge.find(close).len(), 1);
                 session.stop();
                 assert!(net.finish(root).await);
                 return;
@@ -712,9 +717,9 @@ async fn exercise(case: Scenario) {
             if revoked {
                 assert_eq!(refreshes(&bridge).len(), 1);
             }
+            // An attempt that ends, as after the time for its bootstrap, gives
+            // the relay back at once. Its guard still follows the command.
             drop(setup);
-            drop(cell);
-            net.seal_holder(guard);
             assert!(net.settled(guard, Duration::from_secs(4)).await);
             assert_eq!(
                 bridge
@@ -722,6 +727,8 @@ async fn exercise(case: Scenario) {
                     .len(),
                 1
             );
+            super::super::finish_guard(&port, guard, &cell).await;
+            assert!(!net.holder_sealed(guard));
             if let Some(late) = late {
                 bridge.reply(late, NetReply::Backend(4));
             }
@@ -763,7 +770,7 @@ async fn a_link_that_cannot_open_reports_its_own_reason() {
     let cell = Arc::new(Cell {
         guard: Default::default(),
         work: mpsc::unbounded_channel().0,
-        local_relay: Default::default(),
+        relay_asked: Default::default(),
         guard_root: fake::op(2),
         budget: Default::default(),
         hooks: Arc::default(),
