@@ -9,6 +9,7 @@ import com.briqt.moke.core.uniffi.StoreCall
 import com.briqt.moke.core.uniffi.StoreReply
 import com.briqt.moke.core.uniffi.TransferBlock
 import com.briqt.moke.data.*
+import com.briqt.moke.sync.discardDamagedSync
 import com.briqt.moke.sync.syncDataStore
 import com.briqt.moke.terminal.KernelHost
 import com.briqt.moke.terminal.KnownHosts
@@ -31,6 +32,8 @@ internal class LegacyBlobs(
     private val encrypt: (String) -> String,
     private val decrypt: (String) -> String,
     private val transferFile: File? = null,
+    /** Removes the copies kept of a damaged sync file. */
+    private val discardSyncCopies: () -> Unit = {},
 ) : KernelHost.StoreRequests {
     constructor(context: Context, known: KnownHosts) : this(
         mapOf(Block.HOSTS to context.dataStore, Block.NETWORKS to context.networkDataStore,
@@ -38,6 +41,7 @@ internal class LegacyBlobs(
             Block.SYNC to context.syncDataStore,
             Block.TRANSFERS to transferPreferences(context.preferencesDataStoreFile("moke_transfers"))),
         known, CredentialCrypto::encrypt, CredentialCrypto::decrypt, context.preferencesDataStoreFile("moke_transfers"),
+        context::discardDamagedSync,
     )
 
     private var transfers = TransferFile(transferFile)
@@ -173,13 +177,14 @@ internal class LegacyBlobs(
                 prefs[collapsed] = (layout.optJSONArray("collapsedGroups") ?: JSONArray()).toString()
             } else {
                 val key = keys.getValue(name)
-                if (name == Block.SYNC) prefs.clearStartedOver()
                 if (name != Block.SYNC && decodeHosts(prefs[key], decrypt).unreadable) {
                     result = StoreReply.Unreadable
                     return@edit
                 }
                 if (doc == null) {
                     require(name == Block.SYNC)
+                    // First, and as part of this write: with the setup gone, nothing would ask for it again.
+                    discardSyncCopies()
                     prefs.remove(key)
                 } else {
                     prefs[key] = try { encrypt(doc) } catch (_: Exception) {
@@ -187,6 +192,7 @@ internal class LegacyBlobs(
                         return@edit
                     }
                 }
+                if (name == Block.SYNC) prefs.clearStartedOver()
             }
             result = StoreReply.Durable(physical(name, prefs))
         }

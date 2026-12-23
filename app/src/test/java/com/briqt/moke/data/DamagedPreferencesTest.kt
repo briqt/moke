@@ -99,6 +99,34 @@ class DamagedPreferencesTest {
         }
     }
 
+    @Test fun aSetupThatIsNotStoredLeavesTheNotice(): Unit = runBlocking {
+        damage()
+        run { store ->
+            var canSeal = false
+            var canDiscard = false
+            var discarded = 0
+            val blobs = LegacyBlobs(mapOf(Block.SYNC to store), KnownHosts(app), { check(canSeal); seal(it) }, open,
+                discardSyncCopies = { if (!canDiscard) throw IOException("in use"); discarded++ })
+            val config = SyncConfigStore(store, open).config
+            val absent = blobs.answer(StoreCall.Read(Block.SYNC, 1u)) as StoreReply.Missing
+            val save = StoreCall.Write(Block.SYNC, 1u, 1u, absent.version, settings.configJson().encodeToByteArray(), null)
+            assertEquals(StoreReply.SealFailed, blobs.answer(save))
+            assertEquals(SyncConfig.Unreadable(damaged = true), config.first())
+            canSeal = true
+            val saved = blobs.answer(save.copy(commit = 2u)) as StoreReply.Durable
+            assertEquals(SyncConfig.Saved(settings), config.first())
+            // The setup is what the page offers to remove, so it outlives a copy that could not be removed.
+            val clear = save.copy(commit = 3u, expected = saved.version, bytes = null)
+            assertEquals(StoreReply.Io, blobs.answer(clear))
+            assertEquals(SyncConfig.Saved(settings), config.first())
+            assertEquals(StoreReply.Conflict, blobs.answer(clear.copy(commit = 4u, expected = absent.version)))
+            canDiscard = true
+            assertTrue(blobs.answer(clear.copy(commit = 5u)) is StoreReply.Durable)
+            assertEquals(1, discarded)
+            assertEquals(SyncConfig.None, config.first())
+        }
+    }
+
     @Test fun nothingIsReplacedWithoutACopy(): Unit = runBlocking {
         val original = damage()
         copies.writeText("in the way")
@@ -143,8 +171,12 @@ class DamagedPreferencesTest {
             assertSame(app.sample, app.sample)
             val kept = app.noBackupFilesDir.walk().filter(File::isFile).toList()
             assertEquals(listOf("${saved.name}.first"), kept.map { it.name })
+            val unfinished = kept.single().resolveSibling("${saved.name}.latest.tmp").apply { writeText("part") }
             app.discardDamaged("sample")
-            assertFalse(kept.single().exists())
+            assertFalse(kept.single().exists() || unfinished.exists())
+            app.discardDamaged("sample")
+            assertTrue(kept.single().mkdirs() && kept.single().resolve("child").createNewFile())
+            assertTrue(runCatching { app.discardDamaged("sample") }.exceptionOrNull() is IOException)
         }
     }
 }
