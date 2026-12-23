@@ -972,6 +972,14 @@ fn read_next(opened: &Opened, limit: i64) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Bytes of a source that were read but not sent, and what is left of it.
+struct Block {
+    input: Opened,
+    bytes: Vec<u8>,
+    /// What the server has once it confirmed them.
+    sent: Sent,
+}
+
 fn temporary(path: &str) -> ResultOf<String> {
     let mut bytes = [0; 16];
     getrandom::getrandom(&mut bytes).map_err(|_| unverified())?;
@@ -1275,11 +1283,32 @@ impl Attempt<'_> {
         };
         sent.streamed |= streams(&input);
         self.update(|e| e.sent.streamed = sent.streamed)?;
-        let (input, sample) = if purpose == Purpose::Resume {
-            self.reach(input, plan, &batches).await?
+        let (input, sample, batches) = if purpose == Purpose::Resume {
+            let (input, sample) = self.reach(input, plan, &batches).await?;
+            (input, sample, batches)
         } else {
-            (input, vec![])
+            (input, vec![], vec![])
         };
+        // Nothing is changed there before this source was read. One that only
+        // claims to be readable would cost the file it was to replace.
+        let mut resent = sent.clone();
+        for (_, bytes) in &batches {
+            resent.push(bytes);
+        }
+        let length = resent.length();
+        let next = self.read_on(input, resent, unreadable()).await?;
+        // Nor before it is clear that it can still be as long as it was said to be.
+        let (read, more) = next
+            .as_ref()
+            .map_or((length, false), |b| (b.sent.length(), true));
+        if let Some(expected) = plan.total
+            && (read > expected || !more && read != expected)
+        {
+            return Err(Error::Reason(Failure::Result(ResultKind::LengthMismatch {
+                expected,
+                actual: read,
+            })));
+        }
         if self.stat(&row.uri).await?.0 != source {
             return Err(confirm());
         }
@@ -1297,7 +1326,7 @@ impl Attempt<'_> {
                 None => None,
             };
             let pos = self
-                .send(&file, input, &plan, purpose, &[], &mut sent)
+                .send(&file, next, &plan, purpose, &batches, &mut sent)
                 .await?;
             let attrs = file.stat().await.ok();
             file.close()
@@ -1371,7 +1400,7 @@ impl Attempt<'_> {
             }
         };
         let pos = self
-            .send(&file, input, &plan, purpose, &batches, &mut sent)
+            .send(&file, next, &plan, purpose, &batches, &mut sent)
             .await?;
         let size = bounded_size(file.stat().await?.size)?;
         file.close()
@@ -1520,7 +1549,7 @@ impl Attempt<'_> {
     async fn send(
         &self,
         file: &impl RemoteFile,
-        mut input: Opened,
+        mut next: Option<Block>,
         plan: &TransferPlan,
         purpose: Purpose,
         batches: &[(u64, Arc<[u8]>)],
@@ -1536,37 +1565,45 @@ impl Attempt<'_> {
                 .await?;
             pos += bytes.len() as i64;
         }
-        loop {
-            let mut after = sent.clone();
-            let (back, bytes, after) = self
-                .blocking(move || {
-                    let bytes = read_next(&input, UPLOAD_BATCH_BYTES).map_err(|_| {
-                        failed(TransferStage::Read, pos, TransferEffect::PossiblyPartial)
-                    })?;
-                    after.push(&bytes);
-                    Ok((input, bytes, after))
-                })
-                .await?;
-            input = back;
-            *sent = after;
-            if bytes.is_empty() {
-                break;
-            }
-            let next = pos.checked_add(bytes.len() as i64).ok_or_else(unverified)?;
+        while let Some(block) = next {
+            *sent = block.sent;
+            let end = pos + block.bytes.len() as i64;
             if let Some(expected) = plan.total
-                && next > expected
+                && end > expected
             {
                 return Err(Error::Reason(Failure::Result(ResultKind::LengthMismatch {
                     expected,
-                    actual: next,
+                    actual: end,
                 })));
             }
-            self.write_batch(file, purpose, pos, bytes.into(), false, sent)
+            self.write_batch(file, purpose, pos, block.bytes.into(), false, sent)
                 .await?;
-            pos = next;
+            pos = end;
+            let broken = failed(TransferStage::Read, pos, TransferEffect::PossiblyPartial);
+            next = self.read_on(block.input, sent.clone(), broken).await?;
         }
-        self.close(input, false, pos).await?;
         Ok(pos)
+    }
+    /// Reads on in a source of which `sent` was read. `None` at its end, once
+    /// its provider confirmed that this was all of it.
+    async fn read_on(
+        &self,
+        input: Opened,
+        mut sent: Sent,
+        broken: Error,
+    ) -> ResultOf<Option<Block>> {
+        let block = self
+            .blocking(move || {
+                let bytes = read_next(&input, UPLOAD_BATCH_BYTES).map_err(|_| broken)?;
+                sent.push(&bytes);
+                Ok(Block { input, bytes, sent })
+            })
+            .await?;
+        if !block.bytes.is_empty() {
+            return Ok(Some(block));
+        }
+        self.close(block.input, false, block.sent.length()).await?;
+        Ok(None)
     }
     async fn write_batch(
         &self,

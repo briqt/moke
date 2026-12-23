@@ -255,7 +255,7 @@ impl Fs {
         }
         released
     }
-    fn attrs(node: &Node) -> SftpAttrs {
+    pub(crate) fn attrs(node: &Node) -> SftpAttrs {
         let (size, mode, mtime) = match node {
             Node::Dir { mode } => (4096, 0o040000 | mode, 1),
             Node::File { bytes, mode, mtime } => (bytes.len() as u64, 0o100000 | mode, *mtime),

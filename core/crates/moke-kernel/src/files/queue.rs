@@ -209,6 +209,9 @@ impl Sent {
         self.digest.update(bytes);
         self.len += bytes.len() as i64;
     }
+    pub fn length(&self) -> i64 {
+        self.len
+    }
     pub fn same(&self, other: &Self) -> bool {
         self.len == other.len && self.digest.clone().finish() == other.digest.clone().finish()
     }

@@ -58,7 +58,8 @@ struct Fixture {
     late: std::cell::Cell<(u32, u32)>,
     /// The first write after this one of them fails.
     broken_after: std::cell::Cell<u32>,
-    /// What happens on the server while the next file is opened here.
+    /// What happens on the server while the next file is opened here. With a
+    /// stream, only once its first bytes were read.
     meanwhile: std::cell::Cell<Option<fn(&Fs)>>,
     /// How much a stream in trouble sends.
     sent: std::cell::Cell<usize>,
@@ -72,6 +73,8 @@ enum Trouble {
     Reading,
     /// What is opened is shorter than what was asked about.
     Shorter,
+    /// A stream goes on past the length that was told for it.
+    Longer,
 }
 impl Change {
     fn streams(self) -> bool {
@@ -324,8 +327,10 @@ impl Fixture {
                         HostRequest::FileOpen { .. } if change.streams() => {
                             self.opened.set(self.opened.get() + 1);
                             let mut bytes = fs::read(&self.path).unwrap();
-                            if self.trouble.get().is_some() {
-                                bytes.truncate(self.sent.get());
+                            match self.trouble.get() {
+                                Some(Trouble::Longer) => bytes.push(0),
+                                Some(_) => bytes.truncate(self.sent.get()),
+                                None => (),
                             }
                             let fd = if change == Change::Stream {
                                 let (fd, mut end) = std::io::pipe().unwrap();
@@ -417,6 +422,11 @@ impl Fixture {
                         HostRequest::Transfer {
                             call: TransferCall::Destination { .. },
                         } => {
+                            if self.opened.get() > 0
+                                && let Some(change) = self.meanwhile.take()
+                            {
+                                change(&self.fs);
+                            }
                             if change == Change::SameAttributes {
                                 self.fs.file("/item", b"aaax");
                             }
@@ -1070,10 +1080,6 @@ async fn an_upload_goes_on_once_its_source_can_be_read_again() {
                 (None, Change::NewSource),
             ] {
                 let case = format!("{done} {trouble:?} {}", change == Change::NewSource);
-                // Nothing is read of a file no byte of which has to be compared.
-                if done == 0 && trouble == Some(Trouble::Reading) {
-                    continue;
-                }
                 let mut f = Fixture::new();
                 f.local.lane = Lane::with(
                     f.pools.cleanup().clone(),
@@ -1195,6 +1201,49 @@ async fn an_upload_from_a_stream_goes_on_where_it_was_cut_off() {
                     sent += len.parse::<usize>().unwrap();
                 }
                 assert_eq!(sent, bytes.len(), "{case}");
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_file_is_replaced_only_by_a_source_that_can_be_read() {
+    bounded(async {
+        for (change, trouble, contents) in [
+            // It is opened, but reading it fails, or its provider is offline.
+            (Change::None, Some(Trouble::Reading), "new"),
+            (Change::Stream, Some(Trouble::Reading), "new"),
+            // It has nothing or more, though its provider told a length.
+            (Change::Stream, Some(Trouble::Shorter), "new"),
+            (Change::Stream, Some(Trouble::Longer), "new"),
+            // It really is empty now.
+            (Change::Stream, None, ""),
+            (Change::Stream, None, "new"),
+            (Change::None, None, ""),
+            (Change::None, None, "new"),
+        ] {
+            let case = format!("{} {trouble:?} {contents:?}", change.streams());
+            let f = Fixture::new();
+            fs::write(&f.path, contents).unwrap();
+            f.sent.set(0);
+            f.fs.file("/item", b"original");
+            let approved = Some(Fs::attrs(&f.fs.node("/item").unwrap()));
+            f.files
+                .enqueue(1, vec![(f.task(true), approved)], None)
+                .unwrap();
+            f.trouble.set(trouble);
+            let row = f.upload_once(change).await;
+            let Some(Node::File { bytes, .. }) = f.fs.node("/item") else {
+                panic!("{case}")
+            };
+            if trouble.is_some() {
+                assert_eq!(row.state, moke_domain::CheckpointState::Failed, "{case}");
+                assert_eq!(f.fs.log(), [""; 0], "{case}");
+                assert_eq!(bytes, b"original", "{case}");
+            } else {
+                assert_eq!(row.state, moke_domain::CheckpointState::Done, "{case}");
+                assert_eq!(bytes, fs::read(&f.path).unwrap(), "{case}");
             }
         }
     })
@@ -1648,7 +1697,12 @@ async fn an_upload_goes_only_to_the_folder_it_was_selected_for() {
         // While the source is made ready, before anything is opened to write:
         // a new file, one that is there, the rest of one, and a new one that is
         // to take the place of another.
-        for exists in [false, true] {
+        for (exists, source) in [
+            (false, Change::None),
+            (true, Change::None),
+            (false, Change::Stream),
+            (true, Change::Stream),
+        ] {
             let f = Fixture::new();
             fs::write(&f.path, b"text").unwrap();
             for dir in ["/srv/a", "/srv/b"] {
@@ -1667,7 +1721,7 @@ async fn an_upload_goes_only_to_the_folder_it_was_selected_for() {
             f.files.enqueue(1, vec![(row, replace)], None).unwrap();
             f.meanwhile
                 .set(Some(|fs| fs.link("/srv/current", "/srv/b")));
-            let row = f.upload_once(Change::None).await;
+            let row = f.upload_once(source).await;
             assert_eq!(row.error, Some(Failure::OtherFolder), "{exists}");
             assert_eq!((f.opened.get(), f.fs.calls("open")), (1, 0), "{exists}");
             for dir in ["/srv/a", "/srv/b"] {
