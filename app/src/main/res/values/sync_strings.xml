@@ -44,7 +44,7 @@
     <string name="sync_err_server">Server error (%1$d)</string>
     <string name="sync_err_protocol">The server returned an unexpected response</string>
     <string name="sync_err_too_large">The file is too large</string>
-    <string name="sync_err_local_unreadable">Host, key or network data on this device cannot be read right now, so upload and restore are unavailable</string>
+    <string name="sync_err_local_unreadable">Couldn\'t read this device\'s configuration. Try again.</string>
     <string name="sync_err_not_configured">WebDAV is not set up</string>
     <string name="sync_err_storage">Could not save the settings</string>
 

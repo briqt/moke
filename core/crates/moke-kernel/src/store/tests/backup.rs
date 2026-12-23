@@ -20,6 +20,7 @@ struct Disk {
     docs: HashMap<Block, Value>,
     writes: Vec<Block>,
     unreadable: bool,
+    sync_locked: bool,
     lose_network: bool,
     fail_layout: bool,
     lose_layout: bool,
@@ -62,6 +63,11 @@ impl Blobs for Backend {
                 let d = self.disk.lock().unwrap();
                 if d.unreadable && matches!(name, Block::Hosts | Block::Networks) {
                     StoreReply::Unreadable
+                } else if d.sync_locked && name == Block::Sync {
+                    StoreReply::Present {
+                        bytes: Vec::new().into(),
+                        version: 1,
+                    }
                 } else if let Some(v) = d.docs.get(&name) {
                     StoreReply::Present {
                         bytes: bytes(v.clone()),
@@ -477,6 +483,61 @@ async fn only_an_explicit_collision_advances_the_suffix() {
             );
             assert!(f.calls.try_recv().is_err());
             assert!(f.flow.backend.disk.lock().unwrap().writes.is_empty());
+            f.finish().await;
+        }
+    })
+    .await
+    .unwrap()
+}
+#[tokio::test(start_paused = true)]
+async fn settings_that_did_not_open_are_read_again_or_entered_anew() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        for recovers in [true, false] {
+            let mut f = Fixture::new(
+                [(Block::Sync, json!({"url":"https://example.invalid"}))],
+                json!({}),
+            );
+            let disk = f.flow.backend.disk.clone();
+            disk.lock().unwrap().sync_locked = true;
+            if recovers {
+                let list = f
+                    .flow
+                    .backup(BackupCommand::List, &mut f.session, Serial::default());
+                assert_eq!(list.await.err(), Some(StoreStatus::Unreadable));
+                // A local file is still examined, with its password asked for.
+                let open = BackupCommand::Open {
+                    bytes: Vec::new().into(),
+                    password: None,
+                };
+                let opened = f.flow.backup(open, &mut f.session, Serial::default());
+                let opened = json_value(&opened.await.unwrap().value.unwrap()).unwrap();
+                assert_eq!(opened["error"], "CORRUPT");
+                disk.lock().unwrap().sync_locked = false;
+            }
+            let (command, reply) = if recovers {
+                let files = bytes(json!([]));
+                (BackupCommand::List, SyncReply::Listed { files })
+            } else {
+                let settings = bytes(json!({"url":"https://new.invalid"}));
+                let command = BackupCommand::Configure {
+                    settings,
+                    reuse_password: false,
+                };
+                (command, SyncReply::Done)
+            };
+            let (result, ()) = tokio::join!(
+                f.flow.backup(command, &mut f.session, Serial::default()),
+                async {
+                    let (_, tx) = f.calls.recv().await.unwrap();
+                    assert!(tx.send(reply).is_ok());
+                }
+            );
+            assert_eq!(result.unwrap().status, StoreStatus::Saved);
+            let url = if recovers { "example" } else { "new" };
+            assert_eq!(
+                disk.lock().unwrap().docs[&Block::Sync]["url"],
+                format!("https://{url}.invalid")
+            );
             f.finish().await;
         }
     })

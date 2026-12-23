@@ -44,7 +44,7 @@
     <string name="sync_err_server">服务器出错（%1$d）</string>
     <string name="sync_err_protocol">服务器返回了无法识别的响应</string>
     <string name="sync_err_too_large">文件过大</string>
-    <string name="sync_err_local_unreadable">本机的主机、密钥或网络数据暂时读不出来，无法上传或恢复</string>
+    <string name="sync_err_local_unreadable">暂时无法读取本机配置，请重试</string>
     <string name="sync_err_not_configured">还没有设置 WebDAV</string>
     <string name="sync_err_storage">无法保存设置</string>
 

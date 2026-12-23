@@ -390,7 +390,10 @@ impl<B: Blobs> Executor<B> {
                 for name in &names {
                     // These callers ask again until their blocks are readable,
                     // so an earlier failure to open one cannot answer them.
-                    let retry = matches!(policy, ReadPolicy::Wait | ReadPolicy::Retry)
+                    // No operation repeats its read of the sync settings, so the
+                    // next one does.
+                    let retry = (matches!(policy, ReadPolicy::Wait | ReadPolicy::Retry)
+                        || *name == Block::Sync)
                         && self.cache.unreadable_before(*name, since);
                     if !self.cache.pending.contains(name)
                         && (refresh || retry || !self.cache.blocks.contains_key(name))
@@ -442,7 +445,14 @@ impl<B: Blobs> Executor<B> {
                         version,
                         bytes: bytes.into(),
                     },
-                    Err(_) if name == Block::Sync => StoreReply::Missing { version },
+                    Err(_) if name == Block::Sync => {
+                        // Not absent: they may open next time. The version is
+                        // kept, so they can also be entered anew.
+                        self.cache.set(name, version, None);
+                        let block = self.cache.blocks.get_mut(&name).unwrap();
+                        block.state = ReadState::Unreadable;
+                        return;
+                    }
                     Err(_) => StoreReply::Unreadable,
                 }
             }
@@ -495,6 +505,8 @@ impl<B: Blobs> Executor<B> {
         self.install(name, result.unwrap_or(StoreReply::Io));
         match self.cache.snapshot(name).state {
             ReadState::Missing | ReadState::Values => Ok(()),
+            // An edit can replace what it has the version of.
+            ReadState::Unreadable if self.cache.physical.contains_key(&name) => Ok(()),
             ReadState::Unreadable => Err(StoreStatus::Unreadable),
             _ => Err(error),
         }

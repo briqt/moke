@@ -244,6 +244,21 @@ class NetHostTest {
     }
 
     @Test(timeout = 65_000)
+    fun aNodeWaitsForABridgeThatDidNotInitialize() = withReader(snapshot = { attempt ->
+        if (attempt == 1) "reject" else "interfaces-$attempt"
+    }) {
+        val call = NetCall.StartNode("node", "node", "https://control.example", "device", "key")
+        assertEquals(NetReply.NotExecuted, ask(call))
+        assertEquals(1, bridge.setups.get())
+        assertTrue(bridge.calls.isEmpty())
+
+        assertEquals(NetReply.Done, ask(call))
+        assertEquals(2, bridge.setups.get())
+        assertEquals("interfaces-2", bridge.calls["init"])
+        assertEquals("node", JSONObject(bridge.calls.getValue("node")).getString("id"))
+    }
+
+    @Test(timeout = 65_000)
     fun theSameFailureInsideInitializationIsAnError() = withReader(snapshot = { "reject" }) {
         assertEquals(NetReply.Error(NetHost.INTERNAL),
             ask(NetCall.StartProxy("p", "https", "proxy.example", 443u, "u", "p", "")))

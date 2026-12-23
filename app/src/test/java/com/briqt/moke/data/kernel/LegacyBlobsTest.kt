@@ -116,7 +116,10 @@ class LegacyBlobsTest {
                     val bad = adapter.answer(read)
                     val write = StoreCall.Write(name, 1u, 1u, old.version, "[]".encodeToByteArray(), null)
                     if (name == Block.SYNC) {
-                        assertEquals(StoreReply.Missing(old.version), bad)
+                        // Not absent, and its version still allows a replacement.
+                        bad as StoreReply.Present
+                        assertEquals(old.version, bad.version)
+                        assertEquals(0, bad.bytes.size)
                         assertTrue(adapter.answer(write.copy(bytes = old.bytes)) is StoreReply.Durable)
                     } else {
                         assertEquals(StoreReply.Unreadable, bad)

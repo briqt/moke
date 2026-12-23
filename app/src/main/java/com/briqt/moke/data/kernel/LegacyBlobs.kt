@@ -153,7 +153,8 @@ internal class LegacyBlobs(
         }
         val raw = prefs[keys.getValue(name)] ?: return StoreReply.Missing(v)
         val plain = if (name == Block.SYNC) {
-            try { decrypt(raw) } catch (_: Exception) { return StoreReply.Missing(v) }
+            // Present without content: the kernel reads it again, or replaces this version.
+            try { decrypt(raw) } catch (_: Exception) { return StoreReply.Present(v, ByteArray(0)) }
         } else {
             val decoded = decodeHosts(raw, decrypt)
             if (decoded.unreadable) return StoreReply.Unreadable

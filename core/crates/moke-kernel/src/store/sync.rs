@@ -279,7 +279,8 @@ impl<B: Blobs> Flow<B> {
                     Some(p) => p,
                     None => match self.settings().await {
                         Ok(mut cfg) => text(&mut cfg, "syncPassword").into_bytes().into(),
-                        Err(StoreStatus::Missing) => Vec::new().into(),
+                        // The file then asks for its password.
+                        Err(StoreStatus::Missing | StoreStatus::Unreadable) => Vec::new().into(),
                         Err(e) => return Err(e),
                     },
                 };

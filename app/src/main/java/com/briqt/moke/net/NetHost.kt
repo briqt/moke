@@ -194,7 +194,9 @@ internal class NetHost(
                 val dir = files.path("tailnet", call.network)
                 // The state callback uses the bridge instance as its directory name.
                 files.path("tailnet-state", call.instance, requireDirectory = true)
-                initialized.startNode(JSONObject()
+                // Without a bridge no node was started, and a later request may start it.
+                val ready = try { initialized } catch (_: Throwable) { return NetReply.NotExecuted }
+                ready.startNode(JSONObject()
                     .put("id", call.instance).put("dir", dir.toString())
                     .put("controlURL", call.control).put("hostname", call.hostname)
                     .put("authKey", call.authKey).toString())

@@ -54,6 +54,14 @@ pub(crate) async fn first_hop_peer(
     Ok((stream, peer))
 }
 
+/// The address in a URL-style `[IPv6]`. Any other host stays as it is.
+fn unbracketed(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .filter(|inner| inner.parse::<Ipv6Addr>().is_ok())
+        .unwrap_or(host)
+}
+
 /// The caller selects a route. Only an explicit direct route resolves locally.
 async fn dial(
     host: &str,
@@ -62,6 +70,7 @@ async fn dial(
     keepalive: bool,
     diagnose: impl FnOnce(Arc<DialTicket>) -> Hook<Option<String>>,
 ) -> Result<TcpStream, SshError> {
+    let host = unbracketed(host);
     let Some(lease) = lease else {
         return timeout(CONNECT_TIMEOUT, direct(host, port, keepalive)).await?;
     };
@@ -396,6 +405,32 @@ mod tests {
                 code: "TARGET_REFUSED".into()
             }
         );
+    }
+
+    #[test]
+    fn a_bracketed_ipv6_address_is_dialed_without_its_brackets() {
+        let mut request = vec![5, 1, 0, 4];
+        request.extend("2001:db8::1".parse::<Ipv6Addr>().unwrap().octets());
+        request.extend([1, 187]);
+        gateway_exchange("[2001:db8::1]", 443, &request, 0, &["consumed"]).unwrap();
+        // Anything else in brackets is no address and stays as it is.
+        let named = b"\x05\x01\0\x03\x05[srv]\0\x16";
+        gateway_exchange("[srv]", 22, named, 0, &["consumed"]).unwrap();
+        for host in ["[[::1]]", "[::1", "::1]", "[a:b]"] {
+            assert_eq!(unbracketed(host), host);
+        }
+        // Directly too, wherever there is an IPv6 loopback.
+        let Ok(listener) = std::net::TcpListener::bind("[::1]:0") else {
+            return;
+        };
+        let address = listener.local_addr().unwrap();
+        let hooks = Recorder {
+            asked: Mutex::new(Vec::new()),
+            refuse: false,
+        };
+        let direct = first_hop_peer(&hooks, Hop::Jump, "[::1]", address.port(), false);
+        let (_stream, peer) = crate::runtime::block_on(direct).unwrap();
+        assert_eq!(peer, Some(address));
     }
 
     #[test]

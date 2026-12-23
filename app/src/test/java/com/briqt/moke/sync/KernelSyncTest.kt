@@ -1,6 +1,8 @@
 package com.briqt.moke.sync
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.*
@@ -21,6 +23,7 @@ import com.briqt.moke.ui.finishKernelHost
 import com.briqt.moke.ui.finishTerminalApplication
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import org.json.JSONArray
@@ -154,6 +157,48 @@ class KernelSyncTest {
                 assertTrue(sync.plan(next, categories, RestoreMode.MERGE) is SyncOutcome.Ok)
                 sync.close(next)
                 sync.awaitRelease(next)
+            } finally {
+                try {
+                    finishKernelHost(host)
+                } finally {
+                    host.storeRequests = null
+                    host.syncRequests = original
+                    scope.coroutineContext.job.cancelAndJoin()
+                }
+            }
+        }
+    }
+
+    @Test fun settingsThatDidNotDecryptAreReadAgainOrReplaced(): Unit = runBlocking {
+        withTimeout(20_000) {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val host = app.kernelHost
+            val original = host.syncRequests
+            val sync = KernelSync(app)
+            val config = WebDavConfig("https://example.invalid", "", "")
+            host.syncRequests = SyncRequests { call, _ ->
+                if ((call as SyncCall.Dav).op == DavOp.Ensure) SyncReply.Done
+                else SyncReply.Listed("[]".encodeToByteArray())
+            }
+            try {
+                for (recovers in listOf(true, false)) {
+                    val dir = tmp.newFolder()
+                    val files = (Block.entries - Block.TRUST).associateWith { block ->
+                        PreferenceDataStoreFactory.create(scope = scope) { dir.resolve("$block.preferences_pb") }
+                    }
+                    val saved = files.getValue(Block.SYNC)
+                    saved.edit { it[stringPreferencesKey("config")] = SyncSettings(config, "old").configJson() }
+                    val locked = AtomicBoolean(true)
+                    host.storeRequests = LegacyBlobs(files, app.knownHosts, { it }, { check(!locked.get()); it })
+                    assertEquals(SyncError.LocalUnreadable, (sync.list() as SyncOutcome.Failed).error)
+                    assertEquals(SyncError.LocalUnreadable, (sync.testAndSave(config, null) as SyncOutcome.Failed).error)
+                    if (recovers) locked.set(false)
+                    else assertTrue(sync.testAndSave(config, "new") is SyncOutcome.Ok)
+                    assertTrue(sync.list() is SyncOutcome.Ok)
+                    assertEquals(if (recovers) "old" else "new",
+                        SyncConfigStore(saved) { it }.settings.first()?.syncPassword)
+                    finishKernelHost(host)
+                }
             } finally {
                 try {
                     finishKernelHost(host)
