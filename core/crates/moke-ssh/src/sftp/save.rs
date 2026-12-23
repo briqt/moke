@@ -50,10 +50,15 @@ pub enum SaveField {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SaveReason {
-    MissingAttributes { fields: Vec<SaveField> },
+    MissingAttributes {
+        fields: Vec<SaveField>,
+    },
     InvalidTarget,
     Denied,
     Failed,
+    /// The file is another account's or group's, which can neither be kept nor
+    /// passed on without letting somebody else in or shutting them out.
+    Ownership,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -105,7 +110,7 @@ fn failed(stage: SaveStage) -> impl FnOnce(SshError) -> SaveResult {
     move |error| stopped(stage, reason(error))
 }
 
-fn refused(error: &SshError) -> bool {
+pub(super) fn refused(error: &SshError) -> bool {
     matches!(error, SshError::Sftp { status: 2..=5 | 8 })
 }
 
@@ -140,7 +145,7 @@ pub(super) fn regular(attrs: &SftpAttrs) -> Result<u32, SaveReason> {
     Ok(mode & 0o7777)
 }
 
-fn owner(attrs: &SftpAttrs) -> Option<(u32, u32)> {
+pub(super) fn owner(attrs: &SftpAttrs) -> Option<(u32, u32)> {
     attrs.uid.zip(attrs.gid)
 }
 
@@ -207,6 +212,14 @@ impl SftpClient {
         }
         save.replace().await
     }
+}
+
+/// How a file that is there already gets its new content.
+enum Way {
+    /// By the new file, which was created with these attributes.
+    Replaced(SftpAttrs),
+    /// Through this handle of its own.
+    InPlace(SftpFile),
 }
 
 struct Save<'a> {
@@ -279,9 +292,6 @@ impl Save<'_> {
     }
 
     async fn in_place(&self) -> SaveResult {
-        let Some(expected) = &self.expected.attrs else {
-            return stopped(Verify, SaveReason::InvalidTarget);
-        };
         if let Err(result) = self.verify(false).await {
             return *result;
         }
@@ -292,6 +302,15 @@ impl Save<'_> {
         {
             Ok(file) => file,
             Err(error) => return failed(Open)(error),
+        };
+        self.write_through(file).await
+    }
+
+    /// Writes to the file itself, which `file` was opened for. It is checked
+    /// once more before anything of it is lost.
+    async fn write_through(&self, file: SftpFile) -> SaveResult {
+        let Some(expected) = &self.expected.attrs else {
+            return stopped(Verify, SaveReason::InvalidTarget);
         };
         let result = async {
             let handle = file.stat().await.map_err(failed(Verify))?;
@@ -336,8 +355,30 @@ impl Save<'_> {
         }
     }
 
-    async fn prepare(&self, file: &SftpFile, mask: u32) -> Step<SftpAttrs> {
-        let created = file.stat().await.map_err(failed(Verify))?;
+    /// Whether the new `file` can take the place of the old one, which is
+    /// safest, as that stays whole until then. But if its owner and group
+    /// cannot be passed on, only the old one itself keeps them, and with them
+    /// everybody's access. Where that cannot be written, though its directory
+    /// lets it be replaced, the new one has to give the same access.
+    async fn way(&self, file: &SftpFile, mask: u32) -> Step<Way> {
+        let Some(original) = &self.expected.attrs else {
+            let created = file.stat().await.map_err(failed(Verify))?;
+            return Ok(Way::Replaced(created));
+        };
+        let (ownership, created) = file.adopt_owner(original).await.map_err(failed(Verify))?;
+        if ownership.kept() {
+            return Ok(Way::Replaced(created));
+        }
+        let path = &self.expected.path;
+        match self.client.open(path, OpenFlags::WRITE.bits(), None).await {
+            Ok(old) => Ok(Way::InPlace(old)),
+            Err(error) if !refused(&error) => Err(Box::new(failed(Open)(error))),
+            Err(_) if ownership.allows(mask) => Ok(Way::Replaced(created)),
+            Err(_) => Err(Box::new(stopped(Permissions, SaveReason::Ownership))),
+        }
+    }
+
+    async fn prepare(&self, file: &SftpFile, mask: u32, created: SftpAttrs) -> Step<SftpAttrs> {
         let actual = regular(&created).map_err(|r| stopped(Verify, r))?;
         if actual & !(mask & 0o600) != 0 || created.size != Some(0) {
             return Err(Box::new(stopped(Permissions, SaveReason::InvalidTarget)));
@@ -363,7 +404,14 @@ impl Save<'_> {
         };
         match self.client.lstat(temp).await {
             Err(SshError::Sftp { status: 2 }) => true,
-            Ok(current) if same(attrs, &current) => self.client.remove(temp).await.is_ok(),
+            Ok(mut current) => {
+                // Some servers tell the owner of a path and not of a handle.
+                // That is let pass only while the file holds nothing yet.
+                if owner(attrs).is_none() && attrs.size == Some(0) {
+                    (current.uid, current.gid) = (attrs.uid, attrs.gid);
+                }
+                same(attrs, &current) && self.client.remove(temp).await.is_ok()
+            }
             _ => false,
         }
     }
@@ -398,7 +446,18 @@ impl Save<'_> {
             Err(error) => return residue(failed(Create)(error)),
         };
 
-        let prepared = self.prepare(&file, mask).await;
+        let prepared = match self.way(&file, mask).await {
+            Ok(Way::Replaced(created)) => self.prepare(&file, mask, created).await,
+            Ok(Way::InPlace(old)) => {
+                let witness = file.stat().await.ok();
+                let _ = file.close().await;
+                if !self.cleanup(&temp, witness.as_ref()).await {
+                    return residue(stopped(Cleanup, SaveReason::Failed));
+                }
+                return self.write_through(old).await;
+            }
+            Err(result) => Err(result),
+        };
         let witness = match &prepared {
             Ok(attrs) => Some(attrs.clone()),
             Err(_) => file.stat().await.ok(),

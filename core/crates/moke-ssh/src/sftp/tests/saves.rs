@@ -17,12 +17,17 @@ fn attrs(size: u64, mode: u32) -> SftpAttrs {
 }
 
 async fn metadata(peer: &mut DuplexStream, id: u32, a: &SftpAttrs) {
-    peer.write_u32(37).await.unwrap();
+    let owner: Vec<u32> = a.uid.into_iter().chain(a.gid).collect();
+    peer.write_u32(29 + 4 * owner.len() as u32).await.unwrap();
     peer.write_u8(105).await.unwrap();
     peer.write_u32(id).await.unwrap();
-    peer.write_u32(15).await.unwrap();
+    let flags = if owner.is_empty() { 13 } else { 15 };
+    peer.write_u32(flags).await.unwrap();
     peer.write_u64(a.size.unwrap()).await.unwrap();
-    for value in [0, 0, a.mode.unwrap(), 0, a.mtime.unwrap()] {
+    for value in owner
+        .into_iter()
+        .chain([a.mode.unwrap(), 0, a.mtime.unwrap()])
+    {
         peer.write_u32(value).await.unwrap();
     }
 }
@@ -48,6 +53,9 @@ struct Trace {
     closes: usize,
     writes: usize,
     masks: Vec<u32>,
+    /// Whose the new file is, and what it was to be given.
+    owner: (u32, u32),
+    owners: Vec<(u32, u32)>,
 }
 
 fn original() -> SaveEvidence {
@@ -66,9 +74,19 @@ async fn run(case: &str, mut expected: SaveEvidence, bytes: &[u8]) -> (save::Sav
         live: b"old".to_vec(),
         ..Default::default()
     };
-    let mut mask = if case == "zero" { 0 } else { 0o640 };
-    if case == "zero" {
-        expected.attrs = Some(attrs(3, 0o100000));
+    // Another group for the new file, and another owner. The original is 0:0.
+    trace.owner = match case {
+        _ if case.starts_with("group") || case.starts_with("untold") => (0, 9),
+        _ if case.starts_with("owner") => (5, 9),
+        _ => (0, 0),
+    };
+    let mut mask = match case {
+        "zero" => 0,
+        _ if case.ends_with("public") => 0o644,
+        _ => 0o640,
+    };
+    if mask != 0o640 {
+        expected.attrs = Some(attrs(3, 0o100000 | mask));
     }
     let link = case.starts_with("link");
     if link {
@@ -88,21 +106,36 @@ async fn run(case: &str, mut expected: SaveEvidence, bytes: &[u8]) -> (save::Sav
     tokio::pin!(save);
     let mut temp_path = String::new();
     let mut temp_mode = 0;
-    let mut direct = false;
     let mut checks = 0;
     let mut committed = false;
+    let mut live_owner = (0, 0);
     loop {
         let packet = tokio::select! {
             result = &mut save => return (result, trace),
             packet = request(&mut peer) => packet,
         };
         let id = packet.get_request_id();
-        let live_attrs = attrs(trace.live.len() as u64, 0o100000 | mask);
-        let temp_attrs = || {
-            attrs(
+        let live_attrs = SftpAttrs {
+            uid: Some(live_owner.0),
+            gid: Some(live_owner.1),
+            ..attrs(trace.live.len() as u64, 0o100000 | mask)
+        };
+        let temp_attrs = || SftpAttrs {
+            uid: Some(trace.owner.0),
+            gid: Some(trace.owner.1),
+            ..attrs(
                 trace.temp.as_ref().unwrap().len() as u64,
                 0o100000 | temp_mode,
             )
+        };
+        // The old file itself was opened, not the new one.
+        let direct = match &packet {
+            Packet::Open(p) => p.filename.as_bytes() == target.as_bytes(),
+            Packet::Fstat(p) => p.handle.as_bytes() == [3],
+            Packet::FSetStat(p) => p.handle.as_bytes() == [3],
+            Packet::Write(p) => p.handle.as_bytes() == [3],
+            Packet::Close(p) => p.handle.as_bytes() == [3],
+            _ => false,
         };
         let code = match packet {
             Packet::Lstat(p) if p.path.as_bytes() == target.as_bytes() => {
@@ -176,11 +209,15 @@ async fn run(case: &str, mut expected: SaveEvidence, bytes: &[u8]) -> (save::Sav
             }
             Packet::Open(p) => {
                 trace.opens += 1;
-                direct = p.filename.as_bytes() == target.as_bytes();
                 if direct {
                     assert_eq!(p.pflags.bits(), 2);
                     assert!(p.attrs.permissions.is_none());
-                    assert!(trace.temp.is_none());
+                    // Nothing was sent yet, wherever it goes.
+                    assert!(trace.temp.as_ref().is_none_or(Vec::is_empty));
+                    if case.contains("readonly") {
+                        status(&mut peer, id, 3).await;
+                        continue;
+                    }
                 } else {
                     assert_eq!(p.pflags.bits(), 42);
                     temp_path = p.filename.into_string().unwrap();
@@ -200,21 +237,42 @@ async fn run(case: &str, mut expected: SaveEvidence, bytes: &[u8]) -> (save::Sav
                 peer.write_u8(102).await.unwrap();
                 peer.write_u32(id).await.unwrap();
                 peer.write_u32(1).await.unwrap();
-                peer.write_u8(2).await.unwrap();
+                peer.write_u8(if direct { 3 } else { 2 }).await.unwrap();
                 continue;
             }
             Packet::Fstat(_) if case == "stat-failed" => 4,
             Packet::Fstat(_) if case == "direct-unwitnessed" && trace.writes > 0 => 4,
             Packet::Fstat(_) => {
-                let a = if case == "direct-mismatch" {
+                let mut a = if case == "direct-mismatch" {
                     attrs(9, 0o100640)
                 } else if direct {
                     live_attrs
                 } else {
                     temp_attrs()
                 };
+                if case.starts_with("untold") {
+                    (a.uid, a.gid) = (None, None);
+                }
                 metadata(&mut peer, id, &a).await;
                 continue;
+            }
+            Packet::FSetStat(p) if p.attrs.uid.is_some() => {
+                assert!(!direct && p.attrs.permissions.is_none() && p.attrs.size.is_none());
+                // Before anybody else may open it, or could find anything in it.
+                assert_eq!((temp_mode & 0o077, trace.writes), (0, 0));
+                let owner = (p.attrs.uid.unwrap(), p.attrs.gid.unwrap());
+                trace.owners.push(owner);
+                match case {
+                    "group-given" => trace.owner = owner,
+                    // Given to the group alone.
+                    _ if case.starts_with("owner") && owner.0 == 5 => trace.owner = owner,
+                    _ => {}
+                }
+                if owner == trace.owner || case == "group-ignored" {
+                    0
+                } else {
+                    3
+                }
             }
             Packet::FSetStat(p) if direct => {
                 assert_eq!(p.attrs.size, Some(0));
@@ -272,6 +330,8 @@ async fn run(case: &str, mut expected: SaveEvidence, bytes: &[u8]) -> (save::Sav
                 assert_eq!(p.request, extensions::POSIX_RENAME);
                 assert!(!missing);
                 assert_eq!(trace.closes, 1);
+                // Nobody gets in through a group that could not before.
+                assert!(trace.owner.1 == 0 || temp_mode & 0o070 == (temp_mode & 0o007) << 3);
                 trace.renames += 1;
                 match case {
                     "unsupported" => 8,
@@ -279,6 +339,7 @@ async fn run(case: &str, mut expected: SaveEvidence, bytes: &[u8]) -> (save::Sav
                     "rename-denied" => 3,
                     _ => {
                         trace.live = trace.temp.take().unwrap();
+                        live_owner = trace.owner;
                         committed = true;
                         if case == "lost" {
                             client.abort();
@@ -441,6 +502,72 @@ fn only_authorized_fallbacks_truncate_and_only_once() {
         assert!(matches!(result, Committed { .. }));
         assert_eq!(t.masks, [0o640]);
         assert_eq!(t.live, data);
+    });
+}
+
+#[test]
+fn a_save_lets_nobody_in_and_shuts_nobody_out() {
+    block_on(async {
+        let given = (0, 0);
+        for (case, owners, owner) in [
+            ("group-given", vec![given], given),
+            // Their own group alone would not be enough: both are readable.
+            ("owner-readonly-public", vec![given, (5, 0)], (5, 0)),
+            ("group-readonly-public", vec![given], (0, 9)),
+        ] {
+            let (result, t) = run(case, original(), b"new text").await;
+            assert!(matches!(result, Committed { .. }), "{case}: {result:?}");
+            assert_eq!((t.owners, t.owner), (owners, owner), "{case}");
+            assert_eq!((t.renames, t.truncations, t.removes), (1, 0, 0), "{case}");
+            assert_eq!(t.live, b"new text", "{case}");
+        }
+        // The file itself keeps what the new one cannot be given.
+        for case in ["group", "group-ignored", "group-public", "owner"] {
+            let (result, t) = run(case, original(), b"new text").await;
+            assert!(matches!(result, Committed { .. }), "{case}: {result:?}");
+            assert_eq!((t.renames, t.truncations, t.removes), (0, 1, 1), "{case}");
+            assert!(t.masks.is_empty() && t.temp.is_none(), "{case}");
+            assert_eq!(t.live, b"new text", "{case}");
+        }
+        for case in ["group-readonly", "owner-readonly"] {
+            let (result, t) = run(case, original(), b"new text").await;
+            let refusal = NotWritten {
+                stage: Permissions,
+                reason: SaveReason::Ownership,
+                temporary_left: false,
+            };
+            assert_eq!(result, refusal, "{case}");
+            assert_eq!((t.renames, t.truncations, t.writes), (0, 0, 0), "{case}");
+            assert!(t.masks.is_empty() && t.temp.is_none(), "{case}");
+            assert_eq!(t.live, b"old", "{case}");
+        }
+        // The owner is told of a path and not of a handle. Nothing shows then
+        // whose the new file is, so nobody is let in on the way to refusing.
+        for (case, stage, reason) in [
+            ("untold", Verify, SaveReason::InvalidTarget),
+            ("untold-readonly", Permissions, SaveReason::Ownership),
+        ] {
+            let (result, t) = run(case, original(), b"new text").await;
+            let refusal = NotWritten {
+                stage,
+                reason,
+                temporary_left: false,
+            };
+            assert_eq!(result, refusal, "{case}");
+            assert_eq!((t.renames, t.truncations, t.writes), (0, 0, 0), "{case}");
+            assert!(t.masks.is_empty() && t.owners.is_empty(), "{case}");
+            assert!(t.temp.is_none(), "{case}");
+            assert_eq!(t.live, b"old", "{case}");
+        }
+        // Once it holds the text, a file that cannot be told apart is left.
+        let (result, t) = run("untold-readonly-public", original(), b"new text").await;
+        let left = NotWritten {
+            stage: Verify,
+            reason: SaveReason::InvalidTarget,
+            temporary_left: true,
+        };
+        assert_eq!((result, t.removes), (left, 0));
+        assert_eq!(t.live, b"old");
     });
 }
 

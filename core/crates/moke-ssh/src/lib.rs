@@ -32,6 +32,7 @@ pub use hooks::{DialTicket, Hop};
 pub use hostkey::{HostKeyInfo, HostKeyVerdict, HostKeys};
 pub use session::{ConnectOptions, Credential, SshConnect, SshSession, Target};
 
+pub use sftp::owner::Ownership;
 pub use sftp::save;
 pub use sftp::transfer::UploadCheckpoint;
 pub use sftp::{SftpAttrs, SftpClient, SftpEntry, SftpFile};

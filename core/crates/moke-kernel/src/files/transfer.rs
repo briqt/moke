@@ -1246,6 +1246,11 @@ impl Attempt<'_> {
             let tmp = temporary(path)?;
             self.evidence(|e| Ok(e.guard(self.ticket(), purpose)?))?;
             let file = remote.open(&tmp, 2 | 8 | 32, Some(0o600)).await?;
+            // Whose it is decides who may read it, before anything is in it.
+            let mode = match expected {
+                Some(original) => file.adopt_owner(original).await?.permissions(original),
+                None => None,
+            };
             let mut digest = TransferDigest::default();
             let pos = self
                 .send(&file, input, &plan, purpose, &[], Some(&mut digest))
@@ -1266,12 +1271,12 @@ impl Attempt<'_> {
                 });
             }
             let n = self.check_upload(remote, &tmp, &source, &plan, pos).await?;
-            if let Some(mode) = expected.and_then(|a| a.mode) {
+            if let Some(mode) = mode {
                 self.destination().await?;
                 if let Some(temp) = staged {
-                    temp.chmod = Some(mode & 0o7777);
+                    temp.chmod = Some(mode);
                 }
-                remote.chmod(&tmp, mode & 0o7777).await?;
+                remote.chmod(&tmp, mode).await?;
             }
             self.commit(remote, &tmp, path, expected).await?;
             return Ok(n);

@@ -63,10 +63,14 @@ pub enum SaveField {
 
 #[uniffi::remote(Enum)]
 pub enum SaveReason {
-    MissingAttributes { fields: Vec<SaveField> },
+    MissingAttributes {
+        fields: Vec<SaveField>,
+    },
     InvalidTarget,
     Denied,
     Failed,
+    /// Its owner or group can neither be kept nor passed on.
+    Ownership,
 }
 
 #[uniffi::remote(Enum)]

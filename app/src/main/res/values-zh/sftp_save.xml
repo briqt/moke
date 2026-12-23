@@ -6,6 +6,7 @@
     <string name="sftp_save_mode">类型和权限</string>
     <string name="sftp_save_invalid">无法核实普通文件，已停止保存。</string>
     <string name="sftp_save_denied">权限不足，未保存。</string>
+    <string name="sftp_save_owner">此文件属于其他用户或组，保存会改变谁能读取它。请换用有写入权限的账号。</string>
     <string name="sftp_save_permissions">无法核实权限，未保存。</string>
     <string name="sftp_save_failed">未保存，请检查连接后重试。</string>
     <string name="sftp_save_verify">无法核实远端文件，未保存。</string>

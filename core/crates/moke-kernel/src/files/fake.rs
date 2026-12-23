@@ -10,7 +10,7 @@ use super::remote::{Connector, Remote, RemoteFile, Stop};
 use super::targets::UploadProof;
 use crate::executor::Owner;
 use moke_ssh::{
-    HostKeys, IoKind, SftpAttrs, SftpEntry, SshError,
+    HostKeys, IoKind, Ownership, SftpAttrs, SftpEntry, SshError,
     save::{SaveEvidence, SaveLink, SaveReason, SaveRequest, SaveResult, SaveStage},
 };
 use std::{
@@ -61,6 +61,13 @@ struct State {
     saves: VecDeque<SaveResult>,
     aborted_save: VecDeque<SaveResult>,
     exec: Option<String>,
+    /// The owner and group of what is not the account's own.
+    owners: HashMap<String, (u32, u32)>,
+    /// The group of files made from now on, if it is not the account's.
+    new_group: Option<u32>,
+    keeps_owners: bool,
+    /// Whether an open file is described without its owner.
+    hides_owners: bool,
     /// The keys the address shows to new connections.
     host_keys: Option<HostKeys>,
     log: Vec<String>,
@@ -167,6 +174,28 @@ impl Fs {
     /// Another server answers at the address from now on.
     pub(crate) fn host_keys(&self, keys: HostKeys) {
         self.state.lock().unwrap().host_keys = Some(keys);
+    }
+    pub(crate) fn own(&self, path: &str, owner: (u32, u32)) {
+        self.state.lock().unwrap().owners.insert(path.into(), owner);
+    }
+    /// Files made from now on belong to `group`, and are given to another
+    /// one only if that is `allowed`.
+    pub(crate) fn group_new_files(&self, group: u32, allowed: bool) {
+        let mut s = self.state.lock().unwrap();
+        s.new_group = Some(group);
+        s.keeps_owners = !allowed;
+    }
+    pub(crate) fn hide_owners(&self) {
+        self.state.lock().unwrap().hides_owners = true;
+    }
+    /// What the server tells of `path` itself.
+    pub(crate) fn attrs_of(&self, path: &str) -> Option<SftpAttrs> {
+        let s = self.state.lock().unwrap();
+        let mut attrs = Self::attrs(s.nodes.get(path)?);
+        if let Some((uid, gid)) = s.owners.get(path) {
+            (attrs.uid, attrs.gid) = (Some(*uid), Some(*gid));
+        }
+        Some(attrs)
     }
     /// Operations named `op` wait at a barrier until released.
     pub(crate) fn hold(&self, op: &'static str) {
@@ -341,13 +370,13 @@ impl Remote for FakeRemote {
     async fn lstat(&self, path: &str) -> Result<SftpAttrs, SshError> {
         self.step("lstat").await?;
         self.fs
-            .node(&self.fs.locate(path))
-            .map(|n| Fs::attrs(&n))
+            .attrs_of(&self.fs.locate(path))
             .ok_or(status(NO_SUCH_FILE))
     }
     async fn stat(&self, path: &str) -> Result<SftpAttrs, SshError> {
         self.step("stat").await?;
-        self.fs.resolve(path).map(|(_, n)| Fs::attrs(&n))
+        let (path, _) = self.fs.resolve(path)?;
+        self.fs.attrs_of(&path).ok_or(status(NO_SUCH_FILE))
     }
     async fn list(&self, path: &str) -> Result<Vec<SftpEntry>, SshError> {
         self.step("opendir").await?;
@@ -411,6 +440,8 @@ impl Remote for FakeRemote {
                         mtime: 200,
                     },
                 );
+                let group = self.fs.state.lock().unwrap().new_group;
+                self.fs.own(path, (UID, group.unwrap_or(UID)));
             }
         }
         let (resolved, node) = self.fs.resolve(path)?;
@@ -554,6 +585,8 @@ impl Remote for FakeRemote {
         let mut s = self.fs.state.lock().unwrap();
         s.nodes.remove(old);
         s.nodes.insert(new.into(), node);
+        let owner = s.owners.remove(old).unwrap_or((UID, UID));
+        s.owners.insert(new.into(), owner);
         Ok(())
     }
     async fn save_evidence(&self, path: &str) -> Result<SaveEvidence, SshError> {
@@ -713,10 +746,19 @@ impl RemoteFile for FakeFile {
     }
     async fn stat(&self) -> Result<SftpAttrs, SshError> {
         self.step("fstat").await?;
-        self.fs
-            .node(&self.path)
-            .map(|n| Fs::attrs(&n))
-            .ok_or(status(NO_SUCH_FILE))
+        self.fs.attrs_of(&self.path).ok_or(status(NO_SUCH_FILE))
+    }
+    async fn adopt_owner(&self, original: &SftpAttrs) -> Result<Ownership, SshError> {
+        self.step("chown").await?;
+        let owner = original.uid.zip(original.gid);
+        let keeps = self.fs.state.lock().unwrap().keeps_owners;
+        if let Some(owner) = owner.filter(|_| !keeps) {
+            self.fs.record(format!("chown {}", self.path));
+            self.fs.own(&self.path, owner);
+        }
+        let hidden = self.fs.state.lock().unwrap().hides_owners;
+        let now = self.fs.attrs_of(&self.path).filter(|_| !hidden);
+        Ok(Ownership::between(original, now.as_ref()))
     }
     async fn close(&self) -> Result<(), SshError> {
         let result = self.step("close").await;
