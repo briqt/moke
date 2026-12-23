@@ -307,7 +307,7 @@ class TerminalScrollGestureTest {
         val before = drawnRows()
 
         // Remote output through the kernel projection and TerminalController.onTextChanged, not a
-        // direct screen update or the skip-scrolling overload of onScreenUpdated.
+        // direct screen update.
         output("\r\nnew-output-byte")
 
         assertEquals("One new history row must shift the reading anchor", top - 1, onMain { fixture.view.topRow })

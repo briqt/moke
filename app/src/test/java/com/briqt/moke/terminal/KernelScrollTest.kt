@@ -487,6 +487,46 @@ class KernelScrollTest {
         }
     }
 
+    /** Shows the terminal in a view of a window. */
+    private suspend fun Hand.shown(test: suspend (TerminalView) -> Unit) {
+        val window = Robolectric.buildActivity(Activity::class.java).setup()
+        val view = TerminalView(window.get(), null)
+        try {
+            session.controller.view = view
+            view.setTerminalViewClient(session.controller)
+            view.setTextSize(16)
+            window.get().setContentView(view, FrameLayout.LayoutParams(600, 400))
+            view.layout(0, 0, 600, 400)
+            view.attachSession(session.session)
+            test(view)
+        } finally {
+            session.controller.view = null
+            window.pause().stop().destroy()
+        }
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test(timeout = 60_000) fun outputIsDrawnOnceItsFrameIsHereAndNotBefore() = terminal(400) {
+        shown { view ->
+            val canvas = Canvas(Bitmap.createBitmap(600, 400, Bitmap.Config.ARGB_8888))
+            until("the size of the view") { view.draw(canvas); screen.drawn?.terminalRows() == screen.rows && settled() }
+            gated { gate, now ->
+                view.draw(canvas)
+                assertFalse(view.isDirty)
+                val before = checkNotNull(screen.drawn)
+                gate.part = CompletableDeferred()
+                screen.project(gate, now.copy(update = now.update.copy(textVersion = now.update.textVersion + 1)))
+                soon("a request") { gate.asked.size == 1 }
+                assertFalse("what is there is drawn already", view.isDirty)
+                gate.part.complete(Unit)
+                soon("the frame") { settled() }
+                assertTrue(view.isDirty)
+                view.draw(canvas)
+                assertTrue(checkNotNull(screen.drawn).stamp.frameId > before.stamp.frameId)
+            }
+        }
+    }
+
     /** The same through a view: its touches ask for the rows, and handles stay with what it draws. */
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test(timeout = 60_000) fun aViewDrawsUnderTheFingerAndKeepsHandlesOnTheScreen(): Unit = runBlocking {
