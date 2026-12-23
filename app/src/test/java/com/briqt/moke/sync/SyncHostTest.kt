@@ -1,5 +1,6 @@
 package com.briqt.moke.sync
 
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.InetAddress
 import java.nio.file.Files
@@ -7,6 +8,7 @@ import java.security.KeyStore
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.GZIPOutputStream
 import javax.net.ssl.*
 import kotlin.concurrent.thread
 import kotlinx.coroutines.*
@@ -44,7 +46,7 @@ class SyncHostTest {
         }
     }
 
-    private fun serve(status: Int, headers: MutableList<String> = mutableListOf(), test: suspend (WebDavConfig, OkHttpClient, CountDownLatch) -> Unit): Int {
+    private fun serve(status: Int, headers: MutableList<String> = mutableListOf(), answer: Pair<String, ByteArray>? = null, test: suspend (WebDavConfig, OkHttpClient, CountDownLatch) -> Unit): Int {
         val (context, trust) = tls
         val server = context.serverSocketFactory.createServerSocket(0, 4, address)
         val count = AtomicInteger()
@@ -66,6 +68,14 @@ class SyncHostTest {
                     repeat(size) { check(input.read() >= 0) }
                     val code = if (count.incrementAndGet() == 1) status else 412
                     if (code == 0) return@use
+                    if (answer != null) {
+                        it.getOutputStream().apply {
+                            write("HTTP/1.1 $code Test\r\n${answer.first}\r\nContent-Length: ${answer.second.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                            write(answer.second)
+                            flush()
+                        }
+                        return@use
+                    }
                     val len = if (code == 200) 64 else 0
                     it.getOutputStream().apply {
                         write(("HTTP/1.1 $code Test\r\nContent-Length: $len\r\nConnection: close\r\n" +
@@ -131,6 +141,28 @@ class SyncHostTest {
             })
             val condition = headers.filter { it.startsWith("If-Match:", true) }.map { it.substringAfter(':').trim() }
             assertEquals(listOfNotNull(tag), condition)
+        }
+    }
+
+    @Test fun aDownloadIsPlainAndKeepsOnlyATagThatNamesOneVersion() {
+        val whole = ByteArray(5000) { (it / 7).toByte() }
+        val packed = ByteArrayOutputStream().also { out -> GZIPOutputStream(out).use { it.write(whole) } }.toByteArray()
+        for ((header, bytes, tag) in listOf(
+            Triple("ETag: \"1\"", whole, "\"1\""),
+            Triple("ETag: W/\"1\"", whole, null),
+            Triple("ETag: 1", whole, null),
+            Triple("X-None: 1", whole, null),
+            // Compressed on the way, by which the tag became weak.
+            Triple("ETag: W/\"1\"\r\nContent-Encoding: gzip", packed, null),
+        )) {
+            val headers = mutableListOf<String>()
+            assertEquals(1, serve(200, headers, header to bytes) { config, http, _ ->
+                val (read, given) = WebDavClient(config, http).download("one")
+                assertArrayEquals(header, whole, read)
+                assertEquals(header, tag, given)
+            })
+            // A condition some servers do not know must never be what keeps a backup from opening.
+            assertFalse("$headers", headers.any { it.startsWith("If-", true) })
         }
     }
 

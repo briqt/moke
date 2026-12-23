@@ -252,6 +252,7 @@ pub enum BackupCommand {
     Upload,
     Download {
         name: String,
+        etag: Option<String>,
     },
     Delete {
         name: String,
@@ -309,6 +310,7 @@ pub enum SyncReply {
     Exists,
     Body {
         bytes: StoreBytes,
+        etag: Option<String>,
     },
     Done,
     DavFailed {

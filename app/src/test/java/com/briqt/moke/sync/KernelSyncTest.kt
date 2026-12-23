@@ -89,7 +89,7 @@ class KernelSyncTest {
                     is DavOp.Create -> { name = op.name; blob = op.bytes; SyncReply.Created }
                     DavOp.List -> SyncReply.Listed(JSONArray().put(JSONObject().put("name", name)
                         .put("size", blob.size)).toString().encodeToByteArray())
-                    is DavOp.Get -> { check(name == op.name); SyncReply.Body(blob) }
+                    is DavOp.Get -> { check(name == op.name); SyncReply.Body(blob, null) }
                 }
             }
             suspend fun bind(): HostStore {
@@ -117,7 +117,7 @@ class KernelSyncTest {
                 val local = Host(id = "local", host = "local")
                 check(stores.putHost(local, false) is EditResult.Saved)
                 val listed = (sync.list() as SyncOutcome.Ok).value.single()
-                val downloaded = (sync.download(listed.name) as SyncOutcome.Ok).value
+                val downloaded = (sync.download(listed.file) as SyncOutcome.Ok).value.bytes
                 val file = (sync.open(downloaded, null) as OpenOutcome.Ready).file
                 val categories = RestoreCategory.entries.toSet()
                 val old = (sync.plan(file, categories, RestoreMode.REPLACE) as SyncOutcome.Ok).value
@@ -199,6 +199,56 @@ class KernelSyncTest {
                         SyncConfigStore(saved) { it }.settings.first()?.syncPassword)
                     finishKernelHost(host)
                 }
+            } finally {
+                try {
+                    finishKernelHost(host)
+                } finally {
+                    host.storeRequests = null
+                    host.syncRequests = original
+                    scope.coroutineContext.job.cancelAndJoin()
+                }
+            }
+        }
+    }
+
+    @Test fun whatIsShownIsTheVersionThatIsDeleted(): Unit = runBlocking {
+        withTimeout(20_000) {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val host = app.kernelHost
+            val original = host.syncRequests
+            val dir = tmp.newFolder()
+            val files = (Block.entries - Block.TRUST).associateWith { block ->
+                PreferenceDataStoreFactory.create(scope = scope) { dir.resolve("$block.preferences_pb") }
+            }
+            val sync = KernelSync(app)
+            // One file whose content another device exchanges, on a server that keeps to its tags.
+            var held: String? = "B"
+            val changed = SyncReply.DavFailed(WebDavFailure.CHANGED.name, 412)
+            host.syncRequests = SyncRequests { call, _ ->
+                when (val op = (call as SyncCall.Dav).op) {
+                    is DavOp.Get -> SyncReply.Body(held!!.encodeToByteArray(), held)
+                    is DavOp.Delete -> if (op.etag != null && op.etag != held) changed else { held = null; SyncReply.Done }
+                    DavOp.List -> SyncReply.Listed(JSONArray().put(JSONObject().put("name", "backup").put("size", 1)
+                        .put("etag", held)).toString().encodeToByteArray())
+                    else -> SyncReply.Done
+                }
+            }
+            host.storeRequests = LegacyBlobs(files, app.knownHosts, { it }, { it })
+            try {
+                assertTrue(sync.testAndSave(WebDavConfig("https://example.invalid", "", ""), "password") is SyncOutcome.Ok)
+                suspend fun read(file: RemoteFile) = (sync.download(file) as SyncOutcome.Ok).value
+                val listed = RemoteFile("backup", 1, null, "A")
+                // Another version than the one listed is shown all the same, but its deletion has to ask for the name.
+                val other = read(listed)
+                assertEquals(null to "B", other.file.etag to other.bytes.decodeToString())
+                held = "A"
+                val shown = read(listed)
+                assertEquals("A" to "A", shown.file.etag to shown.bytes.decodeToString())
+                held = "C"
+                val now = (sync.delete(shown.file) as SyncOutcome.Ok).value
+                assertEquals("C" to "C", now?.file?.etag to held)
+                assertNull((sync.delete(checkNotNull(now).file) as SyncOutcome.Ok).value)
+                assertNull(held)
             } finally {
                 try {
                     finishKernelHost(host)

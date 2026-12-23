@@ -54,6 +54,24 @@ class WebDavParseTest {
     }
 
     @Test
+    fun `读不了和没有是两回事`() {
+        val file = "/remote.php/dav/files/me/moke/a.mokesync"
+        fun answer(body: String, root: String = "multistatus") = runCatching {
+            WebDavClient.parseMultistatus("""<?xml version="1.0"?><d:$root xmlns:d="DAV:">$body</d:$root>""", dir).map { it.name }
+        }.recover { (it as WebDavException).failure to it.status }.getOrThrow()
+        fun response(href: String, inner: String) = "<d:response><d:href>$href</d:href>$inner</d:response>"
+        fun props(status: Int) = "<d:propstat><d:prop><d:getetag/></d:prop><d:status>HTTP/1.1 $status X</d:status></d:propstat>"
+        val folder = "/remote.php/dav/files/me/moke/"
+        assertEquals(emptyList<String>(), answer(response(folder, props(200) + props(404))))
+        assertEquals(emptyList<String>(), answer(""))
+        assertEquals(WebDavFailure.FORBIDDEN to 403, answer(response(folder, "<d:status>HTTP/1.1 403 Forbidden</d:status>")))
+        assertEquals(WebDavFailure.SERVER to 500, answer(response(folder, props(500))))
+        assertEquals(WebDavFailure.PROTOCOL to 0, answer("", root = "error"))
+        // One unreadable file does not hide the others.
+        assertEquals(listOf("a.mokesync"), answer(response(file, "<d:status>HTTP/1.1 423 Locked</d:status>")))
+    }
+
+    @Test
     fun `带 DTD 的响应被拒绝，不解析外部实体`() {
         val xml = """<?xml version="1.0"?><!DOCTYPE x [<!ENTITY e SYSTEM "file:///etc/passwd">]>
 <d:multistatus xmlns:d="DAV:"><d:response><d:href>&e;</d:href></d:response></d:multistatus>"""

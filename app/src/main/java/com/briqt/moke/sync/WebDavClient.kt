@@ -148,7 +148,8 @@ class WebDavClient internal constructor(
         }
     }
 
-    suspend fun download(name: String): ByteArray = withContext(Dispatchers.IO) {
+    /** The tag is that of what was read, or null where it does not name one version for sure. */
+    suspend fun download(name: String): Pair<ByteArray, String?> = withContext(Dispatchers.IO) {
         call(request(fileUrl(name)).get()) { r ->
             if (r.code != 200) throw failure(r.code)
             val declared = r.body.contentLength()
@@ -163,11 +164,11 @@ class WebDavClient internal constructor(
                     if (out.size() > MAX_FILE_BYTES) throw WebDavException(WebDavFailure.TOO_LARGE)
                 }
             }
-            out.toByteArray()
+            out.toByteArray() to r.header("ETag")?.takeIf(strongTag::matches)
         }
     }
 
-    /** With [etag] only that version is deleted, and [WebDavFailure.CHANGED] means that it is not there any more. */
+    /** With [etag] only that version is deleted, and [WebDavFailure.CHANGED] means that the server did not find it. */
     suspend fun delete(name: String, etag: String? = null) = withContext(Dispatchers.IO) {
         val request = request(fileUrl(name)).delete()
         if (etag != null) request.header("If-Match", etag)
@@ -225,6 +226,7 @@ class WebDavClient internal constructor(
 
         /**
          * 解析 PROPFIND 的 207 响应：只要 [dir] 里直接的备份文件，跳过目录本身与子目录。
+         * 服务器说目录本身读不了，就是失败，不是「没有备份」。
          * DTD 与外部实体一律关闭（响应来自外部服务器）。
          */
         fun parseMultistatus(xml: String, dir: HttpUrl): List<RemoteFile> {
@@ -242,6 +244,8 @@ class WebDavClient internal constructor(
             } catch (e: Exception) {
                 throw WebDavException(WebDavFailure.PROTOCOL, cause = e)
             }
+            val root = doc.documentElement
+            if (root.namespaceURI != DAV || root.localName != "multistatus") throw WebDavException(WebDavFailure.PROTOCOL)
             val dirPath = dir.encodedPath.trimEnd('/')
             val responses = doc.getElementsByTagNameNS(DAV, "response")
             val out = mutableListOf<RemoteFile>()
@@ -249,7 +253,10 @@ class WebDavClient internal constructor(
                 val resp = responses.item(i) as Element
                 val href = resp.firstText("href") ?: continue
                 val url = dir.resolve(href.trim()) ?: continue
-                if (url.encodedPath.trimEnd('/') == dirPath) continue
+                if (url.encodedPath.trimEnd('/') == dirPath) {
+                    resp.refusal()?.let { throw failure(it) }
+                    continue
+                }
                 val okProps = resp.childrenNS("propstat").filter { ps ->
                     val status = ps.firstText("status").orEmpty()
                     status.isEmpty() || status.contains(" 200")
@@ -269,6 +276,15 @@ class WebDavClient internal constructor(
 
         /** A weak tag (`W/"…"`) does not tell two versions apart for sure, and never matches in If-Match. */
         private val strongTag = Regex("\"[\\x21\\x23-\\x7e]*\"")
+
+        /** Why the server has nothing to say about a resource it answered for, if that is so. */
+        private fun Element.refusal(): Int? {
+            fun Element.code() = Regex("\\s(\\d{3})").find(firstText("status").orEmpty())?.groupValues?.get(1)?.toInt()
+            val stats = childrenNS("propstat").mapNotNull { it.code() }
+            // A property that is not there (404) is no failure of the resource.
+            val codes = if (stats.isEmpty()) listOfNotNull(code()) else stats.filter { it != 404 }
+            return codes.firstOrNull { it !in 200..299 }?.takeIf { codes.none { code -> code in 200..299 } }
+        }
 
         private fun Element.childrenNS(local: String): List<Element> {
             val nodes = childNodes

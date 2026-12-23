@@ -38,6 +38,7 @@ import com.briqt.moke.net.connectCheck
 import com.briqt.moke.sync.ApplyResult
 import com.briqt.moke.sync.BackupFile
 import com.briqt.moke.sync.BackupPreview
+import com.briqt.moke.sync.Downloaded
 import com.briqt.moke.sync.OpenOutcome
 import com.briqt.moke.sync.RemoteBackup
 import com.briqt.moke.sync.RemoteFile
@@ -46,6 +47,7 @@ import com.briqt.moke.sync.StepOutcome
 import com.briqt.moke.sync.StepReason
 import com.briqt.moke.sync.SyncError
 import com.briqt.moke.sync.SyncOutcome
+import com.briqt.moke.sync.WebDavFailure
 import com.briqt.moke.terminal.sftp.fileRoute
 import com.briqt.moke.ui.theme.MokeTheme
 import java.io.File
@@ -345,7 +347,7 @@ class NetworkConfirmationTest {
         )) page({
             BackupScreen(
                 backup = RemoteBackup(RemoteFile("backup", 1, null), null),
-                onDownload = { SyncOutcome.Ok(ByteArray(0)) }, onDecrypt = { _, _ -> OpenOutcome.Ready(file) }, onRelease = {},
+                onDownload = { SyncOutcome.Ok(Downloaded(it, ByteArray(0))) }, onDecrypt = { _, _ -> OpenOutcome.Ready(file) }, onRelease = {},
                 onPlan = { _, _, _ -> SyncOutcome.Ok(plan) },
                 liveSessionsUsing = { sessions.getValue(it) }, fileNetworks = setOf(files),
                 run = null, busy = null, onStartRestore = { false }, onClearRun = {}, onDelete = { null },
@@ -367,8 +369,8 @@ class NetworkConfirmationTest {
         for (categories in listOf(setOf(RestoreCategory.HOSTS), all)) page({
             BackupScreen(
                 backup = RemoteBackup(RemoteFile("backup", 1, null), null),
-                onDownload = { SyncOutcome.Ok(ByteArray(0)) }, onDecrypt = { _, _ -> OpenOutcome.Ready(file) }, onRelease = {},
-                onPlan = { _, _, _ ->
+                onDownload = { SyncOutcome.Ok(Downloaded(it, ByteArray(0))) }, onDecrypt = { _, _ -> OpenOutcome.Ready(file) }, onRelease = {},
+                onPlan = { _, categories, _ ->
                     SyncOutcome.Ok(BackupPreview(file, categories, JSONObject("""{"preview":1,"settings":false,"keysRequired":false,
                         "networksRequired":false,"danglingKeys":0,"danglingNetworks":0,
                         "hosts":{"added":[],"updated":0,"removed":[],"skipped":["Router"],"layoutChanged":false}}""")))
@@ -393,7 +395,7 @@ class NetworkConfirmationTest {
         page({
             BackupScreen(
                 backup = RemoteBackup(RemoteFile("backup", 1, null), null),
-                onDownload = { SyncOutcome.Ok(ByteArray(0)) }, onDecrypt = { _, _ -> OpenOutcome.Ready(file) }, onRelease = {},
+                onDownload = { SyncOutcome.Ok(Downloaded(it, ByteArray(0))) }, onDecrypt = { _, _ -> OpenOutcome.Ready(file) }, onRelease = {},
                 onPlan = { _, _, _ -> SyncOutcome.Failed(SyncError.Storage) },
                 liveSessionsUsing = { 0 }, fileNetworks = emptySet(),
                 run = run, busy = null, onStartRestore = { false }, onClearRun = { run = null }, onDelete = { null },
@@ -413,19 +415,28 @@ class NetworkConfirmationTest {
         val plan = BackupPreview(file, emptySet(), JSONObject("""{"preview":1,"settings":true,"keysRequired":false,
             "networksRequired":false,"danglingKeys":0,"danglingNetworks":0}"""))
         val byName = app.localized(R.string.sync_delete_by_name)
-        // The tag it has after the first attempt, and what is said about that.
-        for ((next, note) in listOf(
-            "\"2\"" to app.localized(R.string.sync_delete_replaced),
-            null to app.localized(R.string.sync_delete_unverified),
+        val check = app.localized(R.string.sync_delete_check)
+        // The tag it has after the first attempt, whether that can then be read, and what is said about it.
+        for ((next, readable, note) in listOf(
+            Triple("\"3\"", true, app.localized(R.string.sync_delete_replaced)),
+            Triple("\"3\"", false, app.localized(R.string.sync_delete_replaced)),
+            Triple(null, true, app.localized(R.string.sync_delete_unverified)),
         )) {
+            val read = mutableListOf<String?>()
             val asked = mutableListOf<String?>()
-            var downloads = 0
             var released = 0
             var left = false
             page({
                 BackupScreen(
                     backup = RemoteBackup(RemoteFile("backup", 1, null, "\"1\""), null),
-                    onDownload = { downloads++; SyncOutcome.Ok(ByteArray(0)) }, onDecrypt = { _, _ -> OpenOutcome.Ready(file) },
+                    onDownload = {
+                        read += it.etag
+                        // What was read decides, not what was listed.
+                        if (read.size == 1) SyncOutcome.Ok(Downloaded(it.copy(etag = "\"2\""), ByteArray(0)))
+                        else if (readable) SyncOutcome.Ok(Downloaded(it, ByteArray(0)))
+                        else SyncOutcome.Failed(SyncError.WebDav(WebDavFailure.SERVER, 503))
+                    },
+                    onDecrypt = { _, _ -> OpenOutcome.Ready(file) },
                     onRelease = { released++ }, onPlan = { _, _, _ -> SyncOutcome.Ok(plan) },
                     liveSessionsUsing = { 0 }, fileNetworks = emptySet(),
                     run = null, busy = null, onStartRestore = { false }, onClearRun = {},
@@ -441,15 +452,19 @@ class NetworkConfirmationTest {
                 until { it.show(app.localized(R.string.sync_delete_title)) }
                 assertFalse(shown().show(byName))
                 tap(app.localized(R.string.action_delete))
-                until { it.show(note) && it.show(app.localized(R.string.sync_restore_what)) }
-                assertEquals(listOf(2, 1), listOf(downloads, released))
+                val shownAgain = if (readable) R.string.sync_restore_what else R.string.action_retry
+                until { it.show(note) && it.show(app.localized(shownAgain)) }
+                // Only what is on the page can be checked there.
+                assertEquals(readable, shown().show(check))
+                assertEquals(1, released)
                 assertFalse(left)
                 tap(app.localized(R.string.sync_delete_backup))
                 until { it.show(app.localized(R.string.sync_delete_title)) }
                 assertEquals(next == null, shown().show(byName))
                 tap(app.localized(R.string.action_delete))
                 until { left }
-                assertEquals(listOf("\"1\"", next), asked)
+                assertEquals(listOf("\"1\"", next), read)
+                assertEquals(listOf("\"2\"", next), asked)
             }
         }
     }

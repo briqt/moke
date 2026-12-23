@@ -42,6 +42,7 @@ pub enum BackupCommand {
     Upload,
     Download {
         name: String,
+        etag: Option<String>,
     },
     Delete {
         name: String,
@@ -99,6 +100,7 @@ pub enum SyncReply {
     Exists,
     Body {
         bytes: StoreBytes,
+        etag: Option<String>,
     },
     Done,
     DavFailed {
@@ -395,51 +397,51 @@ impl<B: Blobs> Flow<B> {
                     .await
             }
             Upload => self.upload().await,
-            List | Download { .. } => {
+            List => {
                 let cfg = self.settings().await?;
-                let op = match cmd {
-                    List => DavOp::List,
-                    Download { name } => DavOp::Get { name },
-                    _ => unreachable!(),
-                };
-                dav_result(self.dav(&cfg, op).await?)
+                dav_result(self.dav(&cfg, DavOp::List).await?)
+            }
+            Download { name, etag } => {
+                let cfg = self.settings().await?;
+                let reply = self.dav(&cfg, DavOp::Get { name }).await?;
+                let named = matches!(&reply, SyncReply::Body { etag: given, .. } if *given == etag);
+                let mut result = dav_result(reply)?;
+                // Shown in any case, but it is not certain that it is the version that was named.
+                if result.status == StoreStatus::Saved && !named {
+                    result.status = StoreStatus::Conflict;
+                }
+                Ok(result)
             }
             Delete { name, etag } => {
                 let cfg = self.settings().await?;
-                self.delete_backup(&cfg, name, etag).await
+                let op = DavOp::Delete {
+                    name: name.clone(),
+                    etag: etag.clone(),
+                };
+                let reply = self.dav(&cfg, op).await?;
+                if !matches!(&reply, SyncReply::DavFailed { failure, .. } if failure == "CHANGED") {
+                    return dav_result(reply);
+                }
+                // Nothing was deleted. A listing that fails or leaves the file out proves no more.
+                let SyncReply::Listed { files } = self.dav(&cfg, DavOp::List).await? else {
+                    return dav_result(reply);
+                };
+                let files = json_value(&files)?;
+                let mut rows = files.as_array().into_iter().flatten();
+                let Some(mut row) = rows.find(|row| row["name"] == name).cloned() else {
+                    return dav_result(reply);
+                };
+                // Refused although it is the same version: this server cannot be asked for one.
+                // Without the tag the next attempt goes by name, or the file could never go.
+                if row["etag"].as_str() == etag.as_deref() {
+                    row["etag"] = Value::Null;
+                }
+                Ok(StoreResult {
+                    status: StoreStatus::Conflict,
+                    ..output(json!({"current":row}))
+                })
             }
         }
-    }
-    /// Deletes the version the user was shown, or tells what has its name now.
-    async fn delete_backup(
-        &self,
-        cfg: &Object,
-        name: String,
-        etag: Option<String>,
-    ) -> Result<StoreResult> {
-        let op = DavOp::Delete {
-            name: name.clone(),
-            etag: etag.clone(),
-        };
-        let reply = self.dav(cfg, op).await?;
-        if !matches!(&reply, SyncReply::DavFailed { failure, .. } if failure == "CHANGED") {
-            return dav_result(reply);
-        }
-        let SyncReply::Listed { files } = self.dav(cfg, DavOp::List).await? else {
-            return dav_result(reply);
-        };
-        let files = json_value(&files)?;
-        let mut rows = files.as_array().into_iter().flatten();
-        let Some(mut current) = rows.find(|row| row["name"] == name).cloned() else {
-            // Somebody else has deleted it.
-            return Ok(StoreStatus::Saved.into());
-        };
-        // Refused although it is the same version: this server cannot be asked for one. Without
-        // the tag the next attempt goes by name, or the file could never be deleted.
-        if current["etag"].as_str() == etag.as_deref() {
-            current["etag"] = Value::Null;
-        }
-        Ok(output(json!({"current":current})))
     }
     async fn dav(&self, cfg: &Object, op: DavOp) -> Result<SyncReply> {
         let url = cfg["url"].as_str().unwrap_or_default().trim();
@@ -560,8 +562,10 @@ impl<B: Blobs> Flow<B> {
 }
 fn dav_result(reply: SyncReply) -> Result<StoreResult> {
     match reply {
-        SyncReply::Body { bytes } if bytes.as_ref().len() > LIMIT => Ok(failure("TOO_LARGE", 0)),
-        SyncReply::Body { bytes } | SyncReply::Listed { files: bytes } => Ok(value(bytes)),
+        SyncReply::Body { bytes, .. } if bytes.as_ref().len() > LIMIT => {
+            Ok(failure("TOO_LARGE", 0))
+        }
+        SyncReply::Body { bytes, .. } | SyncReply::Listed { files: bytes } => Ok(value(bytes)),
         SyncReply::Done => Ok(StoreStatus::Saved.into()),
         SyncReply::DavFailed {
             failure: code,

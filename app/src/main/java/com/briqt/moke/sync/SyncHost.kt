@@ -88,7 +88,7 @@ internal class SyncHost(
                     }
                     SyncReply.Listed(files.toString().encodeToByteArray())
                 }
-                is DavOp.Get -> SyncReply.Body(client.download(op.name))
+                is DavOp.Get -> client.download(op.name).let { (bytes, etag) -> SyncReply.Body(bytes, etag) }
                 is DavOp.Create -> if (client.create(op.name, op.bytes)) SyncReply.Created else SyncReply.Exists
                 is DavOp.Delete -> { client.delete(op.name, op.etag); SyncReply.Done }
             }

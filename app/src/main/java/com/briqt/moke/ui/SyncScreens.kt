@@ -75,6 +75,7 @@ import com.briqt.moke.sync.RestoreCategory
 import com.briqt.moke.sync.RestoreMode
 import com.briqt.moke.sync.BackupPreview
 import com.briqt.moke.sync.BackupFile
+import com.briqt.moke.sync.Downloaded
 import com.briqt.moke.sync.SyncError
 import com.briqt.moke.sync.SyncOutcome
 import com.briqt.moke.sync.SyncSettings
@@ -445,7 +446,7 @@ private sealed interface Detail {
 @Composable
 fun BackupScreen(
     backup: RemoteBackup,
-    onDownload: suspend (String) -> SyncOutcome<ByteArray>,
+    onDownload: suspend (RemoteFile) -> SyncOutcome<Downloaded>,
     onDecrypt: suspend (ByteArray, String?) -> OpenOutcome,
     onRelease: (BackupFile) -> Unit,
     onPlan: suspend (BackupFile, Set<RestoreCategory>, RestoreMode) -> SyncOutcome<BackupPreview>,
@@ -467,7 +468,8 @@ fun BackupScreen(
     val scope = rememberCoroutineScope()
     // What is shown here, and so what may be deleted.
     var current by remember { mutableStateOf(backup) }
-    var replaced by remember { mutableStateOf(false) }
+    /** Why the last deletion left the file alone, although it did not fail. */
+    var kept by remember { mutableStateOf<Int?>(null) }
     var detail by remember { mutableStateOf<Detail>(Detail.Loading) }
     var attempt by remember { mutableIntStateOf(0) }
     var deleting by remember { mutableStateOf(false) }
@@ -481,9 +483,12 @@ fun BackupScreen(
         // Back from signing in to a network: this visit's result is still shown, nothing is downloaded again.
         if (run != null) return@LaunchedEffect
         detail = Detail.Loading
-        detail = when (val r = onDownload(current.name)) {
+        detail = when (val r = onDownload(current.file)) {
             is SyncOutcome.Failed -> Detail.Failed(r.error)
-            is SyncOutcome.Ok -> decryptToDetail(r.value, null, onDecrypt)
+            is SyncOutcome.Ok -> {
+                current = current.copy(file = r.value.file)
+                decryptToDetail(r.value.bytes, null, onDecrypt)
+            }
         }
     }
 
@@ -533,8 +538,10 @@ fun BackupScreen(
                         if (onStartRestore(plan)) detail = Detail.Loading
                     })
             }
-            if (replaced) InfoNote(stringResource(
-                if (current.file.etag != null) R.string.sync_delete_replaced else R.string.sync_delete_unverified), error = true)
+            kept?.let {
+                InfoNote(stringResource(it), error = true)
+                if (detail is Detail.Ready) InfoNote(stringResource(R.string.sync_delete_check))
+            }
             deleteError?.let { InfoNote(syncErrorText(it), error = true) }
             TextButton(onClick = { confirmDelete = true }, enabled = detail !is Detail.Loading && !deleting && busy == null, modifier = Modifier.padding(top = 12.dp).sizeIn(minHeight = 48.dp)) {
                 Text(stringResource(if (deleting) R.string.sync_deleting else R.string.sync_delete_backup), color = MaterialTheme.colorScheme.error)
@@ -552,13 +559,14 @@ fun BackupScreen(
                 confirmDelete = false
                 deleting = true
                 deleteError = null
+                kept = null
                 scope.launch {
                     when (val r = onDelete(current.file)) {
                         is SyncOutcome.Ok -> r.value?.let { now ->
                             (detail as? Detail.Ready)?.let { onRelease(it.bundle) }
                             detail = Detail.Loading
                             current = now
-                            replaced = true
+                            kept = if (now.file.etag != null) R.string.sync_delete_replaced else R.string.sync_delete_unverified
                             attempt++
                         } ?: onBack()
                         is SyncOutcome.Failed -> deleteError = r.error
