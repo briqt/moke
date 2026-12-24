@@ -76,9 +76,9 @@ fun <T> ReorderableGroups(
     // 外部数据变化时同步，拖动中不打断。
     LaunchedEffect(groups, dragged) { if (dragged == null) working = groups }
 
-    /** [places] are the keys of what [key] can change places with. */
-    fun handle(key: String, places: () -> List<String>, move: (from: Int, to: Int) -> Unit, drop: (moved: Boolean) -> Unit) =
-        Modifier.pointerInput(key) {
+    /** [places] are the keys of what [key] can change places with, in the group [of]. */
+    fun handle(key: String, of: String, places: () -> List<String>, move: (from: Int, to: Int) -> Unit, drop: (moved: Boolean) -> Unit) =
+        Modifier.pointerInput(key, of) {
             var travel = 0f
             fun end() { dragged = null; offset = Offset.Zero }
             detectDragGesturesAfterLongPress(
@@ -120,7 +120,7 @@ fun <T> ReorderableGroups(
                 item(key = key, span = { GridItemSpan(maxLineSpan) }) {
                     Box(lifted(key)) {
                         header(group, key == dragged, handle(
-                            key,
+                            key, group.key,
                             places = { working.map { headerKeyOf(it.key) } },
                             move = { from, to -> working = working.moved(from, to) },
                             drop = { reorderGroups(working.map { it.key }) },
@@ -133,7 +133,7 @@ fun <T> ReorderableGroups(
                 fun siblings() = working.first { it.key == group.key }.items
                 Box(lifted(key)) {
                     itemContent(item, key == dragged, handle(
-                        key,
+                        key, group.key,
                         places = { siblings().map(itemKey) },
                         move = { from, to ->
                             working = working.map { if (it.key == group.key) it.copy(items = it.items.moved(from, to)) else it }
