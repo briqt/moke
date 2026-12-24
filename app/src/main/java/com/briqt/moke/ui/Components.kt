@@ -78,6 +78,7 @@ import com.briqt.moke.data.KeyboardMode
 import com.briqt.moke.data.ScrollMode
 import com.briqt.moke.terminal.FontSpec
 import com.briqt.moke.ui.theme.MokeDimens
+import com.briqt.moke.ui.theme.LocalRaised
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.extra
 import androidx.compose.foundation.layout.ColumnScope
@@ -253,57 +254,10 @@ fun keyboardModeLabel(m: KeyboardMode): Int = when (m) {
     KeyboardMode.IME -> R.string.kbmode_ime
 }
 
-private fun keyboardModeDesc(m: KeyboardMode): Int = when (m) {
+internal fun keyboardModeDesc(m: KeyboardMode): Int = when (m) {
     KeyboardMode.SECURE -> R.string.kbmode_secure_desc
     KeyboardMode.STANDARD -> R.string.kbmode_standard_desc
     KeyboardMode.IME -> R.string.kbmode_ime_desc
-}
-
-/**
- * 键盘模式选择弹窗：三档带说明的单选。终端页 ⋮ 与设置页共用同一个，
- * 保证"在哪儿改都是同一个开关"。
- */
-/** 当前连接的临时滑动输入方式，选择后立即生效。 */
-@Composable
-fun ScrollModeDialog(
-    current: ScrollMode,
-    onPick: (ScrollMode) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    MokeDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.scroll_mode), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(
-                    stringResource(R.string.scroll_temporary),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(bottom = 8.dp),
-                )
-                ScrollMode.entries.forEach { m ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(MokeShapes.control).clickable { onPick(m) }
-                            .padding(vertical = 6.dp, horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = current == m, onClick = { onPick(m) })
-                        Column(Modifier.weight(1f).padding(start = 8.dp)) {
-                            Text(stringResource(scrollModeLabel(m)), style = MaterialTheme.typography.bodyLarge)
-                            if (m != ScrollMode.SMART) {
-                                Text(
-                                    stringResource(if (m == ScrollMode.WHEEL) R.string.scroll_wheel_description else R.string.scroll_arrows_description),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) } },
-    )
 }
 
 fun scrollModeLabel(m: ScrollMode): Int = when (m) {
@@ -312,6 +266,7 @@ fun scrollModeLabel(m: ScrollMode): Int = when (m) {
     ScrollMode.ARROWS -> R.string.scroll_mode_arrows
 }
 
+/** 键盘模式选择弹窗：三档带说明的单选。 */
 @Composable
 fun KeyboardModeDialog(
     current: KeyboardMode,
@@ -482,7 +437,7 @@ fun MokeSegmentedChoices(
             Box(
                 Modifier.weight(1f).fillMaxHeight()
                     .clip(RoundedCornerShape(start, end, end, start))
-                    .background(if (chosen) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface)
+                    .background(if (chosen) MaterialTheme.colorScheme.secondaryContainer else if (LocalRaised.current) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surface)
                     .selectable(chosen, enabled, androidx.compose.ui.semantics.Role.RadioButton) { onSelect(index) }
                     .heightIn(min = 40.dp).padding(horizontal = 6.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
@@ -604,7 +559,7 @@ internal fun TopBarTitle(text: String) {
 @Composable
 fun MokeButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, tonal: Boolean = false, content: @Composable RowScope.() -> Unit) {
     val colors = if (tonal) androidx.compose.material3.ButtonDefaults.buttonColors(
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest, contentColor = MaterialTheme.colorScheme.onSurface,
+        containerColor = if (LocalRaised.current) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest, contentColor = MaterialTheme.colorScheme.onSurface,
     ) else androidx.compose.material3.ButtonDefaults.buttonColors()
     androidx.compose.material3.Button(onClick, modifier, enabled, MokeShapes.button, colors, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 8.dp), content = content)
 }

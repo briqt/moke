@@ -38,10 +38,31 @@ internal class LanguageQueue(
 }
 
 
+/** The languages of the interface. Each is listed by its own name; one that is missing here falls back to English. */
+enum class Language(val tag: String, @StringRes val label: Int) {
+    ENGLISH("en", R.string.lang_en),
+    CHINESE_SIMPLIFIED("zh", R.string.lang_zh),
+    CHINESE_TRADITIONAL("zh-Hant", R.string.lang_zh_hant),
+    JAPANESE("ja", R.string.lang_ja),
+    KOREAN("ko", R.string.lang_ko),
+    SPANISH("es", R.string.lang_es),
+    PORTUGUESE("pt-BR", R.string.lang_pt),
+    FRENCH("fr", R.string.lang_fr),
+    GERMAN("de", R.string.lang_de),
+    ITALIAN("it", R.string.lang_it),
+    RUSSIAN("ru", R.string.lang_ru),
+    POLISH("pl", R.string.lang_pl),
+    TURKISH("tr", R.string.lang_tr),
+    INDONESIAN("id", R.string.lang_id);
+
+    companion object {
+        fun of(tag: String): Language? = entries.firstOrNull { it.tag == tag }
+    }
+}
+
 /**
  * 应用内语言切换（i18n）：用独立 SharedPreferences 存语言标签，[wrap] 在 attachBaseContext 时
- * 同步读取并包裹 Configuration。标签空串 = 跟随系统；"zh"/"en" = 强制该语言。切换后 Activity.recreate() 生效。
- * 资源：values（英文，默认/兜底）+ values-zh（中文）。
+ * 同步读取并包裹 Configuration。标签空串 = 跟随系统，其余见 [Language]。切换后 Activity.recreate() 生效。
  */
 object LocaleManager {
     private const val PREFS = "moke_locale"
@@ -70,7 +91,7 @@ object LocaleManager {
     }
 
     internal suspend fun restore(context: Context, tag: String?, expected: String): LanguageWrite =
-        queue(context).submit(tag?.takeIf { it == SYSTEM || it == EN || it == ZH }, expected).await()
+        queue(context).submit(tag?.takeIf { it == SYSTEM || Language.of(it) != null }, expected).await()
 
     internal suspend fun setTag(context: Context, tag: String) {
         check(queue(context).submit(tag).await() != LanguageWrite.FAILED)

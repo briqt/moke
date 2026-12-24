@@ -27,7 +27,13 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BasicAlertDialog
+import androidx.compose.material3.ProvideTextStyle
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.FlowRowScope
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.layout.layout
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -151,7 +157,7 @@ internal fun MokeSheet(
     }
 }
 
-/** A question over a page that is blurred behind it. */
+/** A question over a page that is blurred behind it: small, with its buttons in one line where they fit. */
 @Composable
 internal fun MokeDialog(
     onDismissRequest: () -> Unit,
@@ -162,15 +168,45 @@ internal fun MokeDialog(
     text: @Composable (() -> Unit)? = null,
     properties: DialogProperties = DialogProperties(),
 ) {
-    AlertDialog(
-        onDismissRequest = onDismissRequest,
-        confirmButton = { BlurBehind(); confirmButton() },
-        modifier = modifier,
-        dismissButton = dismissButton,
-        title = title?.let { { androidx.compose.material3.ProvideTextStyle(MaterialTheme.typography.titleMedium, it) } },
-        text = text?.let { { CompositionLocalProvider(LocalRaised provides true, content = it) } },
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        properties = properties,
+    DialogSurface(onDismissRequest, modifier, properties) {
+        if (title != null) ProvideTextStyle(MaterialTheme.typography.titleMedium, title)
+        if (text != null) Box(Modifier.weight(1f, fill = false)) {
+            CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant) {
+                ProvideTextStyle(MaterialTheme.typography.bodyMedium, text)
+            }
+        }
+        DialogButtons { dismissButton?.invoke(); confirmButton() }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun DialogSurface(
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    properties: DialogProperties = DialogProperties(),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    BasicAlertDialog(onDismissRequest, modifier.widthIn(min = 280.dp, max = 340.dp), properties) {
+        BlurBehind()
+        Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = MaterialTheme.colorScheme.onSurface) {
+            CompositionLocalProvider(LocalRaised provides true) {
+                Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+            }
+        }
+    }
+}
+
+/** They reach out a little, so that the last word ends where the text above does. */
+@Composable
+internal fun DialogButtons(content: @Composable FlowRowScope.() -> Unit) {
+    FlowRow(
+        Modifier.fillMaxWidth().layout { measurable, constraints ->
+            val out = 12.dp.roundToPx()
+            val placed = measurable.measure(constraints.copy(minWidth = 0, maxWidth = constraints.maxWidth + out))
+            layout(constraints.maxWidth, placed.height) { placed.placeRelative(constraints.maxWidth + out - placed.width, 0) }
+        },
+        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End), content = content,
     )
 }
 

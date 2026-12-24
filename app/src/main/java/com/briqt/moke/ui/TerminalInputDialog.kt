@@ -28,6 +28,7 @@ import com.briqt.moke.data.TelnetBackspace
 import com.briqt.moke.data.TelnetCharset
 import com.briqt.moke.ui.theme.MokeShapes
 
+/** How the keyboard and a swipe act in this session, chosen in place. */
 @Composable
 internal fun TerminalInputDialog(
     keyboardMode: KeyboardMode,
@@ -36,61 +37,40 @@ internal fun TerminalInputDialog(
     telnetCharset: TelnetCharset = TelnetCharset.UTF_8,
     telnetBackspace: TelnetBackspace = TelnetBackspace.DEL,
     onKeyboard: () -> Unit,
-    onKeyboardMode: () -> Unit,
-    onSwipeMode: () -> Unit,
-    onTelnetCharset: () -> Unit = {},
-    onTelnetBackspace: () -> Unit = {},
+    onKeyboardMode: (KeyboardMode) -> Unit,
+    onSwipeMode: (ScrollMode) -> Unit,
+    onTelnetCharset: (TelnetCharset) -> Unit = {},
+    onTelnetBackspace: (TelnetBackspace) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     MokeDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.terminal_input), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
+        title = { Text(stringResource(R.string.terminal_input)) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                InputOptionRow(title = stringResource(R.string.show_keyboard), onClick = onKeyboard)
-                InputOptionRow(
-                    title = stringResource(R.string.keyboard_mode),
-                    subtitle = stringResource(keyboardModeLabel(keyboardMode)),
-                    onClick = onKeyboardMode,
-                )
-                InputOptionRow(
-                    title = stringResource(R.string.scroll_mode),
-                    subtitle = stringResource(scrollModeLabel(swipeMode)),
-                    onClick = onSwipeMode,
-                )
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                InputChoice(R.string.keyboard_mode, KeyboardMode.entries, keyboardMode, ::keyboardModeLabel, stringResource(keyboardModeDesc(keyboardMode)), onKeyboardMode)
+                InputChoice(R.string.scroll_mode, ScrollMode.entries, swipeMode, ::scrollModeLabel, stringResource(when (swipeMode) {
+                    ScrollMode.SMART -> R.string.scroll_temporary
+                    ScrollMode.WHEEL -> R.string.scroll_wheel_description
+                    ScrollMode.ARROWS -> R.string.scroll_arrows_description
+                }), onSwipeMode)
                 if (isTelnet) {
-                    InputOptionRow(
-                        title = stringResource(R.string.field_telnet_charset),
-                        subtitle = stringResource(telnetCharsetLabel(telnetCharset)),
-                        onClick = onTelnetCharset,
-                    )
-                    InputOptionRow(
-                        title = stringResource(R.string.field_telnet_backspace),
-                        subtitle = stringResource(telnetBackspaceLabel(telnetBackspace)),
-                        onClick = onTelnetBackspace,
-                    )
+                    InputChoice(R.string.field_telnet_charset, TelnetCharset.entries, telnetCharset, ::telnetCharsetLabel, null, onTelnetCharset)
+                    InputChoice(R.string.field_telnet_backspace, TelnetBackspace.entries, telnetBackspace, ::telnetBackspaceLabel, stringResource(telnetBackspaceDesc(telnetBackspace)), onTelnetBackspace)
                 }
             }
         },
+        dismissButton = { TextButton(onClick = onKeyboard) { Text(stringResource(R.string.show_keyboard)) } },
         confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) } },
     )
 }
 
 @Composable
-private fun InputOptionRow(title: String, subtitle: String? = null, onClick: () -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .clip(MokeShapes.control)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
-        if (subtitle != null) {
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+private fun <T> InputChoice(title: Int, options: List<T>, chosen: T, label: (T) -> Int, note: String?, onPick: (T) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(stringResource(title), style = MaterialTheme.typography.bodySmall)
+        MokeSegmentedChoices(options.map { stringResource(label(it)) }, options.indexOf(chosen), { onPick(options[it]) })
+        if (note != null) Text(note, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -109,77 +89,6 @@ private fun telnetBackspaceDesc(b: TelnetBackspace): Int = when (b) {
     TelnetBackspace.CTRL_H -> R.string.telnet_backspace_ctrl_h_desc
 }
 
-@Composable
-internal fun TelnetCharsetDialog(
-    current: TelnetCharset,
-    onPick: (TelnetCharset) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    MokeDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.field_telnet_charset), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                TelnetCharset.entries.forEach { c ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clip(MokeShapes.control)
-                            .clickable { onPick(c) }
-                            .padding(vertical = 6.dp, horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = current == c, onClick = { onPick(c) })
-                        Text(
-                            stringResource(telnetCharsetLabel(c)),
-                            style = MaterialTheme.typography.bodyLarge,
-                            modifier = Modifier.weight(1f).padding(start = 8.dp),
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) } },
-    )
-}
-
-@Composable
-internal fun TelnetBackspaceDialog(
-    current: TelnetBackspace,
-    onPick: (TelnetBackspace) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    MokeDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.field_telnet_backspace), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                TelnetBackspace.entries.forEach { b ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(MokeShapes.control)
-                            .clickable { onPick(b) }
-                            .padding(vertical = 6.dp, horizontal = 4.dp),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        RadioButton(selected = current == b, onClick = { onPick(b) })
-                        Column(Modifier.weight(1f).padding(start = 8.dp, top = 12.dp)) {
-                            Text(stringResource(telnetBackspaceLabel(b)), style = MaterialTheme.typography.bodyLarge)
-                            Text(
-                                stringResource(telnetBackspaceDesc(b)),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) } },
-    )
-}
 
 @Composable
 internal fun TemporarySwipeHint(mode: ScrollMode, onAutomatic: () -> Unit, modifier: Modifier = Modifier) {

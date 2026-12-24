@@ -1,5 +1,7 @@
 package com.briqt.moke.ui
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.heading
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -10,7 +12,6 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialogDefaults
-import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -51,100 +52,62 @@ internal fun SessionCloseDialog(
     val cancelFocus = remember(target) { FocusRequester() }
     val scope = rememberCoroutineScope()
     val selection = target.selection
-    BasicAlertDialog(onDismissRequest = { if (!submitting) onDismiss() }) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = AlertDialogDefaults.shape,
-            color = AlertDialogDefaults.containerColor,
-            contentColor = AlertDialogDefaults.textContentColor,
-            tonalElevation = AlertDialogDefaults.TonalElevation,
+    DialogSurface(onDismissRequest = { if (!submitting) onDismiss() }) {
+        Text(stringResource(R.string.close_connection), style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+        Column(
+            Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            // The dialog supplies the bounded viewport. Scroll the whole surface content so a
-            // wrapped footer cannot consume the body's height or leave its own actions clipped.
-            Column(
-                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
-            ) {
+            Text(stringResource(R.string.tmux_target, target.targetLabel), style = MaterialTheme.typography.bodySmall)
+            Text(selection?.session?.name ?: target.title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                stringResource(when {
+                    selection != null -> R.string.tmux_close_message
+                    target.unknown -> R.string.tmux_close_unknown
+                    else -> R.string.session_close_plain_message
+                }),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            if (selection != null && target.otherClients > 0) {
                 Text(
-                    stringResource(R.string.close_connection),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = AlertDialogDefaults.titleContentColor,
+                    pluralStringResource(R.plurals.tmux_close_other_clients, target.otherClients, target.otherClients),
+                    style = MaterialTheme.typography.bodySmall,
                 )
-                Column(
-                    Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(stringResource(R.string.tmux_target, target.targetLabel), style = MaterialTheme.typography.bodySmall)
-                    Text(selection?.session?.name ?: target.title, style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        stringResource(when {
-                            selection != null -> R.string.tmux_close_message
-                            target.unknown -> R.string.tmux_close_unknown
-                            else -> R.string.session_close_plain_message
-                        }),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    if (selection != null && target.otherClients > 0) {
-                        Text(
-                            pluralStringResource(R.plurals.tmux_close_other_clients, target.otherClients, target.otherClients),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    if (failed || state.message != null) {
-                        InfoNote(state.message ?: stringResource(R.string.tmux_action_failed), error = true, modifier = Modifier.padding(top = 4.dp))
-                    }
-                }
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, androidx.compose.ui.Alignment.End),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    TextButton(
-                        onClick = onDismiss,
-                        enabled = !submitting,
-                        modifier = Modifier.focusRequester(cancelFocus).sizeIn(minWidth = 48.dp, minHeight = 48.dp),
-                    ) {
-                        Text(stringResource(R.string.action_cancel))
-                    }
-                    // Request inside the dialog composition, after the Cancel focus node is attached.
-                    LaunchedEffect(target) { cancelFocus.requestFocus() }
-                    if (selection == null && target.unknown) {
-                        TextButton(
-                            onClick = { onRefresh?.invoke() },
-                            enabled = onRefresh != null && !submitting && !state.busy,
-                            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
-                        ) {
-                            Text(stringResource(R.string.action_refresh))
-                        }
-                    }
-                    TextButton(
-                        onClick = onDisconnect,
-                        enabled = !submitting,
-                        modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
-                    ) {
-                        Text(stringResource(R.string.session_disconnect))
-                    }
-                    if (selection != null) {
-                        TextButton(
-                            enabled = !submitting && state.canManage,
-                            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
-                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                            onClick = {
-                                if (!submitting) {
-                                    submitting = true
-                                    failed = false
-                                    scope.launch {
-                                        try {
-                                            completeTmuxUiAction({ onEnd(selection) }, onDisconnect, { failed = true })
-                                        } finally { submitting = false }
-                                    }
-                                }
-                            },
-                        ) {
-                            Text(stringResource(if (submitting) R.string.action_working else R.string.tmux_kill))
-                        }
-                    }
+            }
+            if (failed || state.message != null) {
+                InfoNote(state.message ?: stringResource(R.string.tmux_action_failed), error = true, modifier = Modifier.padding(top = 4.dp))
+            }
+        }
+        DialogButtons {
+            TextButton(onClick = onDismiss, enabled = !submitting, modifier = Modifier.focusRequester(cancelFocus)) {
+                Text(stringResource(R.string.action_cancel))
+            }
+            // Request inside the dialog composition, after the Cancel focus node is attached.
+            LaunchedEffect(target) { cancelFocus.requestFocus() }
+            if (selection == null && target.unknown) {
+                TextButton(onClick = { onRefresh?.invoke() }, enabled = onRefresh != null && !submitting && !state.busy) {
+                    Text(stringResource(R.string.action_refresh))
                 }
             }
+            if (selection != null) TextButton(
+                enabled = !submitting && state.canManage,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                onClick = {
+                    if (!submitting) {
+                        submitting = true
+                        failed = false
+                        scope.launch {
+                            try {
+                                completeTmuxUiAction({ onEnd(selection) }, onDisconnect, { failed = true })
+                            } finally { submitting = false }
+                        }
+                    }
+                },
+            ) {
+                Text(stringResource(if (submitting) R.string.action_working else R.string.tmux_kill))
+            }
+            // What leaves the most intact is the one that stands out.
+            MokeButton(onClick = onDisconnect, enabled = !submitting, tonal = true) { Text(stringResource(R.string.session_disconnect)) }
         }
     }
 }

@@ -255,11 +255,7 @@ fun TerminalScreen(
     var showAttachmentSources by remember(ts) { mutableStateOf(false) }
     val forwardEntries by (ts.forwards?.entries ?: NO_FORWARDS).collectAsState()
     // 键盘模式选择弹窗 / 关闭会话二次确认弹窗。
-    var showKeyboardModeDialog by remember(ts.id) { mutableStateOf(false) }
     var showInputDialog by remember(ts.id) { mutableStateOf(false) }
-    var showSwipeDialog by remember(ts.id) { mutableStateOf(false) }
-    var showTelnetCharsetDialog by remember(ts.id) { mutableStateOf(false) }
-    var showTelnetBackspaceDialog by remember(ts.id) { mutableStateOf(false) }
     val telnetCharset by ts.telnetCharset.collectAsState()
     val telnetBackspace by ts.telnetBackspace.collectAsState()
     var swipeMode by remember(ts.id) { mutableStateOf(ScrollMode.SMART) }
@@ -356,8 +352,8 @@ fun TerminalScreen(
     val imeVisible = WindowInsets.isImeVisible
     val imeInset = (WindowInsets.ime.getBottom(LocalDensity.current) -
         WindowInsets.navigationBars.getBottom(LocalDensity.current)).coerceAtLeast(0)
-    val dialogOpen = covered || showTitleDialog || showKeyboardModeDialog ||
-        showInputDialog || showSwipeDialog || showTelnetCharsetDialog || showTelnetBackspaceDialog ||
+    val dialogOpen = covered || showTitleDialog ||
+        showInputDialog ||
         closeTarget != null || showNewTmux
     fun putKeyboardAway() {
         if (imeVisible) onKeyboardAway(true)
@@ -1099,43 +1095,11 @@ fun TerminalScreen(
             telnetCharset = telnetCharset,
             telnetBackspace = telnetBackspace,
             onKeyboard = { showInputDialog = false; controller.showKeyboard() },
-            onKeyboardMode = { showInputDialog = false; showKeyboardModeDialog = true },
-            onSwipeMode = { showInputDialog = false; showSwipeDialog = true },
-            onTelnetCharset = { showInputDialog = false; showTelnetCharsetDialog = true },
-            onTelnetBackspace = { showInputDialog = false; showTelnetBackspaceDialog = true },
+            onKeyboardMode = onKeyboardMode,
+            onSwipeMode = { swipeMode = it; view.setMokeScrollMode(it.ordinal) },
+            onTelnetCharset = ts::setTelnetCharset,
+            onTelnetBackspace = ts::setTelnetBackspace,
             onDismiss = { showInputDialog = false },
-        )
-    }
-    if (showTelnetCharsetDialog) {
-        TelnetCharsetDialog(
-            current = telnetCharset,
-            onPick = { ts.setTelnetCharset(it); showTelnetCharsetDialog = false },
-            onDismiss = { showTelnetCharsetDialog = false },
-        )
-    }
-    if (showTelnetBackspaceDialog) {
-        TelnetBackspaceDialog(
-            current = telnetBackspace,
-            onPick = { ts.setTelnetBackspace(it); showTelnetBackspaceDialog = false },
-            onDismiss = { showTelnetBackspaceDialog = false },
-        )
-    }
-    if (showSwipeDialog) {
-        ScrollModeDialog(
-            current = swipeMode,
-            onPick = {
-                swipeMode = it
-                view.setMokeScrollMode(it.ordinal)
-                showSwipeDialog = false
-            },
-            onDismiss = { showSwipeDialog = false },
-        )
-    }
-    if (showKeyboardModeDialog) {
-        KeyboardModeDialog(
-            current = keyboardMode,
-            onPick = { onKeyboardMode(it); showKeyboardModeDialog = false },
-            onDismiss = { showKeyboardModeDialog = false },
         )
     }
 
@@ -1495,11 +1459,9 @@ internal fun TerminalTopBarOverflowMenu(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        // offset 把菜单右缘推到贴近屏幕右侧（抵消锚点内边距造成的缝隙）。
         MokeDropdownMenu(
             expanded = menuOpen,
             onDismissRequest = ::closeMenu,
-            offset = androidx.compose.ui.unit.DpOffset(x = 8.dp, y = 0.dp),
         ) {
             val activePasteSession = pasteSession
             val popupView = LocalView.current

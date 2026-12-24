@@ -50,6 +50,7 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.RadioButton
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ShortNavigationBar
@@ -93,6 +94,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.PaddingValues
+import com.briqt.moke.Language
 import com.briqt.moke.LocaleManager
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.projectHosts
@@ -1123,11 +1125,7 @@ private fun SettingsMenuContent(
         else -> pluralStringResource(R.plurals.menu_keys_summary, availableKeys.size, availableKeys.size)
     }
     val langTag = LocaleManager.currentTag(context)
-    val langLabel = when (langTag) {
-        LocaleManager.ZH -> stringResource(R.string.lang_zh)
-        LocaleManager.EN -> stringResource(R.string.lang_en)
-        else -> stringResource(R.string.lang_system)
-    }
+    val langLabel = stringResource(Language.of(langTag)?.label ?: R.string.lang_system)
     CenteredScrollColumn(contentPadding = padding, innerPadding = PaddingValues(start = RowSide, end = RowSide, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
         if (startedOver) {
             Column(horizontalAlignment = Alignment.End) {
@@ -1190,24 +1188,20 @@ private fun SettingsMenuContent(
 /** 语言选择弹窗：跟随系统 / 中文 / English。 */
 @Composable
 private fun LanguageDialog(current: String, onDismiss: () -> Unit, onPick: (String) -> Unit) {
-    val options = listOf(
-        LocaleManager.SYSTEM to stringResource(R.string.lang_system),
-        LocaleManager.ZH to stringResource(R.string.lang_zh),
-        LocaleManager.EN to stringResource(R.string.lang_en),
-    )
+    val options = listOf(LocaleManager.SYSTEM to stringResource(R.string.lang_system)) + Language.entries.map { it.tag to stringResource(it.label) }
     MokeDialog(
         onDismissRequest = onDismiss,
-        // 标题收小（默认 headlineSmall 偏大、留白多），选项占满宽度、字号提到 bodyLarge，减少空旷感。
-        title = { Text(stringResource(R.string.menu_language), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
+        title = { Text(stringResource(R.string.menu_language)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 options.forEach { (tag, label) ->
                     Row(
-                        modifier = Modifier.fillMaxWidth().clip(MokeShapes.control).clickable { onPick(tag) }.padding(vertical = 8.dp, horizontal = 4.dp),
+                        modifier = Modifier.fillMaxWidth().clip(MokeShapes.control)
+                            .selectable(current == tag, role = androidx.compose.ui.semantics.Role.RadioButton) { onPick(tag) }.heightIn(min = 46.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        RadioButton(selected = current == tag, onClick = { onPick(tag) })
-                        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f).padding(start = 8.dp))
+                        RadioButton(selected = current == tag, onClick = null)
+                        Text(label, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f).padding(start = 12.dp))
                     }
                 }
             }

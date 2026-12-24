@@ -3,6 +3,7 @@ package com.briqt.moke.sync
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.*
 import androidx.test.core.app.ApplicationProvider
+import com.briqt.moke.Language
 import com.briqt.moke.LocaleManager
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.StoreStatus
@@ -58,7 +59,7 @@ class SyncPreferencesTest {
     @Test fun failedFontNormalizationCannotCommitPreferencesOrLanguage(): Unit = runBlocking {
         withTimeout(5000) {
             val old = LocaleManager.currentTag(app)
-            val next = if (old == LocaleManager.EN) LocaleManager.ZH else LocaleManager.EN
+            val next = if (old == Language.ENGLISH.tag) Language.JAPANESE.tag else Language.ENGLISH.tag
             try {
                 val result = restore("""{"primary_font_id":{"t":"s","v":"missing"}}""", next)
                 assertEquals(StoreStatus.IO, result.preferences)

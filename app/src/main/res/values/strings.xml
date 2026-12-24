@@ -145,8 +145,6 @@
 
     <!-- 语言选择 -->
     <string name="lang_system">System default</string>
-    <string name="lang_zh">中文</string>
-    <string name="lang_en">English</string>
 
     <!-- 主机编辑 -->
     <string name="host_edit_title">Edit host</string>
@@ -199,7 +197,6 @@
     <string name="keys_section_symbols">Symbols</string>
     <string name="keys_section_fn">Function</string>
     <string name="keys_section_ctrl">Control</string>
-    <string name="composer_title">Text</string>
     <string name="composer_clear">Clear</string>
     <string name="composer_send">Insert</string>
     <string name="composer_send_enter">Send</string>
@@ -400,12 +397,12 @@
 
     <!-- 终端软键盘模式 -->
     <string name="keyboard_mode">Keyboard mode</string>
-    <string name="kbmode_secure">Character mode</string>
+    <string name="kbmode_secure">Character</string>
     <string name="kbmode_secure_desc">No suggestions or corrections</string>
     <string name="kbmode_standard">Standard</string>
     <string name="kbmode_standard_desc">Works with most keyboards</string>
-    <string name="kbmode_ime">IME first</string>
-    <string name="kbmode_ime_desc">For typing Chinese</string>
+    <string name="kbmode_ime">IME</string>
+    <string name="kbmode_ime_desc">For Chinese, Japanese and Korean input</string>
 
     <!-- 关闭会话二次确认 -->
     <string name="menu_confirm_close">Ask before closing</string>
@@ -437,8 +434,8 @@
     <string name="scroll_jump_bottom">Jump to latest</string>
     <string name="scroll_mode">Swipe behavior</string>
     <string name="scroll_mode_smart">Automatic</string>
-    <string name="scroll_mode_wheel">Send wheel events</string>
-    <string name="scroll_mode_arrows">Send arrow keys</string>
+    <string name="scroll_mode_wheel">Wheel</string>
+    <string name="scroll_mode_arrows">Arrow keys</string>
     <string name="include_prerelease">Include pre-releases</string>
     <string name="github_repo">GitHub repository</string>
 

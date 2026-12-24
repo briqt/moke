@@ -139,8 +139,6 @@
 
     <!-- 语言选择 -->
     <string name="lang_system">跟随系统</string>
-    <string name="lang_zh">中文</string>
-    <string name="lang_en">English</string>
 
     <!-- 主机编辑 -->
     <string name="host_edit_title">编辑主机</string>
@@ -193,7 +191,6 @@
     <string name="keys_section_symbols">符号</string>
     <string name="keys_section_fn">功能键</string>
     <string name="keys_section_ctrl">控制键</string>
-    <string name="composer_title">文本</string>
     <string name="composer_clear">清空</string>
     <string name="composer_send">填入</string>
     <string name="composer_send_enter">发送</string>
@@ -392,12 +389,12 @@
 
     <!-- 终端软键盘模式 -->
     <string name="keyboard_mode">键盘模式</string>
-    <string name="kbmode_secure">字符模式</string>
+    <string name="kbmode_secure">字符</string>
     <string name="kbmode_secure_desc">不联想，不纠错</string>
     <string name="kbmode_standard">标准</string>
     <string name="kbmode_standard_desc">适合多数输入法</string>
-    <string name="kbmode_ime">输入法优先</string>
-    <string name="kbmode_ime_desc">适合输入中文</string>
+    <string name="kbmode_ime">输入法</string>
+    <string name="kbmode_ime_desc">适合输入中文、日文和韩文</string>
 
     <!-- 关闭会话二次确认 -->
     <string name="menu_confirm_close">关闭前询问</string>
@@ -429,8 +426,8 @@
     <string name="scroll_jump_bottom">跳到底部</string>
     <string name="scroll_mode">滑动方式</string>
     <string name="scroll_mode_smart">自动</string>
-    <string name="scroll_mode_wheel">发送滚轮</string>
-    <string name="scroll_mode_arrows">发送方向键</string>
+    <string name="scroll_mode_wheel">滚轮</string>
+    <string name="scroll_mode_arrows">方向键</string>
     <string name="include_prerelease">包含预览版</string>
     <string name="github_repo">GitHub 仓库</string>
 
