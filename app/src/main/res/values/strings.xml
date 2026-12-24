@@ -490,7 +490,7 @@
     <string name="font_delete_title">Delete font</string>
     <string name="font_delete_confirm">Delete “%1$s”? To use it again, download or import it again.</string>
     <string name="action_clear_fingerprint">Clear</string>
-    <string name="reset_default_confirm">The terminal\'s font, size, spacing, color scheme and cursor will be reset. The app theme and wallpaper colors stay as they are.</string>
+    <string name="reset_default_confirm">The terminal\'s font, size, spacing, color scheme and cursor will be reset. The app\'s theme and tone stay as they are.</string>
     <!-- 终端链接操作条 -->
     <string name="terminal_preview_unavailable">This session can\'t preview the file.</string>
     <string name="terminal_preview_other_server">The server\'s host key differs from the one this session connected with, so it may be another server. The file wasn\'t opened. To view it, open a new session.</string>

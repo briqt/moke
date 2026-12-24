@@ -481,7 +481,7 @@
     <string name="font_delete_title">删除字体</string>
     <string name="font_delete_confirm">删除「%1$s」？再次使用时需重新下载或导入。</string>
     <string name="action_clear_fingerprint">清除</string>
-    <string name="reset_default_confirm">终端的字体、字号、间距、配色和光标将恢复默认。应用主题和壁纸取色不变。</string>
+    <string name="reset_default_confirm">终端的字体、字号、间距、配色和光标将恢复默认。应用的主题和色调不变。</string>
     <!-- 终端链接操作条 -->
     <string name="terminal_preview_unavailable">当前会话无法预览此文件。</string>
     <string name="terminal_preview_other_server">服务器的主机密钥与此会话连接时不同，可能不是同一台服务器，文件未打开。如需查看，请新建会话。</string>

@@ -113,7 +113,7 @@ fun ForwardPanel(
                 }
         }
     }
-    val add: @Composable () -> Unit = { PanelFoot { PanelAction(MokeIcons.Add, stringResource(R.string.fwd_add)) { adding = true } } }
+    val add: @Composable () -> Unit = { PanelFoot { PanelAction(MokeIcons.Add, stringResource(R.string.fwd_add_title)) { adding = true } } }
     if (sheet) MokeSheet(onDismissRequest = onDismiss) {
         Text(
             stringResource(R.string.fwd_title), style = MaterialTheme.typography.titleMedium,

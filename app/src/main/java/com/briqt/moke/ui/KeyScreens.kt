@@ -650,8 +650,8 @@ fun KeyEditScreen(
                         modifier = Modifier.editorTarget(targets[2]),
                     )
                 }
-                TextButton(
-                    onClick = {
+                NavRow(MokeIcons.Upload, stringResource(R.string.key_replace_private), onClick = {
+                    if (!submitting) {
                         replacingKey = true
                         replaceMode = KeyCreateMode.IMPORT
                         algorithm = KeyGenAlgorithm.ED25519
@@ -659,12 +659,8 @@ fun KeyEditScreen(
                         passphrase = ""
                         parseError = null
                         fileError = null
-                    },
-                    enabled = !submitting,
-                    contentPadding = PaddingValues(horizontal = 4.dp),
-                ) {
-                    Text(stringResource(R.string.key_replace_private))
-                }
+                    }
+                })
             } else if (editing && replacingKey) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -777,13 +773,7 @@ fun KeyEditScreen(
             }
 
             if (editing) {
-                TextButton(
-                    onClick = { confirmDelete = true },
-                    enabled = !submitting,
-                    contentPadding = PaddingValues(horizontal = 4.dp),
-                ) {
-                    Text(stringResource(R.string.key_delete), color = MaterialTheme.colorScheme.error)
-                }
+                RemoveRow(stringResource(R.string.key_delete), !submitting) { confirmDelete = true }
             }
         }
     }
