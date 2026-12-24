@@ -17,6 +17,14 @@ use zeroize::Zeroizing;
 use crate::{Credential, Hop, IoKind, SshError, TailscaleAuthKind, session::Stop};
 
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
+/// How many rounds of one conversation the saved password answers. A server
+/// may ask for it twice; one that still asks after that does not take it, and
+/// may lock the account or the address for trying on.
+const PASSWORD_ROUNDS: usize = 2;
+/// How many rounds of one conversation may ask something. Rounds that only
+/// tell something do not count: a server may send them while it waits for an
+/// approval, and the time for signing in limits them.
+const QUESTION_ROUNDS: usize = 32;
 
 /// Lives only on the connection attempt, never on the authenticated session.
 pub(crate) struct Authentication {
@@ -208,21 +216,29 @@ async fn authenticate_password<H: Handler>(
     let mut request = handle
         .authenticate_keyboard_interactive_start(user, None)
         .await?;
+    let (mut password_rounds, mut question_rounds) = (0, 0);
     loop {
         match request {
             Challenge::Success => return Ok(()),
             Challenge::Failure { .. } => return Err(SshError::AuthFailed),
             Challenge::InfoRequest { prompts, .. } => {
-                let answers = prompts
+                let mut asks_password = false;
+                let answers: Vec<_> = prompts
                     .into_iter()
                     .map(|p| {
                         if password_prompt(&p.prompt, p.echo) {
+                            asks_password = true;
                             password.clone()
                         } else {
                             String::new()
                         }
                     })
                     .collect();
+                password_rounds += usize::from(asks_password);
+                question_rounds += usize::from(!answers.is_empty());
+                if password_rounds > PASSWORD_ROUNDS || question_rounds > QUESTION_ROUNDS {
+                    return Err(SshError::AuthFailed);
+                }
                 request = handle
                     .authenticate_keyboard_interactive_respond(answers)
                     .await?;
@@ -248,6 +264,9 @@ fn password_prompt(prompt: &str, echo: bool) -> bool {
         || stem.contains("Password for ")
         || stem.contains("password for ")
 }
+
+#[cfg(test)]
+mod replies;
 
 #[cfg(test)]
 mod tests {
