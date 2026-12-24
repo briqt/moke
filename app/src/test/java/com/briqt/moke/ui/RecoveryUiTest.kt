@@ -693,6 +693,7 @@ class RecoveryUiTest {
         steps({
             HostEditScreen(initial = host, allHosts = emptyList(), onSave = { error("Unexpected save") }, onCancel = {}, savedFingerprint = { "SHA256:saved" })
         }) { rendered ->
+            rendered().tap(R.string.host_more_options)
             rendered().tap(R.string.hostkey_clear)
             val question = app.getString(R.string.hostkey_clear_confirm, "server:22 · " + app.getString(R.string.network_missing_option))
             assertTrue(rendered().any { it.text() == question })

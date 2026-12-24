@@ -225,50 +225,47 @@ fun SyncScreen(
             settings == null -> SyncEmpty(padding, onSetup)
             else -> CenteredScrollColumn(
                 contentPadding = padding,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 NavRow(MokeIcons.Cloud, "WebDAV",
                     listOfNotNull(settings.webDav.username.takeIf { it.isNotBlank() }, settings.webDav.url.toHttpUrlOrNull()?.host).joinToString(" · "),
                     onClick = onSetup)
-                MokeButton(onClick = {
-                        uploading = true
-                        uploadNote = null
-                        uploadError = null
-                        scope.launch {
-                            when (val r = onUpload()) {
-                                is SyncOutcome.Ok -> { uploadNote = r.value to true; reload++ }
-                                is SyncOutcome.Failed -> uploadError = r.error
-                            }
-                            uploading = false
+                fun upload() {
+                    if (uploading || listing is Listing.Loading) return
+                    uploading = true
+                    uploadNote = null
+                    uploadError = null
+                    scope.launch {
+                        when (val r = onUpload()) {
+                            is SyncOutcome.Ok -> { uploadNote = r.value to true; reload++ }
+                            is SyncOutcome.Failed -> uploadError = r.error
                         }
-                    },
-                    enabled = !uploading && listing !is Listing.Loading,
-                    modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 48.dp),
-                ) {
-                    if (uploading) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Text(stringResource(R.string.sync_uploading), modifier = Modifier.padding(start = 8.dp))
-                    } else Text(stringResource(R.string.sync_upload))
+                        uploading = false
+                    }
                 }
-                uploadError?.let { InfoNote(syncErrorText(it), error = true) }
+                ListRow(
+                    mark = { if (uploading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else RowGlyph(MokeIcons.Upload) },
+                    title = stringResource(if (uploading) R.string.sync_uploading else R.string.sync_upload),
+                    subtitle = null,
+                    onClick = ::upload,
+                )
+                uploadError?.let { InfoNote(syncErrorText(it), Modifier.padding(horizontal = RowPad, vertical = 6.dp), error = true) }
                 uploadNote?.let { (name, _) ->
                     val parsed = BackupName.parse(name)
-                    InfoNote(stringResource(R.string.sync_uploaded, parsed?.let { backupSubtitle(RemoteBackup(com.briqt.moke.sync.RemoteFile(name, 0, null), it)) } ?: name))
+                    InfoNote(stringResource(R.string.sync_uploaded, parsed?.let { backupSubtitle(RemoteBackup(com.briqt.moke.sync.RemoteFile(name, 0, null), it)) } ?: name), Modifier.padding(horizontal = RowPad, vertical = 6.dp))
                 }
                 SectionHeader(stringResource(R.string.sync_backups))
                 when (val l = listing) {
-                    Listing.Loading -> Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 16.dp)) {
+                    Listing.Loading -> Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = RowPad, vertical = 6.dp)) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         Text(stringResource(R.string.sync_loading), style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 12.dp))
                     }
                     is Listing.Failed -> {
-                        InfoNote(syncErrorText(l.error), error = true)
+                        InfoNote(syncErrorText(l.error), Modifier.padding(horizontal = RowPad, vertical = 6.dp), error = true)
                         TextButton(onClick = { reload++ }) { Text(stringResource(R.string.action_retry)) }
                     }
                     is Listing.Ready -> if (l.items.isEmpty()) {
-                        Text(stringResource(R.string.sync_no_backups), style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
+                        RowsNote(stringResource(R.string.sync_no_backups))
                     } else {
                         Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                             l.items.forEachIndexed { i, b ->
@@ -395,7 +392,7 @@ fun WebDavEditScreen(
         CenteredScrollColumn(
             contentPadding = padding,
             extraContainerModifier = Modifier.consumeWindowInsets(padding).imePadding(),
-            innerPadding = PaddingValues(16.dp),
+            innerPadding = FormPadding,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             FormTextField(url, { url = it }, stringResource(R.string.webdav_url), error = urlError, submitted = submitted,
@@ -518,11 +515,12 @@ fun BackupScreen(
         CenteredScrollColumn(
             contentPadding = padding,
             extraContainerModifier = Modifier.consumeWindowInsets(padding).imePadding(),
+            innerPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             backupSubtitle(current)?.let {
                 Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp))
+                    modifier = Modifier)
             }
             if (run != null) {
                 val result = run.result

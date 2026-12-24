@@ -56,7 +56,6 @@ import com.briqt.moke.terminal.TerminalThemes
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.Tone
 import com.briqt.moke.ui.theme.hasWallpaperColors
-import androidx.compose.foundation.layout.PaddingValues
 import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeShapes
 import com.termux.view.TerminalView
@@ -203,8 +202,6 @@ fun AppearanceScreen(
             CompositionLocalProvider(LocalTextStyle provides MaterialTheme.typography.bodyMedium) {
                 CenteredScrollColumn(
                     modifier = controlsModifier,
-                    verticalArrangement = Arrangement.spacedBy(0.dp),
-                    innerPadding = PaddingValues(start = RowSide, end = RowSide, bottom = 24.dp),
                 ) {
                 // 「界面」= 应用自身的明暗与取色；与下方「配色」（终端调色板）分成两个分区，避免混淆。
                 SectionHeader(stringResource(R.string.section_ui))

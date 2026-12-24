@@ -116,7 +116,8 @@ class ResourceConsistencyTest {
     }
 
     @Test fun `names of protocols and products are not translated`() {
-        val names = listOf("SSH", "mosh", "tmux", "SFTP", "Telnet", "Tailscale", "WebDAV", "OpenSSH", "Moke Terminal")
+        // "SSH key" is just a key in some languages.
+        val names = listOf("mosh", "tmux", "SFTP", "Telnet", "Tailscale", "WebDAV", "OpenSSH", "Moke Terminal")
         fun names(resource: Resource) = names.filter { name -> resource.values.values.any { Regex("(?<![A-Za-z])${Regex.escape(name)}(?![A-Za-z])").containsMatchIn(it) } }
         val english = language("values")
         for (tag in translations.keys) for ((key, text) in language("values-$tag"))

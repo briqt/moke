@@ -171,7 +171,6 @@ fun TerminalSettingsScreen(
     ) { padding ->
         CenteredScrollColumn(
             contentPadding = padding,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             SectionHeader(stringResource(R.string.section_input_scrolling))
             SettingsGroup {

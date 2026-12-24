@@ -152,6 +152,9 @@ fun fontCapabilityBadges(
 internal val RowSide = 6.dp
 internal val RowPad = 14.dp
 internal val RowIcon = 20.dp
+/** Around a page of rows, and around a form, whose fields have a ground of their own. */
+internal val RowsPadding = androidx.compose.foundation.layout.PaddingValues(start = RowSide, end = RowSide, bottom = 24.dp)
+internal val FormPadding = androidx.compose.foundation.layout.PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 24.dp)
 private val RowIconTextGap = 14.dp
 private val RowOneLine = 48.dp
 private val RowTwoLines = 56.dp
@@ -495,6 +498,12 @@ fun InfoNote(text: String, modifier: Modifier = Modifier, error: Boolean = false
         )
         Text(text, style = MaterialTheme.typography.bodySmall, color = color)
     }
+}
+
+/** What there is to say about the rows above it. */
+@Composable
+internal fun RowsNote(text: String, modifier: Modifier = Modifier) {
+    Text(text, modifier.padding(horizontal = RowPad, vertical = 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 /** 朱砂提示圆点：直接采用 M3 官方 6dp 无字 Badge（确保在 BadgedBox 内命中右上角 6dp 标准圆点锚位，不触发大胶囊内缩）。 */

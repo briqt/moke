@@ -104,9 +104,9 @@ fun CenteredScrollColumn(
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     extraContainerModifier: Modifier = Modifier,
-    innerPadding: PaddingValues = PaddingValues(12.dp),
+    innerPadding: PaddingValues = RowsPadding,
     maxWidth: Dp = MokeDimens.contentMaxWidth,
-    verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(12.dp),
+    verticalArrangement: Arrangement.Vertical = Arrangement.Top,
     scrollState: ScrollState = rememberScrollState(),
     content: @Composable ColumnScope.() -> Unit,
 ) {

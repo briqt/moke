@@ -155,7 +155,6 @@ fun KeysScreen(
             } else {
                 CenteredScrollColumn(
                     contentPadding = padding,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     deleteFailure?.let {
                         InfoNote(stringResource(storeFailureMessage(it)), error = true)
@@ -582,8 +581,8 @@ fun KeyEditScreen(
         CenteredScrollColumn(
             contentPadding = padding,
             extraContainerModifier = Modifier.consumeWindowInsets(padding).imePadding(),
-            innerPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            innerPadding = FormPadding,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Column(modifier = Modifier.editorTarget(targets[3])) {
                 failure?.takeUnless {

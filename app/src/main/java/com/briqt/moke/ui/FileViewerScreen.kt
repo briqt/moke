@@ -892,7 +892,7 @@ internal fun ViewerErrorState(
     onRetry: () -> Unit,
     onRecover: (NetworkRecovery) -> Unit,
 ) {
-    CenteredScrollColumn(maxWidth = 420.dp) {
+    CenteredScrollColumn(maxWidth = 420.dp, innerPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Surface(
             color = MaterialTheme.colorScheme.surface,
             shape = MokeShapes.card,
@@ -950,7 +950,7 @@ private fun ViewerLoadingState(loadedBytes: Long, totalBytes: Long, onCancel: ()
         return
     }
     val fraction = (loadedBytes.toDouble() / totalBytes).coerceIn(0.0, 1.0).toFloat()
-    CenteredScrollColumn(maxWidth = 360.dp) {
+    CenteredScrollColumn(maxWidth = 360.dp, innerPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -992,7 +992,7 @@ private fun FileMetadataInfoCard(
             .format(Date(snapshot.mtime * 1000))
     } else ""
 
-    CenteredScrollColumn(maxWidth = 420.dp) {
+    CenteredScrollColumn(maxWidth = 420.dp, innerPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Surface(
             color = MaterialTheme.colorScheme.surface,
             shape = MokeShapes.card,

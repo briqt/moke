@@ -1126,7 +1126,7 @@ private fun SettingsMenuContent(
     }
     val langTag = LocaleManager.currentTag(context)
     val langLabel = stringResource(Language.of(langTag)?.label ?: R.string.lang_system)
-    CenteredScrollColumn(contentPadding = padding, innerPadding = PaddingValues(start = RowSide, end = RowSide, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+    CenteredScrollColumn(contentPadding = padding) {
         if (startedOver) {
             Column(horizontalAlignment = Alignment.End) {
                 InfoNote(stringResource(R.string.settings_started_over), Modifier.fillMaxWidth(), error = true)

@@ -297,7 +297,7 @@ fun HostEditScreen(
         CenteredScrollColumn(
             contentPadding = padding,
             extraContainerModifier = Modifier.consumeWindowInsets(padding).imePadding(),
-            innerPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 24.dp),
+            innerPadding = FormPadding,
             maxWidth = 960.dp,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {

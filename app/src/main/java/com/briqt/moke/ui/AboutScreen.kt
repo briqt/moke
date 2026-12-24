@@ -104,50 +104,35 @@ fun AboutScreen(
     ) { padding ->
         CenteredScrollColumn(
             contentPadding = padding,
-            innerPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // 头部：图标落款 + 名称 + 定位
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 16.dp), Arrangement.spacedBy(2.dp), Alignment.CenterHorizontally) {
                 AppMark(56.dp)
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        stringResource(R.string.app_tagline),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 8.dp))
+                Text(stringResource(R.string.app_tagline), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-
-            // 版本 + 检查更新：固定最小行高（=按钮触控高度），避免"检查更新→进度→结果"三态控件高度不同导致整行重排、文字跳动。
-            // 大字号下按钮放不进同一行时换到下一行。
-            FlowRow(
-                horizontalArrangement = Arrangement.SpaceBetween,
-                itemVerticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    InfoLabel(stringResource(R.string.label_version))
-                    Text("v$version", fontFamily = MokeMono)
-                }
-                when (val u = update) {
-                    UpdateStatus.Idle -> TextButton(onClick = {
-                        update = UpdateStatus.Checking
-                        scope.launch { update = UpdateChecker.check(version, context, includePrerelease) }
-                    }) { Text(stringResource(R.string.check_update)) }
-                    UpdateStatus.Checking -> CircularProgressIndicator(modifier = Modifier.padding(end = 8.dp), strokeWidth = 2.dp)
-                    is UpdateStatus.UpToDate -> Text(stringResource(R.string.up_to_date), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-                    is UpdateStatus.Available -> MokeButton(onClick = {
-                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u.url))) }
-                    }) { Text(stringResource(R.string.new_version, u.latest)) }
-                    is UpdateStatus.Failed -> TextButton(onClick = {
-                        update = UpdateStatus.Checking
-                        scope.launch { update = UpdateChecker.check(version, context, includePrerelease) }
-                    }) { Text(stringResource(R.string.action_retry)) }
-                }
+            fun check() {
+                update = UpdateStatus.Checking
+                scope.launch { update = UpdateChecker.check(version, context, includePrerelease) }
             }
-            (update as? UpdateStatus.Failed)?.let { InfoNote(it.message, error = true) }
+            ListRow(
+                mark = { RowGlyph(MokeIcons.Info) },
+                title = stringResource(R.string.label_version),
+                subtitle = dataText("v$version"),
+                onClick = { if (update != UpdateStatus.Checking) check() },
+                trailing = {
+                    when (val u = update) {
+                        UpdateStatus.Idle -> TextButton(onClick = ::check) { Text(stringResource(R.string.check_update)) }
+                        UpdateStatus.Checking -> CircularProgressIndicator(modifier = Modifier.padding(end = 12.dp).size(20.dp), strokeWidth = 2.dp)
+                        is UpdateStatus.UpToDate -> Text(stringResource(R.string.up_to_date), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(end = 12.dp))
+                        is UpdateStatus.Available -> MokeButton(onClick = {
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u.url))) }
+                        }) { Text(stringResource(R.string.new_version, u.latest)) }
+                        is UpdateStatus.Failed -> TextButton(onClick = ::check) { Text(stringResource(R.string.action_retry)) }
+                    }
+                },
+            )
+            (update as? UpdateStatus.Failed)?.let { InfoNote(it.message, Modifier.padding(horizontal = RowPad, vertical = 6.dp), error = true) }
 
             SettingsGroup {
                 SwitchRow(
@@ -193,7 +178,7 @@ fun AboutScreen(
 
             val shareText = stringResource(R.string.about_share_text, UpdateChecker.REPO_URL)
             val shareChooser = stringResource(R.string.about_share_chooser)
-            PitchCard(
+            Pitch(
                 onFeedback = {
                     runCatching {
                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(FEEDBACK_URL)))
@@ -208,7 +193,6 @@ fun AboutScreen(
                         context.startActivity(Intent.createChooser(send, shareChooser))
                     }
                 },
-                modifier = Modifier.padding(top = 10.dp),
             )
         }
     }
@@ -217,43 +201,19 @@ fun AboutScreen(
 /** 反馈落到 GitHub 的新建 issue 页，由仓库已有的 issue 模板引导填写。 */
 private val FEEDBACK_URL = "${UpdateChecker.REPO_URL}/issues/new/choose"
 
-/**
- * 寄语卡片：项目目标 + 欢迎反馈 + 欢迎分享。沿用与设置/入口行相同的卡片底色（只取主题的颜色角色，
- * 不另调色），深浅色与壁纸取色下自动跟随；两个动作就近放在文字下方，各一步可达。
- */
+/** What the project is for, with a way to say something and to pass it on. */
 @Composable
-private fun PitchCard(onFeedback: () -> Unit, onShare: () -> Unit, modifier: Modifier = Modifier) {
-    Card(
-        shape = MokeShapes.card,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                stringResource(R.string.about_pitch_title),
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                stringResource(R.string.about_pitch_body),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-            ) {
-                val share = if (largeText()) Modifier.fillMaxWidth() else Modifier.weight(1f)
-                MokeButton(tonal = true, onClick = onFeedback, modifier = share) {
-                    ButtonLabel(MokeIcons.RateReview, stringResource(R.string.about_feedback))
-                }
-                MokeButton(tonal = true, onClick = onShare, modifier = share) {
-                    ButtonLabel(MokeIcons.Share, stringResource(R.string.about_share))
-                }
+private fun Pitch(onFeedback: () -> Unit, onShare: () -> Unit) {
+    SectionHeader(stringResource(R.string.about_pitch_title), topPadding = 20.dp)
+    Column(Modifier.padding(horizontal = RowPad), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(stringResource(R.string.about_pitch_body), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            val share = if (largeText()) Modifier.fillMaxWidth() else Modifier.weight(1f)
+            MokeButton(tonal = true, onClick = onFeedback, modifier = share) {
+                ButtonLabel(MokeIcons.RateReview, stringResource(R.string.about_feedback))
+            }
+            MokeButton(tonal = true, onClick = onShare, modifier = share) {
+                ButtonLabel(MokeIcons.Share, stringResource(R.string.about_share))
             }
         }
     }
@@ -268,16 +228,6 @@ private fun ButtonLabel(icon: ImageVector, text: String) {
 
 /** 仓库地址的展示形态（去掉协议前缀，副标题里更干净）。 */
 private val REPO_LABEL = UpdateChecker.REPO_URL.removePrefix("https://")
-
-@Composable
-private fun InfoLabel(text: String) {
-    Text(
-        text,
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.widthIn(min = 72.dp).padding(end = 8.dp),
-    )
-}
 
 /** 应用图标落款：宣纸方块里是启动图标的笔形与印（与桌面图标同一份矢量）。 */
 @Composable

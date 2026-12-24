@@ -169,44 +169,30 @@ fun NetworksScreen(
     Scaffold(topBar = { SubPageTopBar(stringResource(R.string.menu_network), onBack) }) { padding ->
         CenteredScrollColumn(
             contentPadding = padding,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             when (networkState) {
-                ListState.Loading -> InfoNote(stringResource(R.string.networks_loading))
+                ListState.Loading -> RowsNote(stringResource(R.string.networks_loading))
                 ListState.Unreadable -> {
-                    InfoNote(stringResource(R.string.networks_unreadable), error = true)
+                    InfoNote(stringResource(R.string.networks_unreadable), Modifier.padding(horizontal = RowPad), error = true)
                     TextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
                 }
                 is ListState.Ready -> {
-                    InfoNote(stringResource(R.string.network_usage_hint))
-                    NetworkSectionHeader(stringResource(R.string.section_tailscale), stringResource(R.string.add_tailnet),
-                        { onAdd(NetworkKind.TAILSCALE) }, tailnets.size < MAX_TAILNET_ENTRIES)
-                    if (tailnets.size >= MAX_TAILNET_ENTRIES) EmptyHint(stringResource(R.string.tailnet_limit, MAX_TAILNET_ENTRIES))
-                    if (tailnets.isEmpty()) EmptyHint(stringResource(R.string.tailscale_empty))
+                    SectionHeader(stringResource(R.string.section_tailscale))
                     tailnets.forEach { e ->
                         val phase = live.phase(e.id)
-                        NetworkCard(e, tailnetPhaseLabel(phase, live.leases[e.id] ?: 0), tailnetPhaseColor(phase)) { onOpen(e) }
+                        NetworkRow(e, tailnetPhaseLabel(phase, live.leases[e.id] ?: 0), tailnetPhaseColor(phase)) { onOpen(e) }
                     }
-                    NetworkSectionHeader(stringResource(R.string.section_proxy), stringResource(R.string.add_proxy), { onAdd(NetworkKind.PROXY) })
-                    if (proxies.isEmpty()) EmptyHint(stringResource(R.string.proxy_empty))
+                    if (tailnets.size >= MAX_TAILNET_ENTRIES) RowsNote(stringResource(R.string.tailnet_limit, MAX_TAILNET_ENTRIES))
+                    else NavRow(MokeIcons.Add, stringResource(R.string.add_tailnet), if (tailnets.isEmpty()) stringResource(R.string.tailscale_empty) else "", { onAdd(NetworkKind.TAILSCALE) })
+                    SectionHeader(stringResource(R.string.section_proxy))
                     proxies.forEach { e ->
                         val leases = live.leases[e.id] ?: 0
-                        NetworkCard(e, if (leases > 0) activeLabel(leases) else null, MaterialTheme.extra.ok) { onOpen(e) }
+                        NetworkRow(e, if (leases > 0) activeLabel(leases) else null, MaterialTheme.extra.ok) { onOpen(e) }
                     }
+                    NavRow(MokeIcons.Add, stringResource(R.string.add_proxy), if (proxies.isEmpty()) stringResource(R.string.proxy_empty) else "", { onAdd(NetworkKind.PROXY) })
+                    RowsNote(stringResource(R.string.network_usage_hint), Modifier.padding(top = 12.dp))
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun NetworkSectionHeader(title: String, addText: String, onAdd: () -> Unit, enabled: Boolean = true) {
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-        SectionHeader(title, Modifier.weight(1f), topPadding = 0.dp)
-        TextButton(onClick = onAdd, enabled = enabled, contentPadding = PaddingValues(horizontal = 8.dp),
-            modifier = Modifier.weight(1f, fill = false).sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
-            Icon(MokeIcons.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-            Text(addText, modifier = Modifier.padding(start = 6.dp))
         }
     }
 }
@@ -216,25 +202,23 @@ private fun activeLabel(leases: Int): String = stringResource(R.string.net_state
     if (leases > 0) " · " + pluralStringResource(R.plurals.net_connections, leases, leases) else ""
 
 @Composable
-private fun EmptyHint(text: String) {
-    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
-}
-
-@Composable
-private fun NetworkCard(e: NetworkSummary, status: String?, statusColor: Color, onClick: () -> Unit) {
-    Card(modifier = Modifier.fillMaxWidth().clickable(onClick = onClick), shape = MokeShapes.card,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(e.name, fontWeight = FontWeight.SemiBold)
-                Text(networkSubtitle(e), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontFamily = if (e.kind == NetworkKind.PROXY) MokeMono else null)
-                if (status != null) MokeBadge(status, statusColor)
+private fun NetworkRow(e: NetworkSummary, status: String?, statusColor: Color, onClick: () -> Unit) {
+    ListRow(
+        mark = { RowGlyph(MokeIcons.Hub) },
+        title = e.name,
+        subtitle = androidx.compose.ui.text.buildAnnotatedString {
+            val kind = networkSubtitle(e)
+            append(if (e.kind == NetworkKind.PROXY) dataText(kind) else androidx.compose.ui.text.AnnotatedString(kind))
+            if (status != null) {
+                append(" · ")
+                pushStyle(androidx.compose.ui.text.SpanStyle(color = statusColor))
+                append(status)
+                pop()
             }
-            Icon(MokeIcons.KeyboardArrowRight, contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 8.dp))
-        }
-    }
+        },
+        maxLines = 2,
+        onClick = onClick,
+    )
 }
 
 /** Save and login both await durable storage; only login stays on this page after success. */
@@ -406,8 +390,8 @@ fun NetworkEditScreen(
         CenteredScrollColumn(
             contentPadding = padding,
             extraContainerModifier = Modifier.consumeWindowInsets(padding).imePadding(),
-            innerPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            innerPadding = FormPadding,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Column(modifier = Modifier.editorTarget(targets[9])) {
                 failure?.let {

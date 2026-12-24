@@ -1,5 +1,9 @@
 package com.briqt.moke.ui
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,15 +14,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -117,26 +115,16 @@ fun FontsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp),
+                .padding(horizontal = RowSide),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 24.dp),
         ) {
             item {
                 CenteredItem {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        MokeButton(tonal = true, onClick = { importLauncher.launch(arrayOf("*/*")) },
-                            enabled = !importing,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            if (importing) {
-                                androidx.compose.material3.CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                )
-                                Text("  " + stringResource(R.string.font_importing))
-                            } else {
-                                Text(stringResource(R.string.font_upload))
-                            }
+                    Column(Modifier.padding(horizontal = RowPad, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        MokeButton(tonal = true, onClick = { importLauncher.launch(arrayOf("*/*")) }, enabled = !importing) {
+                            if (importing) androidx.compose.material3.CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            else Icon(MokeIcons.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text(stringResource(if (importing) R.string.font_importing else R.string.font_upload), Modifier.padding(start = 8.dp))
                         }
                         if (importError != null) {
                             Text(importError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -149,7 +137,7 @@ fun FontsScreen(
             }
             items(sortedFonts, key = { it.id }) { spec ->
                 CenteredItem {
-                    FontCard(
+                    FontRow(
                         spec = spec,
                         state = states[spec.id] ?: FontInstallState.Absent,
                         isPrimary = spec.id == primaryId,
@@ -166,7 +154,7 @@ fun FontsScreen(
 }
 
 @Composable
-private fun FontCard(
+private fun FontRow(
     spec: FontSpec,
     state: FontInstallState,
     isPrimary: Boolean,
@@ -176,114 +164,72 @@ private fun FontCard(
     onSetPrimary: () -> Unit,
     onSetFallback: () -> Unit,
 ) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = com.briqt.moke.ui.theme.MokeShapes.card,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            // 能力标签（比「中/英」二分更有信息量）：含中文可作回退；连字/内置各表其义。
-            // 走共享 fontCapabilityBadges + MokeBadge，与外观页下拉里的同批标签保持一致。
-            val badges: @Composable () -> Unit = {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    fontCapabilityBadges(
-                        spec,
-                        stringResource(R.string.tag_bundled),
-                        stringResource(R.string.tag_local),
-                        stringResource(R.string.tag_cjk),
-                        stringResource(R.string.tag_ligature),
-                        MaterialTheme.colorScheme.onSurfaceVariant,
-                        MaterialTheme.colorScheme.onSurfaceVariant,
-                        MaterialTheme.colorScheme.onSurfaceVariant,
-                    ).forEach { MokeBadge(it.text, it.color) }
-                }
-            }
-            val badgesBelow = largeText()
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(spec.name, fontWeight = FontWeight.SemiBold)
-                    if (spec.license.isNotEmpty()) {
-                        Text(
-                            spec.license,
-                            fontFamily = MokeMono,
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+    var menu by remember { mutableStateOf(false) }
+    val installed = state == FontInstallState.Installed
+    val note = if (spec.noteRes != 0) stringResource(spec.noteRes) else ""
+    val size = fmtSize(spec.approxBytes)
+    val moreOf = stringResource(R.string.action_more_of, spec.name)
+    Column {
+        ListRow(
+            mark = { RowGlyph(MokeIcons.MatchCase) },
+            title = spec.name,
+            // How large a download is belongs to the choice, some are over 100 MB.
+            subtitle = androidx.compose.ui.text.buildAnnotatedString {
+                when (state) {
+                    is FontInstallState.Downloading -> append(stringResource(R.string.font_downloading, (state.progress * 100).toInt()))
+                    is FontInstallState.Failed -> {
+                        pushStyle(androidx.compose.ui.text.SpanStyle(color = MaterialTheme.colorScheme.error))
+                        append(state.message)
+                        pop()
                     }
+                    else -> append(listOf(note, if (installed) spec.license else size).filter { it.isNotEmpty() }.joinToString(" · "))
                 }
-                if (!badgesBelow) badges()
-            }
-            if (badgesBelow) badges()
-
-            // 字体说明走资源，两种语言都看得到（此前只有中文目录内联，英文界面整段消失——
-            // Maple Mono 那句「整包大，建议 WiFi」尤其要紧，155MB 的下载不能没有提示）。
-            if (spec.noteRes != 0) {
-                Text(
-                    stringResource(spec.noteRes),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            // 状态 / 下载
+            },
+            maxLines = 2,
+            onClick = { if (installed) menu = true else if (state !is FontInstallState.Downloading) onDownload() },
+        ) {
+            if (isPrimary) MokeBadge(stringResource(R.string.role_primary), MaterialTheme.colorScheme.onSurfaceVariant)
+            if (isFallback) MokeBadge(stringResource(R.string.role_fallback), MaterialTheme.colorScheme.onSurfaceVariant)
             when (state) {
-                is FontInstallState.Downloading -> {
-                    Column {
-                        LinearProgressIndicator(
-                            progress = { state.progress },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Text(
-                            stringResource(R.string.font_downloading, (state.progress * 100).toInt()),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                is FontInstallState.Failed -> {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(state.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                        TextButton(onClick = onDownload) { Text(stringResource(R.string.action_retry)) }
-                    }
-                }
-                FontInstallState.Installed -> {
-                    // 角色选择 + 删除
-                    FlowRow(itemVerticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = isPrimary,
-                            onClick = onSetPrimary,
-                            label = { Text(stringResource(R.string.role_primary)) },
-                            border = FilterChipDefaults.filterChipBorder(
-                                enabled = true,
-                                selected = isPrimary,
-                                borderColor = MaterialTheme.colorScheme.outlineVariant,
-                            ),
-                        )
-                        FilterChip(
-                            selected = isFallback,
-                            onClick = onSetFallback,
-                            label = { Text(stringResource(R.string.role_fallback)) },
-                            border = FilterChipDefaults.filterChipBorder(
-                                enabled = true,
-                                selected = isFallback,
-                                borderColor = MaterialTheme.colorScheme.outlineVariant,
-                            ),
-                        )
-                        Box(Modifier.weight(1f))
+                is FontInstallState.Downloading -> CircularProgressIndicator(progress = { state.progress }, Modifier.padding(horizontal = 14.dp).size(20.dp), strokeWidth = 2.dp)
+                FontInstallState.Installed -> Box {
+                    IconButton(onClick = { menu = true }) { Icon(MokeIcons.MoreVert, contentDescription = moreOf, tint = MaterialTheme.colorScheme.outline) }
+                    MokeDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        RoleItem(R.string.role_primary, isPrimary) { menu = false; onSetPrimary() }
+                        RoleItem(R.string.role_fallback, isFallback) { menu = false; onSetFallback() }
                         if (!spec.bundled) {
-                            TextButton(onClick = onDelete) {
-                                Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error)
-                            }
+                            MenuGap()
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error) },
+                                leadingIcon = { Icon(MokeIcons.Delete, null, Modifier.size(20.dp), MaterialTheme.colorScheme.error) },
+                                onClick = { menu = false; onDelete() },
+                            )
                         }
                     }
                 }
-                FontInstallState.Absent -> {
-                    AssistChip(
-                        onClick = onDownload,
-                        label = { Text(stringResource(R.string.font_download) + fmtSize(spec.approxBytes).let { if (it.isNotBlank()) " · $it" else "" }) },
-                    )
+                else -> IconButton(onClick = onDownload) {
+                    Icon(if (state is FontInstallState.Failed) MokeIcons.Refresh else MokeIcons.Download,
+                        contentDescription = stringResource(if (state is FontInstallState.Failed) R.string.action_retry else R.string.font_download),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
+        val badges = fontCapabilityBadges(
+            spec, stringResource(R.string.tag_bundled), stringResource(R.string.tag_local), stringResource(R.string.tag_cjk), stringResource(R.string.tag_ligature),
+            MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (badges.isNotEmpty()) FlowRow(Modifier.padding(start = 48.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            badges.forEach { MokeBadge(it.text, it.color) }
+        }
     }
+}
+
+@Composable
+private fun RoleItem(label: Int, chosen: Boolean, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = { Text(stringResource(label)) },
+        leadingIcon = { if (chosen) Icon(MokeIcons.Check, null, Modifier.size(20.dp)) else Box(Modifier.size(20.dp)) },
+        onClick = onClick,
+        modifier = Modifier.semantics { selected = chosen },
+    )
 }
