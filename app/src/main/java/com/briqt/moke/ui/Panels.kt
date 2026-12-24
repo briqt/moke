@@ -156,7 +156,7 @@ internal fun SheetTitle(title: String, detail: String = "", spoken: String = det
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
             if (detail.isNotEmpty()) Text(
-                dataText(detail), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1, overflow = TextOverflow.MiddleEllipsis, modifier = Modifier.clearAndSetSemantics { contentDescription = spoken },
             )
         }

@@ -8,11 +8,8 @@ import androidx.core.content.res.ResourcesCompat
 import com.briqt.moke.R
 
 /**
- * 字体策略：
- * - UI chrome（含中文）用系统比例字体（[FontFamily.Default]）——等宽渲染中文会把每字塞进全宽格，显得零散、横向过长。
- * - 终端与技术字段（host:port、密钥等 ASCII 对齐场景）用等宽 [MokeMono]（JetBrains Mono, OFL）。
- *   JetBrains Mono 无 CJK，CJK 由 Android Typeface fallback 自动补（系统 Noto CJK）。
- * 更漂亮的中文等宽留给"字体管理"下载（P4）。
+ * 终端字体（JetBrains Mono, OFL；没有的中文由系统字体补上）。只用在终端里，以及装着代码的框里：编辑器、代码预览、
+ * 私钥、发往终端的文本。界面自己的文字一律用系统默认字体，地址、路径、时间、数字和按键上的字也是。
  */
 val MokeMono: FontFamily = FontFamily(Font(R.font.jetbrains_mono))
 

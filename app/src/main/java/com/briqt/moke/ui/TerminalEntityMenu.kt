@@ -46,7 +46,6 @@ import com.briqt.moke.core.uniffi.TextHit
 import com.briqt.moke.terminal.linkChoices
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeIcons
-import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
 
 /** Whether [url] includes a path, query, or fragment delimiter after `://`, proving its host and port ended. */
@@ -243,7 +242,6 @@ internal fun EntityActionMenu(
             ) {
                 Text(
                     entityMenuTitle(hit),
-                    fontFamily = MokeMono,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier

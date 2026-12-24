@@ -55,7 +55,6 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
 import com.briqt.moke.ui.theme.MokeDimens
-import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
 import java.io.File
 import kotlin.math.max
@@ -401,7 +400,6 @@ internal fun PdfDocumentViewer(
                 ) {
                     Text(
                         text = "$currentPage / ${meta.ratios.size}",
-                        fontFamily = MokeMono,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),

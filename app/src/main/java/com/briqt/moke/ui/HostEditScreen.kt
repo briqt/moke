@@ -38,8 +38,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.collapse
 import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -76,7 +74,6 @@ import com.briqt.moke.net.selectTailnetDevice
 import com.briqt.moke.terminal.KnownHosts
 import com.briqt.moke.terminal.PortForwards
 import com.briqt.moke.ui.theme.MokeIcons
-import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -275,20 +272,10 @@ fun HostEditScreen(
         DropdownOption(it.id, it.name, networkSubtitle(it), tags = if (it.kind == NetworkKind.TAILSCALE && networkLive.loggedIn[it.id] == false) listOf(BadgeSpec(notLoggedIn, errorColor)) else emptyList())
     }
     val keyOptions = loadedKeys.map { k ->
-        val sub = buildAnnotatedString {
-            if (k.algorithmLabel.isNotBlank()) append(k.algorithmLabel)
-            if (k.fingerprint.isNotBlank()) {
-                if (length > 0) append(" · ")
-                pushStyle(SpanStyle(fontFamily = MokeMono))
-                append(k.fingerprint)
-                pop()
-            }
-        }
         DropdownOption(
             id = k.id,
             title = k.name,
-            subtitle = sub.text.ifEmpty { null },
-            annotatedSubtitle = sub.takeIf { it.isNotEmpty() },
+            subtitle = listOf(k.algorithmLabel, k.fingerprint).filter { it.isNotBlank() }.joinToString(" · ").ifEmpty { null },
         )
     }
     val tailnets = loadedNetworks.filter { it.kind == NetworkKind.TAILSCALE }

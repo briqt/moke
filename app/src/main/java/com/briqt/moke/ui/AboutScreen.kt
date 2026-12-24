@@ -42,7 +42,6 @@ import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeIcons
-import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.update.UpdateChecker
 import com.briqt.moke.update.UpdateInfo
@@ -117,7 +116,7 @@ fun AboutScreen(
             ListRow(
                 mark = { RowGlyph(MokeIcons.Info) },
                 title = stringResource(R.string.label_version),
-                subtitle = dataText("v$version"),
+                subtitle = "v$version",
                 onClick = { if (update != UpdateStatus.Checking) check() },
                 trailing = {
                     when (val u = update) {
@@ -160,7 +159,7 @@ fun AboutScreen(
                 ListRow(
                     mark = { RowGlyph(MokeIcons.Code) },
                     title = stringResource(R.string.github_repo),
-                    subtitle = dataText(REPO_LABEL),
+                    subtitle = REPO_LABEL,
                     onClick = {
                         runCatching {
                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(UpdateChecker.REPO_URL)))

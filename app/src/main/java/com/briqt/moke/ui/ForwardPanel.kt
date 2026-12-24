@@ -51,7 +51,6 @@ import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
 import com.briqt.moke.terminal.PortForwards
 import com.briqt.moke.ui.theme.MokeIcons
-import com.briqt.moke.ui.theme.MokeMono
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -105,7 +104,6 @@ fun ForwardPanel(
                 ) { target ->
                     Text(
                         stringResource(R.string.fwd_connecting, target.address),
-                        fontFamily = MokeMono,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = RowPad, vertical = 12.dp),
@@ -167,9 +165,9 @@ private fun ForwardRow(
             Text(stringResource(R.string.fwd_row_remote, address), style = MaterialTheme.typography.bodyLarge)
             Text(
                 when (entry.state) {
-                    PortForwards.State.ACTIVE -> dataText("→ 127.0.0.1:${entry.localPort}")
-                    PortForwards.State.FAILED -> AnnotatedString(stringResource(R.string.fwd_failed))
-                    PortForwards.State.OTHER_SERVER -> AnnotatedString(stringResource(R.string.session_other_server))
+                    PortForwards.State.ACTIVE -> "→ 127.0.0.1:${entry.localPort}"
+                    PortForwards.State.FAILED -> stringResource(R.string.fwd_failed)
+                    PortForwards.State.OTHER_SERVER -> stringResource(R.string.session_other_server)
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = if (active) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,

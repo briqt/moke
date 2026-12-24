@@ -133,7 +133,6 @@ import com.briqt.moke.terminal.TmuxSelection
 import com.briqt.moke.terminal.attach.AttachmentUploads
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeIcons
-import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.extra
 import com.termux.view.TerminalView
@@ -1585,7 +1584,7 @@ internal fun TerminalTopBarOverflowMenu(
                 IconButton(onClick = { onFontSize(fontSizeSp - 0.5f) }, modifier = Modifier.size(36.dp)) {
                     Icon(MokeIcons.Remove, contentDescription = stringResource(R.string.action_of, stringResource(R.string.font_size), stringResource(R.string.decrease)), tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
                 }
-                Text(fmtFontSize(fontSizeSp), fontFamily = MokeMono, style = MaterialTheme.typography.bodyMedium, maxLines = 1, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.widthIn(min = 44.dp))
+                Text(fmtFontSize(fontSizeSp), style = MaterialTheme.typography.bodyMedium, maxLines = 1, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.widthIn(min = 44.dp))
                 IconButton(onClick = { onFontSize(fontSizeSp + 0.5f) }, modifier = Modifier.size(36.dp)) {
                     Icon(MokeIcons.Add, contentDescription = stringResource(R.string.action_of, stringResource(R.string.font_size), stringResource(R.string.increase)), tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
                 }
@@ -1782,7 +1781,7 @@ private fun ZoomHint(sp: Float, onResetDefault: () -> Unit, modifier: Modifier =
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(stringResource(R.string.zoom_hint, fmtFontSize(sp), pct), fontFamily = MokeMono, fontWeight = FontWeight.Medium)
+            Text(stringResource(R.string.zoom_hint, fmtFontSize(sp), pct), fontWeight = FontWeight.Medium)
             if (sp != TerminalController.DEFAULT_FONT_SIZE_SP) {
                 TextButton(onClick = onResetDefault) {
                     Text(stringResource(R.string.reset_default), color = MaterialTheme.colorScheme.inverseOnSurface)

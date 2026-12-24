@@ -115,7 +115,6 @@ import com.briqt.moke.terminal.TermSession
 import com.briqt.moke.terminal.TmuxSelection
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeIcons
-import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.update.UpdateInfo
 
@@ -695,7 +694,7 @@ private fun HostCard(
     val subtitle = androidx.compose.ui.text.buildAnnotatedString {
         // The port says something only where it is not the usual one.
         val usual = if (host.isTelnet) 23 else 22
-        append(dataText((if (!host.isTelnet && host.username.isNotBlank()) "${host.username}@" else "") + host.host + if (host.port == usual) "" else ":${host.port}"))
+        append((if (!host.isTelnet && host.username.isNotBlank()) "${host.username}@" else "") + host.host + if (host.port == usual) "" else ":${host.port}")
         if (host.group.isNotBlank() && showGroup) append(" · ${host.group}")
         if (host.isTelnet) append(" · Telnet") else if (host.useMosh) append(" · mosh")
         routeBadge?.let { route ->
@@ -774,7 +773,6 @@ fun ProtocolBadge(protocol: String) {
             fontSize = 10.sp,
             lineHeight = 10.sp,
             fontWeight = FontWeight.Medium,
-            fontFamily = MokeMono,
             maxLines = 1,
             // 去掉字体自带上下额外行距，让背景高度≈字形本身（约原 3/5）；水平内边距收窄（约原 4/5）。
             style = LocalTextStyle.current.copy(
@@ -954,11 +952,11 @@ private fun SessionCard(
     val alive by ts.alive.collectAsState()
     val ended = stringResource(R.string.session_ended_short)
     // 副标题：连接名 · mosh/Telnet（SSH 是默认，不标）· 已结束。
-    val subtitle = androidx.compose.ui.text.AnnotatedString(buildString {
+    val subtitle = buildString {
         append(ts.host.displayName)
         if (ts.host.isTelnet) append(" · Telnet") else if (ts.usesMosh) append(" · mosh")
         if (!alive) append(" · ").append(ended)
-    })
+    }
     // 行尾与主机行一致用 ⋮：点按与长按打开同一份菜单（锚定行尾），破坏性的「关闭会话」放在分隔线后。
     val moreOf = stringResource(R.string.action_more_of, title)
     ListRow(

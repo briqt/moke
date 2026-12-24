@@ -46,15 +46,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.briqt.moke.R
 import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.core.uniffi.RestoreOverall
@@ -77,7 +74,6 @@ import com.briqt.moke.sync.WebDavConfig
 import com.briqt.moke.sync.WebDavFailure
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeIcons
-import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.fitting
 import kotlinx.coroutines.CompletableDeferred
@@ -164,7 +160,7 @@ private fun SyncTopBar(
                 )
                 if (subtitle != null) {
                     Text(
-                        dataText(subtitle),
+                        subtitle,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -259,7 +255,7 @@ fun SyncScreen(
                 ListRow(
                     mark = { RowGlyph(MokeIcons.Cloud) },
                     title = "WebDAV",
-                    subtitle = webdavSummary.takeIf { it.isNotEmpty() }?.let { dataText(it) },
+                    subtitle = webdavSummary.takeIf { it.isNotEmpty() },
                     onClick = onSetup,
                 )
                 val lastBackupSubtitle = settings.lastBackupMillis?.let { millis ->
@@ -269,14 +265,7 @@ fun SyncScreen(
                         DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
                             .withLocale(locale).withZone(zone).format(Instant.ofEpochMilli(millis))
                     }
-                    val formatted = stringResource(R.string.sync_last_backup, time)
-                    buildAnnotatedString {
-                        append(formatted)
-                        val start = formatted.indexOf(time)
-                        if (start >= 0) {
-                            addStyle(SpanStyle(fontFamily = MokeMono, fontSize = 12.sp), start, start + time.length)
-                        }
-                    }
+                    stringResource(R.string.sync_last_backup, time)
                 }
                 fun upload() {
                     if (uploading || listing is Listing.Loading) return
@@ -322,7 +311,7 @@ fun SyncScreen(
                                     mark = { RowGlyph(MokeIcons.PhoneAndroid) },
                                     title = b.parsed?.device ?: b.name,
                                     maxLines = Int.MAX_VALUE,
-                                    subtitle = backupSubtitle(b)?.let { dataText(it) },
+                                    subtitle = backupSubtitle(b),
                                     onClick = { onOpen(b) },
                                 )
                             }

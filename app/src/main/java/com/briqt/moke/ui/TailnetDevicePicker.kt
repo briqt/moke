@@ -160,7 +160,7 @@ internal fun TailnetDevicePicker(
                 val sshLabel = stringResource(R.string.auth_tailscale_ssh)
                 val details = listOf(device.os, if (device.tailscaleSsh) sshLabel else "").filter { it.isNotBlank() }
                 val subtitle = buildAnnotatedString {
-                    append(dataText(device.address))
+                    append(device.address)
                     if (details.isNotEmpty()) {
                         append(" · ")
                         append(details.joinToString(" · "))

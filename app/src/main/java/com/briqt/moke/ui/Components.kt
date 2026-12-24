@@ -94,7 +94,6 @@ import com.briqt.moke.terminal.FontSpec
 import com.briqt.moke.ui.theme.LocalRaised
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeIcons
-import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.extra
 import com.briqt.moke.ui.theme.mokeMenuBorder
@@ -527,7 +526,6 @@ fun CountBadge(text: String, modifier: Modifier = Modifier) {
             fontSize = 10.sp,
             lineHeight = 12.sp,
             fontWeight = FontWeight.SemiBold,
-            fontFamily = MokeMono,
         )
     }
 }
@@ -599,7 +597,7 @@ fun ListRow(
     /** An icon or a [StateDot], centred on the line all marks stand on. */
     mark: @Composable () -> Unit,
     title: String,
-    subtitle: androidx.compose.ui.text.AnnotatedString?,
+    subtitle: CharSequence?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
@@ -642,7 +640,7 @@ fun ListRow(
                 overflow = TextOverflow.Ellipsis,
             )
             if (subtitle != null) Text(
-                subtitle,
+                subtitle as? androidx.compose.ui.text.AnnotatedString ?: androidx.compose.ui.text.AnnotatedString(subtitle.toString()),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = maxLines,
@@ -661,11 +659,6 @@ fun StateDot(on: Boolean) {
         if (on) Modifier.background(color, androidx.compose.foundation.shape.CircleShape)
         else Modifier.border(1.5.dp, color, androidx.compose.foundation.shape.CircleShape)))
 }
-
-/** What a machine said, in a line of the interface: an address, a path, a time, a size. */
-@Composable
-fun dataText(text: String): androidx.compose.ui.text.AnnotatedString =
-    androidx.compose.ui.text.AnnotatedString(text, androidx.compose.ui.text.SpanStyle(fontFamily = com.briqt.moke.ui.theme.MokeMono, fontSize = 12.sp))
 
 /** 左沿 1px 细线（右侧栏与内容分界）。 */
 @Composable
@@ -750,7 +743,6 @@ fun SliderSettingRow(
     val number: @Composable () -> Unit = {
         Text(
             valueText,
-            fontFamily = com.briqt.moke.ui.theme.MokeMono,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = androidx.compose.ui.text.style.TextAlign.End,

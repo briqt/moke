@@ -948,7 +948,6 @@ internal fun KeyCap(
                     }
                     Text(
                         label,
-                        fontFamily = MokeMono,
                         fontSize = fontSize,
                         lineHeight = fontSize,
                         fontWeight = FontWeight.Medium,
@@ -979,7 +978,6 @@ internal fun KeyCap(
                         } else if (!secondaryHint.isNullOrEmpty()) {
                             Text(
                                 secondaryHint,
-                                fontFamily = MokeMono,
                                 fontSize = 8.sp,
                                 lineHeight = 8.sp,
                                 fontWeight = FontWeight.Medium,
@@ -1015,7 +1013,6 @@ internal fun KeyCap(
                                     } else {
                                         Text(
                                             secondaryLabel.orEmpty(),
-                                            fontFamily = MokeMono,
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,

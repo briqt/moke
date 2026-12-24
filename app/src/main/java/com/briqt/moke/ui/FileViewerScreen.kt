@@ -68,7 +68,6 @@ import com.briqt.moke.terminal.sftp.ViewerFormat
 import com.briqt.moke.terminal.sftp.webLabel
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeIcons
-import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.fitting
 import java.io.ByteArrayInputStream
@@ -234,7 +233,6 @@ fun FileViewerScreen(
                             Text(
                                 subtitle,
                                 style = MaterialTheme.typography.labelSmall,
-                                fontFamily = MokeMono,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -891,7 +889,6 @@ private fun ViewerLoadingState(loadedBytes: Long, totalBytes: Long, onCancel: ()
                     (fraction * 100).toInt(),
                 ),
                 style = MaterialTheme.typography.bodySmall,
-                fontFamily = MokeMono,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
@@ -950,7 +947,6 @@ private fun FileMetadataInfoCard(
                     Text(
                         metaLine,
                         style = MaterialTheme.typography.bodySmall,
-                        fontFamily = MokeMono,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )

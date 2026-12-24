@@ -110,7 +110,6 @@ import com.briqt.moke.terminal.sftp.TransferTask
 import com.briqt.moke.terminal.sftp.isValidEntryName
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeIcons
-import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.extra
 import java.text.SimpleDateFormat
@@ -383,7 +382,7 @@ fun FilesScreen(
                 buildAnnotatedString {
                     withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)) { append(state.host?.displayName.orEmpty()) }
                     val folder = if (state.path == RemotePath.ROOT) "/" else state.path.substringAfterLast('/')
-                    if (folder.isNotBlank()) { append("  "); append(dataText(folder)) }
+                    if (folder.isNotBlank()) { append("  "); append(folder) }
                 },
                 Modifier.semantics { if (state.path.isNotBlank()) contentDescription = state.path },
                 actions,
@@ -531,7 +530,6 @@ fun FilesScreen(
                                         icon = MokeIcons.ArrowUpward,
                                         title = "..",
                                         subtitle = if (form == FilesForm.WIDE) "" else stringResource(R.string.files_parent),
-                                        data = false,
                                         onClick = { onNavigate(RemotePath.parent(state.path), origin) },
                                         onLongClick = null,
                                     )
@@ -908,7 +906,6 @@ private fun Crumbs(path: String, onNavigate: (String) -> Unit) {
             Text(
                 label,
                 style = MaterialTheme.typography.bodySmall,
-                fontFamily = MokeMono,
                 // 当前目录用正文墨色加粗，可点的上级目录用说明字色。
                 color = if (target == path) MaterialTheme.colorScheme.onSurface
                 else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -929,8 +926,6 @@ private fun EntryRow(
     titleDescription: String = title,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)?,
-    /** Whether [subtitle] is what the machine said of it. */
-    data: Boolean = true,
     /** Size and time in columns of their own, instead of under the name. */
     columns: Pair<String, String>? = null,
     current: Boolean = false,
@@ -958,7 +953,7 @@ private fun EntryRow(
             )
             if (subtitle.isNotBlank()) {
                 Text(
-                    if (data) dataText(subtitle) else AnnotatedString(subtitle),
+                    subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     lineHeight = 17.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -969,7 +964,7 @@ private fun EntryRow(
         }
         columns?.toList()?.zip(listOf(90.dp, 120.dp))?.forEach { (text, width) ->
             Text(
-                dataText(text), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = androidx.compose.ui.text.style.TextAlign.End, maxLines = 1, modifier = Modifier.width(width),
             )
         }
@@ -1135,7 +1130,7 @@ private fun TransferQueueSheet(
                             if (!below) actions()
                         }
                         Text(
-                            dataText(buildString {
+                            buildString {
                                 append(t.hostLabel)
                                 append(" · ")
                                 append(RemotePath.formatSize(t.done))
@@ -1145,7 +1140,7 @@ private fun TransferQueueSheet(
                                 }
                                 append(" · ")
                                 append(stateLabel(t))
-                            }),
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(start = 34.dp),

@@ -26,7 +26,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -39,7 +38,6 @@ data class DropdownOption(
     val id: String,
     val title: String,
     val subtitle: String? = null,
-    val annotatedSubtitle: AnnotatedString? = null,
     val tags: List<BadgeSpec> = emptyList(),
     val status: String? = null,
     val leading: (@Composable () -> Unit)? = null,
@@ -185,11 +183,6 @@ internal fun OptionRow(opt: DropdownOption, selected: Boolean = false) {
                 opt.tags.forEach { MokeBadge(it.text, it.color) }
             }
             when {
-                opt.annotatedSubtitle != null -> Text(
-                    opt.annotatedSubtitle,
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
                 opt.subtitle != null -> Text(
                     opt.subtitle,
                     fontSize = 12.sp,

@@ -160,7 +160,6 @@ fun DiagnosticsScreen(
                     Text(
                         selected.createdAt,
                         style = MaterialTheme.typography.bodySmall,
-                        fontFamily = MokeMono,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -248,7 +247,6 @@ fun DiagnosticsScreen(
                             Text(
                                 stringResource(R.string.diag_report_id_card, effectiveUploadedId),
                                 style = MaterialTheme.typography.bodySmall,
-                                fontFamily = MokeMono,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                         }
@@ -345,7 +343,7 @@ fun DiagnosticsScreen(
                         ListRow(
                             mark = { RowGlyph(MokeIcons.BugReport) },
                             title = crashKindLabel(report.kind),
-                            subtitle = dataText("${report.createdAt} · v${report.appVersion}"),
+                            subtitle = "${report.createdAt} · v${report.appVersion}",
                             onClick = { selectedId = report.reportId },
                             trailing = {
                                 if (report.uploaded) {

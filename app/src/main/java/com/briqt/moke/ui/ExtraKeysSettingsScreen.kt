@@ -87,7 +87,6 @@ import com.briqt.moke.terminal.Modifiers
 import com.briqt.moke.ui.theme.LocalRaised
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeIcons
-import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
 import kotlin.math.hypot
 
@@ -432,7 +431,6 @@ private fun ExtraKeysBarEditor(
                         Text(
                             activeFeedback.text,
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontFamily = MokeMono,
                                 fontWeight = FontWeight.Medium,
                             ),
                             color = MaterialTheme.colorScheme.onSurface,
@@ -733,7 +731,6 @@ private fun EditableSlotKeyFace(
                     }
                     Text(
                         label,
-                        fontFamily = MokeMono,
                         fontSize = fontSize,
                         lineHeight = fontSize,
                         fontWeight = FontWeight.Medium,
@@ -760,7 +757,6 @@ private fun EditableSlotKeyFace(
                         } else if (!secondaryHint.isNullOrEmpty()) {
                             Text(
                                 secondaryHint,
-                                fontFamily = MokeMono,
                                 fontSize = 8.5.sp,
                                 lineHeight = 9.sp,
                                 fontWeight = FontWeight.Medium,
@@ -1095,7 +1091,6 @@ private fun ComboKeyBuilder(
             )
             Text(
                 stringResource(R.string.extra_keys_combo_sends, encodedPreview),
-                fontFamily = MokeMono,
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 2.dp),
@@ -1123,7 +1118,6 @@ private fun ComboKeyBuilder(
                 presets.forEach { (label, spec) ->
                     ChoiceChipButton(
                         text = label,
-                        mono = true,
                         selected = prefix == spec && !showCustomCtrlLetters,
                         onClick = {
                             showCustomCtrlLetters = false
@@ -1138,7 +1132,6 @@ private fun ComboKeyBuilder(
                 }
                 ChoiceChipButton(
                     text = customTitle,
-                    mono = isCustomCtrlPrefix,
                     selected = isCustomCtrlPrefix || showCustomCtrlLetters,
                     onClick = { showCustomCtrlLetters = !showCustomCtrlLetters },
                 )
@@ -1174,7 +1167,6 @@ private fun ComboKeyBuilder(
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             ChoiceChipButton(
                 text = "Ctrl",
-                mono = true,
                 selected = targetStep.ctrl,
                 onClick = {
                     val updated = targetStep.copy(ctrl = !targetStep.ctrl)
@@ -1183,7 +1175,6 @@ private fun ComboKeyBuilder(
             )
             ChoiceChipButton(
                 text = "Alt",
-                mono = true,
                 selected = targetStep.alt,
                 onClick = {
                     val updated = targetStep.copy(alt = !targetStep.alt)
@@ -1192,7 +1183,6 @@ private fun ComboKeyBuilder(
             )
             ChoiceChipButton(
                 text = "Shift",
-                mono = true,
                 selected = targetStep.shift,
                 onClick = {
                     val updated = targetStep.copy(shift = !targetStep.shift)
@@ -1359,10 +1349,9 @@ private fun DisplayOverrideSection(
                     placeholder = {
                         Text(
                             "$defaultHintLabel (${stringResource(R.string.extra_keys_display_text_hint)})",
-                            fontFamily = MokeMono,
                         )
                     },
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = MokeMono),
+                    textStyle = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -1423,7 +1412,6 @@ private fun ChoiceChipButton(
     text: String,
     selected: Boolean,
     onClick: () -> Unit,
-    mono: Boolean = false,
 ) {
     Surface(
         selected = selected,
@@ -1438,7 +1426,6 @@ private fun ChoiceChipButton(
         ) {
             Text(
                 text,
-                fontFamily = if (mono) MokeMono else null,
                 fontSize = 13.sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
@@ -1510,7 +1497,6 @@ private fun PickerKeyChip(
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
                     label,
-                    fontFamily = MokeMono,
                     fontSize = fontSize,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,

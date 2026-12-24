@@ -40,7 +40,6 @@ import com.briqt.moke.terminal.BackgroundKeepalive
 import com.briqt.moke.terminal.HostKeyChangePrompt
 import com.briqt.moke.terminal.HostKeyPrompt
 import com.briqt.moke.terminal.TailscaleSshAuth
-import com.briqt.moke.ui.theme.MokeMono
 import kotlinx.coroutines.launch
 
 @Composable
@@ -471,7 +470,6 @@ private fun HostKeyConfirmDialog(
                         .filter { it.isNotBlank() }
                         .joinToString("\n"),
                     style = MaterialTheme.typography.bodySmall,
-                    fontFamily = MokeMono,
                     modifier = Modifier.padding(top = 12.dp),
                 )
             }
@@ -515,14 +513,14 @@ private fun HostKeyChangedDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 12.dp),
                 )
-                Text(request.saved, style = MaterialTheme.typography.bodySmall, fontFamily = MokeMono, color = MaterialTheme.colorScheme.onSurface)
+                Text(request.saved, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                 Text(
                     stringResource(R.string.hostkey_changed_current),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 12.dp),
                 )
-                Text(request.current, style = MaterialTheme.typography.bodySmall, fontFamily = MokeMono, color = MaterialTheme.colorScheme.onSurface)
+                Text(request.current, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                 Text(
                     stringResource(R.string.hostkey_changed_ask),
                     style = MaterialTheme.typography.bodyMedium,

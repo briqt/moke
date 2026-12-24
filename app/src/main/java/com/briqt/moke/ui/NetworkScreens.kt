@@ -207,9 +207,9 @@ private fun NetworkRow(e: NetworkSummary, status: String?, statusColor: Color, o
                 } else {
                     append(stringResource(R.string.control_self_hosted))
                     append(" · ")
-                    append(dataText(e.controlUrl.toUri().host ?: e.controlUrl))
+                    append(e.controlUrl.toUri().host ?: e.controlUrl)
                 }
-                NetworkKind.PROXY -> append(dataText(networkSubtitle(e)))
+                NetworkKind.PROXY -> append(networkSubtitle(e))
             }
             if (status != null) {
                 append(" · ")
@@ -427,7 +427,7 @@ fun NetworkEditScreen(
                                         } else {
                                             append(stringResource(R.string.control_self_hosted))
                                             append(" · ")
-                                            append(dataText(controlUrl.toUri().host ?: controlUrl))
+                                            append(controlUrl.toUri().host ?: controlUrl)
                                         }
                                     },
                                     style = MaterialTheme.typography.bodyLarge,
@@ -633,7 +633,7 @@ private fun TailnetLoginPanel(
                     Column(Modifier.weight(1f).padding(start = 14.dp)) {
                         Text(tailnetPhaseLabel(phase, leases), style = MaterialTheme.typography.bodyLarge, color = tailnetPhaseColor(phase))
                         if (detail.isNotEmpty()) {
-                            Text(dataText(detail), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -644,7 +644,7 @@ private fun TailnetLoginPanel(
                     ) {
                         RowGlyph(MokeIcons.Hub)
                         Text(
-                            dataText(status.ips.joinToString("  ")),
+                            status.ips.joinToString("  "),
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.weight(1f).padding(start = 14.dp),

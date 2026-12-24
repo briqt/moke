@@ -71,7 +71,7 @@ internal fun FindBar(
             }
         }
         if (found != null) {
-            if (query.isNotEmpty()) Text(dataText("${found.current}/${found.total}"), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            if (query.isNotEmpty()) Text("${found.current}/${found.total}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             BarButton(MokeIcons.KeyboardArrowUp, stringResource(R.string.viewer_search_prev), found.total > 0, found.onPrev)
             BarButton(MokeIcons.KeyboardArrowDown, stringResource(R.string.viewer_search_next), found.total > 0, found.onNext)
         }

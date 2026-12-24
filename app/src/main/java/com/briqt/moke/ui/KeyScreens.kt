@@ -42,7 +42,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -160,22 +159,7 @@ fun KeysScreen(
                         entries.forEachIndexed { index, entry ->
                             val used = hostsUsing(entry.id)
                             val usedText = if (used > 0) pluralStringResource(R.plurals.key_used_by_hosts, used, used) else null
-                            val subtitle = buildAnnotatedString {
-                                var hasPart = false
-                                if (entry.algorithmLabel.isNotBlank()) {
-                                    append(entry.algorithmLabel)
-                                    hasPart = true
-                                }
-                                if (entry.fingerprint.isNotBlank()) {
-                                    if (hasPart) append(" · ")
-                                    append(dataText(entry.fingerprint))
-                                    hasPart = true
-                                }
-                                if (usedText != null) {
-                                    if (hasPart) append(" · ")
-                                    append(usedText)
-                                }
-                            }
+                            val subtitle = listOfNotNull(entry.algorithmLabel, entry.fingerprint, usedText).filter { it.isNotBlank() }.joinToString(" · ")
                             val copyPublicDesc = stringResource(R.string.action_of, entry.name, stringResource(R.string.key_copy_public))
                             Box {
                                 ListRow(
@@ -805,7 +789,7 @@ private fun KeyMetadataSummary(
                 )
                 if (entry.fingerprint.isNotBlank()) {
                     Text(
-                        dataText(entry.fingerprint),
+                        entry.fingerprint,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -827,7 +811,7 @@ private fun KeyMetadataSummary(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        dataText(entry.publicKey),
+                        entry.publicKey,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
