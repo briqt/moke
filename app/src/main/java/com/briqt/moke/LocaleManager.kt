@@ -112,7 +112,8 @@ object LocaleManager {
     fun localizedContext(context: Context): Context {
         val tag = currentTag(context)
         if (tag.isBlank()) return context
-        val config = Configuration(context.resources.configuration)
+        // 只覆盖语言：带上其余配置，会把深浅色、尺寸和字号钉死在此刻。
+        val config = Configuration()
         config.setLocale(Locale.forLanguageTag(tag))
         return context.createConfigurationContext(config)
     }
