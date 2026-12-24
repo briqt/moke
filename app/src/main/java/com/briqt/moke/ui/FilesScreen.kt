@@ -650,12 +650,13 @@ fun FilesScreen(
 
     // 覆盖远端文件必须问一次：被覆盖的是服务器上的东西，误操作代价比本地大。
     overwrite?.let { conflict ->
+        val one = conflict.names.size == 1
         MokeDialog(
             onDismissRequest = { onOverwriteCancel(conflict) },
-            title = { Text(pluralStringResource(R.plurals.files_overwrite_title, conflict.names.size)) },
+            title = { Text(stringResource(if (one) R.string.files_overwrite_title_one else R.string.files_overwrite_title)) },
             text = {
                 Text(
-                    pluralStringResource(R.plurals.files_overwrite_message, conflict.names.size, conflict.names.joinToString("\n")),
+                    stringResource(if (one) R.string.files_overwrite_message_one else R.string.files_overwrite_message, conflict.names.joinToString("\n")),
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
                 )

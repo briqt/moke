@@ -24,17 +24,17 @@ class ExtraKeyLayoutTest {
         assertEquals(ACTION_PANEL, (rows[0].last() as ExtraKey.Action).id)
         assertEquals(ACTION_COMPOSER, (rows[1].last() as ExtraKey.Action).id)
         assertEquals(
-            listOf("ESC", "CTRL", "ALT", "↑", "/", "-"),
+            listOf("Esc", "Ctrl", "Alt", "↑", "/", "-"),
             rows[0].dropLast(1).map { it.label },
         )
         assertEquals(
-            listOf("TAB", "⇧TAB", "←", "↓", "→", "^C"),
+            listOf("Tab", "⇧Tab", "←", "↓", "→", "^C"),
             rows[1].dropLast(1).map { it.label },
         )
         // 行首行尾与翻页挂在方向键上滑，符号键上滑给出同一键位的另一个常用符号。
         fun swipes(row: List<ExtraKey>) = row.dropLast(1).map { (it.secondaryOrNull() as? ExtraKeySecondary.SendKey)?.label }
         assertEquals(listOf(null, null, null, "PgUp", "~", "|"), swipes(rows[0]))
-        assertEquals(listOf(null, null, "HOME", "PgDn", "END", null), swipes(rows[1]))
+        assertEquals(listOf(null, null, "Home", "PgDn", "End", null), swipes(rows[1]))
         rows.flatten().filterIsInstance<ExtraKey.Key>().forEach { key -> assertNull(key.icon) }
     }
 
@@ -92,7 +92,7 @@ class ExtraKeyLayoutTest {
         }
         assertEquals("\u0003", (ExtraKeyLayout.key("cc") as ExtraKey.Key).key.let { (it as KeyId.Macro).bytes })
         assertEquals("\u001b[Z", (ExtraKeyLayout.key("btab") as ExtraKey.Key).key.let { (it as KeyId.Macro).bytes })
-        assertEquals("ALT⏎", ExtraKeyLayout.label("altenter"))
+        assertEquals("Alt⏎", ExtraKeyLayout.label("altenter"))
         assertEquals("M-⏎", ExtraKeyLayout.label("altenter", compactSymbols = true))
         assertEquals("\u001b\r", (ExtraKeyLayout.key("altenter") as ExtraKey.Key).key.let { (it as KeyId.Macro).bytes })
         assertEquals((1..12).map { "F$it" }, (1..12).map { ExtraKeyLayout.label("f$it") })
@@ -116,7 +116,7 @@ class ExtraKeyLayoutTest {
         assertEquals(listOf("esc", "ctrl", "cc"), ExtraKeyLayout.displacedDefaults(stored))
         val sections = panelSections(stored)
         assertEquals(KEY_SECTIONS.size + 1, sections.size)
-        assertEquals(listOf("ESC", "CTRL", "^C"), sections.first().rows.flatten().map { it.label })
+        assertEquals(listOf("Esc", "Ctrl", "^C"), sections.first().rows.flatten().map { it.label })
         assertEquals(KEY_SECTIONS[0], sections[1])
         assertEquals((4..12).map { "F$it" }, sections[2].rows.flatten().map { it.label })
         assertEquals(KEY_SECTIONS[2], sections[3])
@@ -168,7 +168,7 @@ class ExtraKeyLayoutTest {
                     assertEquals("\u0002%", KeySeq.encode(firstSec.key))
 
                     val leftSlot = rendered[1][2] as ExtraKey.Key
-                    assertEquals("↖", leftSlot.secondary?.microHint)
+                    assertEquals(if (compact) "↖" else "Home", leftSlot.secondary?.microHint)
                 }
             }
         }
@@ -201,7 +201,7 @@ class ExtraKeyLayoutTest {
         val topRightSec = topRight.secondary as ExtraKeySecondary.TriggerAction
         assertEquals(ACTION_PANEL, topRightSec.id)
 
-        assertEquals("ESC", (rows[1][6] as ExtraKey.Key).label)
+        assertEquals("Esc", (rows[1][6] as ExtraKey.Key).label)
 
         // 移走底部主键「文本」后，扩展面板顶部「已从底部移走」自动收留文本入口
         assertEquals(listOf(ACTION_COMPOSER), ExtraKeyLayout.displacedDefaults(custom))
@@ -296,7 +296,7 @@ class ExtraKeyLayoutTest {
         val eightRows = ExtraKeyLayout.rows(eight)
         assertEquals("↑", eightRows[0][3].label)
         assertEquals(listOf("←", "↓", "→"), eightRows[1].subList(2, 5).map { it.label })
-        assertEquals("END", eightRows[0][6].label)
+        assertEquals("End", eightRows[0][6].label)
         assertEquals("PgDn", eightRows[1][6].label)
         assertEquals(emptyList<String>(), ExtraKeyLayout.displacedDefaults(eight))
         assertEquals(ExtraKeyConfig.DEFAULT, eight.resizeColumns(7))
@@ -447,13 +447,13 @@ class ExtraKeyLayoutTest {
         assertEquals("AB12", ExtraKeyLayout.sanitizeCustomLabel("  \u001b\nAB\u000012345  "))
         assertEquals("", ExtraKeyLayout.sanitizeCustomLabel(" \r\n\t\u0007 "))
 
-        // CJK 视觉宽度计算与右上角微缩提示截断
+        // CJK 视觉宽度计算与上滑提示截断
         assertEquals(3, ExtraKeyLayout.visualUnits("F10"))
         assertEquals(4, ExtraKeyLayout.visualUnits("分屏"))
         assertEquals(8, ExtraKeyLayout.visualUnits("全选窗口"))
-        assertEquals("F10", ExtraKeySpec.Builtin("f10").microHintLabel())
-        assertEquals("分", ExtraKeySpec.Builtin("f10", customLabel = "分屏").microHintLabel())
-        assertEquals("A分", ExtraKeySpec.Builtin("f10", customLabel = "A分B").microHintLabel())
+        assertEquals("F10", ExtraKeySpec.Builtin("f10").hintLabel(false))
+        assertEquals("分屏", ExtraKeySpec.Builtin("f10", customLabel = "分屏窗口").hintLabel(false))
+        assertEquals("↖", ExtraKeySpec.Builtin("home").hintLabel(true))
     }
 
     @Test
@@ -517,7 +517,7 @@ class ExtraKeyLayoutTest {
             allIds.forEach { id ->
                 add(ExtraKeyLayout.label(id, compactSymbols = false))
                 add(ExtraKeyLayout.label(id, compactSymbols = true))
-                add(ExtraKeyLayout.microLabel(id))
+                add(ExtraKeyLayout.label(id, compactSymbols = true))
             }
             KEY_SECTIONS.flatMap { it.rows.flatten() }.forEach { add(it.label) }
             panelSections(null).flatMap { it.rows.flatten() }.forEach { add(it.label) }

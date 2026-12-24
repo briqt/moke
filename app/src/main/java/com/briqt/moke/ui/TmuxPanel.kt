@@ -375,7 +375,7 @@ private fun TmuxSessionRow(
             .padding(start = RowPad),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RowGlyph(MokeIcons.Dashboard)
+        RowGlyph(MokeIcons.Tmux)
         Column(
             Modifier.weight(1f).heightIn(min = 56.dp).padding(vertical = 6.dp, horizontal = 14.dp),
             verticalArrangement = Arrangement.Center,

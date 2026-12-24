@@ -74,7 +74,7 @@ class ExtraKeysPreviewWidthTest {
             return all(root.semanticsOwner.rootSemanticsNode).mapNotNull { node ->
                 val name = node.config.getOrNull(SemanticsProperties.ContentDescription)?.firstOrNull().orEmpty()
                 val key = name.substringAfterLast(": ")
-                if (name.startsWith(prefix) && key in setOf("ESC", "CTRL", "ALT")) node.boundsInRoot.run { left to right } else null
+                if (name.startsWith(prefix) && key in setOf("Esc", "Ctrl", "Alt")) node.boundsInRoot.run { left to right } else null
             }
         } finally {
             window.pause().stop().destroy()

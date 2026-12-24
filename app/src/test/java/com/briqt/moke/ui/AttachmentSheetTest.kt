@@ -88,7 +88,7 @@ class AttachmentSheetTest {
             assertTrue(title.text() in labels)
             assertTrue(title.size.height <= 32 * app.resources.displayMetrics.density)
             val header = all.single { it.text() == app.getString(R.string.share_target_label) }
-            val submit = all.single { it.text() == app.resources.getQuantityString(R.plurals.share_submit, 1) }
+            val submit = all.single { it.text() == app.getString(R.string.share_submit_one) }
             assertTrue(header.text() !in labels && submit.text() !in labels)
             assertTrue(all.none { it.text() == app.getString(R.string.tmux_select_session) })
             assertEquals(sessions.size, all.count { it.config.getOrNull(SemanticsProperties.Role) == Role.RadioButton })
@@ -106,7 +106,7 @@ class AttachmentSheetTest {
     }
 
     private fun List<SemanticsNode>.submitEnabled(): Boolean {
-        val label = app.resources.getQuantityString(R.plurals.share_submit, 1)
+        val label = app.getString(R.string.share_submit_one)
         val button = single { node -> SemanticsActions.OnClick in node.config && nodes(node).any { it.text() == label } }
         return SemanticsProperties.Disabled !in button.config
     }

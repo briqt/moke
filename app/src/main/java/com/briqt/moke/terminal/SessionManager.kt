@@ -57,6 +57,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 
+/** Text for a session. [returned] is set when it was sent and did not get through, until it is shown again. */
+data class Draft(val text: String = "", val returned: Boolean = false)
+
 /** The connection and scrollback outlive their currently attached Android view. */
 class TermSession internal constructor(
     val id: String,
@@ -84,6 +87,8 @@ class TermSession internal constructor(
 ) {
     /** Latest batch of files pasted or shared into this session; null when nothing to show. */
     val attachments = MutableStateFlow<AttachmentStatus?>(null)
+    /** What is written in the text box and not sent yet. It outlives the page. */
+    val draft = MutableStateFlow(Draft())
     internal val attachmentInputTracker = AttachmentInputTracker(tmuxIntent != TmuxIntent.None) { revision ->
         transport.paneChanged(revision)
     }

@@ -9,7 +9,7 @@ import androidx.compose.ui.unit.dp
  */
 object MokeShapes {
     /** 附加键键帽。 */
-    val keycap = RoundedCornerShape(8.dp)
+    val keycap = RoundedCornerShape(4.dp)
 
     /** 全键盘面板：浮在终端之上的一块面，只圆上边两角（下边贴着常驻附加键行）。 */
     val keyPanel = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)

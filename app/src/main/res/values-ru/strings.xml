@@ -281,18 +281,10 @@
     <string name="files_goto">Перейти к пути</string>
     <string name="files_from_terminal">Текущая папка терминала</string>
     <string name="files_upload_here">Загрузить сюда</string>
-    <plurals name="files_overwrite_title">
-        <item quantity="one">Перезаписать файл на сервере?</item>
-        <item quantity="few">Перезаписать файлы на сервере?</item>
-        <item quantity="many">Перезаписать файлы на сервере?</item>
-        <item quantity="other">Перезаписать файлы на сервере?</item>
-    </plurals>
-    <plurals name="files_overwrite_message">
-        <item quantity="one">Этот файл уже есть в папке и будет перезаписан. При обрыве передачи в нём может остаться только часть нового содержимого.\n\n%1$s</item>
-        <item quantity="few">Эти файлы уже есть в папке и будут перезаписаны. При обрыве передачи в файле может остаться только часть нового содержимого.\n\n%1$s</item>
-        <item quantity="many">Эти файлы уже есть в папке и будут перезаписаны. При обрыве передачи в файле может остаться только часть нового содержимого.\n\n%1$s</item>
-        <item quantity="other">Эти файлы уже есть в папке и будут перезаписаны. При обрыве передачи в файле может остаться только часть нового содержимого.\n\n%1$s</item>
-    </plurals>
+    <string name="files_overwrite_title_one">Перезаписать файл на сервере?</string>
+    <string name="files_overwrite_title">Перезаписать файлы на сервере?</string>
+    <string name="files_overwrite_message_one">Этот файл уже есть в папке и будет перезаписан. При обрыве передачи в нём может остаться только часть нового содержимого.\n\n%1$s</string>
+    <string name="files_overwrite_message">Эти файлы уже есть в папке и будут перезаписаны. При обрыве передачи в файле может остаться только часть нового содержимого.\n\n%1$s</string>
     <string name="files_overwrite_confirm">Перезаписать</string>
     <string name="files_download">Скачать</string>
     <string name="files_copy_path">Копировать путь</string>
@@ -799,12 +791,8 @@
         <item quantity="other">%1$d файла</item>
     </plurals>
     <string name="share_files_named">%1$s (всего %2$s)</string>
-    <plurals name="share_submit">
-        <item quantity="one">Загрузить и вставить путь</item>
-        <item quantity="few">Загрузить и вставить пути</item>
-        <item quantity="many">Загрузить и вставить пути</item>
-        <item quantity="other">Загрузить и вставить пути</item>
-    </plurals>
+    <string name="share_submit_one">Загрузить и вставить путь</string>
+    <string name="share_submit">Загрузить и вставить пути</string>
     <string name="share_no_session">Нет доступных сессий. Подключитесь к хосту и выберите файлы снова.</string>
     <string name="share_connect">К хостам</string>
     <string name="attach_upload_in_progress">Загрузка</string>

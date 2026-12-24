@@ -67,14 +67,13 @@ data class MokeExtraColors(
     val ok: Color,
     /** Under the list and the side of a wide window. */
     val ground: Color,
-    val key: Color,
 )
 
-private fun extras(dark: Boolean, ground: Color, key: Color) =
-    if (dark) MokeExtraColors(InkSeal, SealFill, OnSealFill, InkOk, ground, key)
-    else MokeExtraColors(PaperSeal, SealFill, OnSealFill, PaperOk, ground, key)
+private fun extras(dark: Boolean, ground: Color) =
+    if (dark) MokeExtraColors(InkSeal, SealFill, OnSealFill, InkOk, ground)
+    else MokeExtraColors(PaperSeal, SealFill, OnSealFill, PaperOk, ground)
 
-private val LocalMokeColors = staticCompositionLocalOf { extras(true, Tone.INK.dark.pane, Tone.INK.dark.key) }
+private val LocalMokeColors = staticCompositionLocalOf { extras(true, Tone.INK.dark.pane) }
 
 /** 品牌扩展色：`MaterialTheme.extra.ok` 等。 */
 val MaterialTheme.extra: MokeExtraColors
@@ -172,7 +171,7 @@ fun MokeTheme(
         } else scheme(palette, darkTheme)
     }
     val ground = if (darkTheme) scheme.surface else scheme.background
-    val extra = extras(darkTheme, ground, if (dynamic) scheme.surfaceContainer else palette.key)
+    val extra = extras(darkTheme, ground)
     MaterialTheme(
         colorScheme = scheme,
         shapes = MokeMaterialShapes,

@@ -275,16 +275,10 @@
     <string name="files_goto">Ir para caminho</string>
     <string name="files_from_terminal">Pasta atual do terminal</string>
     <string name="files_upload_here">Enviar aqui</string>
-    <plurals name="files_overwrite_title">
-        <item quantity="one">Sobrescrever o arquivo no servidor?</item>
-        <item quantity="many">Sobrescrever os arquivos no servidor?</item>
-        <item quantity="other">Sobrescrever os arquivos no servidor?</item>
-    </plurals>
-    <plurals name="files_overwrite_message">
-        <item quantity="one">Este arquivo já existe nesta pasta e será sobrescrito. Se a transferência for interrompida, ele pode ficar apenas com parte do novo conteúdo.\n\n%1$s</item>
-        <item quantity="many">Estes arquivos já existem nesta pasta e serão sobrescritos. Se a transferência for interrompida, algum arquivo pode ficar apenas com parte do novo conteúdo.\n\n%1$s</item>
-        <item quantity="other">Estes arquivos já existem nesta pasta e serão sobrescritos. Se a transferência for interrompida, algum arquivo pode ficar apenas com parte do novo conteúdo.\n\n%1$s</item>
-    </plurals>
+    <string name="files_overwrite_title_one">Sobrescrever o arquivo no servidor?</string>
+    <string name="files_overwrite_title">Sobrescrever os arquivos no servidor?</string>
+    <string name="files_overwrite_message_one">Este arquivo já existe nesta pasta e será sobrescrito. Se a transferência for interrompida, ele pode ficar apenas com parte do novo conteúdo.\n\n%1$s</string>
+    <string name="files_overwrite_message">Estes arquivos já existem nesta pasta e serão sobrescritos. Se a transferência for interrompida, algum arquivo pode ficar apenas com parte do novo conteúdo.\n\n%1$s</string>
     <string name="files_overwrite_confirm">Sobrescrever</string>
     <string name="files_download">Baixar</string>
     <string name="files_copy_path">Copiar caminho</string>
@@ -780,11 +774,8 @@
         <item quantity="other">%1$d arquivos</item>
     </plurals>
     <string name="share_files_named">%1$s (%2$s no total)</string>
-    <plurals name="share_submit">
-        <item quantity="one">Enviar e inserir caminho</item>
-        <item quantity="many">Enviar e inserir caminhos</item>
-        <item quantity="other">Enviar e inserir caminhos</item>
-    </plurals>
+    <string name="share_submit_one">Enviar e inserir caminho</string>
+    <string name="share_submit">Enviar e inserir caminhos</string>
     <string name="share_no_session">Nenhuma sessão disponível. Conecte-se a um host e selecione os arquivos novamente.</string>
     <string name="share_connect">Ir para Hosts</string>
     <string name="attach_upload_in_progress">Enviando</string>

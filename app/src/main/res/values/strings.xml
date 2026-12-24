@@ -308,14 +308,10 @@
     <string name="files_goto">Go to path</string>
     <string name="files_from_terminal">Terminal\'s current folder</string>
     <string name="files_upload_here">Upload here</string>
-    <plurals name="files_overwrite_title">
-        <item quantity="one">Overwrite the file on the server?</item>
-        <item quantity="other">Overwrite files on the server?</item>
-    </plurals>
-    <plurals name="files_overwrite_message">
-        <item quantity="one">This file already exists in this folder and will be overwritten. If the transfer is interrupted, it may be left with only part of the new content.\n\n%1$s</item>
-        <item quantity="other">These files already exist in this folder and will be overwritten. If the transfer is interrupted, a file may be left with only part of the new content.\n\n%1$s</item>
-    </plurals>
+    <string name="files_overwrite_title_one">Overwrite the file on the server?</string>
+    <string name="files_overwrite_title">Overwrite files on the server?</string>
+    <string name="files_overwrite_message_one">This file already exists in this folder and will be overwritten. If the transfer is interrupted, it may be left with only part of the new content.\n\n%1$s</string>
+    <string name="files_overwrite_message">These files already exist in this folder and will be overwritten. If the transfer is interrupted, a file may be left with only part of the new content.\n\n%1$s</string>
     <string name="files_overwrite_confirm">Overwrite</string>
     <string name="files_download">Download</string>
     <string name="files_copy_path">Copy path</string>
@@ -836,10 +832,8 @@
         <item quantity="other">%1$d files</item>
     </plurals>
     <string name="share_files_named">%1$s (%2$s total)</string>
-    <plurals name="share_submit">
-        <item quantity="one">Upload and insert path</item>
-        <item quantity="other">Upload and insert paths</item>
-    </plurals>
+    <string name="share_submit_one">Upload and insert path</string>
+    <string name="share_submit">Upload and insert paths</string>
     <string name="share_no_session">No sessions available. Connect to a host, then select the files again.</string>
     <string name="share_connect">Go to Hosts</string>
     <string name="attach_upload_in_progress">Uploading</string>

@@ -275,16 +275,10 @@
     <string name="files_goto">Vai al percorso</string>
     <string name="files_from_terminal">Cartella attuale del terminale</string>
     <string name="files_upload_here">Carica qui</string>
-    <plurals name="files_overwrite_title">
-        <item quantity="one">Sovrascrivere il file sul server?</item>
-        <item quantity="many">Sovrascrivere i file sul server?</item>
-        <item quantity="other">Sovrascrivere i file sul server?</item>
-    </plurals>
-    <plurals name="files_overwrite_message">
-        <item quantity="one">Questo file esiste già in questa cartella e verrà sovrascritto. Se il trasferimento si interrompe, potrebbe rimanere solo parte del nuovo contenuto.\n\n%1$s</item>
-        <item quantity="many">Questi file esistono già in questa cartella e verranno sovrascritti. Se il trasferimento si interrompe, un file potrebbe contenere solo parte del nuovo contenuto.\n\n%1$s</item>
-        <item quantity="other">Questi file esistono già in questa cartella e verranno sovrascritti. Se il trasferimento si interrompe, un file potrebbe contenere solo parte del nuovo contenuto.\n\n%1$s</item>
-    </plurals>
+    <string name="files_overwrite_title_one">Sovrascrivere il file sul server?</string>
+    <string name="files_overwrite_title">Sovrascrivere i file sul server?</string>
+    <string name="files_overwrite_message_one">Questo file esiste già in questa cartella e verrà sovrascritto. Se il trasferimento si interrompe, potrebbe rimanere solo parte del nuovo contenuto.\n\n%1$s</string>
+    <string name="files_overwrite_message">Questi file esistono già in questa cartella e verranno sovrascritti. Se il trasferimento si interrompe, un file potrebbe contenere solo parte del nuovo contenuto.\n\n%1$s</string>
     <string name="files_overwrite_confirm">Sovrascrivi</string>
     <string name="files_download">Scarica</string>
     <string name="files_copy_path">Copia percorso</string>
@@ -780,11 +774,8 @@
         <item quantity="other">%1$d file</item>
     </plurals>
     <string name="share_files_named">%1$s (%2$s in totale)</string>
-    <plurals name="share_submit">
-        <item quantity="one">Carica e inserisci percorso</item>
-        <item quantity="many">Carica e inserisci percorsi</item>
-        <item quantity="other">Carica e inserisci percorsi</item>
-    </plurals>
+    <string name="share_submit_one">Carica e inserisci percorso</string>
+    <string name="share_submit">Carica e inserisci percorsi</string>
     <string name="share_no_session">Nessuna sessione disponibile. Connettiti a un host, poi seleziona di nuovo i file.</string>
     <string name="share_connect">Vai a Host</string>
     <string name="attach_upload_in_progress">Caricamento</string>

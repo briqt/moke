@@ -243,7 +243,7 @@ internal fun ShareTargetSheet(
                         }
                     }
                 },
-            ) { Text(pluralStringResource(R.plurals.share_submit, request.uris.size)) }
+            ) { Text(stringResource(if (request.uris.size == 1) R.string.share_submit_one else R.string.share_submit)) }
         }
     }
 }

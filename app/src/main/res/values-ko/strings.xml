@@ -263,12 +263,10 @@
     <string name="files_goto">경로로 이동</string>
     <string name="files_from_terminal">터미널의 현재 폴더</string>
     <string name="files_upload_here">여기에 업로드</string>
-    <plurals name="files_overwrite_title">
-        <item quantity="other">서버의 파일을 덮어쓰시겠습니까?</item>
-    </plurals>
-    <plurals name="files_overwrite_message">
-        <item quantity="other">이 폴더에 같은 이름의 파일이 이미 있어 덮어쓰게 됩니다. 전송이 중단되면 새 내용의 일부만 남을 수 있습니다.\n\n%1$s</item>
-    </plurals>
+    <string name="files_overwrite_title_one">서버의 파일을 덮어쓰시겠습니까?</string>
+    <string name="files_overwrite_title">서버의 파일을 덮어쓰시겠습니까?</string>
+    <string name="files_overwrite_message_one">이 폴더에 같은 이름의 파일이 이미 있어 덮어쓰게 됩니다. 전송이 중단되면 새 내용의 일부만 남을 수 있습니다.\n\n%1$s</string>
+    <string name="files_overwrite_message">이 폴더에 같은 이름의 파일이 이미 있어 덮어쓰게 됩니다. 전송이 중단되면 새 내용의 일부만 남을 수 있습니다.\n\n%1$s</string>
     <string name="files_overwrite_confirm">덮어쓰기</string>
     <string name="files_download">다운로드</string>
     <string name="files_copy_path">경로 복사</string>
@@ -742,9 +740,8 @@
         <item quantity="other">%1$d개 파일</item>
     </plurals>
     <string name="share_files_named">%1$s (총 %2$s)</string>
-    <plurals name="share_submit">
-        <item quantity="other">업로드 후 경로 삽입</item>
-    </plurals>
+    <string name="share_submit_one">업로드 후 경로 삽입</string>
+    <string name="share_submit">업로드 후 경로 삽입</string>
     <string name="share_no_session">사용 가능한 세션이 없습니다. 호스트에 연결한 뒤 파일을 다시 선택하십시오.</string>
     <string name="share_connect">호스트로 이동</string>
     <string name="attach_upload_in_progress">업로드 중</string>

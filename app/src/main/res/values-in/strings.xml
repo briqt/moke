@@ -263,12 +263,10 @@
     <string name="files_goto">Buka jalur</string>
     <string name="files_from_terminal">Folder terminal saat ini</string>
     <string name="files_upload_here">Unggah ke sini</string>
-    <plurals name="files_overwrite_title">
-        <item quantity="other">Timpa file di server?</item>
-    </plurals>
-    <plurals name="files_overwrite_message">
-        <item quantity="other">File sudah ada di folder ini dan akan ditimpa. Jika transfer terputus, file mungkin hanya berisi sebagian konten baru.\n\n%1$s</item>
-    </plurals>
+    <string name="files_overwrite_title_one">Timpa file di server?</string>
+    <string name="files_overwrite_title">Timpa file di server?</string>
+    <string name="files_overwrite_message_one">File sudah ada di folder ini dan akan ditimpa. Jika transfer terputus, file mungkin hanya berisi sebagian konten baru.\n\n%1$s</string>
+    <string name="files_overwrite_message">File sudah ada di folder ini dan akan ditimpa. Jika transfer terputus, file mungkin hanya berisi sebagian konten baru.\n\n%1$s</string>
     <string name="files_overwrite_confirm">Timpa</string>
     <string name="files_download">Unduh</string>
     <string name="files_copy_path">Salin jalur</string>
@@ -742,9 +740,8 @@
         <item quantity="other">%1$d file</item>
     </plurals>
     <string name="share_files_named">%1$s (total %2$s)</string>
-    <plurals name="share_submit">
-        <item quantity="other">Unggah dan sisipkan jalur</item>
-    </plurals>
+    <string name="share_submit_one">Unggah dan sisipkan jalur</string>
+    <string name="share_submit">Unggah dan sisipkan jalur</string>
     <string name="share_no_session">Tidak ada sesi tersedia. Hubungkan ke host, lalu pilih file lagi.</string>
     <string name="share_connect">Buka Host</string>
     <string name="attach_upload_in_progress">Mengunggah</string>

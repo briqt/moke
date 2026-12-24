@@ -116,16 +116,16 @@ enum class ComboTarget(
     DOWN("down", "↓", "↓", ComboTargetCategory.NAVIGATION, KeyId.Down),
     LEFT("left", "←", "←", ComboTargetCategory.NAVIGATION, KeyId.Left),
     RIGHT("right", "→", "→", ComboTargetCategory.NAVIGATION, KeyId.Right),
-    HOME("home", "HOME", "↖", ComboTargetCategory.NAVIGATION, KeyId.Home),
-    END("end", "END", "↘", ComboTargetCategory.NAVIGATION, KeyId.End),
+    HOME("home", "Home", "↖", ComboTargetCategory.NAVIGATION, KeyId.Home),
+    END("end", "End", "↘", ComboTargetCategory.NAVIGATION, KeyId.End),
     PGUP("pgup", "PgUp", "⇞", ComboTargetCategory.NAVIGATION, KeyId.PageUp),
     PGDN("pgdn", "PgDn", "⇟", ComboTargetCategory.NAVIGATION, KeyId.PageDown),
-    TAB("tab", "TAB", "⇥", ComboTargetCategory.NAVIGATION, KeyId.Tab),
+    TAB("tab", "Tab", "⇥", ComboTargetCategory.NAVIGATION, KeyId.Tab),
     ENTER("enter", "Enter", "⏎", ComboTargetCategory.NAVIGATION, KeyId.Enter),
     BACKSPACE("bs", "⌫", "⌫", ComboTargetCategory.NAVIGATION, KeyId.Backspace),
-    DELETE("del", "DEL", "⌦", ComboTargetCategory.NAVIGATION, KeyId.Delete),
-    INSERT("ins", "INS", "INS", ComboTargetCategory.NAVIGATION, KeyId.Insert),
-    ESC("esc", "ESC", "⎋", ComboTargetCategory.NAVIGATION, KeyId.Esc),
+    DELETE("del", "Del", "⌦", ComboTargetCategory.NAVIGATION, KeyId.Delete),
+    INSERT("ins", "Ins", "Ins", ComboTargetCategory.NAVIGATION, KeyId.Insert),
+    ESC("esc", "Esc", "⎋", ComboTargetCategory.NAVIGATION, KeyId.Esc),
 
     // 字母 A–Z（无 Shift 发小写，勾 Shift 发大写）
     KEY_A("a", "A", "a", ComboTargetCategory.LETTERS, KeyId.Chars("a")),
@@ -305,14 +305,8 @@ sealed interface ExtraKeySpec {
         return customLabel.ifEmpty { defaultLabel(compactSymbols) }
     }
 
-    /** 键帽右上角极简副标（按最多 3 个窄字符宽度截断，避免全角中文溢出键帽）。 */
-    fun microHintLabel(): String {
-        if (customLabel.isNotEmpty()) return ExtraKeyLayout.takeVisualUnits(customLabel, 3)
-        return when (this) {
-            is Builtin -> ExtraKeyLayout.microLabel(id)
-            is CustomCombo -> ExtraKeyLayout.takeVisualUnits(defaultLabel(compactSymbols = true), 3)
-        }
-    }
+    /** 键帽上方小字：上滑做什么。与键名同一套写法，过长截断。 */
+    fun hintLabel(compactSymbols: Boolean): String = ExtraKeyLayout.hint(effectiveLabel(compactSymbols))
 
     fun withDisplay(label: String, icon: ExtraKeyIcon?): ExtraKeySpec {
         val clean = ExtraKeyLayout.sanitizeCustomLabel(label)
@@ -331,20 +325,20 @@ sealed interface ExtraKeySpec {
                     label = effectiveLabel(compactSymbols),
                     key = base.key,
                     icon = customIcon,
-                    microHint = microHintLabel(),
+                    microHint = hintLabel(compactSymbols),
                 )
                 is ExtraKey.Action -> ExtraKeySecondary.TriggerAction(
                     id = base.id,
                     label = customLabel,
                     icon = customIcon,
-                    microHint = if (customLabel.isNotEmpty()) ExtraKeyLayout.takeVisualUnits(customLabel, 3) else "",
+                    microHint = if (customLabel.isNotEmpty()) ExtraKeyLayout.hint(customLabel) else "",
                 )
             }
             is CustomCombo -> ExtraKeySecondary.SendKey(
                 label = effectiveLabel(compactSymbols),
                 key = toKeyId(),
                 icon = customIcon,
-                microHint = microHintLabel(),
+                microHint = hintLabel(compactSymbols),
             )
         }
     }
@@ -552,8 +546,8 @@ object ExtraKeyLayout {
     fun label(id: String, compactSymbols: Boolean): String =
         if (compactSymbols) compactLabels[id] ?: key(id).label else key(id).label
 
-    internal fun microLabel(id: String): String =
-        microLabels[id] ?: takeVisualUnits(key(id).label, 3)
+    /** Five narrow letters fit on the narrowest key. */
+    internal fun hint(label: String): String = takeVisualUnits(label, 5)
 
     /** 仅剔除控制字符与替换符（保留空白与长度，供输入法组词过程安全过滤）。 */
     internal fun stripControlChars(raw: String): String = buildString(raw.length) {
@@ -639,54 +633,43 @@ object ExtraKeyLayout {
     )
 
     private val compactLabelsByStandardLabel: Map<String, String> = mapOf(
-        "ESC" to "⎋",
-        "TAB" to "⇥",
-        "⇧TAB" to "⇧⇥",
-        "HOME" to "↖",
-        "END" to "↘",
+        "Esc" to "⎋",
+        "Tab" to "⇥",
+        "⇧Tab" to "⇧⇥",
+        "Home" to "↖",
+        "End" to "↘",
         "PgUp" to "⇞",
         "PgDn" to "⇟",
-        "DEL" to "⌦",
+        "Del" to "⌦",
         "Enter" to "⏎",
-        "ALT⏎" to "M-⏎",
-    )
-
-    private val microLabels: Map<String, String> = compactLabels + mapOf(
-        "ins" to "INS",
-        "bs" to "⌫",
-        "up" to "↑",
-        "down" to "↓",
-        "left" to "←",
-        "right" to "→",
-        ACTION_PANEL to "↑",
-        ACTION_COMPOSER to "TXT",
+        "Alt⏎" to "M-⏎",
     )
 
     private val byId: Map<String, ExtraKey> = buildMap {
         fun k(id: String, label: String, key: KeyId) { put(id, ExtraKey.Key(label, key)) }
-        k("esc", "ESC", KeyId.Esc)
-        k("tab", "TAB", KeyId.Tab)
-        k("btab", "⇧TAB", KeyId.Macro("\u001b[Z"))
+        k("esc", "Esc", KeyId.Esc)
+        k("tab", "Tab", KeyId.Tab)
+        k("btab", "⇧Tab", KeyId.Macro("\u001b[Z"))
         k("up", "↑", KeyId.Up)
         k("down", "↓", KeyId.Down)
         k("left", "←", KeyId.Left)
         k("right", "→", KeyId.Right)
-        k("home", "HOME", KeyId.Home)
-        k("end", "END", KeyId.End)
+        k("home", "Home", KeyId.Home)
+        k("end", "End", KeyId.End)
         k("pgup", "PgUp", KeyId.PageUp)
         k("pgdn", "PgDn", KeyId.PageDown)
-        k("ins", "INS", KeyId.Insert)
-        k("del", "DEL", KeyId.Delete)
+        k("ins", "Ins", KeyId.Insert)
+        k("del", "Del", KeyId.Delete)
         k("bs", "⌫", KeyId.Backspace)
         k("enter", "Enter", KeyId.Enter)
-        put("ctrl", ExtraKey.Mod("CTRL", ModKind.Ctrl))
-        put("alt", ExtraKey.Mod("ALT", ModKind.Alt))
-        put("shift", ExtraKey.Mod("SHIFT", ModKind.Shift))
+        put("ctrl", ExtraKey.Mod("Ctrl", ModKind.Ctrl))
+        put("alt", ExtraKey.Mod("Alt", ModKind.Alt))
+        put("shift", ExtraKey.Mod("Shift", ModKind.Shift))
         for (n in 1..12) k("f$n", "F$n", KeyId.Fn(n))
         listOf('a', 'e', 'u', 'k', 'w', 'y', 'l', 'd', 'z', 'r', 'p', 'n', 'b', 'c').forEach { c ->
             k("c$c", "^${c.uppercaseChar()}", KeyId.Macro(ctrlOf(c)))
         }
-        put("altenter", macro("ALT⏎", "\u001b\r"))
+        put("altenter", macro("Alt⏎", "\u001b\r"))
         SYMBOL_IDS.zip(SYMBOL_CHARS).forEach { (id, c) -> k(id, c, KeyId.Chars(c)) }
         put(ACTION_PANEL, ExtraKey.Action(ACTION_PANEL))
         put(ACTION_COMPOSER, ExtraKey.Action(ACTION_COMPOSER))

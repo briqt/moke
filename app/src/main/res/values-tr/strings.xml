@@ -269,14 +269,10 @@
     <string name="files_goto">Yola git</string>
     <string name="files_from_terminal">Terminalin geçerli klasörü</string>
     <string name="files_upload_here">Buraya yükle</string>
-    <plurals name="files_overwrite_title">
-        <item quantity="one">Sunucudaki dosyanın üzerine yazılsın mı?</item>
-        <item quantity="other">Sunucudaki dosyaların üzerine yazılsın mı?</item>
-    </plurals>
-    <plurals name="files_overwrite_message">
-        <item quantity="one">Bu dosya bu klasörde zaten var ve üzerine yazılacak. Aktarım kesilirse dosyada yeni içeriğin yalnızca bir bölümü kalabilir.\n\n%1$s</item>
-        <item quantity="other">Bu dosyalar bu klasörde zaten var ve üzerlerine yazılacak. Aktarım kesilirse bir dosyada yeni içeriğin yalnızca bir bölümü kalabilir.\n\n%1$s</item>
-    </plurals>
+    <string name="files_overwrite_title_one">Sunucudaki dosyanın üzerine yazılsın mı?</string>
+    <string name="files_overwrite_title">Sunucudaki dosyaların üzerine yazılsın mı?</string>
+    <string name="files_overwrite_message_one">Bu dosya bu klasörde zaten var ve üzerine yazılacak. Aktarım kesilirse dosyada yeni içeriğin yalnızca bir bölümü kalabilir.\n\n%1$s</string>
+    <string name="files_overwrite_message">Bu dosyalar bu klasörde zaten var ve üzerlerine yazılacak. Aktarım kesilirse bir dosyada yeni içeriğin yalnızca bir bölümü kalabilir.\n\n%1$s</string>
     <string name="files_overwrite_confirm">Üzerine yaz</string>
     <string name="files_download">İndir</string>
     <string name="files_copy_path">Yolu kopyala</string>
@@ -761,10 +757,8 @@
         <item quantity="other">%1$d dosya</item>
     </plurals>
     <string name="share_files_named">%1$s (toplam %2$s)</string>
-    <plurals name="share_submit">
-        <item quantity="one">Yükle ve yolu ekle</item>
-        <item quantity="other">Yükle ve yolları ekle</item>
-    </plurals>
+    <string name="share_submit_one">Yükle ve yolu ekle</string>
+    <string name="share_submit">Yükle ve yolları ekle</string>
     <string name="share_no_session">Kullanılabilir oturum yok. Bir sunucuya bağlanıp dosyaları yeniden seçin.</string>
     <string name="share_connect">Sunuculara git</string>
     <string name="attach_upload_in_progress">Yükleniyor</string>

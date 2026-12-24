@@ -275,16 +275,10 @@
     <string name="files_goto">Aller au chemin</string>
     <string name="files_from_terminal">Dossier actuel du terminal</string>
     <string name="files_upload_here">Téléverser ici</string>
-    <plurals name="files_overwrite_title">
-        <item quantity="one">Écraser le fichier sur le serveur ?</item>
-        <item quantity="many">Écraser les fichiers sur le serveur ?</item>
-        <item quantity="other">Écraser les fichiers sur le serveur ?</item>
-    </plurals>
-    <plurals name="files_overwrite_message">
-        <item quantity="one">Ce fichier existe déjà dans ce dossier et sera écrasé. Si le transfert est interrompu, il peut ne contenir qu’une partie du nouveau contenu.\n\n%1$s</item>
-        <item quantity="many">Ces fichiers existent déjà dans ce dossier et seront écrasés. Si le transfert est interrompu, un fichier peut ne contenir qu’une partie du nouveau contenu.\n\n%1$s</item>
-        <item quantity="other">Ces fichiers existent déjà dans ce dossier et seront écrasés. Si le transfert est interrompu, un fichier peut ne contenir qu’une partie du nouveau contenu.\n\n%1$s</item>
-    </plurals>
+    <string name="files_overwrite_title_one">Écraser le fichier sur le serveur ?</string>
+    <string name="files_overwrite_title">Écraser les fichiers sur le serveur ?</string>
+    <string name="files_overwrite_message_one">Ce fichier existe déjà dans ce dossier et sera écrasé. Si le transfert est interrompu, il peut ne contenir qu’une partie du nouveau contenu.\n\n%1$s</string>
+    <string name="files_overwrite_message">Ces fichiers existent déjà dans ce dossier et seront écrasés. Si le transfert est interrompu, un fichier peut ne contenir qu’une partie du nouveau contenu.\n\n%1$s</string>
     <string name="files_overwrite_confirm">Écraser</string>
     <string name="files_download">Télécharger</string>
     <string name="files_copy_path">Copier le chemin</string>
@@ -780,11 +774,8 @@
         <item quantity="other">%1$d fichiers</item>
     </plurals>
     <string name="share_files_named">%1$s (%2$s au total)</string>
-    <plurals name="share_submit">
-        <item quantity="one">Téléverser et insérer le chemin</item>
-        <item quantity="many">Téléverser et insérer les chemins</item>
-        <item quantity="other">Téléverser et insérer les chemins</item>
-    </plurals>
+    <string name="share_submit_one">Téléverser et insérer le chemin</string>
+    <string name="share_submit">Téléverser et insérer les chemins</string>
     <string name="share_no_session">Aucune session disponible. Connectez-vous à un hôte puis sélectionnez à nouveau les fichiers.</string>
     <string name="share_connect">Aller aux Hôtes</string>
     <string name="attach_upload_in_progress">Téléversement</string>

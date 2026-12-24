@@ -302,12 +302,10 @@
     <string name="files_goto">跳转到路径</string>
     <string name="files_from_terminal">回到终端当前目录</string>
     <string name="files_upload_here">上传到此目录</string>
-    <plurals name="files_overwrite_title">
-        <item quantity="other">覆盖服务器上的文件？</item>
-    </plurals>
-    <plurals name="files_overwrite_message">
-        <item quantity="other">此目录中已有同名文件，上传时会直接覆盖。传输中断时，原文件可能只剩部分新内容。\n\n%1$s</item>
-    </plurals>
+    <string name="files_overwrite_title_one">覆盖服务器上的文件？</string>
+    <string name="files_overwrite_title">覆盖服务器上的文件？</string>
+    <string name="files_overwrite_message_one">此目录中已有同名文件，上传时会直接覆盖。传输中断时，原文件可能只剩部分新内容。\n\n%1$s</string>
+    <string name="files_overwrite_message">此目录中已有同名文件，上传时会直接覆盖。传输中断时，原文件可能只剩部分新内容。\n\n%1$s</string>
     <string name="files_overwrite_confirm">覆盖</string>
     <string name="files_download">下载</string>
     <string name="files_copy_path">复制路径</string>
@@ -817,9 +815,8 @@
         <item quantity="other">%1$d 个文件</item>
     </plurals>
     <string name="share_files_named">%1$s 等 %2$s</string>
-    <plurals name="share_submit">
-        <item quantity="other">上传并插入路径</item>
-    </plurals>
+    <string name="share_submit_one">上传并插入路径</string>
+    <string name="share_submit">上传并插入路径</string>
     <string name="share_no_session">暂无可上传的会话。请连接主机后重新选择文件。</string>
     <string name="share_connect">前往主机页</string>
     <string name="attach_upload_in_progress">正在上传</string>

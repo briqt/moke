@@ -36,6 +36,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -52,9 +53,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -81,6 +82,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -234,9 +236,9 @@ val KEY_SECTIONS: List<KeySection> = listOf(
         R.string.keys_section_edit,
         listOf(
             listOf(
-                ExtraKey.Mod("SHIFT", ModKind.Shift),
-                ExtraKey.Key("INS", KeyId.Insert),
-                ExtraKey.Key("DEL", KeyId.Delete),
+                ExtraKey.Mod("Shift", ModKind.Shift),
+                ExtraKey.Key("Ins", KeyId.Insert),
+                ExtraKey.Key("Del", KeyId.Delete),
                 ExtraKey.Key("PgUp", KeyId.PageUp),
                 ExtraKey.Key("PgDn", KeyId.PageDown),
                 ExtraKey.Key("⌫", KeyId.Backspace),
@@ -271,7 +273,7 @@ val KEY_SECTIONS: List<KeySection> = listOf(
                 macro("^N", ctrlOf('n')),
                 macro("^B", ctrlOf('b')),
                 // 标签不用 ⌥：等宽字体里没有该字形，真机上会渲染成豆腐块；⏎ 包含于随包字库。
-                macro("ALT⏎", "\u001b\r"),
+                macro("Alt⏎", "\u001b\r"),
             ),
         ),
     ),
@@ -330,6 +332,9 @@ private const val SPLIT_KEY = 76
 /** The least a key can be to be hit. */
 private const val KEY_MIN = 44
 
+/** Between the keys, and around them. */
+internal val KEY_GAP = 4.dp
+
 /** One row takes the place of all, the first keys of each row side by side. */
 internal fun oneRow(rows: List<List<ExtraKey>>): List<List<ExtraKey>> {
     val columns = rows.maxOfOrNull { it.size } ?: return rows
@@ -356,12 +361,12 @@ fun ExtraKeys(
         androidx.compose.foundation.layout.BoxWithConstraints(Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))) {
             val width = maxWidth.value
             val shown = if (low) oneRow(rows) else rows
-            val least = if (low) (shown.firstOrNull().orEmpty().size * (KEY_MIN + 5) + 5).dp else 0.dp
-            val split = !low && width >= SPLIT_FROM && (rows.maxOfOrNull { it.size } ?: 0) * (SPLIT_KEY + 8) + 24 <= width
-            val gap = if (split) 8.dp else 5.dp
+            val least = if (low) (shown.firstOrNull().orEmpty().size * (KEY_MIN + 4) + 8).dp else 0.dp
+            val split = !low && width >= SPLIT_FROM && (rows.maxOfOrNull { it.size } ?: 0) * (SPLIT_KEY + 6) + 24 <= width
+            val gap = if (split) 6.dp else KEY_GAP
             Column(
                 modifier = Modifier.then(if (least > maxWidth) Modifier.horizontalScroll(rememberScrollState()).width(least) else Modifier.fillMaxWidth())
-                    .padding(horizontal = if (split) 12.dp else 5.dp, vertical = if (split) 8.dp else 5.dp),
+                    .padding(horizontal = if (split) 12.dp else KEY_GAP, vertical = if (split) 8.dp else KEY_GAP),
                 verticalArrangement = Arrangement.spacedBy(gap),
             ) {
                 shown.forEach { row ->
@@ -372,6 +377,7 @@ fun ExtraKeys(
                         keyHeight = if (split && keyHeight == ExtraKeyHeight.STANDARD) ExtraKeyHeight.COMFORTABLE else keyHeight,
                         gap = gap,
                         split = split,
+                        dense = !split && !low && row.size >= 8,
                         onKey = onKey,
                         onSecondaryKey = onSecondaryKey,
                         onToggleMod = onToggleMod,
@@ -398,11 +404,12 @@ private fun KeyRow(
     onAction: (String) -> Unit,
     onSecondaryAction: ((String) -> Unit)? = null,
     slots: Int = 0,
-    gap: Dp = 4.dp,
+    gap: Dp = KEY_GAP,
+    /** With no more than the room for a finger, words are a size smaller. */
+    dense: Boolean = maxOf(row.size, slots) >= 8,
     /** Two keys at the start and the others at the end, all of one size. */
     split: Boolean = false,
 ) {
-    val denseColumns = !split && maxOf(row.size, slots) >= 8
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
         row.forEachIndexed { index, key ->
             if (split && index == 2) Spacer(Modifier.weight(1f))
@@ -444,7 +451,7 @@ private fun KeyRow(
                 is ExtraKeySecondary.SendKey -> {
                     secLabel = secondary.label
                     secIcon = secondary.icon?.imageVector()
-                    secHint = secondary.microHint.ifEmpty { ExtraKeyLayout.takeVisualUnits(secondary.label, 3) }
+                    secHint = secondary.microHint.ifEmpty { ExtraKeyLayout.hint(secondary.label) }
                     secCallback = { (onSecondaryKey ?: onKey)(secondary.key) }
                 }
                 is ExtraKeySecondary.TriggerAction -> {
@@ -464,7 +471,7 @@ private fun KeyRow(
                     secHint = if (secIcon != null) {
                         null
                     } else {
-                        secondary.microHint.ifEmpty { ExtraKeyLayout.takeVisualUnits(secLabel, 3) }
+                        secondary.microHint.ifEmpty { ExtraKeyLayout.hint(secLabel) }
                     }
                     secCallback = { (onSecondaryAction ?: onAction)(secondary.id) }
                 }
@@ -477,7 +484,7 @@ private fun KeyRow(
                 locked = state == ModState.Locked,
                 filled = state == ModState.Locked || isPanel && panelOpen,
                 keyHeight = keyHeight,
-                denseColumns = denseColumns,
+                denseColumns = dense,
                 isRepeatable = repeatable,
                 secondaryLabel = secLabel,
                 secondaryHint = secHint,
@@ -703,6 +710,60 @@ private class AboveKeyPopupPositionProvider(private val gapPx: Int) : PopupPosit
     }
 }
 
+/** The arrow pointing up, turned for the others, so that all four are one drawing. */
+private val ARROWS = mapOf("↑" to 0f, "→" to 90f, "↓" to 180f, "←" to 270f)
+
+/** What is on a key: what a swipe up does, in small letters over what a tap does. */
+@Composable
+internal fun KeyFace(
+    label: String,
+    icon: ImageVector?,
+    hint: String?,
+    hintIcon: ImageVector?,
+    keyHeight: ExtraKeyHeight,
+    dense: Boolean,
+) {
+    val color = LocalContentColor.current
+    val low = keyHeight == ExtraKeyHeight.COMPACT
+    val two = !hint.isNullOrEmpty() || hintIcon != null
+    Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
+        val quiet = if (color == MaterialTheme.colorScheme.onSurface) MaterialTheme.colorScheme.onSurfaceVariant else color.copy(alpha = .7f)
+        val hintSize = if (low) 8.sp else 9.sp
+        if (hintIcon != null) Icon(hintIcon, contentDescription = null, tint = quiet, modifier = Modifier.size(if (low) 9.dp else 11.dp))
+        else if (two) KeyText(hint.orEmpty(), hintSize, quiet, if (low) 9.sp else 11.sp)
+        val arrow = ARROWS[label]
+        val mark = when {
+            low -> if (two) 15.dp else 17.dp
+            keyHeight == ExtraKeyHeight.COMFORTABLE -> if (two) 19.dp else 21.dp
+            else -> if (two) 17.dp else 20.dp
+        }
+        when {
+            icon != null -> Icon(icon, contentDescription = null, modifier = Modifier.size(mark))
+            arrow != null -> Icon(MokeIcons.ArrowUpward, contentDescription = null, modifier = Modifier.size(mark).rotate(arrow))
+            else -> {
+                val units = ExtraKeyLayout.visualUnits(label)
+                val size = when {
+                    units >= 6 -> if (low || dense) 10.sp else 11.sp
+                    units == 1 && !two -> if (low || dense) 15.sp else 17.sp
+                    low || dense -> 12.sp
+                    else -> 14.sp
+                }
+                val shifted = label.length > 1 && label.startsWith('⇧')
+                if (!shifted) KeyText(label, size, color)
+                else Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(MokeIcons.Shift, contentDescription = null, modifier = Modifier.size(with(LocalDensity.current) { size.toDp() }))
+                    KeyText(label.drop(1), size, color)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeyText(text: String, size: TextUnit, color: Color, line: TextUnit = size * 1.15f) = Text(
+    text, color = color, fontSize = size, lineHeight = line, letterSpacing = 0.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false,
+)
+
 @Composable
 internal fun KeyCap(
     label: String,
@@ -907,87 +968,20 @@ internal fun KeyCap(
                 }
             },
         shape = MokeShapes.keycap,
-        color = when {
-            filled -> MaterialTheme.colorScheme.inverseSurface
-            LocalRaised.current -> MaterialTheme.colorScheme.surfaceContainerHighest
-            else -> MaterialTheme.extra.key
-        },
+        color = if (filled) MaterialTheme.colorScheme.inverseSurface else MaterialTheme.colorScheme.surfaceContainerHighest,
         contentColor = if (filled) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.onSurface,
         border = if (active && !locked) BorderStroke(1.5.dp, MaterialTheme.colorScheme.onSurface) else null,
     ) {
         CompositionLocalProvider(LocalDensity provides clampedDensity) {
             Box(modifier = Modifier.fillMaxSize()) {
-                val compactHeight = keyHeight == ExtraKeyHeight.COMPACT
-                if (icon != null) {
-                    val iconModifier = if (hasSecondary) {
-                        Modifier.align(Alignment.Center).padding(top = if (compactHeight) 3.dp else 2.dp)
-                    } else {
-                        Modifier.align(Alignment.Center)
-                    }
-                    val iconDp = when (keyHeight) {
-                        ExtraKeyHeight.COMPACT -> if (hasSecondary) 15.dp else 17.dp
-                        ExtraKeyHeight.STANDARD -> if (hasSecondary) 18.dp else 20.dp
-                        ExtraKeyHeight.COMFORTABLE -> if (hasSecondary) 20.dp else 21.dp
-                    }
-                    Icon(icon, contentDescription = null, modifier = iconModifier.size(iconDp))
-                } else {
-                    val mainModifier = if (hasSecondary && compactHeight) {
-                        Modifier.align(Alignment.Center).padding(top = 3.dp)
-                    } else {
-                        Modifier.align(Alignment.Center)
-                    }
-                    val isSingleGlyph = label.length == 1 && label[0] in SINGLE_GLYPH_CHARS
-                    val units = ExtraKeyLayout.visualUnits(label)
-                    val fontSize = when {
-                        isSingleGlyph && compactHeight -> 15.sp
-                        isSingleGlyph -> 17.sp
-                        units >= 6 -> if (compactHeight || denseColumns) 10.sp else 11.sp
-                        units >= 4 -> if (compactHeight || denseColumns) 11.sp else 12.sp
-                        compactHeight -> 12.sp
-                        else -> 13.sp
-                    }
-                    Text(
-                        label,
-                        fontSize = fontSize,
-                        lineHeight = fontSize,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = mainModifier,
-                    )
-                }
-
-                if (hasSecondary) {
-                    val hintColor = if (filled) {
-                        MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.68f)
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 1.dp, end = 2.5.dp),
-                    ) {
-                        if (secondaryIcon != null) {
-                            Icon(
-                                secondaryIcon,
-                                contentDescription = null,
-                                tint = hintColor,
-                                modifier = Modifier.size(9.dp),
-                            )
-                        } else if (!secondaryHint.isNullOrEmpty()) {
-                            Text(
-                                secondaryHint,
-                                fontSize = 8.sp,
-                                lineHeight = 8.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = hintColor,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                    }
-                }
+                KeyFace(
+                    label = label,
+                    icon = icon,
+                    hint = secondaryHint.takeIf { hasSecondary },
+                    hintIcon = secondaryIcon.takeIf { hasSecondary },
+                    keyHeight = keyHeight,
+                    dense = denseColumns,
+                )
 
                 if (secondaryArmed && hasSecondary) {
                     Popup(

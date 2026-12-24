@@ -55,7 +55,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
     val window = rememberWindowAdaptiveSpec()
     val room = WorkspaceRoom.of(window.widthDp, window.heightDp, terminalColumnsDp(fontSizeSp, letterSpacing))
     // Before anything is drawn for the new size, so that no page is built for the old one.
-    remember(window.widthDp, window.heightDp) { nav.resize(room) }
+    remember(window.widthDp, window.heightDp) { room.also(nav::resize) }
     LaunchedEffect(room) { nav.measure(room) }
 
     val listKept by vm.listKept.collectAsState()

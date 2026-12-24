@@ -281,18 +281,10 @@
     <string name="files_goto">Przejdź do ścieżki</string>
     <string name="files_from_terminal">Bieżący katalog terminala</string>
     <string name="files_upload_here">Prześlij tutaj</string>
-    <plurals name="files_overwrite_title">
-        <item quantity="one">Nadpisać plik na serwerze?</item>
-        <item quantity="few">Nadpisać pliki na serwerze?</item>
-        <item quantity="many">Nadpisać pliki na serwerze?</item>
-        <item quantity="other">Nadpisać pliki na serwerze?</item>
-    </plurals>
-    <plurals name="files_overwrite_message">
-        <item quantity="one">Ten plik już istnieje w tym katalogu i zostanie nadpisany. Jeśli transfer zostanie przerwany, może pozostać tylko część nowej zawartości.\n\n%1$s</item>
-        <item quantity="few">Te pliki już istnieją w tym katalogu i zostaną nadpisane. Jeśli transfer zostanie przerwany, w pliku może pozostać tylko część nowej zawartości.\n\n%1$s</item>
-        <item quantity="many">Te pliki już istnieją w tym katalogu i zostaną nadpisane. Jeśli transfer zostanie przerwany, w pliku może pozostać tylko część nowej zawartości.\n\n%1$s</item>
-        <item quantity="other">Te pliki już istnieją w tym katalogu i zostaną nadpisane. Jeśli transfer zostanie przerwany, w pliku może pozostać tylko część nowej zawartości.\n\n%1$s</item>
-    </plurals>
+    <string name="files_overwrite_title_one">Nadpisać plik na serwerze?</string>
+    <string name="files_overwrite_title">Nadpisać pliki na serwerze?</string>
+    <string name="files_overwrite_message_one">Ten plik już istnieje w tym katalogu i zostanie nadpisany. Jeśli transfer zostanie przerwany, może pozostać tylko część nowej zawartości.\n\n%1$s</string>
+    <string name="files_overwrite_message">Te pliki już istnieją w tym katalogu i zostaną nadpisane. Jeśli transfer zostanie przerwany, w pliku może pozostać tylko część nowej zawartości.\n\n%1$s</string>
     <string name="files_overwrite_confirm">Nadpisz</string>
     <string name="files_download">Pobierz</string>
     <string name="files_copy_path">Kopiuj ścieżkę</string>
@@ -799,12 +791,8 @@
         <item quantity="other">%1$d pliku</item>
     </plurals>
     <string name="share_files_named">%1$s (łącznie %2$s)</string>
-    <plurals name="share_submit">
-        <item quantity="one">Prześlij i wstaw ścieżkę</item>
-        <item quantity="few">Prześlij i wstaw ścieżki</item>
-        <item quantity="many">Prześlij i wstaw ścieżki</item>
-        <item quantity="other">Prześlij i wstaw ścieżki</item>
-    </plurals>
+    <string name="share_submit_one">Prześlij i wstaw ścieżkę</string>
+    <string name="share_submit">Prześlij i wstaw ścieżki</string>
     <string name="share_no_session">Brak dostępnych sesji. Połącz się z hostem, a następnie wybierz pliki ponownie.</string>
     <string name="share_connect">Otwórz Hosty</string>
     <string name="attach_upload_in_progress">Przesyłanie</string>

@@ -263,12 +263,10 @@
     <string name="files_goto">パスへ移動</string>
     <string name="files_from_terminal">ターミナルの現在のフォルダ</string>
     <string name="files_upload_here">ここにアップロード</string>
-    <plurals name="files_overwrite_title">
-        <item quantity="other">サーバー上のファイルを上書きしますか？</item>
-    </plurals>
-    <plurals name="files_overwrite_message">
-        <item quantity="other">同名のファイルがこのフォルダに既に存在し、上書きされます。転送が中断された場合、新しい内容の一部だけが残ることがあります。\n\n%1$s</item>
-    </plurals>
+    <string name="files_overwrite_title_one">サーバー上のファイルを上書きしますか？</string>
+    <string name="files_overwrite_title">サーバー上のファイルを上書きしますか？</string>
+    <string name="files_overwrite_message_one">同名のファイルがこのフォルダに既に存在し、上書きされます。転送が中断された場合、新しい内容の一部だけが残ることがあります。\n\n%1$s</string>
+    <string name="files_overwrite_message">同名のファイルがこのフォルダに既に存在し、上書きされます。転送が中断された場合、新しい内容の一部だけが残ることがあります。\n\n%1$s</string>
     <string name="files_overwrite_confirm">上書き</string>
     <string name="files_download">ダウンロード</string>
     <string name="files_copy_path">パスをコピー</string>
@@ -742,9 +740,8 @@
         <item quantity="other">%1$d 件のファイル</item>
     </plurals>
     <string name="share_files_named">%1$s（計 %2$s）</string>
-    <plurals name="share_submit">
-        <item quantity="other">アップロードしてパスを挿入</item>
-    </plurals>
+    <string name="share_submit_one">アップロードしてパスを挿入</string>
+    <string name="share_submit">アップロードしてパスを挿入</string>
     <string name="share_no_session">利用可能なセッションがありません。ホストに接続してからファイルを選び直してください。</string>
     <string name="share_connect">ホストへ移動</string>
     <string name="attach_upload_in_progress">アップロード中</string>

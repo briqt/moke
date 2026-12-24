@@ -1,7 +1,5 @@
 package com.briqt.moke.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.view.ViewTreeObserver
 import android.widget.Toast
@@ -46,9 +44,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -77,8 +72,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.Layout
@@ -95,7 +88,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -117,6 +109,7 @@ import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.terminal.BackgroundKeepalive
 import com.briqt.moke.terminal.ContentSelection
+import com.briqt.moke.terminal.Draft
 import com.briqt.moke.terminal.ExtraInput
 import com.briqt.moke.terminal.KernelTerminal
 import com.briqt.moke.terminal.KeyId
@@ -134,13 +127,13 @@ import com.briqt.moke.terminal.attach.AttachmentUploads
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeShapes
-import com.briqt.moke.ui.theme.extra
 import com.termux.view.TerminalView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -312,8 +305,7 @@ fun TerminalScreen(
     var selectingText by remember(ts.id) { mutableStateOf(false) }
     // 顶栏 ⋮ 里的「修改标题」弹窗开关。
     var showTitleDialog by remember(ts.id) { mutableStateOf(false) }
-    // 文本段草稿：提升到此，关闭 sheet 保留、发送后清空。
-    var composerText by remember(ts.id) { mutableStateOf("") }
+    val draft by ts.draft.collectAsState()
     // 捏合缩放提示（持有当前 sp，非空即显示；2 秒后自动消失）。
     var zoomHintSp by remember(ts.id) { mutableStateOf<Float?>(null) }
     // 当前滚屏位置（0 = 底部）：翻进历史时给一个「跳到底部」入口。
@@ -386,6 +378,12 @@ fun TerminalScreen(
         }
     }
     val ownsInputWindow = !dialogOpen && view.isAttachedToWindow
+    LaunchedEffect(ts.id, draft.returned) {
+        if (!draft.returned) return@LaunchedEffect
+        showComposer = true
+        composerFocus++
+        ts.draft.update { it.copy(returned = false) }
+    }
     // A system picker temporarily takes window focus without changing the terminal's input target.
     val nonSelectionInputBlocked by rememberUpdatedState(dialogOpen || showComposer || searchOpen)
     val inputBlocked = dialogOpen || showComposer || searchOpen || selectingText || entityMenu != null
@@ -1047,19 +1045,17 @@ fun TerminalScreen(
                     low = low,
                     onKeyboardRequest = requestKeyboard,
                     focus = composerFocus,
-                    value = composerText,
-                    onValueChange = { composerText = it },
+                    value = draft.text,
+                    onValueChange = { text -> ts.draft.update { it.copy(text = text) } },
                     onDismiss = { closeComposer() },
                     onSend = { text, appendEnter ->
                         if (text.isNotEmpty() || appendEnter) view.mokePrepareForUserInput()
-                        composerText = ""
+                        ts.draft.value = Draft()
                         // What was only filled in is most often followed by a key.
                         closeComposer(typing = !appendEnter)
                         ts.transport.submit(text, appendEnter) {
-                            // It did not get through, and is there to be sent again.
-                            composerText = listOf(text, composerText).filter { it.isNotEmpty() }.joinToString("\n")
-                            showComposer = true
-                            composerFocus++
+                            // By now another page may be showing the session, or none.
+                            ts.draft.update { Draft(listOf(text, it.text).filter(String::isNotEmpty).joinToString("\n"), returned = true) }
                         }
                     },
                 )
@@ -1330,7 +1326,7 @@ private fun TerminalTopBar(
         BarTool(MokeIcons.Folder, stringResource(R.string.files_open)) { onOpenPanel(SidePanel.FILES) }
         // Keep discovery/retry and the known list count stable. Read feedback belongs to the
         // sheet, and the count is never proof of this terminal's current attachment.
-        BarTool(MokeIcons.Dashboard, stringResource(R.string.tmux_open), tmuxCount) { onOpenPanel(SidePanel.TMUX) }
+        BarTool(MokeIcons.Tmux, stringResource(R.string.tmux_open), tmuxCount) { onOpenPanel(SidePanel.TMUX) }
         if (panes) BarTool(MokeIcons.SwapHoriz, stringResource(R.string.menu_port_forward), forwardCount) { onOpenPanel(SidePanel.FORWARDS) }
     }
     Surface(color = ground, contentColor = MaterialTheme.colorScheme.onSurface) {

@@ -442,7 +442,7 @@ class ListingTargetTest {
         files.setDocMode(DocViewMode.SOURCE)
         files.refreshDocument()
         until { !files.viewer.value.refreshing }
-        until { "old list /sub" in NotedFiles.asked }
+        until { "old list /sub" in NotedFiles.asked && !state.loading }
         assertEquals(listOf("old list /sub", "old read /doc", "old read /doc"), NotedFiles.asked.sorted())
 
         files.closeDocument()

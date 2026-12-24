@@ -269,14 +269,10 @@
     <string name="files_goto">Zu Pfad wechseln</string>
     <string name="files_from_terminal">Aktueller Terminal-Ordner</string>
     <string name="files_upload_here">Hier hochladen</string>
-    <plurals name="files_overwrite_title">
-        <item quantity="one">Datei auf dem Server überschreiben?</item>
-        <item quantity="other">Dateien auf dem Server überschreiben?</item>
-    </plurals>
-    <plurals name="files_overwrite_message">
-        <item quantity="one">Diese Datei existiert bereits in diesem Ordner und wird überschrieben. Bei einer Unterbrechung enthält sie möglicherweise nur Teile des neuen Inhalts.\n\n%1$s</item>
-        <item quantity="other">Diese Dateien existieren bereits in diesem Ordner und werden überschrieben. Bei einer Unterbrechung enthält eine Datei möglicherweise nur Teile des neuen Inhalts.\n\n%1$s</item>
-    </plurals>
+    <string name="files_overwrite_title_one">Datei auf dem Server überschreiben?</string>
+    <string name="files_overwrite_title">Dateien auf dem Server überschreiben?</string>
+    <string name="files_overwrite_message_one">Diese Datei existiert bereits in diesem Ordner und wird überschrieben. Bei einer Unterbrechung enthält sie möglicherweise nur Teile des neuen Inhalts.\n\n%1$s</string>
+    <string name="files_overwrite_message">Diese Dateien existieren bereits in diesem Ordner und werden überschrieben. Bei einer Unterbrechung enthält eine Datei möglicherweise nur Teile des neuen Inhalts.\n\n%1$s</string>
     <string name="files_overwrite_confirm">Überschreiben</string>
     <string name="files_download">Herunterladen</string>
     <string name="files_copy_path">Pfad kopieren</string>
@@ -761,10 +757,8 @@
         <item quantity="other">%1$d Dateien</item>
     </plurals>
     <string name="share_files_named">%1$s (%2$s gesamt)</string>
-    <plurals name="share_submit">
-        <item quantity="one">Hochladen und Pfad einfügen</item>
-        <item quantity="other">Hochladen und Pfade einfügen</item>
-    </plurals>
+    <string name="share_submit_one">Hochladen und Pfad einfügen</string>
+    <string name="share_submit">Hochladen und Pfade einfügen</string>
     <string name="share_no_session">Keine Sitzung verfügbar. Mit einem Host verbinden, dann Dateien erneut wählen.</string>
     <string name="share_connect">Zu Hosts</string>
     <string name="attach_upload_in_progress">Wird hochgeladen</string>

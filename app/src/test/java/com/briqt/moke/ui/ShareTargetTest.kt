@@ -47,8 +47,8 @@ class ShareTargetTest {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val config = Configuration(app.resources.configuration).apply { setLocale(Locale.ENGLISH) }
         val resources = app.createConfigurationContext(config).resources
-        assertEquals("Upload and insert path", resources.getQuantityString(R.plurals.share_submit, 1))
-        assertEquals("Upload and insert paths", resources.getQuantityString(R.plurals.share_submit, 2))
+        assertEquals("Upload and insert path", resources.getString(R.string.share_submit_one))
+        assertEquals("Upload and insert paths", resources.getString(R.string.share_submit))
         assertEquals("one.txt (2 files total)", resources.getString(R.string.share_files_named, "one.txt", "2 files"))
     }
 

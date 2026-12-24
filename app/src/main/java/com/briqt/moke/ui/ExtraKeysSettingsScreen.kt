@@ -32,7 +32,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -391,7 +390,7 @@ private fun ExtraKeysBarEditor(
     // 按各段实际像素求和再换回 dp：整体取整会比栏内逐段取整少 1px，把第二排压矮。
     val density = LocalDensity.current
     val maxPreviewKeysHeight = with(density) {
-        (ExtraKeyHeight.COMFORTABLE.dp.dp.roundToPx() * 2 + 5.dp.roundToPx() * 3).toDp()
+        (ExtraKeyHeight.COMFORTABLE.dp.dp.roundToPx() * 2 + KEY_GAP.roundToPx() * 3).toDp()
     }
 
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
@@ -545,16 +544,16 @@ private fun EditableSlotGrid(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 5.dp, vertical = 5.dp)
+                .padding(KEY_GAP)
                 .onGloballyPositioned { coords -> layoutHolder.gridCoords = coords },
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(KEY_GAP),
         ) {
             for (row in 0..1) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .zIndex(if (draggingSlot?.first == row) 2f else 0f),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(KEY_GAP),
                 ) {
                     for (col in 0 until config.columns) {
                         val pos = row to col
@@ -683,9 +682,8 @@ private fun EditableSlotKeyFace(
     val label = slot.primary.localizedEffectiveLabel(compactSymbols)
     val icon = slot.primary.effectiveIcon()
     val secondary = slot.secondary
-    val hasSecondary = secondary != null
     val secondaryIcon = secondary?.effectiveIcon()
-    val secondaryHint = if (secondary != null && secondaryIcon == null) secondary.microHintLabel() else null
+    val secondaryHint = if (secondary != null && secondaryIcon == null) secondary.hintLabel(compactSymbols) else null
     val density = LocalDensity.current
     val clampedDensity = remember(density) {
         Density(density.density, density.fontScale.coerceAtMost(1.1f))
@@ -706,68 +704,7 @@ private fun EditableSlotKeyFace(
         },
     ) {
         CompositionLocalProvider(LocalDensity provides clampedDensity) {
-            Box(Modifier.fillMaxSize()) {
-                val fg = LocalContentColor.current
-                if (icon != null) {
-                    val iconModifier = if (hasSecondary) {
-                        Modifier.align(Alignment.Center).padding(top = 2.dp)
-                    } else {
-                        Modifier.align(Alignment.Center)
-                    }
-                    Icon(
-                        icon,
-                        contentDescription = null,
-                        tint = fg,
-                        modifier = iconModifier.size(if (hasSecondary) 18.dp else 20.dp),
-                    )
-                } else {
-                    val isSingleGlyph = label.length == 1 && label[0] in SINGLE_GLYPH_CHARS
-                    val units = ExtraKeyLayout.visualUnits(label)
-                    val fontSize = when {
-                        isSingleGlyph -> 17.sp
-                        units >= 6 -> if (denseColumns) 10.sp else 11.sp
-                        units >= 4 -> if (denseColumns) 11.sp else 12.sp
-                        else -> 13.sp
-                    }
-                    Text(
-                        label,
-                        fontSize = fontSize,
-                        lineHeight = fontSize,
-                        fontWeight = FontWeight.Medium,
-                        color = fg,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.align(Alignment.Center),
-                    )
-                }
-
-                if (secondary != null) {
-                    val hintColor = if (highlighted) {
-                        fg.copy(alpha = 0.7f)
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 2.dp, end = 3.dp),
-                    ) {
-                        if (secondaryIcon != null) {
-                            Icon(secondaryIcon, contentDescription = null, tint = hintColor, modifier = Modifier.size(10.dp))
-                        } else if (!secondaryHint.isNullOrEmpty()) {
-                            Text(
-                                secondaryHint,
-                                fontSize = 8.5.sp,
-                                lineHeight = 9.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = hintColor,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                    }
-                }
-            }
+            KeyFace(label, icon, secondaryHint, secondaryIcon, ExtraKeyHeight.STANDARD, denseColumns)
         }
     }
 }
@@ -1103,7 +1040,7 @@ private fun ComboKeyBuilder(
                 "^B" to ComboStepSpec.PREFIX_CTRL_B,
                 "^A" to ComboStepSpec.PREFIX_CTRL_A,
                 "^X" to ComboStepSpec.PREFIX_CTRL_X,
-                "ESC" to ComboStepSpec.PREFIX_ESC,
+                "Esc" to ComboStepSpec.PREFIX_ESC,
             )
             val isCustomCtrlPrefix = presets.none { it.second == prefix }
             Text(
