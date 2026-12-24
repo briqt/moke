@@ -75,8 +75,6 @@ internal class KernelMoshTransport(
             bootstrapTimeout = app.localized(R.string.mosh_bootstrap_timeout, BOOTSTRAP_TIMEOUT_SECONDS),
             unparsed = app.localized(R.string.mosh_bootstrap_unparsed),
             serverExitStatus = template(R.string.mosh_server_exit_status, "{code}"),
-            viaNetwork = network?.takeIf { jumpHost == null }?.let { app.localized(R.string.net_via, it.name) }.orEmpty(),
-            bootstrapping = app.localized(R.string.mosh_bootstrapping),
             clientStarting = template(R.string.mosh_client_starting, "{port}"),
         )
     }
@@ -93,7 +91,9 @@ internal class KernelMoshTransport(
             "OtherServer" to R.string.session_other_server,
             UNANSWERED to R.string.mosh_no_answer,
         ).mapValues { TerminalStatusText.connectFailed(app, app.localized(it.value)) }
-        return TerminalText("", TerminalStatusText.connectFailed(app, app.localized(R.string.session_connect_failed)), errors,
+        val connecting = TerminalStatusText.connecting(app,
+            TerminalStatusText.connectingTo(app, host.username, host.host, host.port), jumpHost?.host, network?.name)
+        return TerminalText(connecting, TerminalStatusText.connectFailed(app, app.localized(R.string.session_connect_failed)), errors,
             app.localized(R.string.mosh_interrupted), TerminalStatusText.sessionEnded(app, 0), TerminalStatusText.sessionEnded(app, 1), "")
     }
 

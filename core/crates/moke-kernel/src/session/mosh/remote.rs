@@ -260,9 +260,6 @@ pub struct MoshText {
     pub unparsed: String,
     /// Holds `{code}`.
     pub server_exit_status: String,
-    /// Shown before a bootstrap through a network; holds `{name}` already filled.
-    pub via_network: String,
-    pub bootstrapping: String,
     /// Holds `{port}`.
     pub client_starting: String,
 }

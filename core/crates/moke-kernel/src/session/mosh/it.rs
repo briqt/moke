@@ -76,8 +76,6 @@ fn options() -> MoshOptions {
             bootstrap_timeout: "timeout".into(),
             unparsed: "unparsed".into(),
             server_exit_status: "status {code}".into(),
-            via_network: "via".into(),
-            bootstrapping: "bootstrapping".into(),
             client_starting: "starting {port}".into(),
         },
     }

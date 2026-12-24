@@ -39,11 +39,8 @@ internal class KernelTelnetTransport(
 
     override fun text(): TerminalText {
         val target = if (host.port != 23) "${host.host}:${host.port}" else host.host
-        val connecting = listOfNotNull(
-            app.localized(R.string.telnet_connecting, target),
-            jumpHost?.let { app.localized(R.string.ssh_via_jump, it.host) },
-            network?.let { app.localized(R.string.net_via, it.name) },
-        ).joinToString("\r\n")
+        val connecting = TerminalStatusText.connecting(app,
+            app.localized(R.string.telnet_connecting, target), jumpHost?.host, network?.name)
         val connection = mapOf(
             "Timeout" to R.string.net_err_timeout, "Refused" to R.string.net_err_target_refused,
             "Unreachable" to R.string.net_err_target_unreachable, "UnknownHost" to R.string.ssh_unknown_host,

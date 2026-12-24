@@ -528,7 +528,11 @@ fn advance(
             d.dirty();
             Ok(())
         }
-        crate::platform::Progress::Notice(line) => d.local(&line),
+        // It goes on from the lines about the connection, without a gap.
+        crate::platform::Progress::Notice(line) => {
+            let clean: String = line.chars().filter(|c| !c.is_control()).collect();
+            d.feed(format!("{clean}\r\n").into_bytes())
+        }
         crate::platform::Progress::Failure(line) => {
             // A localized diagnostic is plain text, never terminal controls.
             let clean: String = line
@@ -1049,6 +1053,22 @@ mod tests {
         session.stop();
         session.await_review().await;
         assert!(!session.approved());
+    }
+
+    #[test]
+    fn what_happens_while_connecting_goes_right_below_the_first_lines() {
+        let kernel = crate::Kernel::new();
+        let mut seed = test_start().split().0;
+        seed.text.connecting = "to the host\r\nthrough a network".into();
+        let mut d = Display::new(&seed, kernel.port.clone(), watch::channel(0).0).unwrap();
+        for line in ["key \x1b[2Jtrusted", "port 60001"] {
+            let notice = crate::platform::Progress::Notice(line.into());
+            advance(&mut d, notice, &mut None).unwrap();
+        }
+        assert_eq!(
+            d.terminal().transcript_text().unwrap().trim_end(),
+            "\nto the host\nthrough a network\nkey [2Jtrusted\nport 60001"
+        );
     }
 
     #[test]

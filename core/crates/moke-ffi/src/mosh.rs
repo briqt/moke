@@ -18,8 +18,6 @@ pub struct MoshText {
     pub bootstrap_timeout: String,
     pub unparsed: String,
     pub server_exit_status: String,
-    pub via_network: String,
-    pub bootstrapping: String,
     pub client_starting: String,
 }
 

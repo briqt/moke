@@ -552,7 +552,6 @@ impl Start {
         let mut setup = native::Setup::new(platform.clone(), self.hooks.clone()).await?;
         // Through a network without a jump host, datagrams take a relay.
         if target.network.is_some() && target.jump.is_none() {
-            notice(text.via_network.clone()).await?;
             // The server binds to the address the bootstrap reaches, so the
             // relay and every later connection use the same one.
             if let Some(literal) = setup.open(&self.cell, &address.host, address.port).await? {
@@ -560,7 +559,6 @@ impl Start {
                 *self.dial.lock().unwrap() = Some(literal);
             }
         }
-        notice(text.bootstrapping.clone()).await?;
         let connect = SshConnect::with_provider(
             address.clone(),
             target.jump.as_ref().map(ssh::address).transpose()?,

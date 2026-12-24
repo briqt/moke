@@ -357,7 +357,6 @@
     <string name="ssh_protocol_error">SSH protocol error.</string>
     <string name="ssh_connection_lost">[SSH connection lost: %1$s]</string>
     <string name="startup_command_exited">[moke] startup command \"%1$s\" exited with %2$d</string>
-    <string name="mosh_bootstrapping">[moke] Connecting…</string>
     <string name="mosh_waiting_first">Waiting for the server\'s first response…</string>
     <string name="mosh_waiting_server">Waiting for server response · %1$d s</string>
     <string name="mosh_waiting_ack">Waiting for input confirmation · %1$d s</string>

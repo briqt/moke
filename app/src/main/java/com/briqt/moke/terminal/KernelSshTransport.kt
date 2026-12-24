@@ -47,16 +47,8 @@ internal class KernelSshTransport(
             autoForward.map { it.toUShort() }, server))
 
     override fun text(): TerminalText {
-        val target = buildString {
-            if (host.username.isNotBlank()) append(host.username).append('@')
-            append(host.host)
-            if (host.port != 22) append(':').append(host.port)
-        }
-        val connecting = listOfNotNull(
-            app.localized(R.string.ssh_connecting, target),
-            jumpHost?.let { app.localized(R.string.ssh_via_jump, it.host) },
-            network?.let { app.localized(R.string.net_via, it.name) },
-        ).joinToString("\r\n")
+        val connecting = TerminalStatusText.connecting(app,
+            TerminalStatusText.connectingTo(app, host.username, host.host, host.port), jumpHost?.host, network?.name)
         val errors = mapOf(
             "Auth" to R.string.ssh_auth_failed, "Protocol" to R.string.ssh_protocol_error,
             "Timeout" to R.string.net_err_timeout, "Refused" to R.string.net_err_target_refused,
