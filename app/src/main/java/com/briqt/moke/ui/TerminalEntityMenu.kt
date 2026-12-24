@@ -117,14 +117,24 @@ internal data class EntityMenuPresentation(
     val visibleActions: List<TextAction>,
 )
 
-/** Computes the exact visible controls of [EntityActionMenu]: optional 1-line truncation hint and direct action row. */
+/**
+ * Computes the exact visible controls of [EntityActionMenu]: optional 1-line hint, about a link that is cut or why a
+ * path cannot be previewed, and direct action row. [canPreview] is whether this session can preview files at all.
+ */
 internal fun entityMenuPresentation(
     hit: TextHit,
     alive: Boolean,
+    canPreview: Boolean = true,
 ): EntityMenuPresentation {
     val offered = entityMenuActions(hit, 0, alive)
     val canOpen = offered.any { it == TextAction.OPEN || it == TextAction.FORWARD_OPEN }
     val hintRes = when {
+        hit.entity == TextEntity.ABSOLUTE_PATH || hit.entity == TextEntity.RELATIVE_PATH -> when {
+            TextAction.PREVIEW in offered -> null
+            !canPreview -> R.string.terminal_preview_unavailable
+            hit.path?.resolved == null -> R.string.path_directory_unknown
+            else -> null
+        }
         hit.entity != TextEntity.URL || !hit.mayBeCut -> null
         !canOpen && !urlAuthorityTerminated(hit.url.orEmpty()) -> R.string.link_incomplete_copy_hint
         else -> R.string.link_cut_hint
@@ -183,7 +193,7 @@ internal fun entityMenuAnchorsTop(
 internal fun EntityActionMenu(
     session: EntityMenuSession,
     alive: Boolean,
-    directoryUnknown: Boolean,
+    canPreview: Boolean,
     onAction: (TextAction, Int) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
@@ -193,7 +203,7 @@ internal fun EntityActionMenu(
     onInteract: () -> Unit = {},
 ) {
     val hit = session.hit
-    val state = entityMenuPresentation(hit, alive)
+    val state = entityMenuPresentation(hit, alive, canPreview)
     val showBottomRow = state.visibleActions.isNotEmpty()
     val titleScroll = rememberScrollState()
     val cardFallbackScroll = rememberScrollState()
@@ -284,14 +294,6 @@ internal fun EntityActionMenu(
                 if (!previewTarget.isNullOrEmpty() && TextAction.PREVIEW in state.visibleActions) {
                     Text(
                         previewTarget,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 26.dp, end = 6.dp, top = 2.dp),
-                    )
-                }
-                if (directoryUnknown) {
-                    Text(
-                        stringResource(R.string.path_directory_unknown),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(start = 26.dp, end = 6.dp, top = 2.dp),

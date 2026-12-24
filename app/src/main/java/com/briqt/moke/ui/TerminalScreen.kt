@@ -918,8 +918,7 @@ fun TerminalScreen(
                                 alive = alive,
                                 previewTarget = previewTarget,
                                 onInteract = { entityMenuTouched = true },
-                                directoryUnknown = hit.entity == TextEntity.RELATIVE_PATH &&
-                                    hit.path?.resolved == null && previewAvailable,
+                                canPreview = previewAvailable,
                                 onAction = { action, choice ->
                                     if (entityMenu === menu) {
                                         // Read from the engine first; the card closes when that finishes.

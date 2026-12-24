@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -222,6 +223,14 @@ class TerminalEntityMenuTest {
         val unknown = relative.copy(path = relative.path!!.copy(resolved = null), actions = listOf(TextAction.COPY))
         assertEquals("src/main.rs:12", entityMenuTitle(unknown))
         assertEquals(listOf(TextAction.COPY), entityMenuActions(unknown, alive = true))
+        // What is missing is said: the folder, or files altogether where the session has none, as over Telnet.
+        assertEquals(R.string.path_directory_unknown, entityMenuPresentation(unknown, alive = true).hintRes)
+        for (path in listOf(unknown, unknown.copy(entity = TextEntity.ABSOLUTE_PATH, path = relative.path))) {
+            val shown = entityMenuPresentation(path, alive = true, canPreview = false)
+            assertEquals(R.string.terminal_preview_unavailable, shown.hintRes)
+            assertEquals(listOf(TextAction.COPY), shown.visibleActions)
+        }
+        assertNull(entityMenuPresentation(link("https://docs.example.org"), alive = true, canPreview = false).hintRes)
     }
 
     @Test fun menuAvoidsCoveringSelectionsInLowerViewport() {
@@ -304,6 +313,7 @@ class TerminalEntityMenuTest {
             val crossLineHit = link(crossLineUrl, candidates = listOf(firstRow), spans = wholeSpans)
 
             var activeSession by mutableStateOf(EntityMenuSession(crossLineHit))
+            var canPreview by mutableStateOf(true)
             val triggered = mutableListOf<Pair<TextAction, Int>>()
 
             val composeView = ComposeView(activity).apply {
@@ -314,7 +324,7 @@ class TerminalEntityMenuTest {
                             EntityActionMenu(
                                 session = activeSession,
                                 alive = true,
-                                directoryUnknown = false,
+                                canPreview = canPreview,
                                 onAction = { action, idx -> triggered += action to idx },
                                 onDismiss = {},
                             )
@@ -351,6 +361,19 @@ class TerminalEntityMenuTest {
             assertTrue("entity_menu_action_COPY_LINK" in copyOnly)
             assertFalse("entity_menu_action_OPEN" in copyOnly)
             assertFalse("entity_menu_action_SHARE" in copyOnly)
+
+            // A path in a session that has no files says so, and can still be copied.
+            canPreview = false
+            activeSession = EntityMenuSession(link("/tmp/a.txt", actions = listOf(TextAction.COPY)).copy(
+                entity = TextEntity.ABSOLUTE_PATH, url = null, path = PathTarget("/tmp/a.txt", null, null, "/tmp/a.txt"),
+            ))
+            layoutNow()
+            val path = root.taggedNodes()
+            assertTrue("entity_menu_action_COPY" in path)
+            assertFalse("entity_menu_action_PREVIEW" in path)
+            val said = root.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)
+                .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.map { it.text }
+            assertTrue("$said", activity.getString(R.string.terminal_preview_unavailable) in said)
         } finally {
             recomposer.cancel()
             recomposerScope.cancel()
@@ -394,7 +417,7 @@ class TerminalEntityMenuTest {
                                 EntityActionMenu(
                                     session = session,
                                     alive = true,
-                                    directoryUnknown = false,
+                                    canPreview = true,
                                     onAction = { action, idx -> actionsTriggered += action to idx },
                                     onDismiss = { dismissed++ },
                                     modifier = Modifier
@@ -490,7 +513,7 @@ class TerminalEntityMenuTest {
                                 EntityActionMenu(
                                     session = session,
                                     alive = true,
-                                    directoryUnknown = false,
+                                    canPreview = true,
                                     onAction = { action, idx -> actionsTriggered += action to idx },
                                     onDismiss = {},
                                     modifier = Modifier
