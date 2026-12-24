@@ -151,6 +151,14 @@ Android 仪器测试工作流每周在模拟器上运行一次，也可手动启
 - Kotlin 遵循官方代码风格（`kotlin.code.style=official`）。
 - 界面文字一律放进 `res/values` 与 `res/values-zh`，两种语言同时提交。用简短的书面语说明发生了什么、接下来怎么做，不写内部机制和实现限制。
 
+## 翻译
+
+界面文案的英文在 `app/src/main/res/values/`，其他语言各有一个 `values-*` 目录，文件与条目名相同。修正译文直接改对应文件；新增语言还需加入 `LocaleManager.kt` 的 `Language`、`languages.xml` 和 `ResourceConsistencyTest`，后者会检查有无遗漏，以及参数和复数形式是否正确。
+
+- `%1$s` 这类占位符原样保留，可按句子需要调整顺序。
+- 协议与产品名称不翻译。
+- 同一个词只用一种译法，如主机、会话。
+
 ## 发布规范
 
 - 正式版 tag 使用 `vX.Y.Z`，预发布使用 `vX.Y.Z-rc.1` 之类的 SemVer 后缀；`versionName` 等于去掉前导 `v` 的 tag。

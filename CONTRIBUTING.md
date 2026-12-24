@@ -151,6 +151,14 @@ The release workflow runs the Rust tests again, signs the APK, verifies the pack
 - Follow the official Kotlin code style (`kotlin.code.style=official`).
 - Put all interface text in `res/values` and `res/values-zh`, both in the same change. Say in short, plain sentences what happened and what to do next. Leave out internal mechanics and implementation limits.
 
+## Translations
+
+The texts of the interface are in `app/src/main/res/values/` in English and in one `values-*` directory per language, with the same files and names. To correct a translation, change the text there; to add a language, also add it to `Language` in `LocaleManager.kt`, to `languages.xml` and to `ResourceConsistencyTest`, which checks that nothing is missing and that parameters and plural forms fit.
+
+- Placeholders such as `%1$s` stay as they are, in whatever order the sentence needs.
+- Names of protocols and products are not translated.
+- One word for one thing: `host`, `session` and the like have a single translation each.
+
 ## Release convention
 
 - Stable tags use `vX.Y.Z`; pre-releases use a SemVer suffix such as `vX.Y.Z-rc.1`. `versionName` is the tag without the leading `v`.
