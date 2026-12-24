@@ -486,6 +486,7 @@
     <string name="reset_default_confirm">把终端的字体、字号、间距、配色和光标恢复为默认值？应用主题和壁纸取色不变。</string>
     <!-- 终端链接操作条 -->
     <string name="terminal_preview_unavailable">当前会话无法预览此文件。</string>
+    <string name="terminal_preview_other_server">服务器的主机密钥与这个会话连接时不同，可能不是同一台机器，没有打开那里的文件。如需查看那里的文件，请新建会话。</string>
     <string name="link_copy">复制链接</string>
     <string name="link_open">打开</string>
     <string name="link_copied">已复制链接</string>

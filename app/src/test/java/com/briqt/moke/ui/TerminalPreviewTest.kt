@@ -61,6 +61,9 @@ class PreviewTestStorage {
 internal class PreviewTestShell {
     // These fixtures report directories and exercise file actions without a remote session.
     @Implementation fun start(session: HostTerminalSession) {}
+    @Implementation(methodName = "server\$app") suspend fun server() = server
+
+    companion object { @Volatile var server: HostKeys? = HostKeys("SHA256:terminal", null) }
 }
 
 @Implements(KernelFiles::class, isInAndroidSdk = false)
@@ -68,6 +71,8 @@ class PreviewTestSftp {
     companion object {
         val operations = CopyOnWriteArrayList<String>()
         val connections = AtomicInteger()
+        /** The only server the last file was to be read from, if any. */
+        @Volatile var server: HostKeys? = null
     }
 
     @RealObject private lateinit var page: KernelFiles
@@ -92,6 +97,7 @@ class PreviewTestSftp {
     ): RemoteFileContent {
         connect()
         operations.add(path)
+        PreviewTestSftp.server = server
         when (path) {
             "/missing" -> throw SftpStatusException(SftpStatus.NO_SUCH_FILE, "no such file")
             "/directory" -> throw DirectoryPreviewException()
@@ -187,8 +193,13 @@ class TerminalPreviewTest {
             assertTrue(vm.openTerminalPreview(ts, "/work/a") { true })
             awaitState { vm.fileViewerState.value.content != null }
             assertEquals(listOf("/work/a"), ops.toList())
+            assertEquals(PreviewTestShell.server, PreviewTestSftp.server)
             assertEquals(1, PreviewTestSftp.connections.get())
             assertEquals("", vm.filesState.value.path)
+            // One that never got to a server showed no path of any.
+            val known = PreviewTestShell.server
+            PreviewTestShell.server = null
+            try { assertFalse(vm.openTerminalPreview(ts, "/work/a") { true }) } finally { PreviewTestShell.server = known }
             // The renderer can also request retry while its old content is still present.
             assertTrue(vm.openTerminalPreview(ts, "/work/a", retry = true) { true })
             awaitState { vm.fileViewerState.value.content != null && !vm.fileViewerState.value.loading }

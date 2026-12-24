@@ -102,6 +102,8 @@ internal abstract class KernelTerminal(context: Context) {
     internal val root: OperationId? get() = admittedRoot?.takeIf { !closed.get() }
     /** The root as soon as the kernel admitted the terminal, or null if it closes or fails before that. */
     internal suspend fun admitted(): OperationId? = admission.await()
+    /** The server that what is shown comes from, once the terminal is ready, also after its end; null if it never was, or has none. */
+    internal suspend fun server(): HostKeys? = admitted()?.let { terminalServer(it) }
     /** The live handle, until it is released. */
     protected val currentHandle: TerminalHandle? get() = handle
     /** The live handle while the session accepts work. */

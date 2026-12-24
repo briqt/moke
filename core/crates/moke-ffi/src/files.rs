@@ -605,6 +605,15 @@ mod batches {
         progress: watch::Receiver<u64>,
     }
 
+    /// The server the terminal `session` is on, as soon as it is ready. Stays
+    /// after its end. None if it ends before that, or has none.
+    #[uniffi::export]
+    pub async fn terminal_server(session: OperationId) -> Option<HostKeys> {
+        let port = &crate::runtime::kernel().port;
+        let terminal = port.session(session).await.ok().flatten()?;
+        terminal.server_once_ready().await
+    }
+
     /// Admission only. No source or connection is opened until the host starts the batch.
     /// Its files go to the server the terminal `session` is with.
     #[uniffi::export]

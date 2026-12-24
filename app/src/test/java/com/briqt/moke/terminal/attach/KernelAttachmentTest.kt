@@ -11,6 +11,7 @@ import com.briqt.moke.core.uniffi.AttachSource
 import com.briqt.moke.core.uniffi.HostAnswer
 import com.briqt.moke.core.uniffi.HostRequest
 import com.briqt.moke.core.uniffi.HostWork
+import com.briqt.moke.localized
 import com.briqt.moke.terminal.KernelTerminal
 import com.briqt.moke.terminal.KernelScreen
 import com.briqt.moke.terminal.KnownHosts
@@ -26,6 +27,8 @@ import com.briqt.moke.terminal.sftp.Relay
 import com.briqt.moke.terminal.sftp.RemoteFileContent
 import com.briqt.moke.terminal.sftp.TransferDiscardTest
 import com.briqt.moke.terminal.sftp.deleteListed
+import com.briqt.moke.ui.FileViewerUiState
+import com.briqt.moke.ui.MokeViewModel
 import com.briqt.moke.ui.PreviewTestStorage
 import com.briqt.moke.ui.finishTerminalApplication
 import com.sun.jna.NativeLibrary
@@ -180,6 +183,33 @@ class KernelAttachmentTest {
                 assertEquals("END\n", line)
                 assertEquals(before, page { it.probe(files) })
                 assertTrue(ts.alive.value)
+
+                // Nor is a file opened there that this terminal tells of, though there is one of that name.
+                val name = "$tag.txt"
+                val there = checkNotNull(page { it.probe("echo second > $name; echo \$PWD/$name") }).trim()
+                assertEquals(there, atFirst("echo first > $name; echo \$PWD/$name").trim())
+                val vm = MokeViewModel(app)
+                suspend fun preview(): FileViewerUiState {
+                    val opened = async(Dispatchers.Main.immediate) { vm.openTerminalPreview(ts, there) { true } }
+                    until("preview") { opened.isCompleted && !vm.fileViewerState.value.loading }
+                    assertTrue(opened.await())
+                    return vm.fileViewerState.value
+                }
+                try {
+                    preview().let {
+                        assertNull(it.content)
+                        assertEquals(app.localized(com.briqt.moke.R.string.terminal_preview_other_server), it.error)
+                    }
+                    page { it.probe("rm $name") }
+                    // The first one is back, and the terminal has ended with its connection.
+                    app.kernelStores.fingerprint(gate, checkNotNull(app.knownHosts.stored(gate)))
+                    relay.lead("${first.host}:${first.port}")
+                    until("end") { !ts.alive.value }
+                    assertEquals("first\n", (preview().content as RemoteFileContent.Text).decoded.text)
+                    atFirst("rm $name; echo gone")
+                } finally {
+                    vm.closeFiles()
+                }
             } finally {
                 file.delete()
                 app.sessions.sessions.value.forEach { app.sessions.close(it.id) }

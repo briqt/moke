@@ -324,13 +324,13 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
         if (moves(config) && !forDocument) connect(config, null, preserve = true) else bind(config, previous, loading = false)
     }
 
-    /** Bind the session target and let the viewer perform the first remote read. */
-    fun openTerminalViewer(source: TermSession, route: Route.Ok, path: String) {
+    /** Bind the session target, on the [server] the session is on, and let the viewer perform the first remote read. */
+    fun openTerminalViewer(source: TermSession, route: Route.Ok, path: String, server: HostKeys) {
         close()
         terminalPreviewSessionId = source.id
         val config = Configuration(route.host, route.jump, route.network, null, null, source.scopeKey.networkEpoch, source.fileBinding)
         bind(config, FilesUiState(), loading = false)
-        openViewerPath(path, path.trimEnd('/').substringAfterLast('/'), source.target)
+        openDocument(path, path.trimEnd('/').substringAfterLast('/'), FileOrigin(source.target, server))
     }
 
     private fun bind(config: Configuration, previous: FilesUiState, loading: Boolean): FilesWork.Ticket<KernelFiles>? {
@@ -504,14 +504,16 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
 
     fun openViewer(entry: RemoteEntry) = openViewerPath(entry.path, entry.name, entry.origin?.target)
 
-    fun openViewerPath(path: String, name: String, origin: EffectiveTarget?) {
+    fun openViewerPath(path: String, name: String, origin: EffectiveTarget?) = openDocument(path, name, origin?.let { FileOrigin(it) })
+
+    private fun openDocument(path: String, name: String, origin: FileOrigin?) {
         viewerJob?.cancel()
         cleanupViewerContent(_viewerState.value.content)
         _viewerState.value = FileViewerUiState(
             active = true,
             path = path,
             name = name,
-            origin = origin?.let { FileOrigin(it) },
+            origin = origin,
             loading = true,
         )
         loadViewerCurrentPath()
@@ -669,6 +671,7 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
 
     private fun viewerFailureText(t: Throwable, path: String): String = when {
         t is DirectoryPreviewException -> appContext.localized(R.string.viewer_is_directory)
+        t is OtherServerException && terminalPreviewSessionId != null -> appContext.localized(R.string.terminal_preview_other_server)
         isMissingSftpPath(t) -> appContext.localized(R.string.viewer_file_missing, path)
         else -> t.connectFailureText(appContext).ifBlank { t.javaClass.simpleName }
     }

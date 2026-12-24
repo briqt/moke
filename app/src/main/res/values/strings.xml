@@ -495,6 +495,7 @@
     <string name="reset_default_confirm">Reset the terminal\'s font, size, spacing, color scheme and cursor to their defaults? The app theme and wallpaper colors stay as they are.</string>
     <!-- 终端链接操作条 -->
     <string name="terminal_preview_unavailable">File preview is unavailable for this session.</string>
+    <string name="terminal_preview_other_server">The server\'s host key is not the one it had when this session connected, so it may be another machine. No file was opened there. Open a new session to view files there.</string>
     <string name="link_copy">Copy link</string>
     <string name="link_open">Open</string>
     <string name="link_copied">Link copied</string>

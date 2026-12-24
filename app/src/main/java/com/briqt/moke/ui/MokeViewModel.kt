@@ -1019,6 +1019,8 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         ts: TermSession, path: String, retry: Boolean = false, stillVisible: () -> Boolean,
     ): Boolean {
         if (!path.startsWith('/') || path.startsWith("//")) return false
+        // A path is opened where it was seen, whoever is at the address by now.
+        val server = ts.transport.server() ?: return false
         val saved = application.fileRoute(ts.host.id)
         val route = sessions.previewRoute(ts, saved.route, saved.epoch) ?: return false
         if (!stillVisible() || route.network != null && ts.fileBinding != saved.root) return false
@@ -1031,7 +1033,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             invalidateUploadSelection()
             openingFiles?.cancel()
-            filesController.openTerminalViewer(ts, route, path)
+            filesController.openTerminalViewer(ts, route, path, server)
         }
         return true
     }
