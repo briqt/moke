@@ -253,6 +253,7 @@ fun AppearanceScreen(
 
                 SectionHeader(stringResource(R.string.section_typography))
                 // 字号 0.5 步进；行距/字距 0.1 步进。滑块快调 + ± 精调。
+                val sliders = listOf(R.string.font_size, R.string.line_spacing, R.string.letter_spacing).map { stringResource(it) }
                 SettingsGroup {
                 SliderSettingRow(
                     icon = MokeIcons.FormatSize,
@@ -264,6 +265,7 @@ fun AppearanceScreen(
                     onValue = onFontSize,
                     onMinus = { onFontSize(fontSizeSp - 0.5f) },
                     onPlus = { onFontSize(fontSizeSp + 0.5f) },
+                    titles = sliders,
                 )
                 SliderSettingRow(
                     icon = MokeIcons.FormatLineSpacing,
@@ -275,6 +277,7 @@ fun AppearanceScreen(
                     onValue = onLineSpacing,
                     onMinus = { onLineSpacing((lineSpacing - 0.1f).coerceIn(0.7f, 1.3f)) },
                     onPlus = { onLineSpacing((lineSpacing + 0.1f).coerceIn(0.7f, 1.3f)) },
+                    titles = sliders,
                 )
                 SliderSettingRow(
                     icon = MokeIcons.FormatLetterSpacing,
@@ -286,6 +289,7 @@ fun AppearanceScreen(
                     onValue = onLetterSpacing,
                     onMinus = { onLetterSpacing((letterSpacing - 0.1f).coerceIn(0.7f, 1.3f)) },
                     onPlus = { onLetterSpacing((letterSpacing + 0.1f).coerceIn(0.7f, 1.3f)) },
+                    titles = sliders,
                 )
                 }
 

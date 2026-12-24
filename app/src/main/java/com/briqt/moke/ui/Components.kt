@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.TopAppBarColors
@@ -765,6 +766,8 @@ fun SliderSettingRow(
     onValue: (Float) -> Unit,
     onMinus: () -> Unit,
     onPlus: () -> Unit,
+    /** The titles of all the rows below each other, so that their sliders start at one line. */
+    titles: List<String> = listOf(title),
 ) {
     // The slider says both the name and the value.
     val name: @Composable (Modifier) -> Unit = {
@@ -815,7 +818,11 @@ fun SliderSettingRow(
                 Row(verticalAlignment = Alignment.CenterVertically) { controls(Modifier) }
             }
         } else {
-            name(Modifier.padding(start = RowIconTextGap, end = 4.dp).widthIn(min = 52.dp, max = 120.dp))
+            val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+            val style = MaterialTheme.typography.bodyLarge
+            val density = LocalDensity.current
+            val widest = remember(titles, style, density, measurer) { with(density) { titles.maxOf { measurer.measure(it, style).size.width }.toDp() + 1.dp } }
+            name(Modifier.padding(start = RowIconTextGap, end = 4.dp).width(widest.coerceIn(52.dp, 120.dp)))
             controls(Modifier.size(32.dp))
             number()
         }
