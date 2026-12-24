@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.fillMaxSize
@@ -710,6 +709,7 @@ private fun HostCard(
         current = current,
         title = host.displayName.ifBlank { stringResource(R.string.unnamed) },
         subtitle = subtitle,
+        strong = true,
         onClick = onConnect,
         onLongClick = { onMenu(true) },
         dragHandle = dragHandle,
@@ -966,6 +966,7 @@ private fun SessionCard(
         current = current,
         title = title,
         subtitle = subtitle,
+        strong = true,
         onClick = onOpen,
         onLongClick = { onMenu(true) },
         dragHandle = dragHandle,

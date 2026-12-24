@@ -110,7 +110,6 @@ fun CenteredItem(
 fun CenteredScrollColumn(
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(0.dp),
-    extraContainerModifier: Modifier = Modifier,
     innerPadding: PaddingValues = RowsPadding,
     maxWidth: Dp = MokeDimens.contentMaxWidth,
     verticalArrangement: Arrangement.Vertical = Arrangement.Top,
@@ -126,7 +125,6 @@ fun CenteredScrollColumn(
                 end = contentPadding.calculateEndPadding(direction),
             )
             .imePadding()
-            .then(extraContainerModifier)
             .verticalScroll(scrollState),
     ) {
         Column(

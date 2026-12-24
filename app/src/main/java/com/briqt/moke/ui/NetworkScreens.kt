@@ -9,10 +9,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -393,7 +391,6 @@ fun NetworkEditScreen(
         submittingLabel = if (action != null) R.string.action_working else R.string.action_saving) { padding ->
         CenteredScrollColumn(
             contentPadding = padding,
-            extraContainerModifier = Modifier.consumeWindowInsets(padding).imePadding(),
             innerPadding = FormPadding,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {

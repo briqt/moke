@@ -11,11 +11,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -34,7 +32,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -180,59 +177,57 @@ fun KeysScreen(
                                 }
                             }
                             val copyPublicDesc = stringResource(R.string.action_of, entry.name, stringResource(R.string.key_copy_public))
-                            CompositionLocalProvider(LocalRowPosition provides RowPosition(index, entries.size)) {
-                                Box {
-                                    ListRow(
-                                        mark = { RowGlyph(MokeIcons.Key) },
-                                        title = entry.name,
-                                        maxLines = Int.MAX_VALUE,
-                                        subtitle = subtitle.takeIf { it.isNotEmpty() },
-                                        onClick = { onOpen(entry) },
-                                        onLongClick = { menuFor = entry.id },
-                                        trailing = {
-                                            if (entry.publicKey.isNotBlank()) {
-                                                IconButton(onClick = { copyPublicKey(context, entry.publicKey) }) {
-                                                    Icon(
-                                                        MokeIcons.ContentCopy,
-                                                        contentDescription = copyPublicDesc,
-                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    )
-                                                }
-                                            }
-                                        },
-                                    )
-                                    MokeDropdownMenu(
-                                        expanded = menuFor == entry.id,
-                                        onDismissRequest = { menuFor = null },
-                                    ) {
+                            Box {
+                                ListRow(
+                                    mark = { RowGlyph(MokeIcons.Key) },
+                                    title = entry.name,
+                                    maxLines = Int.MAX_VALUE,
+                                    subtitle = subtitle.takeIf { it.isNotEmpty() },
+                                    onClick = { onOpen(entry) },
+                                    onLongClick = { menuFor = entry.id },
+                                    trailing = {
                                         if (entry.publicKey.isNotBlank()) {
-                                            DropdownMenuItem(
-                                                text = { Text(stringResource(R.string.key_copy_public)) },
-                                                leadingIcon = { Icon(MokeIcons.ContentCopy, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                                                onClick = {
-                                                    menuFor = null
-                                                    copyPublicKey(context, entry.publicKey)
-                                                },
-                                            )
+                                            IconButton(onClick = { copyPublicKey(context, entry.publicKey) }) {
+                                                Icon(
+                                                    MokeIcons.ContentCopy,
+                                                    contentDescription = copyPublicDesc,
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
                                         }
+                                    },
+                                )
+                                MokeDropdownMenu(
+                                    expanded = menuFor == entry.id,
+                                    onDismissRequest = { menuFor = null },
+                                ) {
+                                    if (entry.publicKey.isNotBlank()) {
                                         DropdownMenuItem(
-                                            text = { Text(stringResource(R.string.host_edit)) },
-                                            leadingIcon = { Icon(MokeIcons.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                                            text = { Text(stringResource(R.string.key_copy_public)) },
+                                            leadingIcon = { Icon(MokeIcons.ContentCopy, contentDescription = null, modifier = Modifier.size(20.dp)) },
                                             onClick = {
                                                 menuFor = null
-                                                onOpen(entry)
-                                            },
-                                        )
-                                        MenuGap()
-                                        DropdownMenuItem(
-                                            text = { Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error) },
-                                            leadingIcon = { Icon(MokeIcons.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp)) },
-                                            onClick = {
-                                                menuFor = null
-                                                pendingDelete = entry
+                                                copyPublicKey(context, entry.publicKey)
                                             },
                                         )
                                     }
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.host_edit)) },
+                                        leadingIcon = { Icon(MokeIcons.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                                        onClick = {
+                                            menuFor = null
+                                            onOpen(entry)
+                                        },
+                                    )
+                                    MenuGap()
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error) },
+                                        leadingIcon = { Icon(MokeIcons.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp)) },
+                                        onClick = {
+                                            menuFor = null
+                                            pendingDelete = entry
+                                        },
+                                    )
                                 }
                             }
                         }
@@ -577,7 +572,6 @@ fun KeyEditScreen(
     ) { padding ->
         CenteredScrollColumn(
             contentPadding = padding,
-            extraContainerModifier = Modifier.consumeWindowInsets(padding).imePadding(),
             innerPadding = FormPadding,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {

@@ -1,19 +1,14 @@
 package com.briqt.moke.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.selected
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.items
@@ -23,7 +18,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -33,16 +27,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.briqt.moke.R
 import com.briqt.moke.terminal.FontInstallState
 import com.briqt.moke.terminal.FontSpec
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeIcons
-import com.briqt.moke.ui.theme.MokeMono
-import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.extra
 
 private fun fmtSize(bytes: Long): String = when {
@@ -207,8 +197,8 @@ private fun FontRow(
                 FontInstallState.Installed -> Box {
                     IconButton(onClick = { menu = true }) { Icon(MokeIcons.MoreVert, contentDescription = moreOf, tint = MaterialTheme.colorScheme.outline) }
                     MokeDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        RoleItem(R.string.role_primary, isPrimary) { menu = false; onSetPrimary() }
-                        RoleItem(R.string.role_fallback, isFallback) { menu = false; onSetFallback() }
+                        MenuChoice(isPrimary, onClick = { menu = false; onSetPrimary() }) { Text(stringResource(R.string.role_primary)) }
+                        MenuChoice(isFallback, onClick = { menu = false; onSetFallback() }) { Text(stringResource(R.string.role_fallback)) }
                         if (!spec.bundled) {
                             MenuGap()
                             DropdownMenuItem(
@@ -232,18 +222,4 @@ private fun FontRow(
             }
         }
     }
-}
-
-@Composable
-private fun RoleItem(label: Int, chosen: Boolean, onClick: () -> Unit) {
-    DropdownMenuItem(
-        text = { Text(stringResource(label)) },
-        leadingIcon = { if (chosen) Icon(MokeIcons.Check, null, Modifier.size(20.dp)) else Box(Modifier.size(20.dp)) },
-        onClick = onClick,
-        modifier = Modifier
-            .padding(horizontal = 4.dp)
-            .clip(MokeShapes.control)
-            .background(if (chosen) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
-            .semantics { selected = chosen },
-    )
 }

@@ -8,10 +8,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -300,7 +298,6 @@ fun HostEditScreen(
     ) { padding ->
         CenteredScrollColumn(
             contentPadding = padding,
-            extraContainerModifier = Modifier.consumeWindowInsets(padding).imePadding(),
             innerPadding = FormPadding,
             maxWidth = 960.dp,
             verticalArrangement = Arrangement.spacedBy(8.dp),

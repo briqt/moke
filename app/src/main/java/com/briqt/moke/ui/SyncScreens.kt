@@ -6,11 +6,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -320,15 +318,13 @@ fun SyncScreen(
                     } else {
                         Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                             l.items.forEachIndexed { i, b ->
-                                CompositionLocalProvider(LocalRowPosition provides RowPosition(i, l.items.size)) {
-                                    ListRow(
-                                        mark = { RowGlyph(MokeIcons.PhoneAndroid) },
-                                        title = b.parsed?.device ?: b.name,
-                                        maxLines = Int.MAX_VALUE,
-                                        subtitle = backupSubtitle(b)?.let { dataText(it) },
-                                        onClick = { onOpen(b) },
-                                    )
-                                }
+                                ListRow(
+                                    mark = { RowGlyph(MokeIcons.PhoneAndroid) },
+                                    title = b.parsed?.device ?: b.name,
+                                    maxLines = Int.MAX_VALUE,
+                                    subtitle = backupSubtitle(b)?.let { dataText(it) },
+                                    onClick = { onOpen(b) },
+                                )
                             }
                         }
                     }
@@ -442,7 +438,6 @@ fun WebDavEditScreen(
     ) { padding ->
         CenteredScrollColumn(
             contentPadding = padding,
-            extraContainerModifier = Modifier.consumeWindowInsets(padding).imePadding(),
             innerPadding = FormPadding,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -560,7 +555,6 @@ fun BackupScreen(
     Scaffold(topBar = { SyncTopBar(current.parsed?.device ?: current.name, onBack, subtitle = backupSubtitle(current)) }) { padding ->
         CenteredScrollColumn(
             contentPadding = padding,
-            extraContainerModifier = Modifier.consumeWindowInsets(padding).imePadding(),
             innerPadding = RowsPadding,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {

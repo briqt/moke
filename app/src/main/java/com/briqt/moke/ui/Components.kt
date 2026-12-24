@@ -273,41 +273,6 @@ fun scrollModeLabel(m: ScrollMode): Int = when (m) {
     ScrollMode.ARROWS -> R.string.scroll_mode_arrows
 }
 
-/** 键盘模式选择弹窗：三档带说明的单选。 */
-@Composable
-fun KeyboardModeDialog(
-    current: KeyboardMode,
-    onPick: (KeyboardMode) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    MokeDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.keyboard_mode), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                KeyboardMode.entries.forEach { m ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth().clip(MokeShapes.control).clickable { onPick(m) }
-                            .padding(vertical = 6.dp, horizontal = 4.dp),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        RadioButton(selected = current == m, onClick = { onPick(m) })
-                        Column(modifier = Modifier.weight(1f).padding(start = 8.dp, top = 12.dp)) {
-                            Text(stringResource(keyboardModeLabel(m)), style = MaterialTheme.typography.bodyLarge)
-                            Text(
-                                stringResource(keyboardModeDesc(m)),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) } },
-    )
-}
-
 /** 通用二次确认弹窗（[destructive] 时确认按钮用错误色）。 */
 @Composable
 fun ConfirmDialog(
@@ -643,6 +608,8 @@ fun ListRow(
     maxLines: Int = 1,
     /** What is shown in the middle, or in front. */
     current: Boolean = false,
+    /** Something the user gave a name, among others of its kind. */
+    strong: Boolean = false,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
     val longClick: (() -> Unit)? = if (dragHandle != null) ({}) else onLongClick
@@ -669,7 +636,7 @@ fun ListRow(
             Text(
                 title,
                 style = MaterialTheme.typography.bodyLarge,
-                fontWeight = if (subtitle == null) FontWeight.Normal else FontWeight.Medium,
+                fontWeight = if (strong) FontWeight.Medium else FontWeight.Normal,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = maxLines,
                 overflow = TextOverflow.Ellipsis,

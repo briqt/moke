@@ -15,7 +15,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -26,14 +25,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toOffset
 import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.zIndex
-
-/** 行在所属分组里的位置。 */
-data class RowPosition(val index: Int, val count: Int) {
-    val first: Boolean get() = index == 0
-    val last: Boolean get() = index == count - 1
-}
-
-val LocalRowPosition = staticCompositionLocalOf { RowPosition(0, 1) }
 
 /** 一个分组：稳定的组键 + 组内有序条目。 */
 data class ReorderGroup<T>(val key: String, val items: List<T>, val label: String = key)
