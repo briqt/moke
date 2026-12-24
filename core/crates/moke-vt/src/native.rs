@@ -59,7 +59,9 @@ unsafe extern "C" {
     fn vt_resize(v: Handle, sink: Handle, cols: u16, rows: u16, w: u32, h: u32) -> bool;
     fn vt_screen(v: Handle, history: *mut usize, alternate: *mut bool) -> bool;
     fn vt_view(v: Handle, out: *mut View) -> bool;
-    fn vt_cursor(v: Handle, x: *mut u16, y: *mut u16, updates: *mut bool) -> bool;
+    fn vt_cursor_row(v: Handle, y: *mut u16) -> bool;
+    fn vt_updates(v: Handle) -> bool;
+    fn vt_text(v: Handle, x: *mut u16, y: u16, end: u16) -> bool;
     fn vt_palette(v: Handle, colors: *const [u8; 3]) -> bool;
     fn vt_pull_history(v: Handle, enabled: bool) -> bool;
     fn vt_primary_only(v: Handle, enabled: bool);
@@ -161,8 +163,8 @@ pub(super) struct Native {
     dcs: reply::Dcs,
     // It belongs to the primary screen, including while that is inactive.
     pub(super) reading: Option<Mark>,
-    /// The first row of a program on the primary screen. None if all rows that
-    /// are left are its own.
+    /// The first row of a program on the primary screen. None if history did
+    /// not hold it any more, so that all rows are its own.
     pub(super) begins: Option<Mark>,
 }
 // SAFETY: The handle owns the terminal, renderer and tracked top. Both
@@ -326,12 +328,19 @@ impl Native {
             .map(Mark)
             .ok_or(Error::Native)
     }
-    /// The column and row of the cursor, and whether the screen is in the
-    /// middle of an update.
-    pub fn cursor(&self) -> Result<(u16, u16, bool)> {
-        let (mut x, mut y, mut updates) = (0, 0, false);
-        check(unsafe { vt_cursor(self.handle.as_ptr(), &mut x, &mut y, &mut updates) })?;
-        Ok((x, y, updates))
+    pub fn cursor_row(&self) -> Result<u16> {
+        let mut y = 0;
+        check(unsafe { vt_cursor_row(self.handle.as_ptr(), &mut y) })?;
+        Ok(y)
+    }
+    /// Whether a program says that it is in the middle of an update.
+    pub fn updates(&self) -> bool {
+        unsafe { vt_updates(self.handle.as_ptr()) }
+    }
+    /// The first column with text in a row of the screen, from `x` on and
+    /// before `end`.
+    pub fn text(&self, mut x: u16, y: u16, end: u16) -> Option<u16> {
+        unsafe { vt_text(self.handle.as_ptr(), &mut x, y, end) }.then_some(x)
     }
     pub fn view(&mut self) -> Result<View> {
         // All fields are integers, including the ten mode flags.

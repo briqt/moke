@@ -11,11 +11,12 @@
 //! repeat or cover what the engine moves:
 //!
 //! - A program that has drawn below its cursor. Its screen moves as a whole,
-//!   with the blank row that ends its last line. Rows come back if two things
-//!   are known, as it may cover them: they are its own, printed since it began,
-//!   and it has drawn from the top of the screen for the last size that it was
-//!   told of. Others know their part by its row, which has to stay. A program
-//!   is gone as soon as nothing is below the cursor.
+//!   with the blank row that ends its last line. Rows come back if three things
+//!   are known, as it may cover them: they are its own, it has drawn all of the
+//!   screen for the last size that it was told of, and it has printed nothing
+//!   for a while. Others know their part by its row, which has to stay, and one
+//!   that prints has more rows by now than are here. A program is gone if
+//!   nothing is below the cursor for a moment.
 //! - A console host on Windows, whatever runs in it. It has no history. It
 //!   keeps the rows down to its cursor and leaves the rest of a higher screen
 //!   blank. Rows come back only while the host still has them.
@@ -27,16 +28,32 @@ use crate::{
     Error, Result, Size, Terminal,
     native::{Mark, Native},
 };
+use std::time::Duration;
+
+/// A program that prints does so again within this time.
+const PRINTS: Duration = Duration::from_secs(1);
+/// A drawing that comes in parts is there within this time.
+const DRAWS: Duration = Duration::from_millis(200);
 
 #[derive(Default)]
 pub(crate) struct Height {
-    /// A program on the primary screen has drawn below its cursor, from the
-    /// row that `Native::begins` marks.
-    program: bool,
-    /// Sizes that the peer was told of and that no program has drawn from the
-    /// top for. One that has draws all of the screen for a new height, and not
-    /// only a part that it knows by its row.
+    /// The column and row of a character that a program on the primary screen
+    /// has drawn below its cursor. `Native::begins` marks its first row.
+    program: Option<(u16, u16)>,
+    /// Sizes that the peer was told of and that no program has drawn all of the
+    /// screen for. One that has does so for each, and does not only draw a part
+    /// that it knows by its row.
     waits: u8,
+    /// Lines that a program has ended since it went to the top of the screen,
+    /// until all of it is drawn.
+    draws: Option<usize>,
+    /// The history and the row of the cursor when a program was looked for.
+    at: (usize, u16),
+    now: Duration,
+    /// Since when nothing is below the cursor of that program.
+    pub blank: Option<Duration>,
+    /// When output last added to the history.
+    printed: Option<Duration>,
     pub console: Option<Console>,
     defers: bool,
 }
@@ -91,11 +108,22 @@ impl Terminal {
         native.pull_history(!console)
     }
 
+    /// The time of what comes next, by a clock that only goes on.
+    pub fn at(&mut self, now: Duration) {
+        self.height.now = now;
+    }
+
     /// The peer is told of the last size, and `soon` after another one. What it
     /// draws next may be for that one still, and it may draw once for both.
     pub fn told(&mut self, soon: bool) {
-        let waits = if soon { self.height.waits } else { 0 };
-        self.height.waits = waits.saturating_add(1);
+        let h = &mut self.height;
+        // A drawing that is not there yet is for one before.
+        let waits = if soon {
+            h.waits
+        } else {
+            h.draws.is_some().into()
+        };
+        h.waits = waits.saturating_add(1);
         self.height.heard(self.screen.1);
     }
 
@@ -103,48 +131,111 @@ impl Terminal {
     fn follows(&self) -> bool {
         !self.screen.1 && self.drawn.is_none() && self.height.console.is_none()
     }
-    /// Where a program would begin that is not there yet, and that row.
-    pub(crate) fn begins(&self) -> Result<Option<(Mark, usize)>> {
-        if !self.follows() || self.height.program {
-            return Ok(None);
+
+    /// History was cleared, or all of the terminal. A program that does so while
+    /// it updates the screen begins here. Any other may be gone.
+    pub(crate) fn cleared(&mut self, native: &mut Native) -> Result<()> {
+        if self.height.program.is_some() && !self.screen.1 {
+            if native.updates() {
+                native.begins = Some(native.track(0, self.screen.0 as u32)?);
+            } else {
+                (self.height.program, self.height.draws) = (None, None);
+            }
         }
-        let native = self.native.as_ref().ok_or(Error::Closed)?;
-        let (x, y, _) = native.cursor()?;
-        let row = self.screen.0 + usize::from(y);
-        Ok(Some((native.track(x, row as u32)?, row)))
+        Ok(())
     }
+
+    /// A program leaves the screen to a shell with nothing below the cursor. So
+    /// it looks in the middle of a drawing too, but not for long. Programs also
+    /// set modes as they begin and end, so that one after another in the same
+    /// packet is not taken for the same.
+    pub(crate) fn ended(&mut self, native: &mut Native, mode: bool) -> Result<()> {
+        let h = &self.height;
+        let blank = mode || h.blank.is_some_and(|since| h.now >= since + DRAWS);
+        if h.program.is_none() || !blank || !self.follows() || native.updates() {
+            return Ok(());
+        }
+        self.height.blank = None;
+        if self.below(native, native.cursor_row()?).is_none() {
+            (self.height.program, self.height.draws, native.begins) = (None, None, None);
+        }
+        Ok(())
+    }
+
     /// The peer has drawn all of `bytes`, on the primary screen if `primary`.
-    /// A program is there from its first row below the cursor until there is
-    /// none, which is how it leaves the screen to a shell.
-    pub(crate) fn drew(
-        &mut self,
-        bytes: &[u8],
-        primary: bool,
-        begins: Option<(Mark, usize)>,
-    ) -> Result<()> {
+    /// That added to the history if it `printed`.
+    pub(crate) fn drew(&mut self, bytes: &[u8], primary: bool, printed: bool) -> Result<()> {
+        if printed {
+            self.height.printed = Some(self.height.now);
+        }
         if bytes.is_empty() || !self.follows() {
             return Ok(());
         }
-        let h = &mut self.height;
-        if h.program && primary && bytes.windows(3).any(|part| part == b"\x1b[H") {
-            h.waits = h.waits.saturating_sub(1);
-        }
+        // To look for a program after each write would cost more than the write.
+        // One that begins leaves the row by a command, and one that ends goes
+        // further down.
         let native = self.native.as_ref().ok_or(Error::Closed)?;
-        let (_, y, updates) = native.cursor()?;
-        // One that begins leaves the row of its cursor. To look for it after
-        // each write to the same row would cost more than the write.
-        let stays = |(_, row): &(Mark, usize)| *row == self.screen.0 + usize::from(y);
-        if updates || begins.as_ref().is_some_and(stays) {
+        let h = &mut self.height;
+        let (history, y) = (self.screen.0, native.cursor_row()?);
+        let mut drawn = bytes;
+        if h.program.is_none() {
+            if h.at == (history, y) {
+                return Ok(());
+            }
+            if y + 1 >= self.size.rows || !bytes.contains(&0x1b) {
+                h.at = (history, y);
+                return Ok(());
+            }
+        } else {
+            let top = |part: &[u8]| part == b"\x1b[H";
+            if primary
+                && bytes.contains(&b'H')
+                && let Some(at) = bytes.windows(3).rposition(top)
+            {
+                (h.draws, drawn) = (Some(0), &bytes[at..]);
+            }
+            if let Some(lines) = &mut h.draws {
+                *lines += drawn.iter().filter(|b| **b == b'\n').count();
+            } else if h.at.1 == y {
+                return Ok(());
+            }
+        }
+        let there = |(x, row)| row > y && native.text(x, row, x + 1).is_some();
+        if h.draws.is_none() && h.program.is_some_and(there) {
+            (h.at, h.blank) = ((history, y), None);
             return Ok(());
         }
-        let program = self.below(y)?.is_some();
+        if native.updates() {
+            return Ok(());
+        }
+        h.at = (history, y);
+        let last = self.below(self.native.as_ref().ok_or(Error::Closed)?, y);
         let native = self.native.as_mut().ok_or(Error::Closed)?;
         let h = &mut self.height;
-        if !program {
-            (h.program, native.begins) = (false, None);
-        } else if let Some((begins, _)) = begins {
-            (h.program, native.begins) = (true, Some(begins));
+        let Some(last) = last else {
+            h.blank = h.blank.or(h.program.and(Some(h.now)));
+            return Ok(());
+        };
+        h.blank = None;
+        if h.program.is_none() {
+            // What came along with it may be of a shell.
+            native.begins = Some(native.track(0, history as u32 + u32::from(y))?);
             h.waits = h.waits.max(1);
+        }
+        h.program = Some(last);
+        // It has gone down as far as there is anything.
+        if h.draws.is_some_and(|lines| lines >= usize::from(last.1)) {
+            (h.draws, h.waits) = (None, h.waits.saturating_sub(1));
+            // So the screen is its own as well.
+            let top = self.screen.0;
+            if native
+                .begins
+                .as_ref()
+                .and_then(|m| m.resolve(top))
+                .is_some_and(|p| p.row > 0)
+            {
+                native.begins = Some(native.track(0, top as u32)?);
+            }
         }
         Ok(())
     }
@@ -177,16 +268,14 @@ impl Terminal {
             return Ok(None);
         }
         let native = self.native.as_ref().ok_or(Error::Closed)?;
-        self.below(native.cursor()?.1)
+        let last = self.below(native, native.cursor_row()?);
+        Ok(last.map(|(_, y)| y + 1))
     }
-    fn below(&self, cursor: u16) -> Result<Option<u16>> {
-        for y in (cursor + 1..self.size.rows).rev() {
-            let row = self.text_row(self.screen.0, y.into())?;
-            if row.cells.iter().any(|cell| !cell.text.is_empty()) {
-                return Ok(Some(y + 1));
-            }
-        }
-        Ok(None)
+    /// A character in the last row with any, if that is below the cursor.
+    fn below(&self, native: &Native, cursor: u16) -> Option<(u16, u16)> {
+        (cursor + 1..self.size.rows)
+            .rev()
+            .find_map(|y| native.text(0, y, self.size.cols).map(|x| (x, y)))
     }
 
     /// Prepare for a size that the engine takes next. Rows come back here, as
@@ -198,13 +287,23 @@ impl Terminal {
         size: Size,
         program: Option<u16>,
     ) -> Result<Option<Mark>> {
+        self.ended(native, false)?;
         let (old, (history, alternate)) = (self.size, self.screen);
+        let follows = self.follows();
         let h = &mut self.height;
         let (more, lower) = (size.rows.saturating_sub(old.rows), size.rows < old.rows);
         let cursor = native.view()?;
         let reflows = size.cols != old.cols;
-        // What a program draws by its row stays where it is.
-        let whole = program.is_some() && h.program && h.waits == 0;
+        // What a program draws by its row stays where it is. In the middle of a
+        // drawing the rest could cover rows that come back.
+        let known = h.program.is_some() && h.waits == 0;
+        let prints = h.printed.is_some_and(|at| h.now < at + PRINTS);
+        let whole = program.is_some() && known && h.draws.is_none() && !prints;
+        // The engine knows of no program, and takes rows back as for a shell.
+        let pulls = h.program.is_none();
+        if follows {
+            native.pull_history(pulls)?;
+        }
         h.defers = if alternate {
             // A lower screen drops rows at the top first, so what is at the
             // bottom stays in view until a drawing for a height on the way
@@ -212,7 +311,7 @@ impl Terminal {
             h.console.is_none() && lower && !reflows && cursor.y >= old.rows / 2
         } else {
             // A drawing for a height on the way covers rows that came back,
-            whole
+            known
                 // or scrolls, and leaves rows in history once more. For each
                 // width a program may print all of its history again.
                 || program.is_some() && (lower || reflows)
@@ -239,17 +338,17 @@ impl Terminal {
             // It is above the screen by the rows that are still gone.
             (c.at.0, i32::from(c.at.1) - i32::from(c.gone + back))
         } else {
-            if whole && !reflows {
+            if whole {
                 // Rows above its first one are those of a shell. It would draw
                 // over them.
                 let begins = native.begins.as_ref().and_then(|m| m.resolve(history));
-                let own = begins.map_or(history as i32, |p| -p.row - i32::from(p.col > 0));
+                let own = begins.map_or(history as i32, |p| -p.row);
                 back = own.clamp(0, more.into()) as u16;
             }
             (cursor.x, cursor.y.into())
         };
         if lower {
-            let end = program.filter(|rows| !reflows && *rows < old.rows);
+            let end = program.filter(|rows| *rows < old.rows);
             let end = end.map(|rows| native.track(0, history as u32 + u32::from(rows)));
             return end.transpose();
         }
@@ -266,7 +365,7 @@ impl Terminal {
         let rows = old.rows + back;
         native.pull_history(true)?;
         native.resize(Size { rows, ..old }, &mut Vec::new())?;
-        native.pull_history(h.console.is_none())?;
+        native.pull_history(pulls && h.console.is_none())?;
         y = (y + history as i32 - native.screen()?.0 as i32).max(0);
         let now = native.view()?;
         if moves && (now.x, i32::from(now.y)) != (x, y) {

@@ -350,6 +350,7 @@ impl Display {
     }
 
     fn mutate(&mut self, m: Mutation, replies: bool) -> moke_vt::Result<()> {
+        self.terminal.at(self.now());
         let result = self.terminal.apply_mutation(self.root.clone(), m);
         if matches!(result, Err(moke_vt::Error::Native)) {
             // Recorded before any caller hears of it and can stop the session.

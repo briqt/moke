@@ -340,9 +340,11 @@ impl Terminal {
         if !bytes.is_empty() {
             self.height.heard(self.screen.1);
         }
-        let (all, mut primary) = (bytes, !self.screen.1);
-        let begins = self.begins()?;
+        let (all, mut primary, shift) = (bytes, !self.screen.1, self.shift);
         let mut native = self.native.take().ok_or(Error::Closed)?;
+        if self.height.blank.is_some() {
+            self.ended(&mut native, false)?;
+        }
         if !bytes.is_empty()
             && let Some(drawn) = &mut self.drawn
         {
@@ -390,6 +392,8 @@ impl Terminal {
                 } else {
                     4096
                 };
+                // The engine takes the end of a command for a mode by itself.
+                let mode = matches!(bytes[0], b'h' | b'l') && !native.ground();
                 let (used, osc) = native.write(&bytes[..bytes.len().min(limit)], &mut effects)?;
                 let allowed = visible && !(used == 1 && self.hidden_escape);
                 self.hidden_escape = !visible && bytes[used - 1] == 0x1b;
@@ -427,7 +431,11 @@ impl Terminal {
                         }
                     }
                 }
-                self.observe_scroll(&mut native, hard, marker)?;
+                if self.observe_scroll(&mut native, hard, marker)? {
+                    self.cleared(&mut native)?;
+                } else if mode {
+                    self.ended(&mut native, true)?;
+                }
             }
         }
         native.screen()?; // Also check failures from a trailing OSC.
@@ -436,7 +444,7 @@ impl Terminal {
         }
         let (after, now_alt) = self.screen;
         self.native = Some(native);
-        self.drew(all, primary, begins)?;
+        self.drew(all, primary, self.shift != shift)?;
         self.frames
             .changed(self.epoch, self.shift, self.depth(after, now_alt));
         for (index, screen, mark) in reports {
@@ -454,15 +462,17 @@ impl Terminal {
         }
         self.change(effects, None)
     }
-    fn observe_scroll(&mut self, native: &mut Native, hard: bool, marker: u16) -> Result<()> {
+    /// Whether history was cleared.
+    fn observe_scroll(&mut self, native: &mut Native, hard: bool, marker: u16) -> Result<bool> {
         let (after, alt) = native.screen()?;
         let index = usize::from(alt);
+        let mut cleared = hard;
         if hard {
             self.life.shifts = [0; 2];
         } else if self.screen.1 == alt {
             let movement = native.row_shift(after + usize::from(marker));
             // Output only adds to a history, up to all that it can hold.
-            let cleared = self.depth(after, alt) < self.depth(self.screen.0, alt);
+            cleared = self.depth(after, alt) < self.depth(self.screen.0, alt);
             if cleared {
                 self.life.cleared = self.frames.text_version + 1;
             }
@@ -481,7 +491,7 @@ impl Terminal {
         }
         self.shift = self.life.shifts[index];
         self.screen = (after, alt);
-        Ok(())
+        Ok(cleared)
     }
     fn depth(&self, raw: usize, alternate: bool) -> usize {
         if alternate {

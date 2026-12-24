@@ -1016,8 +1016,10 @@ async fn a_peer_that_draws_all_again_hears_where_the_keyboard_stops() {
                     "case {serial}: {writes:?}"
                 );
                 sent = writes.len();
-                // It draws from the top of the screen.
-                fake.output(b"\x1b7\x1b[H\x1b8");
+                // It draws all of the screen.
+                let own = *heights.last().unwrap() as usize - shown.lines().count();
+                let rows: String = (60 - own..60).map(|row| format!("{row}\r\n")).collect();
+                fake.output(format!("\x1b[H\x1b[J{rows}{shown}").as_bytes());
             }
             assert_eq!(history[2] - history[5], back, "case {serial}: {history:?}");
             fake.end(None);

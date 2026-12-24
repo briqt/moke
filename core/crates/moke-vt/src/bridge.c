@@ -182,13 +182,14 @@ bool vt_ground(Vt *v) {
            !ghostty_terminal_continuation_buf(v->term, NULL, 0, &pending) && !pending;
 }
 
-// Where the cursor is, and whether a program still says that it updates the
-// screen. Unlike vt_view this copies no rows, so it may follow each write.
-bool vt_cursor(Vt *v, uint16_t *x, uint16_t *y, bool *updates) {
+// The row of the cursor. Unlike vt_view this copies nothing else, so it may
+// follow each write.
+bool vt_cursor_row(Vt *v, uint16_t *y) { return !GET(CURSOR_Y, y); }
+
+// Whether a program still says that it updates the screen.
+bool vt_updates(Vt *v) {
     GhosttyTerminalModeConfig mode = {ghostty_mode_new(2026, false), false};
-    if (GET(CURSOR_X, x) || GET(CURSOR_Y, y) || GET(MODE, &mode)) return false;
-    *updates = mode.value;
-    return true;
+    return !GET(MODE, &mode) && mode.value;
 }
 
 bool vt_checkpoint(Vt *v, uint8_t *buf, size_t len, size_t *written) {
@@ -542,6 +543,23 @@ bool vt_pen(Vt *v, Cell *out) {
     out->underline = color(style.underline_color);
     out->flags = style.flags;
     return true;
+}
+
+// Whether any cell of a row of the screen has text from x on, and where the
+// first one is. Rows count from the top of the screen, as it is near.
+bool vt_text(Vt *v, uint16_t *x, uint16_t y, uint16_t end) {
+    for (; *x < end; ++*x) {
+        GhosttyPoint at = {.tag = GHOSTTY_POINT_TAG_ACTIVE};
+        at.value.coordinate.x = *x;
+        at.value.coordinate.y = y;
+        GhosttyGridRef ref;
+        GhosttyCell cell;
+        bool text = false;
+        if (ghostty_terminal_grid_ref(v->term, at, &ref) || ghostty_grid_ref_cell(&ref, &cell) ||
+            ghostty_cell_get(cell, GHOSTTY_CELL_DATA_HAS_TEXT, &text)) return false;
+        if (text) return true;
+    }
+    return false;
 }
 
 // No grid reference survives the call. An insufficient buffer returns its
