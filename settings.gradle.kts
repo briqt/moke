@@ -26,7 +26,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "moke"
+rootProject.name = "moke-terminal"
 
 include(":app")
 include(":terminal-view")

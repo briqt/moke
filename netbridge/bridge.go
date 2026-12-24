@@ -17,12 +17,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/briqt/moke/netbridge/internal/codes"
-	"github.com/briqt/moke/netbridge/internal/netstate"
-	"github.com/briqt/moke/netbridge/internal/proxynet"
-	"github.com/briqt/moke/netbridge/internal/relay"
-	"github.com/briqt/moke/netbridge/internal/socks"
-	"github.com/briqt/moke/netbridge/internal/tailnet"
+	"github.com/briqt/moke-terminal/netbridge/internal/codes"
+	"github.com/briqt/moke-terminal/netbridge/internal/netstate"
+	"github.com/briqt/moke-terminal/netbridge/internal/proxynet"
+	"github.com/briqt/moke-terminal/netbridge/internal/relay"
+	"github.com/briqt/moke-terminal/netbridge/internal/socks"
+	"github.com/briqt/moke-terminal/netbridge/internal/tailnet"
 	"tailscale.com/net/netmon"
 )
 

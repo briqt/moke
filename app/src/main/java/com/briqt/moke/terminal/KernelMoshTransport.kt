@@ -58,7 +58,7 @@ internal class KernelMoshTransport(
         } catch (failure: Exception) {
             currentCoroutineContext().ensureActive()
             // The client still leaves a silent path by itself, only later.
-            Log.w("moke", "Network paths are not watched", failure)
+            Log.w("moke-terminal", "Network paths are not watched", failure)
         }
         return kernel.openMosh(op, guard, MoshOpen(seed.id, target, epoch, startupCommand, observerNonce,
             suppressLogin, moshText(), seed.text, seed.size, seed.cursor, seed.colors,
@@ -112,7 +112,7 @@ internal class KernelMoshTransport(
 
     override fun ended(snapshot: TerminalProjection, failure: Throwable?) {
         // The terminal only says that mosh did not start. The key adds the kernel's own word for why.
-        if (snapshot.failureKey.startsWith(CLIENT_FAILED)) Log.w("moke", "mosh did not start: ${snapshot.failureKey}")
+        if (snapshot.failureKey.startsWith(CLIENT_FAILED)) Log.w("moke-terminal", "mosh did not start: ${snapshot.failureKey}")
         super.ended(snapshot, failure)
     }
 

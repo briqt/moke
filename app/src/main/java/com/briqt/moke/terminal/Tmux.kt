@@ -54,12 +54,12 @@ data class TmuxUiState(
 object Tmux {
     /**
      * 由连接名派生默认会话名（选择器预填）。tmux 的会话名不允许含 `:`（目标语法分隔符）与 `.`，
-     * 空白也会给 `-t` 带来歧义，统一折叠成 `-`；全部不可用时回落 `moke`。
+     * 空白也会给 `-t` 带来歧义，统一折叠成 `-`；全部不可用时回落 `moke-terminal`。
      */
     fun defaultSessionName(label: String): String =
         label.trim()
             .replace(Regex("""[^\p{L}\p{N}_-]+"""), "-")
             .trim('-')
             .take(32)
-            .ifBlank { "moke" }
+            .ifBlank { "moke-terminal" }
 }

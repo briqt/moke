@@ -232,8 +232,8 @@ class MokeSessionService : Service() {
         private const val TAG = "MokeSessionService"
         internal const val CHANNEL_ID = "moke_sessions"
         private const val NOTIF_ID = 1001
-        private const val WAKELOCK_TAG = "moke:session-keepalive"
-        private const val WIFILOCK_TAG = "moke:session-wifi"
+        private const val WAKELOCK_TAG = "moke-terminal:session-keepalive"
+        private const val WIFILOCK_TAG = "moke-terminal:session-wifi"
         private const val START_IN_FLIGHT_WINDOW_MS = 4_000L
 
         @Volatile private var isForegroundRunning = false

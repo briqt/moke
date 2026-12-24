@@ -83,7 +83,7 @@ internal class KernelForwardBackend(private val source: KernelForwardSource) : F
                 after = view.revision
                 while (evictions < view.evictions) {
                     evictions++
-                    Log.w("moke", "Forward buffer eviction: type=direct-tcpip count=${EVICTIONS.incrementAndGet()}")
+                    Log.w("moke-terminal", "Forward buffer eviction: type=direct-tcpip count=${EVICTIONS.incrementAndGet()}")
                 }
                 view.autoOverflow?.takeIf { !warned }?.let {
                     warned = true

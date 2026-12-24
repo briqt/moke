@@ -238,7 +238,7 @@ open class TerminalController(
 
     internal fun setClipboard(text: String?, remote: Boolean = false) {
         val written = !text.isNullOrEmpty() && runCatching {
-            clipboard.setPrimaryClip(ClipData.newPlainText("moke", text))
+            clipboard.setPrimaryClip(ClipData.newPlainText("Moke Terminal", text))
         }.isSuccess
         if (!written && !remote) toast(R.string.terminal_copy_failed)
     }
@@ -1162,7 +1162,7 @@ open class TerminalController(
     companion object {
         internal val ITEM_PASTE_PLAIN: Int = TextAction.PASTE.ordinal + 1
         internal val ITEM_PASTE_UPLOAD: Int = TextAction.entries.size + 1
-        private const val TAG = "moke"
+        private const val TAG = "moke-terminal"
         /** A selection that lasts less was gone before anyone could use it. */
         private const val BRIEF_MILLIS = 1_000L
         /** Directory reports kept for the rows on screen and in scrollback. */

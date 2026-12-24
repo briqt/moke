@@ -27,7 +27,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/briqt/moke/netbridge/internal/codes"
+	"github.com/briqt/moke-terminal/netbridge/internal/codes"
 )
 
 // ErrUDPUnsupported is returned before any network I/O for proxy types that carry

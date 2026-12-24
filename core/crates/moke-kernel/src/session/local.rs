@@ -107,7 +107,7 @@ mod tests {
     fn sample() -> Vec<u8> {
         let mut s = format!("{E}[3J{E}[2J{E}[H");
         s.push_str(&format!(
-            "{E}[1;32muser@moke{E}[0m:{E}[1;34m~/app{E}[0m$ ls\r\n"
+            "{E}[1;32muser@host{E}[0m:{E}[1;34m~/app{E}[0m$ ls\r\n"
         ));
         s.push_str("src  README.md\r\n");
         s.push_str("if x >= 0  你好\r\n ");
@@ -121,7 +121,7 @@ mod tests {
         s.push_str(&format!("{E}[0m"));
         s.into_bytes()
     }
-    const LINES: [&str; 3] = ["user@moke:~/app$ ls", "src  README.md", "if x >= 0  你好"];
+    const LINES: [&str; 3] = ["user@host:~/app$ ls", "src  README.md", "if x >= 0  你好"];
 
     fn seed(failed: &str) -> Seed {
         let mut seed = super::super::fake::seed();

@@ -12,7 +12,7 @@ class BackupNameTest {
     @Test
     fun `同一秒重名时在秒后追加序号，且能解析回来`() {
         val name = BackupName.build(t, "Pixel 9", "0.2.2-rc.1", suffix = 2)
-        assertEquals("moke_20261115-143005-2_Pixel-9_android_0.2.2-rc.1.mokesync", name)
+        assertEquals("moke-terminal_20261115-143005-2_Pixel-9_android_0.2.2-rc.1.mokesync", name)
         val p = BackupName.parse(name)!!
         assertEquals(t, p.time)
         assertEquals("Pixel-9", p.device)
@@ -44,6 +44,7 @@ class BackupNameTest {
         assertNull(BackupName.parse("notes.txt"))
         assertNull(BackupName.parse("my-backup.mokesync"))
         assertNull(BackupName.parse("moke_2026-11-15_x_android_1.mokesync"))
+        assertEquals("x", BackupName.parse("moke_20261115-143005_x_android_1.mokesync")!!.device)
         assertTrue(BackupName.isBackup("my-backup.mokesync"))
     }
 }

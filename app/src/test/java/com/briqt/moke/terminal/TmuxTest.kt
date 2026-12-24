@@ -11,7 +11,7 @@ class TmuxTest {
         assertEquals("web-1", Tmux.defaultSessionName("web:1"))
         assertEquals("root-10-0-0-1", Tmux.defaultSessionName("root@10.0.0.1"))
         assertEquals("小说写作", Tmux.defaultSessionName("小说写作"))
-        assertEquals("moke", Tmux.defaultSessionName("   "))
-        assertEquals("moke", Tmux.defaultSessionName("..."))
+        assertEquals("moke-terminal", Tmux.defaultSessionName("   "))
+        assertEquals("moke-terminal", Tmux.defaultSessionName("..."))
     }
 }

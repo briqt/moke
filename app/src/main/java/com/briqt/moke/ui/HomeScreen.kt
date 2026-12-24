@@ -815,7 +815,7 @@ private fun HostCard(
                         onClick = {
                             onMenu(false)
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("moke", host.connectCommand))
+                            cm.setPrimaryClip(ClipData.newPlainText("Moke Terminal", host.connectCommand))
                             Toast.makeText(context, resources.getString(R.string.host_copied, host.connectCommand), Toast.LENGTH_SHORT).show()
                         },
                     )

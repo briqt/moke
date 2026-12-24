@@ -116,8 +116,8 @@ pub fn decode_bundle(
     if integer(o.remove("format")).unwrap_or(0) > 1 {
         return Err(BundleError::Newer);
     }
-    let mut meta = json!({"app":"moke"});
-    for k in ["version", "platform", "device", "createdAt"] {
+    let mut meta = json!({});
+    for k in ["app", "version", "platform", "device", "createdAt"] {
         meta[k] = json!(
             o.get("meta")
                 .and_then(|m| m[k].as_str())

@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/briqt/moke/netbridge/internal/relay"
+	"github.com/briqt/moke-terminal/netbridge/internal/relay"
 )
 
 // A silent association still writes successfully. A read already inside the

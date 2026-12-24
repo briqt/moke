@@ -8,13 +8,13 @@
 /// The longest device name the network bridge accepts, in UTF-8 bytes.
 pub const DEVICE_NAME_BYTES: usize = 63;
 
-/// `moke-<model>` in lowercase, with every run of other characters folded
+/// `moke-terminal-<model>` in lowercase, with every run of other characters folded
 /// into one dash, no dash at either end, and cut to [DEVICE_NAME_BYTES] on a
 /// character boundary. Characters outside the Basic Multilingual Plane are
 /// not kept, as before.
 pub fn default_device_name(model: &str) -> String {
     let mut name = String::new();
-    for c in format!("moke-{model}").to_lowercase().chars() {
+    for c in format!("moke-terminal-{model}").to_lowercase().chars() {
         if c.is_alphanumeric() && c <= '\u{ffff}' {
             name.push(c);
         } else if !name.ends_with('-') {

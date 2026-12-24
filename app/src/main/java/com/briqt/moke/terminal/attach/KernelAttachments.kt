@@ -109,7 +109,7 @@ internal suspend fun uploadAttachments(
                 try {
                     host.closeOwned(id, owner)
                 } catch (_: Exception) {
-                    android.util.Log.w("moke", "Attachment cleanup did not finish")
+                    android.util.Log.w("moke-terminal", "Attachment cleanup did not finish")
                 }
             }
         }

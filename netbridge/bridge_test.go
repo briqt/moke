@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/briqt/moke/netbridge/internal/codes"
-	"github.com/briqt/moke/netbridge/internal/tailnet"
+	"github.com/briqt/moke-terminal/netbridge/internal/codes"
+	"github.com/briqt/moke-terminal/netbridge/internal/tailnet"
 	"golang.org/x/net/proxy"
 	"tailscale.com/net/socks5"
 	"tailscale.com/types/logger"

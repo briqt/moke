@@ -1004,7 +1004,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                 onOverwriteCancel = { vm.dismissUploadConflict(it) },
                 onDownload = { entry ->
                     val saved = treeUri.takeIf { it.isNotBlank() }
-                    // 用户自己指定过目录 → 用它；否则默认落「下载/Moke」，不打断
+                    // 用户自己指定过目录 → 用它；否则默认落「下载/Moke Terminal」，不打断
                     vm.download(entry, saved?.let { android.net.Uri.parse(it) })
                 },
                 onPickDownloadDir = { treePicker.launch(null) },

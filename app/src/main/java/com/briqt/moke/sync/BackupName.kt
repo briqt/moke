@@ -7,7 +7,7 @@ import com.briqt.moke.core.uniffi.backupNameSanitize
 import java.time.LocalDateTime
 
 /**
- * 远端备份文件名：`moke_<yyyyMMdd-HHmmss>[-n]_<设备名>_<平台>_<版本>.mokesync`（由 Rust `moke-sync` 实现）。
+ * 远端备份文件名：`moke-terminal_<yyyyMMdd-HHmmss>[-n]_<设备名>_<平台>_<版本>.mokesync`（由 Rust `moke-sync` 实现）；以前以 `moke_` 开头的照样认。
  *
  * 时间排第一：任何 WebDAV 网页或文件管理器按名称排序就等于按时间排序；列表只靠解析文件名展示，
  * 不必下载解密。文件名里的这几项是明文（服务商看得到），配置内容全部在加密正文里。

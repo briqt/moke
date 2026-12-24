@@ -1,11 +1,13 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Backup filename convention: `moke_<yyyyMMdd-HHmmss>[-n]_<device>_<platform>_<version>.mokesync`.
+//! Backup filename convention: `moke-terminal_<yyyyMMdd-HHmmss>[-n]_<device>_<platform>_<version>.mokesync`.
 
 pub const EXTENSION: &str = ".mokesync";
 pub const PLATFORM_ANDROID: &str = "android";
-const PREFIX: &str = "moke";
+const PREFIX: &str = "moke-terminal";
+/// What names began with up to 0.3.0-rc.1.
+const EARLIER_PREFIX: &str = "moke";
 const MAX_SEGMENT_CHARS: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,7 +137,7 @@ pub fn parse_backup_name(name: &str) -> Option<ParsedBackupName> {
     }
     let stem = name.strip_suffix(EXTENSION)?;
     let parts: Vec<&str> = stem.split('_').collect();
-    if parts.len() != 5 || parts[0] != PREFIX {
+    if parts.len() != 5 || ![PREFIX, EARLIER_PREFIX].contains(&parts[0]) {
         return None;
     }
     let (year, month, day, hour, minute, second) = parse_stamp(parts[1])?;
@@ -162,13 +164,13 @@ mod tests {
     #[test]
     fn builds_and_parses_backup_names() {
         let name = build_backup_name(2026, 11, 15, 14, 30, 5, "我的手机", "0.2.2", PLATFORM_ANDROID, 1);
-        assert_eq!(name, "moke_20261115-143005_我的手机_android_0.2.2.mokesync");
+        assert_eq!(name, "moke-terminal_20261115-143005_我的手机_android_0.2.2.mokesync");
 
         let with_suffix =
             build_backup_name(2026, 11, 15, 14, 30, 5, "Pixel 9", "0.2.2-rc.1", PLATFORM_ANDROID, 2);
         assert_eq!(
             with_suffix,
-            "moke_20261115-143005-2_Pixel-9_android_0.2.2-rc.1.mokesync"
+            "moke-terminal_20261115-143005-2_Pixel-9_android_0.2.2-rc.1.mokesync"
         );
         let parsed = parse_backup_name(&with_suffix).expect("parse suffixed name");
         assert_eq!(
@@ -196,8 +198,12 @@ mod tests {
 
         assert!(parse_backup_name("notes.txt").is_none());
         assert!(parse_backup_name("my-backup.mokesync").is_none());
-        assert!(parse_backup_name("moke_20260229-120000_x_android_1.mokesync").is_none());
-        assert!(parse_backup_name("moke_20240229-120000_x_android_1.mokesync").is_some());
+        assert!(parse_backup_name("moke-terminal_20260229-120000_x_android_1.mokesync").is_none());
+        for prefix in ["moke-terminal", "moke"] {
+            let name = format!("{prefix}_20240229-120000_x_android_1.mokesync");
+            assert!(parse_backup_name(&name).is_some(), "{name}");
+        }
+        assert!(parse_backup_name("other_20240229-120000_x_android_1.mokesync").is_none());
         assert!(is_backup_name("my-backup.mokesync"));
     }
 }

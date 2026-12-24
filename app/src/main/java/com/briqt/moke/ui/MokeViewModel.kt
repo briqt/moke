@@ -349,7 +349,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            android.util.Log.w("moke", "Startup background task failed", t)
+            android.util.Log.w("moke-terminal", "Startup background task failed", t)
         }
     }
 
@@ -1232,7 +1232,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         ), treeUri)
     }
 
-    /** [treeUri] 为 null=用默认落点（下载/Moke）。 */
+    /** [treeUri] 为 null=用默认落点（下载/Moke Terminal）。 */
     fun download(entry: com.briqt.moke.terminal.sftp.RemoteEntry, treeUri: android.net.Uri?) {
         val host = filesState.value.host ?: return
         val destination = filesController.captureDownloadTarget(entry.origin?.target) ?: return

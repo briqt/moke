@@ -176,6 +176,38 @@ class KernelSyncTest {
         }
     }
 
+    @Test fun theDefaultDirectoryGivesWayToTheEarlierOneThatHoldsBackups(): Unit = runBlocking {
+        withTimeout(20_000) {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val host = app.kernelHost
+            val original = host.syncRequests
+            val sync = KernelSync(app)
+            val dir = tmp.newFolder()
+            val files = (Block.entries - Block.TRUST).associateWith { block ->
+                PreferenceDataStoreFactory.create(scope = scope) { dir.resolve("$block.preferences_pb") }
+            }
+            host.storeRequests = LegacyBlobs(files, app.knownHosts, { it }, { it })
+            host.syncRequests = SyncRequests { call, _ ->
+                val at = JSONObject((call as SyncCall.Dav).config.decodeToString()).getString("directory")
+                val held = if (at == WebDavConfig.EARLIER_DIRECTORY) """[{"name":"a.mokesync","size":1}]""" else "[]"
+                if (call.op == DavOp.Ensure) SyncReply.Done else SyncReply.Listed(held.encodeToByteArray())
+            }
+            try {
+                assertTrue(sync.testAndSave(WebDavConfig("https://example.invalid", "", ""), "password") is SyncOutcome.Ok)
+                assertEquals(WebDavConfig.EARLIER_DIRECTORY,
+                    SyncConfigStore(files.getValue(Block.SYNC)) { it }.settings.first()?.webDav?.directory)
+            } finally {
+                try {
+                    finishKernelHost(host)
+                } finally {
+                    host.storeRequests = null
+                    host.syncRequests = original
+                    scope.coroutineContext.job.cancelAndJoin()
+                }
+            }
+        }
+    }
+
     @Test fun settingsThatDidNotDecryptAreReadAgainOrReplaced(): Unit = runBlocking {
         withTimeout(20_000) {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

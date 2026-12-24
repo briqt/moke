@@ -344,7 +344,7 @@
     <string name="transfer_create_failed">Could not create the file in the download folder</string>
 
     <!-- 传输层（终端内提示，换行 \r\n 由代码补） -->
-    <string name="ssh_via_jump">[moke] Connecting via jump host %1$s…</string>
+    <string name="ssh_via_jump">[moke-terminal] Connecting via jump host %1$s…</string>
     <string name="sftp_permission_denied">Permission denied by the server.</string>
     <string name="sftp_missing">File transfer (SFTP) cannot be used on this server.</string>
     <string name="sftp_unsupported">The server does not support this file operation.</string>
@@ -357,7 +357,7 @@
     <string name="ssh_connection_reset">The SSH connection was closed.</string>
     <string name="ssh_protocol_error">SSH protocol error.</string>
     <string name="ssh_connection_lost">[SSH connection lost: %1$s]</string>
-    <string name="startup_command_exited">[moke] startup command \"%1$s\" exited with %2$d</string>
+    <string name="startup_command_exited">[moke-terminal] startup command \"%1$s\" exited with %2$d</string>
     <string name="mosh_waiting_first">Waiting for the server\'s first response…</string>
     <string name="mosh_waiting_server">Waiting for server response · %1$d s</string>
     <string name="mosh_waiting_ack">Waiting for input confirmation · %1$d s</string>
@@ -366,7 +366,7 @@
     <string name="mosh_send_resumes">%1$s. Will resume automatically.</string>
     <string name="mosh_no_answer">No UDP response from the mosh server. Check that its UDP ports (60000–61000 by default) are reachable.</string>
     <string name="mosh_interrupted">The mosh connection was interrupted.</string>
-    <string name="mosh_client_starting">[moke] Port %1$d</string>
+    <string name="mosh_client_starting">[moke-terminal] Port %1$d</string>
     <string name="hostkey_first_seen">First connection to %1$s; host fingerprint saved: %2$s</string>
     <string name="hostkey_first_seen_unsaved">First connection to %1$s; trusted this time, but the host fingerprint %2$s could not be saved</string>
     <string name="hostkey_changed">Host key changed. Connection rejected.\nSaved %1$s\nThis connection %2$s</string>
@@ -444,7 +444,7 @@
 
     <!-- 0.1.20: credential store / connect feedback / font notes -->
     <string name="hosts_unreadable_title">Couldn\'t read saved hosts. The stored data has been kept.</string>
-    <string name="ssh_connecting">[moke] Connecting to %1$s…</string>
+    <string name="ssh_connecting">[moke-terminal] Connecting to %1$s…</string>
     <string name="mosh_bootstrap_unparsed">Could not start mosh</string>
     <string name="mosh_server_missing">Couldn\'t find mosh-server. Check its installation and PATH.</string>
     <string name="mosh_server_exit_status">mosh-server exited with status %1$d</string>
@@ -539,7 +539,7 @@
     <string name="route_unreadable_networks">Couldn\'t read saved networks. The stored data has been kept. Try again.</string>
     <string name="route_changed">Connection settings have changed. Open the connection again.</string>
     <string name="route_loading">Saved hosts are still loading. Try again in a moment.</string>
-    <string name="net_via">[moke] Connecting through “%1$s”…</string>
+    <string name="net_via">[moke-terminal] Connecting through “%1$s”…</string>
     <string name="net_err_needs_login">“%1$s” is not logged in.</string>
     <string name="net_err_control_changed">The control server for “%1$s” changed. Check its settings or add a new network instead of reusing the previous login.</string>
     <string name="net_err_login_expired">The login for “%1$s” has expired. Log in again.</string>
@@ -785,7 +785,7 @@
 
     <!-- Telnet -->
     <string name="telnet_cleartext_hint">Telnet transmits in cleartext. Recommended over built-in Tailscale or a jump host on private networks.</string>
-    <string name="telnet_connecting">[moke] Connecting to %1$s (Telnet)…</string>
+    <string name="telnet_connecting">[moke-terminal] Connecting to %1$s (Telnet)…</string>
     <string name="telnet_connection_lost">[Telnet connection lost: %1$s]</string>
     <string name="telnet_connection_closed">connection closed</string>
     <string name="field_telnet_charset">Character encoding</string>

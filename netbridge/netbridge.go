@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/briqt/moke/netbridge/internal/tailnet"
+	"github.com/briqt/moke-terminal/netbridge/internal/tailnet"
 	"tailscale.com/envknob"
 	"tailscale.com/logtail"
 	"tailscale.com/net/netmon"

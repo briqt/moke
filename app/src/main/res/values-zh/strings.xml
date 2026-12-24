@@ -336,7 +336,7 @@
     <string name="transfer_create_failed">无法在下载目录中创建文件</string>
 
     <!-- 传输层（终端内提示，换行 \r\n 由代码补） -->
-    <string name="ssh_via_jump">[moke] 经跳板机 %1$s 连接…</string>
+    <string name="ssh_via_jump">[moke-terminal] 经跳板机 %1$s 连接…</string>
     <string name="sftp_permission_denied">服务器拒绝访问。</string>
     <string name="sftp_missing">无法在这台服务器上使用文件传输（SFTP）。</string>
     <string name="sftp_unsupported">服务器不支持此文件操作。</string>
@@ -349,7 +349,7 @@
     <string name="ssh_connection_reset">SSH 连接已断开。</string>
     <string name="ssh_protocol_error">SSH 协议错误。</string>
     <string name="ssh_connection_lost">[SSH 连接中断: %1$s]</string>
-    <string name="startup_command_exited">[moke] 启动命令 \"%1$s\" 已退出（%2$d）</string>
+    <string name="startup_command_exited">[moke-terminal] 启动命令 \"%1$s\" 已退出（%2$d）</string>
     <string name="mosh_waiting_first">等待服务器首次响应…</string>
     <string name="mosh_waiting_server">等待服务器响应 · %1$d 秒</string>
     <string name="mosh_waiting_ack">等待输入确认 · %1$d 秒</string>
@@ -358,7 +358,7 @@
     <string name="mosh_send_resumes">%1$s，恢复后自动继续</string>
     <string name="mosh_no_answer">没有收到 mosh 服务器的 UDP 响应。请确认目标主机的 UDP 端口（默认 60000–61000）可以访问。</string>
     <string name="mosh_interrupted">mosh 连接已中断。</string>
-    <string name="mosh_client_starting">[moke] 端口 %1$d</string>
+    <string name="mosh_client_starting">[moke-terminal] 端口 %1$d</string>
     <string name="hostkey_first_seen">首次连接 %1$s，已记录主机指纹 %2$s</string>
     <string name="hostkey_first_seen_unsaved">首次连接 %1$s，本次已信任，但主机指纹 %2$s 未能保存</string>
     <string name="hostkey_changed">主机密钥已变更，已拒绝连接。\n已保存 %1$s\n本次连接 %2$s</string>
@@ -436,7 +436,7 @@
 
     <!-- 0.1.20：凭据存储 / 连接反馈 / 字体说明 -->
     <string name="hosts_unreadable_title">无法读取已保存的主机。原数据已保留。</string>
-    <string name="ssh_connecting">[moke] 正在连接 %1$s…</string>
+    <string name="ssh_connecting">[moke-terminal] 正在连接 %1$s…</string>
     <string name="mosh_bootstrap_unparsed">无法启动 mosh</string>
     <string name="mosh_server_missing">远端找不到 mosh-server。请检查安装和 PATH。</string>
     <string name="mosh_server_exit_status">mosh-server 退出，状态码 %1$d</string>
@@ -530,7 +530,7 @@
     <string name="route_unreadable_networks">无法读取已保存的网络。原数据已保留，请重试。</string>
     <string name="route_changed">连接配置已变更，请重新打开连接。</string>
     <string name="route_loading">正在读取已保存的主机，请稍后再试。</string>
-    <string name="net_via">[moke] 经「%1$s」连接…</string>
+    <string name="net_via">[moke-terminal] 经「%1$s」连接…</string>
     <string name="net_err_needs_login">「%1$s」未登录。</string>
     <string name="net_err_control_changed">「%1$s」的控制服务器已更改，无法复用原登录。请核对网络配置，或添加新网络。</string>
     <string name="net_err_login_expired">「%1$s」登录已过期，请重新登录。</string>
@@ -771,7 +771,7 @@
 
     <!-- Telnet -->
     <string name="telnet_cleartext_hint">Telnet 为明文传输，建议配合内置 Tailscale 或跳板机在内网使用。</string>
-    <string name="telnet_connecting">[moke] 正在连接 %1$s（Telnet）…</string>
+    <string name="telnet_connecting">[moke-terminal] 正在连接 %1$s（Telnet）…</string>
     <string name="telnet_connection_lost">[Telnet 连接中断: %1$s]</string>
     <string name="telnet_connection_closed">连接已断开</string>
     <string name="field_telnet_charset">字符编码</string>

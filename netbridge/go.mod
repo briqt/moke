@@ -1,4 +1,4 @@
-module github.com/briqt/moke/netbridge
+module github.com/briqt/moke-terminal/netbridge
 
 go 1.27.5
 

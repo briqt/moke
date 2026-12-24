@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/briqt/moke/netbridge/internal/codes"
-	"github.com/briqt/moke/netbridge/internal/tailnet"
+	"github.com/briqt/moke-terminal/netbridge/internal/codes"
+	"github.com/briqt/moke-terminal/netbridge/internal/tailnet"
 	"tailscale.com/derp/derpserver"
 	"tailscale.com/envknob"
 	"tailscale.com/logtail"

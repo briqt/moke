@@ -74,7 +74,7 @@ class AppearancePreviewTest {
         val frame = screen.drawn ?: return false
         if (frame.columns() != screen.columns || frame.firstRow() != 0) return false
         val lines = screen.visibleText(0).lines()
-        if (lines.take(5) != listOf("user@moke:~/app\$ ls", "src  README.md  deploy.sh  笔记.md",
+        if (lines.take(5) != listOf("user@host:~/app\$ ls", "src  README.md  deploy.sh  笔记.md",
                 "if x >= 0 && x != n { }  你好 0O1lI", "", "")) return false
         val colors = TerminalPalette.current()
         val background = colors[TerminalPalette.BACKGROUND_INDEX]

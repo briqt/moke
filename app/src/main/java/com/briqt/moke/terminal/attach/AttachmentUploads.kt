@@ -59,7 +59,7 @@ sealed interface AttachmentStatus {
 }
 
 /**
- * Uploads pasted or shared files to the session's host, under `/tmp/moke-<user>/`, then inserts their
+ * Uploads pasted or shared files to the session's host, under `/tmp/moke-terminal-<user>/`, then inserts their
  * paths without a newline when the session is still exactly where the user left it.
  *
  * One batch per session at a time. A failed batch returns no paths and attempts to remove files
@@ -247,7 +247,7 @@ class AttachmentUploads(
 
     fun copy(ts: TermSession) = copy(ts) { text ->
         val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("moke", text))
+        clipboard.setPrimaryClip(ClipData.newPlainText("Moke Terminal", text))
     }
 
     internal fun copy(ts: TermSession, write: (String) -> Unit) {

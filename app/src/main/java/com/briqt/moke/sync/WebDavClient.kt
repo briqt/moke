@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 import javax.xml.parsers.DocumentBuilderFactory
 
-/** WebDAV 服务配置。[directory] 是相对 [url] 的目录（如 `/moke/`）。 */
+/** WebDAV 服务配置。[directory] 是相对 [url] 的目录（如 `/moke-terminal/`）。 */
 data class WebDavConfig(
     val url: String,
     val username: String,
@@ -31,7 +31,10 @@ data class WebDavConfig(
     val directory: String = DEFAULT_DIRECTORY,
 ) {
     companion object {
-        const val DEFAULT_DIRECTORY = "/moke/"
+        const val DEFAULT_DIRECTORY = "/moke-terminal/"
+
+        /** The default up to 0.3.0-rc.1, and what a stored entry without a directory means. */
+        const val EARLIER_DIRECTORY = "/moke/"
     }
 }
 

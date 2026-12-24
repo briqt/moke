@@ -134,7 +134,7 @@ internal class TransferDocuments(
 
     companion object {
         /** 默认下载子目录（系统「下载」之下）。 */
-        const val DEFAULT_SUBDIR = "Moke"
+        const val DEFAULT_SUBDIR = "Moke Terminal"
 
         /** The URI prefix of entries in system downloads. */
         fun systemDownloads(): String = "${MediaStore.Downloads.EXTERNAL_CONTENT_URI}/"

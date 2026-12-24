@@ -565,16 +565,16 @@ mod tests {
                     kind: LocalRefusal::Denied
                 }))
             );
-            assert_eq!(fs.node("/tmp/moke-u/a"), None);
-            assert_eq!(fs.node("/tmp/moke-u/a-1"), None);
+            assert_eq!(fs.node("/tmp/moke-terminal-u/a"), None);
+            assert_eq!(fs.node("/tmp/moke-terminal-u/a-1"), None);
             assert_eq!(fs.handles(), (2, 2));
-            assert_eq!(fs.node("/tmp/moke-u"), Some(Node::Dir { mode: 0o700 }));
-            fs.file("/tmp/moke-u/a", b"old");
+            assert_eq!(fs.node("/tmp/moke-terminal-u"), Some(Node::Dir { mode: 0o700 }));
+            fs.file("/tmp/moke-terminal-u/a", b"old");
             let result = job
                 .upload("u", known("first"), vec![source("ok")], pending())
                 .await
                 .unwrap();
-            assert_eq!(result.paths, ["/tmp/moke-u/a-1"]);
+            assert_eq!(result.paths, ["/tmp/moke-terminal-u/a-1"]);
             assert!(matches!(
                 fs.node(&result.paths[0]),
                 Some(Node::File { mode: 0o600, .. })
@@ -585,7 +585,7 @@ mod tests {
             // The directory becomes public between opening the second file and checking it.
             fs.stall("close", {
                 let fs = fs.clone();
-                move || fs.put("/tmp/moke-u", Node::Dir { mode: 0o755 })
+                move || fs.put("/tmp/moke-terminal-u", Node::Dir { mode: 0o755 })
             });
             let result = job
                 .upload(
@@ -595,7 +595,7 @@ mod tests {
                     pending(),
                 )
                 .await;
-            assert_eq!(result.err(), Some(Error::Unsafe("/tmp/moke-u".into())));
+            assert_eq!(result.err(), Some(Error::Unsafe("/tmp/moke-terminal-u".into())));
             assert_eq!(fs.calls("remove"), 0);
             assert_eq!(fs.calls("write"), 1);
             assert_eq!(fs.handles(), (2, 2));
@@ -606,8 +606,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn rollback_rechecks_the_parent_and_file_after_the_last_close() {
         bounded(async {
-            const DIR: &str = "/tmp/moke-u";
-            const PATH: &str = "/tmp/moke-u/a";
+            const DIR: &str = "/tmp/moke-terminal-u";
+            const PATH: &str = "/tmp/moke-terminal-u/a";
             for (dir, mode) in [
                 (Node::Link { target: "/other".into() }, 0o600),
                 (Node::Dir { mode: 0o755 }, 0o600),
@@ -650,7 +650,7 @@ mod tests {
                 .await;
             assert_eq!(result.err(), Some(UNREADABLE));
             assert_eq!(fs.calls("write"), 1);
-            assert_eq!(fs.node("/tmp/moke-u/a"), None);
+            assert_eq!(fs.node("/tmp/moke-terminal-u/a"), None);
         })
         .await;
     }
@@ -707,7 +707,7 @@ mod tests {
                     assert_eq!(owner.phase(), Phase::Open);
                     assert!(start.elapsed() >= Duration::from_secs(300));
                 }
-                assert_eq!(fs.node("/tmp/moke-u/a"), None);
+                assert_eq!(fs.node("/tmp/moke-terminal-u/a"), None);
             }
         })
         .await
@@ -736,7 +736,7 @@ mod tests {
                 assert_eq!(fs.calls("connect"), 0);
                 shown.send("first").unwrap();
             });
-            assert_eq!(result.unwrap().paths, ["/tmp/moke-u/a"]);
+            assert_eq!(result.unwrap().paths, ["/tmp/moke-terminal-u/a"]);
 
             // It never becomes known, or the batch is stopped before.
             for stop in [false, true] {

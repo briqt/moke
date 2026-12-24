@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/briqt/moke/netbridge/internal/codes"
+	"github.com/briqt/moke-terminal/netbridge/internal/codes"
 	"tailscale.com/health"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"

@@ -11,7 +11,7 @@ const MAX_NAME_BYTES: usize = 200;
 const MAX_COMPONENT_BYTES: usize = 255;
 const MAX_EXTENSION_CHARS: usize = 10;
 /// The private per-user directory under the remote temporary directory.
-const DIRECTORY_PREFIX: &str = "moke-";
+const DIRECTORY_PREFIX: &str = "moke-terminal-";
 
 fn safe_char(c: char) -> bool {
     c.is_alphanumeric() && !c.is_control() || matches!(c, '.' | '_' | '-')
@@ -241,25 +241,28 @@ mod tests {
     fn builds_the_directory_from_the_account() {
         assert_eq!(
             attachment_directory("dev").as_deref(),
-            Some("/tmp/moke-dev")
+            Some("/tmp/moke-terminal-dev")
         );
         assert_eq!(
             attachment_directory("DOMAIN\\user").as_deref(),
-            Some("/tmp/moke-DOMAIN-user")
+            Some("/tmp/moke-terminal-DOMAIN-user")
         );
-        assert_eq!(attachment_directory("../x").as_deref(), Some("/tmp/moke-x"));
+        assert_eq!(
+            attachment_directory("../x").as_deref(),
+            Some("/tmp/moke-terminal-x")
+        );
         assert_eq!(attachment_directory("  "), None);
     }
 
     #[test]
     fn joins_paths_without_quotes_when_safe() {
         let paths = vec![
-            "/tmp/moke-dev/a.png".to_string(),
-            "/tmp/moke-dev/报告.pdf".to_string(),
+            "/tmp/moke-terminal-dev/a.png".to_string(),
+            "/tmp/moke-terminal-dev/报告.pdf".to_string(),
         ];
         assert_eq!(
             attachment_insertion(&paths),
-            "/tmp/moke-dev/a.png /tmp/moke-dev/报告.pdf "
+            "/tmp/moke-terminal-dev/a.png /tmp/moke-terminal-dev/报告.pdf "
         );
         assert_eq!(
             attachment_insertion(&["/tmp/it's here".to_string()]),

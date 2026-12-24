@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/briqt/moke/netbridge/internal/codes"
+	"github.com/briqt/moke-terminal/netbridge/internal/codes"
 )
 
 type nodeConfig struct {

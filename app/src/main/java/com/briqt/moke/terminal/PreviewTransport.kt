@@ -30,7 +30,7 @@ internal open class PreviewTransport(context: Context, private val sample: ByteA
         internal val SAMPLE = buildString {
             append("${E}[3J${E}[2J${E}[H")   // 清回滚 + 清屏 + 光标归位（自包含，可反复重画）
             // 提示符 + 命令：加粗绿 user@host、加粗蓝路径（走 0-15 号，随配色变）
-            append("${E}[1;32muser@moke${E}[0m:${E}[1;34m~/app${E}[0m\$ ls\r\n")
+            append("${E}[1;32muser@host${E}[0m:${E}[1;34m~/app${E}[0m\$ ls\r\n")
             // ls 彩色输出：蓝=目录、绿=可执行、普通文件、中文文件名（看回退字体）
             append("${E}[1;34msrc${E}[0m  README.md  ${E}[1;32mdeploy.sh${E}[0m  笔记.md\r\n")
             // 代码行：连字（>= !=）+ 关键字色 + 中文 + 易混字符（看字形/连字/对齐）

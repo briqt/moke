@@ -142,9 +142,9 @@ object CrashHandler {
                 if (BuildConfig.DEBUG && hprofPath != null && oom) {
                     runCatching {
                         Debug.dumpHprofData(hprofPath)
-                        Log.e("moke", "OOM! heap dump written to $hprofPath")
+                        Log.e("moke-terminal", "OOM! heap dump written to $hprofPath")
                     }.onFailure { e ->
-                        Log.e("moke", "OOM heap dump failed", e)
+                        Log.e("moke-terminal", "OOM heap dump failed", e)
                     }
                 }
 
@@ -168,7 +168,7 @@ object CrashHandler {
                     }
                 }
             } catch (secondary: Throwable) {
-                Log.e("moke", "CrashHandler secondary failure", secondary)
+                Log.e("moke-terminal", "CrashHandler secondary failure", secondary)
             } finally {
                 finishedLatch.countDown()
             }

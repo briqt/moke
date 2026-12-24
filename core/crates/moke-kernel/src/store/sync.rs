@@ -379,6 +379,9 @@ impl<B: Blobs> Flow<B> {
                     let password = text(&mut self.settings().await?, "syncPassword");
                     cfg.insert("syncPassword".into(), password.into());
                 }
+                if let Some(failed) = self.find_earlier_backups(&mut cfg).await? {
+                    return dav_result(failed);
+                }
                 let reply = self.dav(&cfg, DavOp::Ensure).await?;
                 if !matches!(reply, SyncReply::Done) {
                     return dav_result(reply);
@@ -476,6 +479,26 @@ impl<B: Blobs> Flow<B> {
             reply => reply,
         }
     }
+    /// A first set-up with the default directory takes the earlier default
+    /// where only that one holds backups, or they would seem to be gone.
+    /// Gives the failure that leaves this unknown.
+    async fn find_earlier_backups(&self, cfg: &mut Object) -> Result<Option<SyncReply>> {
+        if cfg["directory"] != BACKUP_DIRECTORY
+            || !matches!(self.settings().await, Err(StoreStatus::Missing))
+        {
+            return Ok(None);
+        }
+        let mut earlier = cfg.clone();
+        earlier.insert("directory".into(), EARLIER_BACKUP_DIRECTORY.into());
+        let reply = self.dav(&earlier, DavOp::List).await?;
+        if matches!(&reply, SyncReply::DavFailed { failure, .. } if failure == "NETWORK") {
+            return Ok(Some(reply));
+        }
+        if holds_backups(&reply)? && !holds_backups(&self.dav(cfg, DavOp::List).await?)? {
+            *cfg = earlier;
+        }
+        Ok(None)
+    }
     async fn upload(&self) -> Result<StoreResult> {
         let cfg = self.settings().await?;
         // Keep the snapshot guarded across both host calls, even when no
@@ -499,7 +522,7 @@ impl<B: Blobs> Flow<B> {
             return Err(StoreStatus::Io);
         };
         let stamp = local_stamp(&created_at).ok_or(StoreStatus::Invalid)?;
-        bundle.meta = json!({"app":"moke","version":version,"platform":platform,"device":device,"createdAt":created_at});
+        bundle.meta = json!({"app":"moke-terminal","version":version,"platform":platform,"device":device,"createdAt":created_at});
         let password = Zeroizing::new(cfg["syncPassword"].as_str().unwrap_or_default().to_owned());
         let blob = self
             .port
@@ -563,6 +586,15 @@ impl<B: Blobs> Flow<B> {
         }
         Ok(failure("PROTOCOL", 412))
     }
+}
+/// Any failure counts as none. What follows meets the same one and reports it.
+fn holds_backups(reply: &SyncReply) -> Result<bool> {
+    let SyncReply::Listed { files } = reply else {
+        return Ok(false);
+    };
+    Ok(json_value(files)?
+        .as_array()
+        .is_some_and(|rows| !rows.is_empty()))
 }
 fn dav_result(reply: SyncReply) -> Result<StoreResult> {
     match reply {

@@ -73,7 +73,7 @@ object CrashUploader {
         val wireJson = report.toWireJson(pretty = false)
         val reqBuilder = Request.Builder()
             .url(parsedUrl)
-            .header("User-Agent", "moke/$safeVersion")
+            .header("User-Agent", "moke-terminal/$safeVersion")
             .header("Accept", "application/json")
             .post(wireJson.toRequestBody(JSON_MEDIA))
         val cleanToken = token.trim().replace("\r", "").replace("\n", "")

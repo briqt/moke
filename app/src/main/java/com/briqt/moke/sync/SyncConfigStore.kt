@@ -73,7 +73,7 @@ class SyncConfigStore internal constructor(
         val url = o.optString("url")
         if (url.isBlank()) return null
         return SyncSettings(
-            WebDavConfig(url, o.optString("username"), o.optString("password"), o.optString("directory", WebDavConfig.DEFAULT_DIRECTORY)),
+            WebDavConfig(url, o.optString("username"), o.optString("password"), o.optString("directory", WebDavConfig.EARLIER_DIRECTORY)),
             o.optString("syncPassword"),
             o.optLong("lastBackupMillis", 0L).takeIf { it > 0L },
         )

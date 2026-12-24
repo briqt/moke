@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/briqt/moke/netbridge/internal/codes"
+	"github.com/briqt/moke-terminal/netbridge/internal/codes"
 	"tailscale.com/ipn/ipnstate"
 )
 

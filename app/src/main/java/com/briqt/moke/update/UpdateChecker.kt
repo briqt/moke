@@ -54,7 +54,7 @@ object UpdateChecker {
             try {
                 conn = (URL(if (includePrerelease) LIST_API else LATEST_API).openConnection() as HttpURLConnection).apply {
                     setRequestProperty("Accept", "application/vnd.github+json")
-                    setRequestProperty("User-Agent", "moke")
+                    setRequestProperty("User-Agent", "moke-terminal")
                     connectTimeout = 8_000
                     readTimeout = 8_000
                     instanceFollowRedirects = true

@@ -1384,6 +1384,91 @@ async fn a_save_that_is_stopped_tells_whether_it_was_stored() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_first_set_up_finds_the_backups_of_the_earlier_directory() {
+    let listed = |names: &[&str]| SyncReply::Listed {
+        files: bytes(names.iter().map(|n| json!({"name":n})).collect()),
+    };
+    let failed = |failure: &str, status| SyncReply::DavFailed {
+        failure: failure.into(),
+        status,
+    };
+    let absent = || failed("NOT_FOUND", 404);
+    let (new, old) = (BACKUP_DIRECTORY, EARLIER_BACKUP_DIRECTORY);
+    let settings = |dir: &str| json!({"url":"https://example.invalid","directory":dir});
+    // What is stored before, the directory asked for, what each listing brings and the directory stored.
+    let cases = [
+        (
+            None,
+            new,
+            vec![(old, listed(&["a"])), (new, absent())],
+            Some(old),
+        ),
+        (
+            None,
+            new,
+            vec![(old, listed(&["a"])), (new, listed(&["b"]))],
+            Some(new),
+        ),
+        (None, new, vec![(old, listed(&[]))], Some(new)),
+        (None, new, vec![(old, absent())], Some(new)),
+        (None, new, vec![(old, failed("FORBIDDEN", 403))], Some(new)),
+        // Not known is not the same as not there.
+        (None, new, vec![(old, failed("NETWORK", 0))], None),
+        (None, "/own/", vec![], Some("/own/")),
+        // A directory that is changed later is the user's choice.
+        (Some(old), new, vec![], Some(new)),
+    ];
+    tokio::time::timeout(Duration::from_secs(10), async {
+        for (stored, asked, listings, expected) in cases {
+            let before = stored.map(|dir| (Block::Sync, settings(dir)));
+            let mut f = Fixture::new(before, json!({}));
+            let command = BackupCommand::Configure {
+                settings: bytes(settings(asked)),
+                reuse_password: false,
+            };
+            let (result, ()) = tokio::join!(
+                f.flow.backup(command, &mut f.session, Serial::default()),
+                async {
+                    let mut next = async || {
+                        let (SyncCall::Dav { config, op }, tx) = f.calls.recv().await.unwrap()
+                        else {
+                            panic!()
+                        };
+                        (json_value(&config).unwrap()["directory"].clone(), op, tx)
+                    };
+                    for (dir, reply) in listings {
+                        let (at, op, tx) = next().await;
+                        assert!(matches!(op, DavOp::List));
+                        assert_eq!(at, dir);
+                        assert!(tx.send(reply).is_ok());
+                    }
+                    if let Some(dir) = expected {
+                        let (at, op, tx) = next().await;
+                        assert!(matches!(op, DavOp::Ensure));
+                        assert_eq!(at, dir);
+                        assert!(tx.send(SyncReply::Done).is_ok());
+                    }
+                }
+            );
+            let disk = f.flow.backend.disk.clone();
+            let saved = disk.lock().unwrap().docs.get(&Block::Sync).cloned();
+            if let Some(dir) = expected {
+                assert_eq!(result.unwrap().status, StoreStatus::Saved);
+                assert_eq!(saved.unwrap()["directory"], dir);
+            } else {
+                let value = json_value(&result.unwrap().value.unwrap()).unwrap();
+                assert_eq!(value["error"], "NETWORK");
+                assert!(saved.is_none());
+            }
+            assert!(f.calls.try_recv().is_err());
+            f.finish().await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
 async fn session_guards_clear_credentials_and_share_the_expected_write_buffer() {
     use zeroize::{Zeroize, ZeroizeOnDrop};
     fn guarded<T: ZeroizeOnDrop>(_: &T) {}

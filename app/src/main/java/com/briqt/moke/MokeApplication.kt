@@ -41,7 +41,7 @@ class MokeApplication : Application() {
 
     private val appScope by lazy {
         CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, t ->
-            Log.w("moke", "Background application task failed", t)
+            Log.w("moke-terminal", "Background application task failed", t)
         })
     }
     internal val attachmentSources by lazy { AttachmentSources(this, appScope) }

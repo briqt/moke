@@ -99,7 +99,7 @@ private const val MAX_KEY_FILE_BYTES = 256 * 1024
 internal fun copyPublicKey(context: Context, publicKey: String) {
     if (publicKey.isBlank()) return
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    cm.setPrimaryClip(ClipData.newPlainText("moke", publicKey))
+    cm.setPrimaryClip(ClipData.newPlainText("Moke Terminal", publicKey))
     Toast.makeText(context, context.localized(R.string.key_public_copied), Toast.LENGTH_SHORT).show()
 }
 
