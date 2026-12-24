@@ -287,8 +287,10 @@ class EditorDraftTest {
         val said = state.saveError
         assertTrue(state.unsaved && said.isNotEmpty())
         HeldSave.unreadable = java.io.IOException("unreadable")
+        val gate = CompletableDeferred<Unit>().also { HeldSave.gate = it }
         controller.retryViewer()
         assertTrue("nothing was read yet", state.loading && state.unsaved)
+        gate.complete(Unit)
         until { state.error.isNotEmpty() }
         assertTrue(state.unsaved)
         assertEquals(said, state.saveError)
