@@ -62,6 +62,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathOperation
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
@@ -288,15 +290,22 @@ internal fun BlurBehind(dim: Boolean = true) {
 /** Cuts a menu in two, each with small corners where it was cut. */
 @Composable
 internal fun MenuGap() {
+    val line = MaterialTheme.colorScheme.outlineVariant
     Box(Modifier.padding(vertical = 4.dp).fillMaxWidth().height(2.dp).drawBehind {
         val r = 4.dp.toPx()
-        val cut = Path().apply {
-            addRect(Rect(Offset.Zero, size))
-            for ((x, inward) in listOf(0f to 1, size.width to -1)) for ((y, away) in listOf(0f to -1, size.height to 1)) {
-                moveTo(x, y); lineTo(x + inward * r, y)
-                quadraticTo(x, y, x, y + away * r); close()
+        val w = size.width
+        // Where the group above ends and the one below begins, rounded towards each.
+        val edges = listOf(0f to -r, size.height to r).map { (y, away) ->
+            Path().apply {
+                moveTo(0f, y + away); quadraticTo(0f, y, r, y)
+                lineTo(w - r, y); quadraticTo(w, y, w, y + away)
             }
         }
-        drawPath(cut, Color.Black, blendMode = BlendMode.Clear)
+        val gap = Path().apply {
+            addRect(Rect(0f, -r, w, size.height + r))
+            for (edge in edges) op(this, Path().apply { addPath(edge); close() }, PathOperation.Difference)
+        }
+        drawPath(gap, Color.Black, blendMode = BlendMode.Clear)
+        edges.forEach { drawPath(it, line, style = Stroke(1.dp.toPx())) }
     })
 }

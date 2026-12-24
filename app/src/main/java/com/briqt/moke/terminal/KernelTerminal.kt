@@ -308,12 +308,14 @@ internal abstract class KernelTerminal(context: Context) {
         if (!usable) return refused()
         if (cost > LIMIT) { rejected(); return refused() }
         if (pendingBytes.addAndGet(cost) > LIMIT || !dispatch {
+                var result: InputResult? = null
                 try {
-                    when (action(it, asked)) {
-                        InputResult.BUSY, InputResult.TOO_LARGE -> { rejected(); refused() }
-                        else -> Unit
-                    }
-                } finally { pendingBytes.addAndGet(-cost) }
+                    result = action(it, asked)
+                    if (result == InputResult.BUSY || result == InputResult.TOO_LARGE) rejected()
+                } finally {
+                    pendingBytes.addAndGet(-cost)
+                    if (result != InputResult.ACCEPTED) refused()
+                }
             }) {
             pendingBytes.addAndGet(-cost)
             rejected()

@@ -247,7 +247,11 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
         if (document.active && from != null && from != server && !document.unsaved && !document.saving) {
             viewerJob?.cancel()
             cleanupViewerContent(document.content)
-            _viewerState.update { it.copy(loading = false, refreshing = false, content = null, recovery = null, error = appContext.localized(R.string.session_other_server)) }
+            // It is read again where the session is.
+            _viewerState.update {
+                it.copy(origin = it.origin?.let { found -> FileOrigin(found.target, server) }, listedBy = null, loading = false, refreshing = false,
+                    content = null, recovery = null, error = appContext.localized(R.string.session_other_server))
+            }
         }
     }
 

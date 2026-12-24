@@ -1058,7 +1058,7 @@ fun TerminalScreen(
                         closeComposer(typing = !appendEnter)
                         ts.transport.submit(text, appendEnter) {
                             // It did not get through, and is there to be sent again.
-                            if (composerText.isEmpty()) composerText = text
+                            composerText = listOf(text, composerText).filter { it.isNotEmpty() }.joinToString("\n")
                             showComposer = true
                             composerFocus++
                         }

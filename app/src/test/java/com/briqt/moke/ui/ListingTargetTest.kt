@@ -549,6 +549,13 @@ class ListingTargetTest {
                 if (typed) files.updateViewerEditorState(0, dirty = true, canUndo = true, canRedo = false)
                 files.holdTo(HostKeys("SHA256:second", null))
                 assertEquals(typed, files.viewerState.value.content != null)
+                NotedFiles.asked.clear()
+                if (!typed) {
+                    files.retryViewer()
+                    until { !files.viewerState.value.loading }
+                    assertEquals(emptyList<String>(), NotedFiles.asked.toList())
+                    assertEquals(null, files.viewerState.value.content)
+                }
             }
             // One that is on its way is not shown either.
             val gate = CompletableDeferred<Unit>().also { NotedFiles.gate = it }
