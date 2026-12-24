@@ -1,5 +1,6 @@
 package com.briqt.moke.ui
 
+import androidx.compose.material3.LocalContentColor
 import com.briqt.moke.ui.theme.MokeShapes
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.fillMaxSize
@@ -166,7 +167,7 @@ internal fun TmuxSessionSheet(
                         if (state.refreshing || sheetBusy) {
                             CircularProgressIndicator(modifier = Modifier.size(24.dp).clearAndSetSemantics {}, strokeWidth = 2.dp)
                         } else {
-                            Icon(MokeIcons.Refresh, contentDescription = null)
+                            Icon(MokeIcons.Refresh, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = LocalContentColor.current.alpha))
                         }
                     }
                 } else if (sheetBusy) {
@@ -183,7 +184,7 @@ internal fun TmuxSessionSheet(
                 if (openFailed || state.message != null) {
                     item("message") {
                         InfoNote(state.message ?: stringResource(R.string.tmux_action_failed), error = true,
-                            modifier = Modifier.padding(horizontal = RowPad, vertical = 8.dp))
+                            modifier = Modifier.padding(horizontal = NotePad, vertical = 8.dp))
                     }
                 }
                 when (state.phase) {
@@ -341,7 +342,7 @@ internal fun TmuxSessionSheet(
 
 @Composable
 private fun TmuxStatusText(text: String, loading: Boolean = false) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = RowPad, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = NotePad, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         if (loading) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
         Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }

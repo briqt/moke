@@ -61,7 +61,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
@@ -238,9 +237,7 @@ internal fun DialogSurface(
 ) {
     BasicAlertDialog(onDismissRequest, modifier.widthIn(min = 280.dp, max = 340.dp), properties) {
         BlurBehind()
-        // A long list is seen to go on, and the page to be still there. In a low window nothing is given away.
-        val tall = LocalConfiguration.current.screenHeightDp.takeIf { it >= 600 }
-        Surface(Modifier.heightIn(max = tall?.let { (it * .8f).dp } ?: Dp.Unspecified), shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = MaterialTheme.colorScheme.onSurface) {
+        Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = MaterialTheme.colorScheme.onSurface) {
             CompositionLocalProvider(LocalRaised provides true) {
                 Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
             }

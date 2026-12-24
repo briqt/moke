@@ -155,6 +155,9 @@ internal val RowSide = 12.dp
 /** Beside rows without a ground of their own. */
 internal val PlainRowSide = 6.dp
 internal val RowPad = 14.dp
+
+/** Of a note right below the title of a panel, in what keeps [RowSide] free: it starts where the title does. */
+internal val NotePad = 8.dp
 internal val RowIcon = 20.dp
 /** Around a page of rows, and around a form, whose fields have a ground of their own. */
 internal val RowsPadding = androidx.compose.foundation.layout.PaddingValues(start = RowSide, end = RowSide, bottom = 24.dp)
@@ -421,12 +424,12 @@ fun MokeDropdownMenu(
 internal fun Modifier.menuGround(): Modifier = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
     .background(MenuDefaults.containerColor, MenuDefaults.shape).border(mokeMenuBorder(), MenuDefaults.shape)
 
-/** One of several to choose from. The chosen one is filled and ticked at its start, where the others keep the space. */
+/** One of several to choose from. The chosen one is filled and ticked at its start, where the others keep the space. One that stands alone has [idle] there. */
 @Composable
-internal fun MenuChoice(chosen: Boolean, onClick: () -> Unit, text: @Composable () -> Unit) {
+internal fun MenuChoice(chosen: Boolean, onClick: () -> Unit, idle: ImageVector? = null, text: @Composable () -> Unit) {
     MenuItem(
         text = text,
-        leadingIcon = { if (chosen) Icon(MokeIcons.Check, contentDescription = null, Modifier.size(20.dp)) else Box(Modifier.size(20.dp)) },
+        leadingIcon = { (if (chosen) MokeIcons.Check else idle)?.let { Icon(it, contentDescription = null, Modifier.size(20.dp)) } ?: Box(Modifier.size(20.dp)) },
         onClick = onClick,
         inset = 4.dp,
         modifier = Modifier.padding(horizontal = 4.dp).clip(MokeShapes.control)

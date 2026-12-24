@@ -88,7 +88,7 @@ fun ForwardPanel(
                             stringResource(R.string.fwd_empty),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = RowPad, vertical = 16.dp),
+                            modifier = Modifier.padding(horizontal = NotePad, vertical = 16.dp),
                         )
                     }
                 }
@@ -100,7 +100,7 @@ fun ForwardPanel(
                         stringResource(R.string.fwd_connecting, target.address),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = RowPad, vertical = 12.dp),
+                        modifier = Modifier.padding(horizontal = NotePad, vertical = 12.dp),
                     )
                 }
                 segments(entries, key = { "forward:${it.target.address}" }) { e ->

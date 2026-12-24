@@ -314,7 +314,7 @@ fun FilesScreen(
                             )
                         }
                         MenuLine()
-                        MenuChoice(showHidden, onClick = { menuOpen = false; onShowHidden(!showHidden) }) { Text(stringResource(R.string.files_show_hidden)) }
+                        MenuChoice(showHidden, onClick = { menuOpen = false; onShowHidden(!showHidden) }, idle = MokeIcons.Visibility) { Text(stringResource(R.string.files_show_hidden)) }
                         MenuLine()
                         listOf(
                             FilesSort.NAME to R.string.files_sort_name, FilesSort.TIME to R.string.files_sort_time, FilesSort.SIZE to R.string.files_sort_size,
