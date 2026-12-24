@@ -113,8 +113,10 @@ class NetworkConfirmationTest {
                 SemanticsActions.OnClick in node.config && node.isLabelled(text) &&
                     (beside == null || generateSequence(node) { it.parent }.take(5).any { row -> row.shows { it == beside } })
             }
-            until { it.target() != null }
-            assertTrue(checkNotNull(shown().target()).config[SemanticsActions.OnClick].action!!.invoke())
+            // Still there a moment later, and not on a page that is just leaving.
+            var target: SemanticsNode? = null
+            until { all -> all.target() != null && shown().target().also { target = it } != null }
+            assertTrue(checkNotNull(target).config[SemanticsActions.OnClick].action!!.invoke())
         }
         val editor: WebView get() = activity.window.decorView.allViews.filterIsInstance<WebView>().single()
         val covered: Boolean get() = ShadowDialog.getLatestDialog()?.isShowing == true

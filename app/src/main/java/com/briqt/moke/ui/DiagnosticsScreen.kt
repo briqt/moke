@@ -48,7 +48,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.briqt.moke.R
 import com.briqt.moke.diag.CrashKind
 import com.briqt.moke.diag.CrashReport
@@ -137,7 +136,7 @@ fun DiagnosticsScreen(
                     ?: selected.uploadedId
                 Text(
                     stringResource(if (uploaderConfigured) R.string.diag_privacy_note else R.string.diag_privacy_note_offline),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = RowPad),
                 )
@@ -159,7 +158,7 @@ fun DiagnosticsScreen(
                     }
                     Text(
                         selected.createdAt,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -246,7 +245,7 @@ fun DiagnosticsScreen(
                             )
                             Text(
                                 stringResource(R.string.diag_report_id_card, effectiveUploadedId),
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                         }
@@ -256,7 +255,7 @@ fun DiagnosticsScreen(
                 feedbackText?.let { msg ->
                     Text(
                         msg,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.padding(horizontal = RowPad),
                     )
@@ -305,9 +304,7 @@ fun DiagnosticsScreen(
                     SelectionContainer {
                         Text(
                             text = prettyJson,
-                            fontFamily = MokeMono,
-                            fontSize = 11.5.sp,
-                            lineHeight = 16.sp,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = MokeMono),
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier
                                 .horizontalScroll(rememberScrollState())
@@ -327,7 +324,7 @@ fun DiagnosticsScreen(
                         RowGlyph(MokeIcons.BugReport)
                         Text(
                             stringResource(R.string.diag_empty_title),
-                            style = MaterialTheme.typography.titleSmall,
+                            style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Medium,
                         )
                     }

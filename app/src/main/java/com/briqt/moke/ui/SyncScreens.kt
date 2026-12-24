@@ -154,7 +154,7 @@ private fun SyncTopBar(
             Column {
                 Text(
                     title,
-                    style = if (subtitle != null) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleLarge,
+                    style = if (subtitle != null) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
                     maxLines = 1,
                     modifier = Modifier.horizontalScroll(rememberScrollState()).semantics { heading() },
                 )
@@ -172,7 +172,7 @@ private fun SyncTopBar(
         navigationIcon = { BackButton(onBack) },
         actions = { actions() },
         expandedHeight = if (subtitle != null) {
-            MokeDimens.topBarHeight.fitting(MaterialTheme.typography.titleSmall, MaterialTheme.typography.labelMedium, around = 4.dp)
+            MokeDimens.topBarHeight.fitting(MaterialTheme.typography.titleMedium, MaterialTheme.typography.labelMedium, around = 4.dp)
         } else {
             MokeDimens.topBarHeight
         },
@@ -912,7 +912,7 @@ private fun RestoreResultView(
                     RowGlyph(MokeIcons.Hub)
                     Column(modifier = Modifier.weight(1f).padding(start = 14.dp, end = 8.dp)) {
                         Text(e.name, style = MaterialTheme.typography.bodyLarge)
-                        Text(tailnetPhaseLabel(phase), style = MaterialTheme.typography.bodySmall, color = tailnetPhaseColor(phase))
+                        Text(tailnetPhaseLabel(phase), style = MaterialTheme.typography.bodyMedium, color = tailnetPhaseColor(phase))
                     }
                     if (phase != TailnetPhase.ACTIVE && phase != TailnetPhase.LOGGED_IN) {
                         MokeButton(tonal = true, onClick = { onLogin(e) }, modifier = Modifier.sizeIn(minHeight = 40.dp)) { Text(stringResource(R.string.action_login)) }

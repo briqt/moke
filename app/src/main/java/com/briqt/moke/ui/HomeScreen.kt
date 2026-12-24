@@ -6,48 +6,35 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.platform.LocalWindowInfo
 
 import android.app.Activity
-import android.os.Build
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.RadioButton
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,7 +47,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -70,7 +56,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,10 +71,8 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.PaddingValues
@@ -97,7 +80,6 @@ import com.briqt.moke.Language
 import com.briqt.moke.LocaleManager
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.projectHosts
-import com.briqt.moke.data.AuthType
 import com.briqt.moke.data.GroupBy
 import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.KeySummary
@@ -109,7 +91,6 @@ import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.KeyboardMode
-import com.briqt.moke.data.ThemeMode
 import com.briqt.moke.data.SortBy
 import com.briqt.moke.terminal.TermSession
 import com.briqt.moke.terminal.TmuxSelection
@@ -592,7 +573,7 @@ private fun SessionListMenu(
             listOf(GroupBy.PROJECT, GroupBy.HOST, GroupBy.CONNECTION, GroupBy.NONE).forEach { option ->
                 MenuChoice(option == groupBy, onClick = { open = false; onGroupBy(option) }) { Text(stringResource(option.labelRes)) }
             }
-            MenuGap()
+            MenuLine()
             MenuSectionLabel(stringResource(R.string.sort_menu_hint))
             listOf(SortBy.CREATED, SortBy.UPDATED, SortBy.MANUAL).forEach { option ->
                 MenuChoice(option == sortBy, onClick = { open = false; onSortBy(option) }) { Text(stringResource(option.labelRes)) }
@@ -719,25 +700,25 @@ private fun HostCard(
                     Icon(MokeIcons.MoreVert, contentDescription = moreOf, tint = MaterialTheme.colorScheme.outline)
                 }
                 MokeDropdownMenu(expanded = menuOpen, onDismissRequest = { onMenu(false) }) {
-                    DropdownMenuItem(
+                    MenuItem(
                         text = { Text(stringResource(R.string.host_edit)) },
                         leadingIcon = { Icon(MokeIcons.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
                         onClick = { onMenu(false); onEdit() },
                     )
                     if (!host.isTelnet) {
                         // 文件：无存活会话也能独立进入；若存在同目标存活会话则默认定位到其当前目录。
-                        DropdownMenuItem(
+                        MenuItem(
                             text = { Text(stringResource(R.string.files_open)) },
                             leadingIcon = { Icon(MokeIcons.Folder, contentDescription = null, modifier = Modifier.size(20.dp)) },
                             onClick = { onMenu(false); onFiles() },
                         )
                     }
-                    DropdownMenuItem(
+                    MenuItem(
                         text = { Text(stringResource(R.string.host_duplicate)) },
                         leadingIcon = { Icon(MokeIcons.FileCopy, contentDescription = null, modifier = Modifier.size(20.dp)) },
                         onClick = { onMenu(false); onDuplicate() },
                     )
-                    DropdownMenuItem(
+                    MenuItem(
                         text = { Text(stringResource(R.string.host_copy_command)) },
                         leadingIcon = { Icon(MokeIcons.Terminal, contentDescription = null, modifier = Modifier.size(20.dp)) },
                         onClick = {
@@ -747,8 +728,8 @@ private fun HostCard(
                             Toast.makeText(context, resources.getString(R.string.host_copied, host.connectCommand), Toast.LENGTH_SHORT).show()
                         },
                     )
-                    MenuGap()
-                    DropdownMenuItem(
+                    MenuLine()
+                    MenuItem(
                         text = { Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error) },
                         leadingIcon = { Icon(MokeIcons.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp)) },
                         onClick = { onMenu(false); onDelete() },
@@ -770,12 +751,10 @@ fun ProtocolBadge(protocol: String) {
         Text(
             protocol,
             color = color,
-            fontSize = 10.sp,
-            lineHeight = 10.sp,
-            fontWeight = FontWeight.Medium,
             maxLines = 1,
             // 去掉字体自带上下额外行距，让背景高度≈字形本身（约原 3/5）；水平内边距收窄（约原 4/5）。
-            style = LocalTextStyle.current.copy(
+            style = MaterialTheme.typography.labelSmall.copy(
+                lineHeight = 11.sp,
                 platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
                 lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
                     alignment = androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center,
@@ -975,26 +954,26 @@ private fun SessionCard(
                 Icon(MokeIcons.MoreVert, contentDescription = moreOf, tint = MaterialTheme.colorScheme.outline)
             }
             MokeDropdownMenu(expanded = menuOpen, onDismissRequest = { onMenu(false) }) {
-                DropdownMenuItem(
+                MenuItem(
                     text = { Text(stringResource(R.string.session_set_title)) },
                     leadingIcon = { Icon(MokeIcons.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
                     onClick = { onMenu(false); onTitle() },
                 )
                 if (!ts.host.isTelnet) {
-                    DropdownMenuItem(
+                    MenuItem(
                         text = { Text(stringResource(R.string.files_open)) },
                         leadingIcon = { Icon(MokeIcons.Folder, contentDescription = null, modifier = Modifier.size(20.dp)) },
                         onClick = { onMenu(false); onOpenFiles() },
                     )
                 }
                 // 复制：用同一主机再开一个独立会话（新连接，非克隆 live 状态）；沿用标题并加不重复标记。
-                DropdownMenuItem(
+                MenuItem(
                     text = { Text(stringResource(R.string.duplicate_session)) },
                     leadingIcon = { Icon(MokeIcons.FileCopy, contentDescription = null, modifier = Modifier.size(20.dp)) },
                     onClick = { onMenu(false); onDuplicate() },
                 )
-                MenuGap()
-                DropdownMenuItem(
+                MenuLine()
+                MenuItem(
                     text = { Text(stringResource(R.string.close_session), color = MaterialTheme.colorScheme.error) },
                     leadingIcon = { Icon(MokeIcons.Close, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp)) },
                     onClick = { onMenu(false); onClose() },
@@ -1164,7 +1143,7 @@ private fun EmptyState(
             if (hint.isNotEmpty()) {
                 Text(
                     hint,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )

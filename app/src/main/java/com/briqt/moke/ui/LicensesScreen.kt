@@ -125,12 +125,12 @@ fun LicensesScreen(onBack: () -> Unit) {
             ) {
                 item {
                     CenteredItem {
-                        Text(notice.names, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                        Text(notice.names, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                     }
                 }
                 items(paragraphs) { paragraph ->
                     CenteredItem {
-                        Text(paragraph, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                        Text(paragraph, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
                     }
                 }
             }

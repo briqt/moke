@@ -435,7 +435,7 @@ fun NetworkEditScreen(
                                 )
                                 Text(
                                     stringResource(R.string.control_locked_note),
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
@@ -633,7 +633,7 @@ private fun TailnetLoginPanel(
                     Column(Modifier.weight(1f).padding(start = 14.dp)) {
                         Text(tailnetPhaseLabel(phase, leases), style = MaterialTheme.typography.bodyLarge, color = tailnetPhaseColor(phase))
                         if (detail.isNotEmpty()) {
-                            Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }

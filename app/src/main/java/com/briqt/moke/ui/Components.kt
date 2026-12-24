@@ -48,7 +48,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -62,7 +61,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -78,7 +76,6 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
@@ -119,8 +116,7 @@ fun MokeBadge(text: String, color: Color, modifier: Modifier = Modifier) {
         Text(
             text,
             color = color,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
+            style = MaterialTheme.typography.labelSmall,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
         )
     }
@@ -226,7 +222,7 @@ private fun RowScope.SettingsRowText(title: String, subtitle: String) {
     Column(modifier = Modifier.weight(1f).padding(start = RowIconTextGap, end = 8.dp)) {
         Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
         if (subtitle.isNotEmpty()) {
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -314,7 +310,7 @@ internal fun ErrorBanner(
             ) {
                 Text(
                     message,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onErrorContainer,
                     modifier = Modifier.weight(1f),
                 )
@@ -368,7 +364,7 @@ fun themeModeLabel(m: ThemeMode): Int = when (m) {
     ThemeMode.DARK -> R.string.theme_dark
 }
 
-/** 统一弹出菜单：浮层底色、12dp 圆角、1dp 细边。[MenuGap] 把它切成一组一块。 */
+/** 统一弹出菜单：浮层底色、12dp 圆角、1dp 细边。[MenuLine] 把它切成一组一块。 */
 @Composable
 fun MokeDropdownMenu(
     expanded: Boolean,
@@ -389,7 +385,7 @@ fun MokeDropdownMenu(
     )
 }
 
-/** The ground of a menu, drawn by its content and not by the menu itself, so that a [MenuGap] can be cut out of it. */
+/** The ground of a menu, drawn by its content and not by the menu itself, so that a [MenuLine] can be cut out of it. */
 @Composable
 internal fun Modifier.menuGround(): Modifier = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
     .background(MenuDefaults.containerColor, MenuDefaults.shape).border(mokeMenuBorder(), MenuDefaults.shape)
@@ -397,7 +393,7 @@ internal fun Modifier.menuGround(): Modifier = graphicsLayer { compositingStrate
 /** One of several to choose from. The chosen one is filled and ticked at its start, where the others keep the space. */
 @Composable
 internal fun MenuChoice(chosen: Boolean, onClick: () -> Unit, text: @Composable () -> Unit) {
-    androidx.compose.material3.DropdownMenuItem(
+    MenuItem(
         text = text,
         leadingIcon = { if (chosen) Icon(MokeIcons.Check, contentDescription = null, Modifier.size(20.dp)) else Box(Modifier.size(20.dp)) },
         onClick = onClick,
@@ -482,14 +478,14 @@ fun InfoNote(text: String, modifier: Modifier = Modifier, error: Boolean = false
             modifier = Modifier.padding(top = 1.dp).size(16.dp),
             tint = color,
         )
-        Text(text, style = MaterialTheme.typography.bodySmall, color = color)
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = color)
     }
 }
 
 /** What there is to say about the rows above it. */
 @Composable
 internal fun RowsNote(text: String, modifier: Modifier = Modifier) {
-    Text(text, modifier.padding(horizontal = RowPad, vertical = 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(text, modifier.padding(horizontal = RowPad, vertical = 6.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 /** 朱砂提示圆点：直接采用 M3 官方 6dp 无字 Badge（确保在 BadgedBox 内命中右上角 6dp 标准圆点锚位，不触发大胶囊内缩）。 */
@@ -524,8 +520,7 @@ fun CountBadge(text: String, modifier: Modifier = Modifier) {
         Text(
             text,
             color = MaterialTheme.colorScheme.onSecondaryContainer,
-            fontSize = 10.sp,
-            lineHeight = 12.sp,
+            style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.SemiBold,
         )
     }
@@ -644,7 +639,7 @@ fun ListRow(
             )
             if (subtitle != null) Text(
                 subtitle as? androidx.compose.ui.text.AnnotatedString ?: androidx.compose.ui.text.AnnotatedString(subtitle.toString()),
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = maxLines,
                 overflow = TextOverflow.Ellipsis,

@@ -6,15 +6,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,7 +39,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.DraftAuth
@@ -67,12 +63,10 @@ import com.briqt.moke.data.StoreFailure
 import com.briqt.moke.data.StoreResult
 import com.briqt.moke.data.TelnetBackspace
 import com.briqt.moke.data.TelnetCharset
-import com.briqt.moke.data.summary
 import com.briqt.moke.data.usesKeyStore
 import com.briqt.moke.net.TailnetDevice
 import com.briqt.moke.net.selectTailnetDevice
 import com.briqt.moke.terminal.KnownHosts
-import com.briqt.moke.terminal.PortForwards
 import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeShapes
 import kotlinx.coroutines.CancellationException
@@ -363,7 +357,7 @@ fun HostEditScreen(
                             },
                             supportingText = keyError.takeIf { showKeyDropdownError },
                             footer = { dismiss ->
-                                if (keyOptions.isNotEmpty()) MenuGap()
+                                if (keyOptions.isNotEmpty()) MenuLine()
                                 AddItem(R.string.key_new_generate_item) { dismiss(); creatingKeyMode = KeyCreateMode.GENERATE }
                                 AddItem(R.string.key_new_import_item) { dismiss(); creatingKeyMode = KeyCreateMode.IMPORT }
                             },
@@ -418,9 +412,9 @@ fun HostEditScreen(
                         supportingText = networkError.takeIf { networkState is ListState.Ready },
                         footer = { dismiss ->
                             val limit = loadedNetworks.count { it.kind == NetworkKind.TAILSCALE } >= MAX_TAILNET_ENTRIES
-                            MenuGap()
+                            MenuLine()
                             AddItem(R.string.network_new_tailnet_item, enabled = !limit) { dismiss(); editingNetwork = null; creatingNetwork = NetworkKind.TAILSCALE }
-                            if (limit) Text(stringResource(R.string.tailnet_limit, MAX_TAILNET_ENTRIES), modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+                            if (limit) Text(stringResource(R.string.tailnet_limit, MAX_TAILNET_ENTRIES), modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
                             AddItem(R.string.network_new_proxy_item) { dismiss(); editingNetwork = null; creatingNetwork = NetworkKind.PROXY }
                         },
                     )
@@ -588,7 +582,7 @@ fun HostEditScreen(
 }
 
 @Composable
-private fun AddItem(text: Int, enabled: Boolean = true, onClick: () -> Unit) = DropdownMenuItem(
+private fun AddItem(text: Int, enabled: Boolean = true, onClick: () -> Unit) = MenuItem(
     text = { Text(stringResource(text)) }, enabled = enabled, onClick = onClick,
     leadingIcon = { Icon(MokeIcons.Add, contentDescription = null, Modifier.size(20.dp)) },
 )

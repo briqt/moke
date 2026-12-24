@@ -33,10 +33,10 @@ internal fun TailscaleSshDialog(request: TailscaleSshAuth.Request) {
                 Text(request.target, style = MaterialTheme.typography.bodyMedium)
                 if (request.message.isNotBlank()) Text(request.message, style = MaterialTheme.typography.bodyMedium)
                 if (request.url != null) {
-                    Text(Uri.parse(request.url).host.orEmpty(), style = MaterialTheme.typography.bodySmall,
+                    Text(Uri.parse(request.url).host.orEmpty(), style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Text(stringResource(R.string.tailscale_ssh_auth_waiting), style = MaterialTheme.typography.bodySmall,
+                Text(stringResource(R.string.tailscale_ssh_auth_waiting), style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (browserFailed) Text(stringResource(R.string.tailnet_ssh_browser_unavailable), color = MaterialTheme.colorScheme.error)
             }

@@ -14,11 +14,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -31,7 +27,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -40,9 +35,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -50,7 +42,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -223,7 +214,7 @@ fun FileViewerScreen(
                     Column {
                         Text(
                             state.name.ifBlank { RemotePath.name(state.path) },
-                            style = MaterialTheme.typography.titleSmall,
+                            style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.semantics { heading() },
@@ -232,7 +223,7 @@ fun FileViewerScreen(
                         if (subtitle.isNotBlank()) {
                             Text(
                                 subtitle,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -273,14 +264,14 @@ fun FileViewerScreen(
                                 Icon(MokeIcons.MoreVert, contentDescription = stringResource(R.string.action_more))
                             }
                             MokeDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                                DropdownMenuItem(
+                                MenuItem(
                                     text = { Text(stringResource(R.string.viewer_action_find)) },
                                     leadingIcon = { Icon(MokeIcons.Search, null, Modifier.size(20.dp)) },
                                     onClick = { menuOpen = false; searchOpen = true },
                                 )
-                                MenuGap()
+                                MenuLine()
                                 JumpMenuItems(onJump = { toEnd -> menuOpen = false; jumpTo(toEnd) })
-                                MenuGap()
+                                MenuLine()
                                 MenuChoice(state.wrapLines, onClick = { menuOpen = false; onToggleWrap() }) { Text(stringResource(R.string.viewer_wrap_lines)) }
                             }
                         }
@@ -336,28 +327,28 @@ fun FileViewerScreen(
                                 }
                                 MokeDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                                     if (content !is RemoteFileContent.TailText) {
-                                        DropdownMenuItem(
+                                        MenuItem(
                                             text = { Text(stringResource(R.string.action_refresh)) },
                                             leadingIcon = { Icon(MokeIcons.Refresh, null, Modifier.size(20.dp)) },
                                             enabled = !state.loading && !state.refreshing && !state.saving,
                                             onClick = { menuOpen = false; onRefresh() },
                                         )
-                                        MenuGap()
+                                        MenuLine()
                                     }
                                     if (supportsJump) {
                                         JumpMenuItems(onJump = { toEnd -> menuOpen = false; jumpTo(toEnd) })
-                                        MenuGap()
+                                        MenuLine()
                                     }
                                     if (supportsWrap) {
                                         MenuChoice(state.wrapLines, onClick = { menuOpen = false; onToggleWrap() }) { Text(stringResource(R.string.viewer_wrap_lines)) }
-                                        MenuGap()
+                                        MenuLine()
                                     }
-                                    DropdownMenuItem(
+                                    MenuItem(
                                         text = { Text(stringResource(R.string.files_download)) },
                                         leadingIcon = { Icon(MokeIcons.Download, null, Modifier.size(20.dp)) },
                                         onClick = { menuOpen = false; onDownload(content) },
                                     )
-                                    DropdownMenuItem(
+                                    MenuItem(
                                         text = { Text(stringResource(R.string.files_open_external)) },
                                         leadingIcon = { Icon(MokeIcons.OpenInNew, null, Modifier.size(20.dp)) },
                                         enabled = !state.sharingExternal && !state.loading && !state.refreshing && !state.saving,
@@ -372,7 +363,7 @@ fun FileViewerScreen(
                     }
                 },
                 expandedHeight = MokeDimens.terminalTopBarHeight.fitting(
-                    MaterialTheme.typography.titleSmall, MaterialTheme.typography.labelSmall, around = 4.dp),
+                    MaterialTheme.typography.titleMedium, MaterialTheme.typography.labelMedium, around = 4.dp),
                 colors = mokeTopBarColors(),
             )
         },
@@ -793,7 +784,7 @@ private fun ViewerNoticeBanner(
             ) {
                 Text(
                     text,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
@@ -853,12 +844,12 @@ internal class InfoAction(val label: String, val enabled: Boolean = true, val on
 
 @Composable
 private fun JumpMenuItems(onJump: (toEnd: Boolean) -> Unit) {
-    DropdownMenuItem(
+    MenuItem(
         text = { Text(stringResource(R.string.viewer_jump_top)) },
         leadingIcon = { Icon(MokeIcons.VerticalAlignTop, null, Modifier.size(20.dp)) },
         onClick = { onJump(false) },
     )
-    DropdownMenuItem(
+    MenuItem(
         text = { Text(stringResource(R.string.viewer_jump_bottom)) },
         leadingIcon = { Icon(MokeIcons.VerticalAlignBottom, null, Modifier.size(20.dp)) },
         onClick = { onJump(true) },
@@ -888,7 +879,7 @@ private fun ViewerLoadingState(loadedBytes: Long, totalBytes: Long, onCancel: ()
                     RemotePath.formatSize(totalBytes),
                     (fraction * 100).toInt(),
                 ),
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
@@ -946,7 +937,7 @@ private fun FileMetadataInfoCard(
                 if (metaLine.isNotBlank()) {
                     Text(
                         metaLine,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )

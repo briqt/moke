@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.mandatorySystemGestures
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -44,8 +45,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -85,8 +84,10 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -1006,7 +1007,7 @@ fun TerminalScreen(
                                         TerminalEndNotice.CONNECTION_FAILED -> R.string.session_connect_failed
                                         TerminalEndNotice.CONNECTION_ENDED -> R.string.session_ended
                                     }),
-                                    style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
+                                    style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium,
                                 )
                                 if (endedByRestraint && !ignoringBatteryOptimizations && canReconnectFromNotice(endNotice)) RestraintNote()
                             }
@@ -1174,7 +1175,8 @@ private fun KeyboardPanelOverlay(
         visible = visible,
         enter = slideInVertically(animationSpec = tween(160)) { it } + fadeIn(tween(120)),
         exit = slideOutVertically(animationSpec = tween(140)) { it } + fadeOut(tween(100)),
-        modifier = modifier,
+        // It comes out from under the row of keys, and is not to be seen between them.
+        modifier = modifier.clipToBounds(),
     ) {
         KeyboardPanel(
             sections = sections,
@@ -1326,7 +1328,7 @@ private fun TerminalTopBar(
         BarTool(MokeIcons.Folder, stringResource(R.string.files_open)) { onOpenPanel(SidePanel.FILES) }
         // Keep discovery/retry and the known list count stable. Read feedback belongs to the
         // sheet, and the count is never proof of this terminal's current attachment.
-        BarTool(MokeIcons.Tmux, stringResource(R.string.tmux_open), tmuxCount) { onOpenPanel(SidePanel.TMUX) }
+        BarTool(MokeIcons.DashboardFill, stringResource(R.string.tmux_open), tmuxCount) { onOpenPanel(SidePanel.TMUX) }
         if (panes) BarTool(MokeIcons.SwapHoriz, stringResource(R.string.menu_port_forward), forwardCount) { onOpenPanel(SidePanel.FORWARDS) }
     }
     Surface(color = ground, contentColor = MaterialTheme.colorScheme.onSurface) {
@@ -1357,7 +1359,7 @@ private fun TerminalTopBar(
                 ) {
                     Text(
                         title,
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1392,10 +1394,12 @@ private fun TerminalTopBar(
 
 @Composable
 private fun BarTool(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, count: Int = 0, onClick: () -> Unit) {
-    IconButton(onClick = onClick) {
-        BadgedBox(badge = { if (count > 0) CountBadge(count.toString()) }) {
+    Box(contentAlignment = Alignment.Center) {
+        IconButton(onClick = onClick, modifier = Modifier.semantics { if (count > 0) stateDescription = count.toString() }) {
             Icon(icon, contentDescription = label, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        // Outside of the button, which is round and would cut a corner off.
+        if (count > 0) CountBadge(count.toString(), Modifier.offset(x = 4.dp, y = (-7).dp).clearAndSetSemantics {})
     }
 }
 
@@ -1507,7 +1511,7 @@ internal fun TerminalTopBarOverflowMenu(
                     clipVersion = clipVersion,
                 ) ?: controller.selectionPasteState(mintConsentToken = false)
             }
-            DropdownMenuItem(
+            MenuItem(
                 text = { Text(stringResource(R.string.terminal_find)) },
                 leadingIcon = { Icon(MokeIcons.Search, contentDescription = null, modifier = Modifier.size(20.dp)) },
                 onClick = { closeMenu(); onOpenSearch() },
@@ -1519,7 +1523,7 @@ internal fun TerminalTopBarOverflowMenu(
                 } else {
                     R.string.paste_text
                 }
-                DropdownMenuItem(
+                MenuItem(
                     text = { Text(stringResource(pasteLabelRes)) },
                     leadingIcon = { Icon(MokeIcons.ContentPaste, contentDescription = null, modifier = Modifier.size(20.dp)) },
                     enabled = canSendPaste && pasteState.canPaste,
@@ -1536,25 +1540,25 @@ internal fun TerminalTopBarOverflowMenu(
                 )
             }
             if (!isTelnet) {
-                if (onUpload != null) DropdownMenuItem(
+                if (onUpload != null) MenuItem(
                     text = { Text(stringResource(R.string.attach_menu)) },
                     leadingIcon = { Icon(MokeIcons.AttachFile, null, Modifier.size(20.dp)) },
                     onClick = { closeMenu(); onUpload() },
                 )
                 // 端口转发的主入口（交互原则 P2）；顶栏图标与 localhost 链接都只是它的快捷方式。
-                DropdownMenuItem(
+                MenuItem(
                     text = { Text(stringResource(R.string.menu_port_forward)) },
                     leadingIcon = { Icon(MokeIcons.SwapHoriz, contentDescription = null, modifier = Modifier.size(20.dp)) },
                     onClick = { closeMenu(); onOpenForwards() },
                 )
             }
             // 会话标题：自定义标题（覆盖动态标题）。
-            DropdownMenuItem(
+            MenuItem(
                 text = { Text(stringResource(R.string.session_set_title)) },
                 leadingIcon = { Icon(MokeIcons.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
                 onClick = { closeMenu(); onSetTitle() },
             )
-            MenuGap()
+            MenuLine()
             // 字号步进（点 ± 不关闭菜单，便于连续调整；带 20dp 前置图标与下方菜单项像素级左对齐）。
             Row(
                 modifier = Modifier
@@ -1571,7 +1575,7 @@ internal fun TerminalTopBarOverflowMenu(
                 )
                 Text(
                     stringResource(R.string.font_size),
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1592,13 +1596,13 @@ internal fun TerminalTopBarOverflowMenu(
                     Icon(MokeIcons.RestartAlt, contentDescription = stringResource(R.string.reset_font_size), modifier = Modifier.size(18.dp))
                 }
             }
-            DropdownMenuItem(
+            MenuItem(
                 text = { Text(stringResource(R.string.terminal_input)) },
                 leadingIcon = { Icon(MokeIcons.KeyboardAlt, contentDescription = null, modifier = Modifier.size(20.dp)) },
                 onClick = { closeMenu(); onInput() },
             )
             // 显示 / 隐藏底部快捷键条。
-            DropdownMenuItem(
+            MenuItem(
                 text = { Text(if (extraKeysVisible) stringResource(R.string.hide_extra_keys) else stringResource(R.string.show_extra_keys)) },
                 leadingIcon = {
                     Icon(
@@ -1609,9 +1613,9 @@ internal fun TerminalTopBarOverflowMenu(
                 },
                 onClick = { closeMenu(); onToggleExtraKeys() },
             )
-            MenuGap()
+            MenuLine()
             // The shared close layer separates disconnecting from ending the verified remote session.
-            DropdownMenuItem(
+            MenuItem(
                 text = { Text(stringResource(R.string.close_connection), color = MaterialTheme.colorScheme.error) },
                 leadingIcon = { Icon(MokeIcons.Close, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp)) },
                 onClick = { closeMenu(); onClose() },

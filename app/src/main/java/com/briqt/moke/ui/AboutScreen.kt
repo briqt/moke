@@ -4,22 +4,15 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -37,7 +30,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
 import com.briqt.moke.ui.theme.MokeDimens
@@ -53,7 +45,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.draw.clip
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -107,7 +98,7 @@ fun AboutScreen(
             Column(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 16.dp), Arrangement.spacedBy(2.dp), Alignment.CenterHorizontally) {
                 AppMark(56.dp)
                 Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 8.dp))
-                Text(stringResource(R.string.app_tagline), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(R.string.app_tagline), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             fun check() {
                 update = UpdateStatus.Checking
@@ -123,7 +114,7 @@ fun AboutScreen(
                         UpdateStatus.Idle -> TextButton(onClick = ::check) { Text(stringResource(R.string.check_update)) }
                         UpdateStatus.Checking -> CircularProgressIndicator(modifier = Modifier.padding(end = 12.dp).size(20.dp), strokeWidth = 2.dp)
                         is UpdateStatus.UpToDate -> Text(stringResource(R.string.up_to_date), color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(end = 12.dp))
+                            style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(end = 12.dp))
                         is UpdateStatus.Available -> MokeButton(onClick = {
                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u.url))) }
                         }) { Text(stringResource(R.string.new_version, u.latest)) }
@@ -205,7 +196,7 @@ private val FEEDBACK_URL = "${UpdateChecker.REPO_URL}/issues/new/choose"
 private fun Pitch(onFeedback: () -> Unit, onShare: () -> Unit) {
     SectionHeader(stringResource(R.string.about_pitch_title), topPadding = 20.dp)
     Column(Modifier.padding(horizontal = RowPad), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(stringResource(R.string.about_pitch_body), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(stringResource(R.string.about_pitch_body), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             val share = if (largeText()) Modifier.fillMaxWidth() else Modifier.weight(1f)
             MokeButton(tonal = true, onClick = onFeedback, modifier = share) {

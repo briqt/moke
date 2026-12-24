@@ -559,7 +559,7 @@ fun KeyboardPanel(
             CompositionLocalProvider(LocalRaised provides true) { sections.forEachIndexed { index, section ->
                 Text(
                     stringResource(section.titleRes),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 3.dp, top = if (index == 0) 0.dp else 9.dp, bottom = 4.dp),
                 )
@@ -1065,7 +1065,7 @@ fun TextBlockComposer(
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest, MokeShapes.button)
                 .padding(horizontal = 12.dp, vertical = 9.dp)
                 .verticalScroll(scroll),
-            textStyle = MaterialTheme.typography.bodyMedium.copy(
+            textStyle = MaterialTheme.typography.bodyLarge.copy(
                 fontFamily = MokeMono,
                 color = MaterialTheme.colorScheme.onSurface,
             ),

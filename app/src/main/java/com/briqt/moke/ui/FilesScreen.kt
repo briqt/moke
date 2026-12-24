@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -37,7 +36,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
@@ -77,7 +75,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.toClipEntry
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -290,49 +287,49 @@ fun FilesScreen(
                         Icon(MokeIcons.MoreVert, contentDescription = stringResource(R.string.action_more))
                     }
                     MokeDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        DropdownMenuItem(
+                        MenuItem(
                             text = { Text(stringResource(R.string.files_new_file)) },
                             leadingIcon = { Icon(MokeIcons.NoteAdd, null, Modifier.size(20.dp)) },
                             enabled = state.canUpload,
                             onClick = { menuOpen = false; onBeforeNewFile { newFileOpen = true } },
                         )
-                        DropdownMenuItem(
+                        MenuItem(
                             text = { Text(stringResource(R.string.files_new_folder)) },
                             leadingIcon = { Icon(MokeIcons.CreateNewFolder, null, Modifier.size(20.dp)) },
                             enabled = state.canUpload,
                             onClick = { menuOpen = false; mkdirOpen = true },
                         )
-                        DropdownMenuItem(
+                        MenuItem(
                             text = { Text(stringResource(R.string.files_goto)) },
                             leadingIcon = { Icon(MokeIcons.FolderOpen, null, Modifier.size(20.dp)) },
                             enabled = state.browsingActive && !state.loading,
                             onClick = { menuOpen = false; gotoOpen = true },
                         )
                         if (state.terminalPath.isNotBlank()) {
-                            DropdownMenuItem(
+                            MenuItem(
                                 text = { Text(stringResource(R.string.files_from_terminal)) },
                                 leadingIcon = { Icon(MokeIcons.Terminal, null, Modifier.size(20.dp)) },
                                 enabled = state.browsingActive && !state.loading,
                                 onClick = { menuOpen = false; onNavigate(state.terminalPath, origin) },
                             )
                         }
-                        MenuGap()
+                        MenuLine()
                         MenuChoice(showHidden, onClick = { menuOpen = false; onShowHidden(!showHidden) }) { Text(stringResource(R.string.files_show_hidden)) }
-                        MenuGap()
+                        MenuLine()
                         listOf(
                             FilesSort.NAME to R.string.files_sort_name, FilesSort.TIME to R.string.files_sort_time, FilesSort.SIZE to R.string.files_sort_size,
                         ).forEach { (by, label) ->
                             MenuChoice(by == sort, onClick = { menuOpen = false; onSort(by) }) { Text(stringResource(label)) }
                         }
-                        MenuGap()
+                        MenuLine()
                         if (tasks.isNotEmpty()) {
-                            DropdownMenuItem(
+                            MenuItem(
                                 text = { Text(stringResource(R.string.files_transfers)) },
                                 leadingIcon = { Icon(MokeIcons.SwapVert, null, Modifier.size(20.dp)) },
                                 onClick = { menuOpen = false; showQueue = true },
                             )
                         }
-                        DropdownMenuItem(
+                        MenuItem(
                             text = { Text(stringResource(R.string.files_change_download_dir)) },
                             leadingIcon = { Icon(MokeIcons.Download, null, Modifier.size(20.dp)) },
                             onClick = { menuOpen = false; onPickDownloadDir() },
@@ -401,7 +398,7 @@ fun FilesScreen(
                         if (state.loading && state.path.isBlank()) {
                             Text(
                                 stringResource(R.string.files_connecting),
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -491,7 +488,7 @@ fun FilesScreen(
                             else -> recoveryNotice?.discarded?.let { stringResource(R.string.transfer_store_skipped, it) }
                                 ?: stringResource(R.string.transfer_store_reset)
                         },
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.weight(1f),
                     )
                     if (!showRecovery) TextButton(onClick = onRetryStorage) { Text(stringResource(R.string.action_retry)) }
@@ -899,14 +896,14 @@ private fun Crumbs(path: String, onNavigate: (String) -> Unit) {
             if (i > 1) {
                 Text(
                     "/",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 2.dp),
                 )
             }
             Text(
                 label,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodyMedium,
                 // 当前目录用正文墨色加粗，可点的上级目录用说明字色。
                 color = if (target == path) MaterialTheme.colorScheme.onSurface
                 else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -955,7 +952,7 @@ private fun EntryRow(
             if (subtitle.isNotBlank()) {
                 Text(
                     subtitle,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     lineHeight = 17.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -965,7 +962,7 @@ private fun EntryRow(
         }
         columns?.toList()?.zip(listOf(90.dp, 120.dp))?.forEach { (text, width) ->
             Text(
-                text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = androidx.compose.ui.text.style.TextAlign.End, maxLines = 1, modifier = Modifier.width(width),
             )
         }
@@ -1008,10 +1005,10 @@ private fun EntrySheet(entry: RemoteEntry, actions: List<List<EntryAction>>, onD
 private fun EntryMenu(open: Boolean, actions: () -> List<List<EntryAction>>, onDismiss: () -> Unit) {
     MokeDropdownMenu(expanded = open, onDismissRequest = onDismiss) {
         if (open) actions().forEachIndexed { index, group ->
-            if (index > 0) MenuGap()
+            if (index > 0) MenuLine()
             group.forEach { action ->
                 val color = if (action.danger) MaterialTheme.colorScheme.error else Color.Unspecified
-                DropdownMenuItem(
+                MenuItem(
                     text = { Text(stringResource(action.label), color = color) },
                     leadingIcon = { Icon(action.icon, contentDescription = null, Modifier.size(20.dp), tint = if (action.danger) color else LocalContentColor.current) },
                     onClick = action.run,
@@ -1051,14 +1048,14 @@ private fun TransferBar(
                     )
                     Text(
                         task.name,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
                     )
                     Text(
                         if (activeCount > 1) "$activeCount" else stateLabel(task),
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = if (task.state == TransferState.FAILED) MaterialTheme.colorScheme.error
                         else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1123,7 +1120,7 @@ private fun TransferQueueSheet(
                             RowGlyph(if (t.direction == com.briqt.moke.terminal.sftp.TransferDirection.UPLOAD) MokeIcons.Upload else MokeIcons.Download)
                             Text(
                                 t.name,
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.bodyLarge,
                                 maxLines = if (below) 2 else 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f).padding(start = 14.dp),
@@ -1142,7 +1139,7 @@ private fun TransferQueueSheet(
                                 append(" · ")
                                 append(stateLabel(t))
                             },
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(start = 34.dp),
                         )
@@ -1150,7 +1147,7 @@ private fun TransferQueueSheet(
                         if (t.error.isNotBlank()) {
                             Text(
                                 t.error,
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.error,
                                 modifier = Modifier.padding(start = 34.dp),
                             )

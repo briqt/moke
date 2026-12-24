@@ -71,7 +71,7 @@ fun SessionTitleDialog(
                 )
                 Text(
                     stringResource(R.string.session_title_fields_hint),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -105,8 +105,7 @@ private fun SessionTitleField(
             onValueChange = onValueChange,
             singleLine = true,
             label = { Text(label) },
-            textStyle = MaterialTheme.typography.bodyMedium,
-            supportingText = {
+                supportingText = {
                 Text(stringResource(
                     if (value.isBlank()) R.string.session_title_automatic else R.string.session_title_custom_automatic,
                     automaticValue,

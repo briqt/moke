@@ -1,19 +1,14 @@
 package com.briqt.moke.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenu
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Text
@@ -24,13 +19,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.briqt.moke.ui.theme.MokeIcons
-import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.mokeMenuBorder
 
 /** 富下拉项：不止 name，还带副标题 / 标签 / 状态 / 前导（色块或图标）。 */
@@ -154,7 +145,7 @@ fun EditableDropdownField(
                 border = mokeMenuBorder(),
             ) {
                 suggestions.forEach { opt ->
-                    DropdownMenuItem(
+                    MenuItem(
                         text = { Text(opt) },
                         onClick = { onValueChange(opt); expanded = false },
                     )
@@ -185,13 +176,13 @@ internal fun OptionRow(opt: DropdownOption, selected: Boolean = false) {
             when {
                 opt.subtitle != null -> Text(
                     opt.subtitle,
-                    fontSize = 12.sp,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
         if (opt.status != null) {
-            Text(opt.status, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(opt.status, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

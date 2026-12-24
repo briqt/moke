@@ -222,7 +222,7 @@ fun ExtraKeysSettingsScreen(
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
-            CompositionLocalProvider(LocalTextStyle provides MaterialTheme.typography.bodyMedium) {
+            CompositionLocalProvider(LocalTextStyle provides MaterialTheme.typography.bodyLarge) {
                 Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                     if (!pinPreview) {
                         // Too short to pin: same full width as the terminal bar, scrolling away with the settings.
@@ -929,7 +929,7 @@ private fun BuiltinKeyGridPicker(
         // 面板与输入辅助动作（更多按键 / 文本）：点按与上滑均可选
         Text(
             stringResource(R.string.extra_keys_section_tools),
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Row(
@@ -957,7 +957,7 @@ private fun BuiltinKeyGridPicker(
             if (ids.isNotEmpty()) {
                 Text(
                     stringResource(titleRes),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1028,7 +1028,7 @@ private fun ComboKeyBuilder(
             )
             Text(
                 stringResource(R.string.extra_keys_combo_sends, encodedPreview),
-                fontSize = 11.sp,
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 2.dp),
             )
@@ -1045,7 +1045,7 @@ private fun ComboKeyBuilder(
             val isCustomCtrlPrefix = presets.none { it.second == prefix }
             Text(
                 stringResource(R.string.extra_keys_combo_step1),
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             FlowRow(
@@ -1098,7 +1098,7 @@ private fun ComboKeyBuilder(
 
         Text(
             stringResource(if (isTwoStep) R.string.extra_keys_combo_step2 else R.string.extra_keys_combo_modifiers),
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1131,7 +1131,7 @@ private fun ComboKeyBuilder(
         if (!isTwoStep) {
             Text(
                 stringResource(R.string.extra_keys_combo_target),
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -1363,7 +1363,7 @@ private fun ChoiceChipButton(
         ) {
             Text(
                 text,
-                fontSize = 13.sp,
+                style = MaterialTheme.typography.labelLarge,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
             )

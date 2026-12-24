@@ -92,18 +92,23 @@ private val MokeMaterialShapes = Shapes(
  * One size below Material's own, which suits a tool more than a reading app: a row is 15 with 13 under it, a page's
  * title 18, a dialog's 17. Letters stand closer than by default, which is set for Latin and too loose for Chinese.
  */
+/**
+ * The five sizes of Material, a step smaller: 22, 16, 14, 12 and 11 are 18, 15, 13, 12 and 11 here. Every role keeps its
+ * meaning, so that a component of Material has the size that ours have: the title of a page is large, what a row, a field
+ * or a dialog is called is 15, what explains it is 13. Nothing sets a size of its own but the keys and the terminal.
+ */
 private val MokeTypography: Typography = Typography().let { t ->
     fun TextStyle.set(size: Int, line: Int, weight: FontWeight = FontWeight.Normal) =
         copy(fontSize = size.sp, lineHeight = line.sp, fontWeight = weight, letterSpacing = 0.1.sp)
     t.copy(
-        headlineSmall = t.headlineSmall.set(20, 28, FontWeight.SemiBold),
+        headlineSmall = t.headlineSmall.set(18, 24, FontWeight.SemiBold),
         titleLarge = t.titleLarge.set(18, 24, FontWeight.SemiBold),
-        titleMedium = t.titleMedium.set(17, 24, FontWeight.SemiBold),
-        titleSmall = t.titleSmall.set(16, 22, FontWeight.SemiBold),
+        titleMedium = t.titleMedium.set(15, 22, FontWeight.SemiBold),
+        titleSmall = t.titleSmall.set(13, 19, FontWeight.SemiBold),
         bodyLarge = t.bodyLarge.set(15, 22),
-        bodyMedium = t.bodyMedium.set(14, 21),
-        bodySmall = t.bodySmall.set(13, 19),
-        labelLarge = t.labelLarge.set(14, 20, FontWeight.Medium),
+        bodyMedium = t.bodyMedium.set(13, 19),
+        bodySmall = t.bodySmall.set(12, 17),
+        labelLarge = t.labelLarge.set(13, 19, FontWeight.Medium),
         labelMedium = t.labelMedium.set(12, 16, FontWeight.Medium),
         labelSmall = t.labelSmall.set(11, 15, FontWeight.Medium),
     )

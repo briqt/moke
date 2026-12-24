@@ -24,12 +24,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.SheetValue
@@ -48,7 +46,6 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -375,7 +372,7 @@ private fun TmuxSessionRow(
             .padding(start = RowPad),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RowGlyph(MokeIcons.Tmux)
+        RowGlyph(MokeIcons.DashboardFill)
         Column(
             Modifier.weight(1f).heightIn(min = 56.dp).padding(vertical = 6.dp, horizontal = 14.dp),
             verticalArrangement = Arrangement.Center,
@@ -391,9 +388,9 @@ private fun TmuxSessionRow(
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (current) Text(stringResource(R.string.tmux_current), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.extra.ok)
                 Text(pluralStringResource(R.plurals.tmux_windows, session.windows, session.windows),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(pluralStringResource(R.plurals.tmux_clients, session.clients, session.clients),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         // 打开中：在本行末尾转圈（占「更多」按钮的位置，行高不变）。
@@ -421,26 +418,26 @@ private fun TmuxSessionRow(
                     }
                     Text(frozen.selection.session.name, style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-                    DropdownMenuItem(
+                    MenuItem(
                         text = { Text(stringResource(R.string.tmux_rename)) },
                         leadingIcon = { Icon(MokeIcons.Edit, contentDescription = null) },
                         enabled = menu.canManage,
                         onClick = { choose(onRename) },
                     )
-                    DropdownMenuItem(
+                    MenuItem(
                         text = { Text(stringResource(R.string.tmux_take_over)) },
                         leadingIcon = { Icon(MokeIcons.Login, contentDescription = null) },
                         enabled = menu.canTakeOver,
                         onClick = { choose { onConfirm(TmuxConfirmAction.TAKE_OVER, it) } },
                     )
-                    DropdownMenuItem(
+                    MenuItem(
                         text = { Text(stringResource(R.string.tmux_detach)) },
                         leadingIcon = { Icon(MokeIcons.LinkOff, contentDescription = null) },
                         enabled = menu.canDetach,
                         onClick = { choose { onConfirm(TmuxConfirmAction.DETACH, it) } },
                     )
-                    MenuGap()
-                    DropdownMenuItem(
+                    MenuLine()
+                    MenuItem(
                         text = { Text(stringResource(R.string.tmux_kill), color = MaterialTheme.colorScheme.error) },
                         leadingIcon = { Icon(MokeIcons.Close, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
                         enabled = menu.canManage,

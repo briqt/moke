@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -178,7 +177,7 @@ fun AppearanceScreen(
                             Icon(MokeIcons.MoreVert, contentDescription = stringResource(R.string.action_more))
                         }
                         MokeDropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
-                            DropdownMenuItem(
+                            MenuItem(
                                 text = { Text(stringResource(R.string.reset_default)) },
                                 leadingIcon = { Icon(MokeIcons.RestartAlt, contentDescription = null, modifier = Modifier.size(20.dp)) },
                                 onClick = {
@@ -200,7 +199,7 @@ fun AppearanceScreen(
         // 控制区分组：字体 → 排版 → 配色 → 光标。恢复默认收进顶栏 ⋮。
         // 用 bodyMedium 收敛正文/输入框字号，与外层列表页一致（进设置页不再明显变大）；间距/内边距也向列表页看齐。
         val controls: @Composable (Modifier) -> Unit = { controlsModifier ->
-            CompositionLocalProvider(LocalTextStyle provides MaterialTheme.typography.bodyMedium) {
+            CompositionLocalProvider(LocalTextStyle provides MaterialTheme.typography.bodyLarge) {
                 CenteredScrollColumn(
                     modifier = controlsModifier,
                     contentPadding = PaddingValues(bottom = padding.calculateBottomPadding()),

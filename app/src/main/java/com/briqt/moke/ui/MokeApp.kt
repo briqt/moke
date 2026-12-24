@@ -40,7 +40,6 @@ import com.briqt.moke.terminal.BackgroundKeepalive
 import com.briqt.moke.terminal.HostKeyChangePrompt
 import com.briqt.moke.terminal.HostKeyPrompt
 import com.briqt.moke.terminal.TailscaleSshAuth
-import kotlinx.coroutines.launch
 
 @Composable
 fun MokeApp(vm: MokeViewModel = viewModel()) {
@@ -462,14 +461,14 @@ private fun HostKeyConfirmDialog(
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 targetLabel.networkName?.let { networkName ->
-                    Text(networkName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(networkName, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 // 指纹用等宽字体单独一段：核对逐字符进行，混在正文里更容易看错。
                 Text(
                     text = listOf(request.keyType, request.fingerprint)
                         .filter { it.isNotBlank() }
                         .joinToString("\n"),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(top = 12.dp),
                 )
             }
@@ -505,22 +504,22 @@ private fun HostKeyChangedDialog(
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 targetLabel.networkName?.let { networkName ->
-                    Text(networkName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(networkName, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Text(
                     stringResource(R.string.hostkey_changed_saved),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 12.dp),
                 )
-                Text(request.saved, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                Text(request.saved, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
                 Text(
                     stringResource(R.string.hostkey_changed_current),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 12.dp),
                 )
-                Text(request.current, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                Text(request.current, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
                 Text(
                     stringResource(R.string.hostkey_changed_ask),
                     style = MaterialTheme.typography.bodyMedium,

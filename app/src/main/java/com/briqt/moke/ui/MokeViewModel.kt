@@ -8,16 +8,12 @@ import androidx.lifecycle.viewModelScope
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
 import com.briqt.moke.localized
-import com.briqt.moke.terminal.sftp.EnqueueResult
-import com.briqt.moke.terminal.sftp.FileOrigin
 import com.briqt.moke.terminal.sftp.TransferTask
-import com.briqt.moke.terminal.sftp.fileRoute
 import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.KeySummary
 import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.summaries
 import com.briqt.moke.data.summary
-import com.briqt.moke.data.readyItems
 import com.briqt.moke.data.Host
 import com.briqt.moke.terminal.HostKeyChangePrompt
 import com.briqt.moke.terminal.HostKeyPrompt
@@ -55,7 +51,6 @@ import com.briqt.moke.net.connectFailureText
 import com.briqt.moke.net.failure
 import com.briqt.moke.net.networkRecovery
 import com.briqt.moke.net.settledConnectCheck
-import com.briqt.moke.net.NetworkManager
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.net.recovery
@@ -79,8 +74,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow

@@ -10,7 +10,6 @@ import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
@@ -29,7 +28,6 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectable
@@ -37,8 +35,9 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -58,13 +57,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathOperation
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
@@ -82,7 +75,6 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import com.briqt.moke.ui.theme.LocalRaised
 import com.briqt.moke.ui.theme.MokeDimens
-import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.extra
 
@@ -132,7 +124,7 @@ internal fun <T> PanelTabs(labels: List<Triple<T, String, Int>>, selected: T, on
 internal fun PanelLine(label: AnnotatedString, modifier: Modifier = Modifier, actions: @Composable RowScope.() -> Unit = {}) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 20.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
-            label, modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            label, modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
         CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant) { actions() }
@@ -156,7 +148,7 @@ internal fun SheetTitle(title: String, detail: String = "", spoken: String = det
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
             if (detail.isNotEmpty()) Text(
-                detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1, overflow = TextOverflow.MiddleEllipsis, modifier = Modifier.clearAndSetSemantics { contentDescription = spoken },
             )
         }
@@ -287,25 +279,16 @@ internal fun BlurBehind(dim: Boolean = true) {
     }
 }
 
-/** Cuts a menu in two, each with small corners where it was cut. */
+/** What can be done, in the size of a row: a menu is a list as well. */
 @Composable
-internal fun MenuGap() {
-    val line = MaterialTheme.colorScheme.outlineVariant
-    Box(Modifier.padding(vertical = 4.dp).fillMaxWidth().height(2.dp).drawBehind {
-        val r = 4.dp.toPx()
-        val w = size.width
-        // Where the group above ends and the one below begins, rounded towards each.
-        val edges = listOf(0f to -r, size.height to r).map { (y, away) ->
-            Path().apply {
-                moveTo(0f, y + away); quadraticTo(0f, y, r, y)
-                lineTo(w - r, y); quadraticTo(w, y, w, y + away)
-            }
-        }
-        val gap = Path().apply {
-            addRect(Rect(0f, -r, w, size.height + r))
-            for (edge in edges) op(this, Path().apply { addPath(edge); close() }, PathOperation.Difference)
-        }
-        drawPath(gap, Color.Black, blendMode = BlendMode.Clear)
-        edges.forEach { drawPath(it, line, style = Stroke(1.dp.toPx())) }
-    })
-}
+internal fun MenuItem(
+    text: @Composable () -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    leadingIcon: @Composable (() -> Unit)? = null,
+    enabled: Boolean = true,
+) = DropdownMenuItem({ ProvideTextStyle(MaterialTheme.typography.bodyLarge, text) }, onClick, modifier, leadingIcon, enabled = enabled)
+
+/** Between the groups of a menu. The line of a page would not be seen on the ground of a menu. */
+@Composable
+internal fun MenuLine() = HorizontalDivider(Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = .12f))

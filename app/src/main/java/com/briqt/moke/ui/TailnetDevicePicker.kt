@@ -138,14 +138,14 @@ internal fun TailnetDevicePicker(
                     when {
                         failure != null -> Column {
                             InfoNote((failure as? NetworkException)?.describe(context) ?: stringResource(R.string.tailnet_devices_error), error = true)
-                            if (!devices.isNullOrEmpty()) Text(stringResource(R.string.tailnet_devices_stale), style = MaterialTheme.typography.bodySmall)
+                            if (!devices.isNullOrEmpty()) Text(stringResource(R.string.tailnet_devices_stale), style = MaterialTheme.typography.bodyMedium)
                             TextButton(onClick = { if (canOpenNetwork) onOpenNetwork() else revision++ }) {
                                 Text(stringResource(if (canOpenNetwork) recoveryActionLabel(recovery!!.kind) else R.string.action_retry))
                             }
                         }
-                        loading -> Text(stringResource(R.string.tailnet_devices_loading), style = MaterialTheme.typography.bodySmall,
+                        loading -> Text(stringResource(R.string.tailnet_devices_loading), style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        else -> Text(stringResource(R.string.tailnet_devices_scope), style = MaterialTheme.typography.bodySmall,
+                        else -> Text(stringResource(R.string.tailnet_devices_scope), style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }

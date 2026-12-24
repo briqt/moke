@@ -1,8 +1,6 @@
 package com.briqt.moke.ui
 
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -121,10 +119,10 @@ fun FontsScreen(
                             Text(stringResource(if (importing) R.string.font_importing else R.string.font_upload), Modifier.padding(start = 8.dp))
                         }
                         if (importError != null) {
-                            Text(importError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                            Text(importError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                         }
                         if (importSuccess != null) {
-                            Text(stringResource(R.string.font_imported, importSuccess), color = MaterialTheme.extra.ok, style = MaterialTheme.typography.bodySmall)
+                            Text(stringResource(R.string.font_imported, importSuccess), color = MaterialTheme.extra.ok, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
                 }
@@ -200,8 +198,8 @@ private fun FontRow(
                         MenuChoice(isPrimary, onClick = { menu = false; onSetPrimary() }) { Text(stringResource(R.string.role_primary)) }
                         MenuChoice(isFallback, onClick = { menu = false; onSetFallback() }) { Text(stringResource(R.string.role_fallback)) }
                         if (!spec.bundled) {
-                            MenuGap()
-                            DropdownMenuItem(
+                            MenuLine()
+                            MenuItem(
                                 text = { Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error) },
                                 leadingIcon = { Icon(MokeIcons.Delete, null, Modifier.size(20.dp), MaterialTheme.colorScheme.error) },
                                 onClick = { menu = false; onDelete() },

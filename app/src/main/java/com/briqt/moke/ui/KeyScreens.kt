@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -117,12 +116,12 @@ fun KeysScreen(
                                 Icon(MokeIcons.Add, contentDescription = stringResource(R.string.action_add))
                             }
                             MokeDropdownMenu(expanded = addMenu, onDismissRequest = { addMenu = false }) {
-                                DropdownMenuItem(
+                                MenuItem(
                                     text = { Text(stringResource(R.string.key_action_generate)) },
                                     leadingIcon = { Icon(MokeIcons.Key, contentDescription = null, modifier = Modifier.size(20.dp)) },
                                     onClick = { addMenu = false; onAdd(KeyCreateMode.GENERATE) },
                                 )
-                                DropdownMenuItem(
+                                MenuItem(
                                     text = { Text(stringResource(R.string.key_action_import)) },
                                     leadingIcon = { Icon(MokeIcons.FolderOpen, contentDescription = null, modifier = Modifier.size(20.dp)) },
                                     onClick = { addMenu = false; onAdd(KeyCreateMode.IMPORT) },
@@ -186,7 +185,7 @@ fun KeysScreen(
                                     onDismissRequest = { menuFor = null },
                                 ) {
                                     if (entry.publicKey.isNotBlank()) {
-                                        DropdownMenuItem(
+                                        MenuItem(
                                             text = { Text(stringResource(R.string.key_copy_public)) },
                                             leadingIcon = { Icon(MokeIcons.ContentCopy, contentDescription = null, modifier = Modifier.size(20.dp)) },
                                             onClick = {
@@ -195,7 +194,7 @@ fun KeysScreen(
                                             },
                                         )
                                     }
-                                    DropdownMenuItem(
+                                    MenuItem(
                                         text = { Text(stringResource(R.string.host_edit)) },
                                         leadingIcon = { Icon(MokeIcons.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
                                         onClick = {
@@ -203,8 +202,8 @@ fun KeysScreen(
                                             onOpen(entry)
                                         },
                                     )
-                                    MenuGap()
-                                    DropdownMenuItem(
+                                    MenuLine()
+                                    MenuItem(
                                         text = { Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error) },
                                         leadingIcon = { Icon(MokeIcons.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp)) },
                                         onClick = {
@@ -790,7 +789,7 @@ private fun KeyMetadataSummary(
                 if (entry.fingerprint.isNotBlank()) {
                     Text(
                         entry.fingerprint,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -812,7 +811,7 @@ private fun KeyMetadataSummary(
                     )
                     Text(
                         entry.publicKey,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,

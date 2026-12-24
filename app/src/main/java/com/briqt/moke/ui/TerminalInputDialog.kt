@@ -1,25 +1,19 @@
 package com.briqt.moke.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
 import com.briqt.moke.data.KeyboardMode
@@ -68,9 +62,9 @@ internal fun TerminalInputDialog(
 @Composable
 private fun <T> InputChoice(title: Int, options: List<T>, chosen: T, label: (T) -> Int, note: String?, onPick: (T) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(stringResource(title), style = MaterialTheme.typography.bodySmall)
+        Text(stringResource(title), style = MaterialTheme.typography.bodyMedium)
         MokeSegmentedChoices(options.map { stringResource(label(it)) }, options.indexOf(chosen), { onPick(options[it]) })
-        if (note != null) Text(note, style = MaterialTheme.typography.bodySmall)
+        if (note != null) Text(note, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
