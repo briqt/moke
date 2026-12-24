@@ -7,13 +7,11 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -43,6 +42,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -126,8 +126,7 @@ fun DiagnosticsScreen(
     ) { padding ->
         CenteredScrollColumn(
             contentPadding = padding,
-            innerPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = if (selected != null) Arrangement.spacedBy(12.dp) else Arrangement.Top,
         ) {
             val uploaderConfigured = remember { CrashUploader.isConfigured() }
             if (selected != null) {
@@ -140,15 +139,17 @@ fun DiagnosticsScreen(
                     stringResource(if (uploaderConfigured) R.string.diag_privacy_note else R.string.diag_privacy_note_offline),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = RowPad),
                 )
 
                 FlowRow(
                     itemVerticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = RowPad),
                 ) {
                     MokeBadge(
                         text = crashKindLabel(selected.kind),
-                        color = if (selected.kind == CrashKind.LMK) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (selected.uploaded) {
                         MokeBadge(
@@ -189,7 +190,7 @@ fun DiagnosticsScreen(
                             }
                         },
                         enabled = uploadingReportId == null && !selected.uploaded,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
                     ) {
                         if (isUploadingThis) {
                             CircularProgressIndicator(
@@ -219,9 +220,10 @@ fun DiagnosticsScreen(
                     Surface(
                         shape = MokeShapes.card,
                         color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(horizontal = 6.dp)
+                            .clip(MokeShapes.card)
                             .clickable {
                                 try {
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -229,12 +231,13 @@ fun DiagnosticsScreen(
                                     Toast.makeText(context, R.string.diag_id_copied, Toast.LENGTH_SHORT).show()
                                 } catch (_: Throwable) {
                                 }
-                            },
+                            }
+                            .heightIn(min = 48.dp),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         ) {
                             Icon(
                                 MokeIcons.ContentCopy,
@@ -257,13 +260,14 @@ fun DiagnosticsScreen(
                         msg,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(horizontal = RowPad),
                     )
                 }
 
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
                 ) {
                     val share = if (largeText()) Modifier.fillMaxWidth() else Modifier.weight(1f)
                     MokeButton(tonal = true, onClick = {
@@ -296,10 +300,9 @@ fun DiagnosticsScreen(
                 }
 
                 Surface(
-                    shape = MokeShapes.card,
+                    shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
                 ) {
                     SelectionContainer {
                         Text(
@@ -310,103 +313,56 @@ fun DiagnosticsScreen(
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier
                                 .horizontalScroll(rememberScrollState())
-                                .padding(12.dp),
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
                         )
                     }
                 }
             } else if (reports.isEmpty()) {
-                Surface(
-                    shape = MokeShapes.card,
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.fillMaxWidth(),
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = RowPad, vertical = 12.dp),
                 ) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(16.dp),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Icon(
-                                MokeIcons.BugReport,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                stringResource(R.string.diag_empty_title),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Medium,
-                            )
-                        }
+                        RowGlyph(MokeIcons.BugReport)
                         Text(
-                            stringResource(R.string.diag_empty_body),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            stringResource(R.string.diag_empty_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    Text(
+                        stringResource(R.string.diag_empty_body),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                SettingsGroup {
+                    reports.forEach { report ->
+                        ListRow(
+                            mark = { RowGlyph(MokeIcons.BugReport) },
+                            title = crashKindLabel(report.kind),
+                            subtitle = dataText("${report.createdAt} · v${report.appVersion}"),
+                            onClick = { selectedId = report.reportId },
+                            trailing = {
+                                if (report.uploaded) {
+                                    MokeBadge(
+                                        text = stringResource(R.string.diag_sent),
+                                        color = MaterialTheme.extra.ok,
+                                        modifier = Modifier.padding(end = 12.dp),
+                                    )
+                                }
+                            },
                         )
                     }
                 }
-            } else {
-                Text(
+                RowsNote(
                     stringResource(if (uploaderConfigured) R.string.diag_privacy_note else R.string.diag_privacy_note_offline),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    Modifier.padding(top = 8.dp),
                 )
-                SettingsGroup {
-                    reports.forEach { report ->
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { selectedId = report.reportId },
-                        ) {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 60.dp)
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                            ) {
-                                FlowRow(
-                                    itemVerticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    MokeBadge(
-                                        text = crashKindLabel(report.kind),
-                                        color = if (report.kind == CrashKind.LMK) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
-                                    )
-                                    if (report.uploaded) {
-                                        MokeBadge(
-                                            text = stringResource(R.string.diag_sent),
-                                            color = MaterialTheme.extra.ok,
-                                        )
-                                    }
-                                    Spacer(Modifier.weight(1f))
-                                    Text(
-                                        report.createdAt,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = MokeMono,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Text(
-                                    report.summary.ifBlank { crashKindLabel(report.kind) },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    "v${report.appVersion} · ${report.uploadedId ?: report.fingerprint}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = MokeMono,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
             }
         }
     }

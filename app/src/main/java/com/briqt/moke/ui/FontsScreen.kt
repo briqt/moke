@@ -1,5 +1,7 @@
 package com.briqt.moke.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
@@ -40,6 +42,7 @@ import com.briqt.moke.terminal.FontSpec
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeMono
+import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.extra
 
 private fun fmtSize(bytes: Long): String = when {
@@ -193,8 +196,12 @@ private fun FontRow(
             maxLines = 2,
             onClick = { if (installed) menu = true else if (state !is FontInstallState.Downloading) onDownload() },
         ) {
-            if (isPrimary) MokeBadge(stringResource(R.string.role_primary), MaterialTheme.colorScheme.onSurfaceVariant)
-            if (isFallback) MokeBadge(stringResource(R.string.role_fallback), MaterialTheme.colorScheme.onSurfaceVariant)
+            if (isPrimary || isFallback) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (isPrimary) MokeBadge(stringResource(R.string.role_primary), MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (isFallback) MokeBadge(stringResource(R.string.role_fallback), MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             when (state) {
                 is FontInstallState.Downloading -> CircularProgressIndicator(progress = { state.progress }, Modifier.padding(horizontal = 14.dp).size(20.dp), strokeWidth = 2.dp)
                 FontInstallState.Installed -> Box {
@@ -212,10 +219,15 @@ private fun FontRow(
                         }
                     }
                 }
-                else -> IconButton(onClick = onDownload) {
-                    Icon(if (state is FontInstallState.Failed) MokeIcons.Refresh else MokeIcons.Download,
-                        contentDescription = stringResource(if (state is FontInstallState.Failed) R.string.action_retry else R.string.font_download),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                else -> {
+                    val downloadAction = stringResource(if (state is FontInstallState.Failed) R.string.action_retry else R.string.font_download)
+                    IconButton(onClick = onDownload) {
+                        Icon(
+                            if (state is FontInstallState.Failed) MokeIcons.Refresh else MokeIcons.Download,
+                            contentDescription = stringResource(R.string.action_of, spec.name, downloadAction),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
@@ -228,6 +240,10 @@ private fun RoleItem(label: Int, chosen: Boolean, onClick: () -> Unit) {
         text = { Text(stringResource(label)) },
         leadingIcon = { if (chosen) Icon(MokeIcons.Check, null, Modifier.size(20.dp)) else Box(Modifier.size(20.dp)) },
         onClick = onClick,
-        modifier = Modifier.semantics { selected = chosen },
+        modifier = Modifier
+            .padding(horizontal = 4.dp)
+            .clip(MokeShapes.control)
+            .background(if (chosen) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+            .semantics { selected = chosen },
     )
 }

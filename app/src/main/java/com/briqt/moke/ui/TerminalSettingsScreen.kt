@@ -66,7 +66,6 @@ fun TerminalSettingsScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var kbDialog by remember { mutableStateOf(false) }
     val extraKeyConfig = remember(extraKeysLayout) { ExtraKeyLayout.parseConfig(extraKeysLayout) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var pendingEnableAlerts by rememberSaveable { mutableStateOf(false) }
@@ -174,11 +173,20 @@ fun TerminalSettingsScreen(
         ) {
             SectionHeader(stringResource(R.string.section_input_scrolling))
             SettingsGroup {
-                NavRow(
-                    MokeIcons.KeyboardAlt,
-                    stringResource(R.string.keyboard_mode),
-                    stringResource(keyboardModeLabel(keyboardMode)),
-                    onClick = { kbDialog = true },
+                DropdownSettingRow(
+                    icon = MokeIcons.KeyboardAlt,
+                    title = stringResource(R.string.keyboard_mode),
+                    options = KeyboardMode.entries.map { m ->
+                        DropdownOption(
+                            id = m.name,
+                            title = stringResource(keyboardModeLabel(m)),
+                            subtitle = stringResource(keyboardModeDesc(m)),
+                        )
+                    },
+                    selectedId = keyboardMode.name,
+                    onSelect = { name ->
+                        KeyboardMode.entries.firstOrNull { it.name == name }?.let(onKeyboardMode)
+                    },
                 )
                 NavRow(
                     MokeIcons.Keyboard,
@@ -286,13 +294,5 @@ fun TerminalSettingsScreen(
                 )
             }
         }
-    }
-
-    if (kbDialog) {
-        KeyboardModeDialog(
-            current = keyboardMode,
-            onPick = { onKeyboardMode(it); kbDialog = false },
-            onDismiss = { kbDialog = false },
-        )
     }
 }

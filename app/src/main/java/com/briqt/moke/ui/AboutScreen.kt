@@ -157,10 +157,10 @@ fun AboutScreen(
                     onClick = onOpenDiagnostics,
                 )
 
-                NavRow(
-                    MokeIcons.Code,
-                    stringResource(R.string.github_repo),
-                    REPO_LABEL,
+                ListRow(
+                    mark = { RowGlyph(MokeIcons.Code) },
+                    title = stringResource(R.string.github_repo),
+                    subtitle = dataText(REPO_LABEL),
                     onClick = {
                         runCatching {
                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(UpdateChecker.REPO_URL)))

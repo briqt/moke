@@ -1,13 +1,16 @@
 package com.briqt.moke.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -17,19 +20,22 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeIcons
+import com.briqt.moke.ui.theme.MokeShapes
 import java.io.IOException
 import java.io.InputStream
 import kotlinx.coroutines.Dispatchers
@@ -109,11 +115,14 @@ fun LicensesScreen(onBack: () -> Unit) {
         },
     ) { padding ->
         val modifier = Modifier.fillMaxSize().padding(padding)
-        val contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)
         val notice = selected
         if (notice != null) {
             val paragraphs = remember(notice) { noticeParagraphs(notice.text) }
-            LazyColumn(modifier, contentPadding = contentPadding, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            LazyColumn(
+                modifier,
+                contentPadding = PaddingValues(start = RowSide + RowPad, end = RowSide + RowPad, top = 8.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 item {
                     CenteredItem {
                         Text(notice.names, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
@@ -129,28 +138,38 @@ fun LicensesScreen(onBack: () -> Unit) {
             LazyColumn(
                 modifier,
                 state = listState,
-                contentPadding = contentPadding,
+                contentPadding = RowsPadding,
             ) {
                 item {
                     CenteredItem {
-                        Text(
-                            stringResource(R.string.licenses_body),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        RowsNote(stringResource(R.string.licenses_body))
                     }
                 }
                 groups.forEach { (title, notices) ->
                     item {
-                        CenteredItem { SectionHeader(stringResource(title), Modifier.padding(bottom = 6.dp), topPadding = 12.dp) }
+                        CenteredItem { SectionHeader(stringResource(title)) }
                     }
                     if (notices.isEmpty()) item {
-                        CenteredItem { InfoNote(stringResource(R.string.licenses_unreadable), error = true) }
+                        CenteredItem { InfoNote(stringResource(R.string.licenses_unreadable), Modifier.padding(horizontal = RowPad), error = true) }
                     }
-                    itemsIndexed(notices) { i, row ->
+                    items(notices) { row ->
                         CenteredItem {
-                            CompositionLocalProvider(LocalRowPosition provides RowPosition(i, notices.size)) {
-                                ListRow({ RowGlyph(MokeIcons.Description) }, row.names, subtitle = null, onClick = { selected = row }, maxLines = 2)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(MokeShapes.card)
+                                    .clickable { selected = row }
+                                    .heightIn(min = 48.dp)
+                                    .padding(horizontal = RowPad, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    row.names,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }
