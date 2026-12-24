@@ -18,6 +18,7 @@ import com.briqt.moke.R
 import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.ListState
 import com.briqt.moke.data.NetworkKind
+import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.summary
 import com.briqt.moke.net.NetworkRecovery
 import kotlinx.coroutines.CancellationException
@@ -32,6 +33,9 @@ import kotlinx.coroutines.launch
 internal class AppPages(val vm: MokeViewModel, val nav: Navigator, private val scope: CoroutineScope, private val lifecycle: LifecycleOwner) {
     var pending by mutableStateOf<Set<String>>(emptySet())
         private set
+
+    /** The network that is shown over an open document, which keeps its draft underneath. */
+    var networkOver by mutableStateOf<NetworkSummary?>(null)
 
     /** The visit of a terminal whose keyboard was put away for something that covers it, and comes back after that. */
     var keyboardAway by mutableStateOf<Any?>(null)

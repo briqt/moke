@@ -27,18 +27,19 @@ class ViewerAppearanceTest {
     }
 
     @Test
-    fun `default xterm and monochrome owl schemes fall back to built-in viewer palette`() {
+    fun `both defaults and the monochrome owl scheme fall back to the built-in viewer palette`() {
         assertNull(resolveViewerCodePalette(null))
         assertNull(resolveViewerCodePalette(""))
         assertNull(resolveViewerCodePalette(TerminalThemes.DEFAULT_ID))
+        assertNull(resolveViewerCodePalette(TerminalThemes.inTone(TerminalThemes.DEFAULT_LIGHT_ID, "paper")))
         assertNull(resolveViewerCodePalette("owl"))
         assertNull(resolveViewerCodePalette("nonexistent_scheme"))
     }
 
     @Test
-    fun `all 19 curated terminal color schemes produce distinct legible syntax and gutter colors`() {
-        val curated = TerminalThemes.all.filter { it.id != TerminalThemes.DEFAULT_ID && it.id != "owl" }
-        assertEquals(19, curated.size)
+    fun `all 18 curated terminal color schemes produce distinct legible syntax and gutter colors`() {
+        val curated = TerminalThemes.all.filter { it.id != TerminalThemes.DEFAULT_ID && it.id != TerminalThemes.DEFAULT_LIGHT_ID && it.id != "owl" }
+        assertEquals(18, curated.size)
 
         for (scheme in curated) {
             val palette = resolveViewerCodePalette(scheme.id)

@@ -80,7 +80,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
     val shareUpload by vm.shareUpload.collectAsState()
     // Queued until editing finishes, instead of discarding a draft or an unsaved file.
     val editing = screen is Screen.Edit || screen is Screen.NetworkEdit || screen is Screen.KeyEdit || screen is Screen.SyncSetup ||
-        screen is Screen.FileViewer && vm.files(screen.place).viewer.collectAsState().value.let { it.unsaved || it.saving }
+        app.networkOver != null || screen is Screen.FileViewer && vm.files(screen.place).viewer.collectAsState().value.let { it.unsaved || it.saving }
     LaunchedEffect(openSessionsRequest, screen, editing) {
         val request = openSessionsRequest ?: return@LaunchedEffect
         if (editing) return@LaunchedEffect
@@ -220,6 +220,14 @@ private fun KeepFiles(vm: MokeViewModel, nav: Navigator, arrangement: PaneLayout
             }
         }
     }
+    // Coming back to a list whose connection ended for a login, or whose host leads elsewhere by now.
+    val listed = when {
+        screen is Screen.Files -> FilesPlace.OfHost(screen.hostId)
+        panel -> FilesPlace.OfSession(checkNotNull(session))
+        arrangement.filesList -> (screen as? Screen.FileViewer)?.place
+        else -> null
+    }
+    LaunchedEffect(listed, screen) { listed?.let { vm.files(it).reconnect() } }
     val host = hostFiles(screen)?.hostId
     DisposableEffect(host) { onDispose { if (host != null) vm.closeFiles(FilesPlace.OfHost(host)) } }
 }

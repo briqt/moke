@@ -79,19 +79,48 @@ class ResourceConsistencyTest {
         assertThrows(IllegalArgumentException::class.java) { parseFiles(listOf(first, first)) }
     }
 
-    @Test fun `Chinese and default resources have matching keys and parameter signatures`() {
-        val root = listOf(File("src/main/res"), File("app/src/main/res")).firstOrNull { File(it, "values/strings.xml").isFile }
-            ?: error("Cannot locate application resources")
-        val english = parseFiles(File(root, "values").listFiles().orEmpty().filter { it.extension == "xml" }.map { it.readText() })
-        val chinese = parseFiles(File(root, "values-zh").listFiles().orEmpty().filter { it.extension == "xml" }.map { it.readText() })
-        assertEquals("Resource keys differ", english.keys, chinese.keys)
-        for ((key, translated) in chinese) {
-            val original = english.getValue(key)
-            for ((variant, text) in translated.values) {
-                val reference = original.values[variant] ?: if (original.type == "plurals") original.values.getValue("other") else error("Missing $key/$variant")
-                assertEquals("Placeholder mismatch: $key/$variant", signature(reference), signature(text))
+    /** The directory and the plural forms of each language, which Android picks from by the rules of that language. */
+    private val translations = mapOf(
+        "zh" to setOf("other"), "b+zh+Hant" to setOf("other"), "ja" to setOf("other"), "ko" to setOf("other"), "in" to setOf("other"),
+        "de" to setOf("one", "other"), "tr" to setOf("one", "other"),
+        "es" to setOf("one", "many", "other"), "pt" to setOf("one", "many", "other"), "fr" to setOf("one", "many", "other"), "it" to setOf("one", "many", "other"),
+        "ru" to setOf("one", "few", "many", "other"), "pl" to setOf("one", "few", "many", "other"),
+    )
+    private val root = listOf(File("src/main/res"), File("app/src/main/res")).firstOrNull { File(it, "values/strings.xml").isFile }
+        ?: error("Cannot locate application resources")
+    private fun language(directory: String) =
+        parseFiles(File(root, directory).listFiles().orEmpty().filter { it.extension == "xml" }.map { it.readText() })
+
+    @Test fun `every language that can be chosen has its resources`() {
+        val directories = root.list().orEmpty().filter { File(root, "$it/strings.xml").isFile }.map { it.removePrefix("values").removePrefix("-") }.toSet()
+        assertEquals(translations.keys + "", directories)
+        assertEquals(directories.size, Language.entries.size)
+    }
+
+    @Test fun `every language has the same keys, parameters and its own plural forms`() {
+        val english = language("values")
+        for ((tag, quantities) in translations) {
+            val translated = language("values-$tag")
+            assertEquals("Resource keys differ: $tag", english.keys, translated.keys)
+            for ((key, text) in translated) {
+                val original = english.getValue(key)
+                if (text.type == "plurals") assertEquals("Plural forms: $tag $key", quantities, text.values.keys)
+                for ((variant, value) in text.values) {
+                    val reference = signature(original.values[variant] ?: original.values.getValue(if (text.type == "plurals") "other" else "value"))
+                    // "One host" may leave its number out, in one language as in another.
+                    val leaves = variant == "one" && signature(value) == reference.filterValues { it != "d" }
+                    if (!leaves) assertEquals("Placeholder mismatch: $tag $key/$variant", if (variant == "one") signature(original.values.getValue("other")).takeIf { signature(value) == it } ?: reference else reference, signature(value))
+                }
             }
         }
+    }
+
+    @Test fun `names of protocols and products are not translated`() {
+        val names = listOf("SSH", "mosh", "tmux", "SFTP", "Telnet", "Tailscale", "WebDAV", "OpenSSH", "Moke Terminal")
+        fun names(resource: Resource) = names.filter { name -> resource.values.values.any { Regex("(?<![A-Za-z])${Regex.escape(name)}(?![A-Za-z])").containsMatchIn(it) } }
+        val english = language("values")
+        for (tag in translations.keys) for ((key, text) in language("values-$tag"))
+            assertTrue("$tag $key: ${text.values}", names(text).containsAll(names(english.getValue(key))))
     }
 
     @Test fun `the guard rejects duplicate resources and duplicate plural branches`() {

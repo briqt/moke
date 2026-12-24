@@ -393,11 +393,11 @@ private fun ExtraKeysBarEditor(
         )
     }
 
-    // 锁定最大预览键区高度（2×40dp + 上下边距与行距 3×4dp），切换 28/34/40dp 档位时下方设置列表零位移。
+    // 锁定最大预览键区高度（2×40dp + 上下边距与行距 3×5dp），切换 28/34/40dp 档位时下方设置列表零位移。
     // 按各段实际像素求和再换回 dp：整体取整会比栏内逐段取整少 1px，把第二排压矮。
     val density = LocalDensity.current
     val maxPreviewKeysHeight = with(density) {
-        (ExtraKeyHeight.COMFORTABLE.dp.dp.roundToPx() * 2 + 4.dp.roundToPx() * 3).toDp()
+        (ExtraKeyHeight.COMFORTABLE.dp.dp.roundToPx() * 2 + 5.dp.roundToPx() * 3).toDp()
     }
 
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
@@ -552,16 +552,16 @@ private fun EditableSlotGrid(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 5.dp, vertical = 4.dp)
+                .padding(horizontal = 5.dp, vertical = 5.dp)
                 .onGloballyPositioned { coords -> layoutHolder.gridCoords = coords },
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             for (row in 0..1) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .zIndex(if (draggingSlot?.first == row) 2f else 0f),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     for (col in 0 until config.columns) {
                         val pos = row to col

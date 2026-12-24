@@ -63,7 +63,7 @@ class FilesModel internal constructor(
         leaving?.cancel()
         val before = state.value
         if (before.host?.id != host.id || before.path.isBlank() && !viewer.value.active) return open(host, from)
-        if (controller.attached) return
+        if (!paused) return
         opening?.cancel()
         opening = scope.launch {
             val saved = application.fileRoute(host.id)
@@ -74,10 +74,10 @@ class FilesModel internal constructor(
         }
     }
 
-    /** Connects again after [hide]; what is opened anew is not touched. */
+    /** Connects again after [hide] or a login, or to where its host leads by now. What is on its way is not touched. */
     fun reconnect() {
         leaving?.cancel()
-        state.value.host?.let { if (!controller.attached) show(it, null) }
+        if (paused && opening?.isActive != true) state.value.host?.let { show(it, null) }
     }
 
     /** Lets go of the connection and keeps what is shown. [soon]: only after a while, since it may be looked at again. */

@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -16,7 +17,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.net.toUri
 import com.briqt.moke.R
-import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.terminal.TermSession
@@ -148,8 +148,7 @@ internal fun DocumentPage(app: AppPages, page: Screen.FileViewer) {
     val schemeId by vm.effectiveSchemeId.collectAsState()
     val scope = rememberCoroutineScope()
     var recovering by remember(page) { mutableStateOf(false) }
-    /** The network shown over an open document, which keeps its draft underneath. */
-    var networkOver by remember(page) { mutableStateOf<NetworkSummary?>(null) }
+    DisposableEffect(page) { onDispose { app.networkOver = null } }
     fun once(action: suspend () -> Unit) {
         if (recovering) return
         recovering = true
@@ -161,7 +160,7 @@ internal fun DocumentPage(app: AppPages, page: Screen.FileViewer) {
             val document = files.viewer.value
             if (document.content != null) {
                 // A save started meanwhile has a connection of its own again.
-                if (!document.saving) networkOver = recovery.network
+                if (!document.saving) app.networkOver = recovery.network
                 return@once
             }
             val back = if (direct == null) page.back else page
@@ -218,10 +217,10 @@ internal fun DocumentPage(app: AppPages, page: Screen.FileViewer) {
             if (direct == null) files.closeDocument() else vm.closeFiles(page.place)
         },
     )
-    networkOver?.let { entry ->
+    app.networkOver?.let { entry ->
         FullScreenLayer {
             NetworkEditor(vm, entry.kind, entry.id) {
-                networkOver = null
+                app.networkOver = null
                 files.recoveryClosed()
             }
         }
