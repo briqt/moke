@@ -102,7 +102,7 @@ internal suspend fun describeShare(uris: List<Uri>, describe: (Uri) -> Pair<Stri
     }
 
 @Composable
-private fun ShareFileSummary(request: ShareUpload) {
+private fun shareSummary(request: ShareUpload): String {
     val context = LocalContext.current
     val count = request.uris.size
     var summary by remember(request) { mutableStateOf<ShareSummary?>(null) }
@@ -122,12 +122,12 @@ private fun ShareFileSummary(request: ShareUpload) {
         else -> stringResource(R.string.share_files_named, name, files)
     }
     val size = summary?.bytes?.let { " · " + Formatter.formatShortFileSize(context, it) }.orEmpty()
-    Text(label + size, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+    return label + size
 }
 
 @Composable
-internal fun AttachmentHint(text: String, maxLines: Int = Int.MAX_VALUE) {
-    Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+internal fun AttachmentHint(text: String, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE) {
+    Text(text, modifier, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
         maxLines = maxLines, overflow = TextOverflow.Ellipsis)
 }
 
@@ -136,25 +136,18 @@ internal fun AttachmentHint(text: String, maxLines: Int = Int.MAX_VALUE) {
 internal fun AttachmentSheet(
     onDismiss: () -> Unit,
     titleRes: Int = R.string.share_target_label,
+    detail: String = "",
     content: @Composable ColumnScope.() -> Unit,
 ) {
     MokeSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
+        SheetTitle(stringResource(titleRes), detail)
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    stringResource(titleRes), Modifier.weight(1f).semantics { heading() },
-                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                )
-                IconButton(onClick = onDismiss) { Icon(MokeIcons.Close, stringResource(R.string.action_close)) }
-            }
-            content()
-        }
+            Modifier.fillMaxWidth().weight(1f, fill = false).padding(horizontal = RowSide).padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp), content = content,
+        )
     }
 }
 
@@ -213,12 +206,11 @@ internal fun ShareTargetSheet(
     var submitting by remember(request) { mutableStateOf(false) }
     var error by remember(request) { mutableStateOf<Int?>(null) }
     val scope = rememberCoroutineScope()
-    AttachmentSheet(onDismiss) {
-        ShareFileSummary(request)
+    AttachmentSheet(onDismiss, detail = shareSummary(request)) {
         if (targets.isEmpty()) {
-            error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
-            Text(stringResource(R.string.share_no_session))
-            MokeButton(onClick = onConnect, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.share_connect)) }
+            error?.let { Text(stringResource(it), Modifier.padding(horizontal = RowPad), color = MaterialTheme.colorScheme.error) }
+            Text(stringResource(R.string.share_no_session), Modifier.padding(horizontal = RowPad))
+            MokeButton(onClick = onConnect, modifier = Modifier.fillMaxWidth().padding(horizontal = RowPad)) { Text(stringResource(R.string.share_connect)) }
         } else {
             val list = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
             SettingsGroup(if (single) list else list.selectableGroup()) {
@@ -231,10 +223,10 @@ internal fun ShareTargetSheet(
                     }
                 }
             }
-            error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+            error?.let { Text(stringResource(it), Modifier.padding(horizontal = RowPad), color = MaterialTheme.colorScheme.error) }
             MokeButton(
                 enabled = selected != null && !submitting,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = RowPad),
                 onClick = {
                     if (selected == null || submitting || !isCurrent()) return@MokeButton
                     submitting = true

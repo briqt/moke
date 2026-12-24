@@ -115,10 +115,7 @@ fun ForwardPanel(
     }
     val add: @Composable () -> Unit = { PanelFoot { PanelAction(MokeIcons.Add, stringResource(R.string.fwd_add_title)) { adding = true } } }
     if (sheet) MokeSheet(onDismissRequest = onDismiss) {
-        Text(
-            stringResource(R.string.fwd_title), style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(start = 20.dp, top = 8.dp, bottom = 8.dp).semantics { heading() },
-        )
+        SheetTitle(stringResource(R.string.fwd_title), hostLabel)
         list(Modifier.weight(1f, fill = false))
         add()
     } else Column(Modifier.fillMaxSize()) {

@@ -274,17 +274,7 @@ internal fun TmuxSessionSheet(
             reportTmuxSheetPresented(snapshotFlow { sheetState.isVisible }, report)
         }
         MokeSheet(onDismissRequest = { if (!opening && !state.busy) onDismiss() }, sheetState = sheetState) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(stringResource(R.string.tmux_title), style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
-                    Text(
-                        dataText(targetLabel), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1, overflow = TextOverflow.MiddleEllipsis,
-                        modifier = Modifier.clearAndSetSemantics { contentDescription = targetDescription },
-                    )
-                }
-                refreshAction()
-            }
+            SheetTitle(stringResource(R.string.tmux_title), targetLabel, targetDescription) { refreshAction() }
             // The sheet supplies bounded window/IME constraints. Only the list takes remaining space;
             // it wraps short lists instead of reserving a fixed-height empty region.
             Column(Modifier.fillMaxWidth().weight(1f, fill = false).padding(horizontal = RowSide)) { list() }

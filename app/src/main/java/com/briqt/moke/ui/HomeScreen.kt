@@ -860,8 +860,7 @@ internal fun SessionSwitcher(app: AppPages, onDismiss: () -> Unit) {
     val here = nav.screen.sessionId
     val tallest = LocalWindowInfo.current.containerDpSize.height * 0.6f
     MokeSheet(onDismissRequest = onDismiss) {
-        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.nav_sessions), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).semantics { heading() })
+        SheetTitle(stringResource(R.string.nav_sessions)) {
             TextButton(onClick = { onDismiss(); nav.change { select(HomeTab.Connections, nav.room).go(Screen.Home) } }) {
                 Icon(MokeIcons.Dns, contentDescription = null, Modifier.size(20.dp))
                 Text(stringResource(R.string.nav_connections), Modifier.padding(start = 6.dp))

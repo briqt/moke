@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts.PickMultipleVis
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -54,16 +55,15 @@ internal fun AttachmentSourceSheet(
 ) {
     val reason = observeAttachmentBlocker(ts, uploads)
     val status by ts.attachments.collectAsState()
-    AttachmentSheet(onDismiss, titleRes = R.string.attach_menu) {
-        Text(targetLabel, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    AttachmentSheet(onDismiss, titleRes = R.string.attach_menu, detail = targetLabel) {
         Column(
             Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             val progress = status as? AttachmentStatus.Uploading
             when {
-                progress != null -> AttachmentHint(attachmentMessage(progress), maxLines = 1)
-                reason != null -> AttachmentHint(stringResource(reason), maxLines = 1)
+                progress != null -> AttachmentHint(attachmentMessage(progress), Modifier.padding(horizontal = RowPad), maxLines = 1)
+                reason != null -> AttachmentHint(stringResource(reason), Modifier.padding(horizontal = RowPad), maxLines = 1)
                 else -> SettingsGroup {
                     NavRow(MokeIcons.Image, stringResource(R.string.attach_images), onClick = { onChoose(true) })
                     NavRow(MokeIcons.InsertDriveFile, stringResource(R.string.attach_documents), onClick = { onChoose(false) })
