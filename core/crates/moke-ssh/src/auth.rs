@@ -326,16 +326,27 @@ async fn talk<H: Handler>(
     untried: bool,
     left: &mut Duration,
 ) -> Result<(), SshError> {
-    match converse(handle, peer, password, left).await? {
-        Talk::Accepted => Ok(()),
-        Talk::Refused {
-            methods,
-            partial,
-            asked,
-        } if methods.contains(&MethodKind::Password) && (partial || untried && !asked) => {
-            give_password(handle, peer, password, left).await
+    let mut answered = false;
+    let signed_in = async {
+        match converse(handle, peer, password, &mut answered, left).await? {
+            Talk::Accepted => Ok(()),
+            Talk::Refused {
+                methods,
+                partial,
+                asked,
+            } if methods.contains(&MethodKind::Password) && (partial || untried && !asked) => {
+                give_password(handle, peer, password, left).await
+            }
+            Talk::Refused { .. } => Err(SshError::AuthFailed),
         }
-        Talk::Refused { .. } => Err(SshError::AuthFailed),
+    };
+    match signed_in.await {
+        // The server may wait for an approval elsewhere. Nobody expects that
+        // here, and signing in again would ask for another one.
+        Err(SshError::Io {
+            kind: IoKind::Timeout,
+        }) if answered && !peer.hooks.asks() => Err(SshError::AuthInput),
+        result => result,
     }
 }
 
@@ -348,17 +359,18 @@ fn hand_over(mut answers: Vec<Zeroizing<String>>) -> Vec<String> {
 }
 
 /// Answers a server's questions one by one: those for `password` with it, and
-/// whatever else it wants to know by asking the user.
+/// whatever else it wants to know by asking the user. Tells whether it got
+/// any answer.
 async fn converse<H: Handler>(
     handle: &mut Handle<H>,
     peer: &Peer<'_>,
     password: Option<&Zeroizing<String>>,
+    answered: &mut bool,
     left: &mut Duration,
 ) -> Result<Talk, SshError> {
     let start = handle.authenticate_keyboard_interactive_start(peer.user, None);
     let mut request = within(left, start).await?;
     let (mut password_rounds, mut question_rounds, mut asked) = (0, 0, false);
-    let mut answered = false;
     loop {
         let (name, instructions, prompts) = match request {
             Challenge::Success => return Ok(Talk::Accepted),
@@ -399,19 +411,12 @@ async fn converse<H: Handler>(
             answers.push(ask(peer, question).await?);
             asked = true;
         }
-        answered |= !answers.is_empty();
+        *answered |= !answers.is_empty();
         if !answers.is_empty() && peer.hooks.asks() {
             *left = ANSWERED_TIMEOUT;
         }
         let respond = handle.authenticate_keyboard_interactive_respond(hand_over(answers));
-        request = match within(left, respond).await {
-            // It may wait for an approval elsewhere. Nobody expects that here,
-            // and signing in again would ask for another one.
-            Err(SshError::Io {
-                kind: IoKind::Timeout,
-            }) if answered && !peer.hooks.asks() => return Err(SshError::AuthInput),
-            reply => reply?,
-        };
+        request = within(left, respond).await?;
     }
 }
 

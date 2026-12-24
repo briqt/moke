@@ -54,7 +54,7 @@ class TerminalQuestionTest {
                     stopped.await()
                     throw KernelException.Closed()
                 }
-                val update = VtEngineUpdate(screen.id, after.toLong() + 1, 1, 1, 1, 1, 1, false, 1, 0, 0, null,
+                val update = VtEngineUpdate(screen.id, after.toLong() + 1, 1, 1, 1, 1, 1, false, 1, 0, 0, 0, null,
                     emptyList(), false, false, 0u, 0u, false)
                 return TerminalProjection(listOf(VtScrollRoute.LOCAL), stage == Stage.READY, after + 1u, false,
                     "$stage $question", update, stage, null, 0, null, null, "", null, question)
@@ -70,7 +70,7 @@ class TerminalQuestionTest {
             }
             override suspend fun stop() { stopped.complete(Unit) }
             override suspend fun changeContext(context: TerminalContext, token: ULong) = Unit
-            override suspend fun control(m: VtMutation): VtPoint? = null
+            override suspend fun control(m: VtMutation) = Unit
             override suspend fun detach(binding: Long) = Unit
             override suspend fun framePart(q: VtFrameRequest): ByteArray = throw VtException.Closed()
         }

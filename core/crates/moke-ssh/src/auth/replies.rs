@@ -223,7 +223,7 @@ struct Script {
     /// How often a round is asked once more after a wrong answer.
     again: usize,
     end: Verdict,
-    /// How long it takes over the last answer or the password.
+    /// How long it takes over the step that lets the user in.
     slow: Duration,
 }
 
@@ -279,10 +279,15 @@ impl server::Handler for Server {
         password: &str,
     ) -> Result<server::Auth, Self::Error> {
         self.note(Sent::Password(user.into(), password.into()));
-        if self.script.password == Verdict::Accept {
+        let verdict = if self.round > 0 && self.script.end == PASSWORD_NEXT {
+            Verdict::Accept
+        } else {
+            self.script.password
+        };
+        if verdict == Verdict::Accept {
             *self.ahead.lock().unwrap() += self.script.slow;
         }
-        Ok(self.script.password.auth())
+        Ok(verdict.auth())
     }
     async fn auth_keyboard_interactive<'a>(
         &'a mut self,
@@ -297,7 +302,7 @@ impl server::Handler for Server {
         };
         let answers: Vec<_> = response.map(|answer| answer.to_vec()).collect();
         self.note(Sent::Answers(answers.clone()));
-        if self.round + 1 == self.script.rounds.len() {
+        if self.round + 1 == self.script.rounds.len() && self.script.end != PASSWORD_NEXT {
             *self.ahead.lock().unwrap() += self.script.slow;
         }
         let want = self.script.rounds[self.round].iter().map(|p| p.want);
@@ -815,7 +820,6 @@ fn a_key_may_be_the_first_step() {
 #[test]
 fn the_password_may_be_the_step_after_a_conversation() {
     let both = Script {
-        password: Verdict::Accept,
         end: PASSWORD_NEXT,
         ..script(vec![vec![CODE]])
     };
@@ -877,6 +881,20 @@ fn an_answered_server_has_time_for_an_approval_elsewhere() {
     // approval.
     assert_eq!(sign_in(&[ASK], false, 0, 29), Ok(()));
     assert_eq!(sign_in(&[ASK], false, 0, 45), Err(SshError::AuthInput));
+    // The same if the password comes after the answers.
+    let password_next = |server_takes| {
+        let script = Script {
+            slow: seconds(server_takes),
+            end: PASSWORD_NEXT,
+            ..script(vec![vec![ASK]])
+        };
+        block_on(play(script, Some(&Arc::new(user(None)))))
+    };
+    let password = || Sent::Password("u".into(), SAVED.into());
+    let start = Sent::Start("u".into(), String::new());
+    let sent = vec![password(), start, sent_answers(&[SAVED]), password()];
+    assert_eq!(password_next(29), (Ok(()), sent.clone()));
+    assert_eq!(password_next(45), (Err(SshError::AuthInput), sent));
     // A lost connection is still only that.
     let lost = Script {
         end: Verdict::Lost,
