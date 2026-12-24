@@ -170,7 +170,8 @@ internal fun TailnetDevicePicker(
                     mark = { RowGlyph(MokeIcons.Devices) },
                     title = device.name,
                     subtitle = subtitle,
-                    onClick = { if (available) onSelect(device) },
+                    onClick = { onSelect(device) },
+                    enabled = available,
                     maxLines = 2,
                     modifier = Modifier.padding(horizontal = RowSide),
                     trailing = {

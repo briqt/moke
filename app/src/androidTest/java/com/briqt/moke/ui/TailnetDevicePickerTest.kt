@@ -1,5 +1,6 @@
 package com.briqt.moke.ui
 
+import android.accessibilityservice.AccessibilityService
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
@@ -60,7 +61,7 @@ class TailnetDevicePickerTest {
                     }
                 }
             }
-            click(text(R.string.tailnet_choose_device), phase = "hostForm")
+            click(text(R.string.tailnet_choose_device), description = true, phase = "hostForm")
             await("hostForm: visible peer") { hasText(peer.name) }
             assertNull("hostForm: opening picker must not save", saved.get())
             click(peer.name, phase = "hostForm")
@@ -162,19 +163,19 @@ class TailnetDevicePickerTest {
 
             try {
                 // Phase 1: Empty network still explains manual address entry.
-                await("emptyNetwork: honest empty state") { hasText(emptyNet.name) && hasText(text(R.string.tailnet_devices_empty)) }
+                await("emptyNetwork: honest empty state") { names(emptyNet) && hasText(text(R.string.tailnet_devices_empty)) }
                 assertNotNull("emptyNetwork: search field must remain available", find(text(R.string.tailnet_search_devices)))
 
                 // Phase 2: Unregistered network offers its existing login recovery.
                 fixture.onActivity { currentNetwork.value = loginNet }
                 val action = text(recoveryActionLabel(RecoveryKind.LOGIN_NETWORK))
-                await("unregisteredLogin: login recovery action") { hasText(loginNet.name) && hasText(action) }
+                await("unregisteredLogin: login recovery action") { names(loginNet) && hasText(action) }
                 click(action, phase = "unregisteredLogin")
                 assertEquals("unregisteredLogin: login recovery callback count", 1, opened.get())
 
                 // Phase 3: Failed refresh cannot select stale results and retry recovers.
                 fixture.onActivity { currentNetwork.value = refreshNet }
-                await("failedRefreshAndRetry: initial peer") { refreshCalls.get() == 1 && hasText(refreshNet.name) && hasText(peer.name) }
+                await("failedRefreshAndRetry: initial peer") { refreshCalls.get() == 1 && names(refreshNet) && hasText(peer.name) }
                 click(text(R.string.action_refresh), description = true, phase = "failedRefreshAndRetry")
                 val staleNotice = text(R.string.tailnet_devices_stale)
                 var lastState = "not polled"
@@ -211,23 +212,23 @@ class TailnetDevicePickerTest {
                 fixture.onActivity { currentNetwork.value = cancelFirstNet }
                 assertTrue("cancelledLoad: first load started", firstStarted.await(5, TimeUnit.SECONDS))
                 fixture.onActivity { currentNetwork.value = cancelNextNet }
-                await("cancelledLoad: new network result") { hasText(cancelNextNet.name) && hasText(other.name) }
+                await("cancelledLoad: new network result") { names(cancelNextNet) && hasText(other.name) }
                 releaseFirst.countDown()
                 assertTrue("cancelledLoad: cancelled loader coroutine completed", firstCompleted.await(5, TimeUnit.SECONDS))
                 assertTrue("cancelledLoad: cancelled loader timed out before producing late result", firstProducedResult.get())
                 inst.waitForIdleSync()
-                assertTrue("cancelledLoad: new network row must remain visible", hasText(cancelNextNet.name) && hasText(other.name))
+                assertTrue("cancelledLoad: new network row must remain visible", names(cancelNextNet) && hasText(other.name))
                 assertFalse("cancelledLoad: Cancelled request must not replace the new network", hasText(peer.name))
 
                 // Phase 5: Search empty state and cancel do not select a device.
                 fixture.onActivity { currentNetwork.value = searchNet }
-                await("searchEmptyAndCancel: visible peer") { hasText(searchNet.name) && hasText(peer.name) }
+                await("searchEmptyAndCancel: visible peer") { names(searchNet) && hasText(peer.name) }
                 setSearch("not-a-device", phase = "searchEmptyAndCancel")
                 await("searchEmptyAndCancel: search empty state") { hasText(text(R.string.tailnet_devices_no_matches)) }
                 assertNull("searchEmptyAndCancel: empty search must not select", searchSelected.get())
                 click(text(R.string.tailnet_devices_clear_search), description = true, phase = "searchEmptyAndCancel")
                 await("searchEmptyAndCancel: cleared search") { hasText(peer.name) }
-                click(text(R.string.action_close), description = true, phase = "searchEmptyAndCancel")
+                assertTrue("searchEmptyAndCancel: back", inst.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
                 await("searchEmptyAndCancel: picker dismissed") {
                     !shown.value && inst.uiAutomation.rootInActiveWindow?.let { root ->
                         findIn(root, PICKER_CLOSED_SENTINEL) != null && findIn(root, searchNet.name) == null
@@ -241,7 +242,7 @@ class TailnetDevicePickerTest {
                     currentNetwork.value = offlineNet
                     shown.value = true
                 }
-                await("offlineLargeFont: offline status") { hasText(offlineNet.name) && hasText(text(R.string.tailnet_device_offline)) }
+                await("offlineLargeFont: offline status") { names(offlineNet) && hasText(text(R.string.tailnet_device_offline)) }
                 assertTrue("offlineLargeFont: offline peer name must be visible", hasText(peer.name))
                 click(peer.name, phase = "offlineLargeFont")
                 await("offlineLargeFont: offline selected") { offlineSelected.get() == offline }
@@ -274,6 +275,8 @@ class TailnetDevicePickerTest {
         return visit(root, true) ?: if (description) null else visit(root, false)
     }
     private fun hasText(value: String) = find(value) != null
+    /** The line below the title is read as a whole. */
+    private fun names(network: NetworkEntry) = find(network.name, description = true) != null
     private fun ancestorStates(node: AccessibilityNodeInfo): List<NodeState> {
         val states = mutableListOf<NodeState>()
         var current: AccessibilityNodeInfo? = node

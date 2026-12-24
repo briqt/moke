@@ -51,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
@@ -608,6 +609,7 @@ fun ListRow(
     current: Boolean = false,
     /** Something the user gave a name, among others of its kind. */
     strong: Boolean = false,
+    enabled: Boolean = true,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
     val longClick: (() -> Unit)? = if (dragHandle != null) ({}) else onLongClick
@@ -618,12 +620,13 @@ fun ListRow(
             .clip(MokeShapes.card)
             .then(if (dragging) Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh) else Modifier.current(current))
             .then(
-                if (longClick != null) Modifier.combinedClickable(onClick = onClick, onLongClick = longClick)
-                else Modifier.clickable(onClick = onClick)
+                if (longClick != null) Modifier.combinedClickable(enabled, onClick = onClick, onLongClick = longClick)
+                else Modifier.clickable(enabled, onClick = onClick)
             )
             // 拖动检测要排在点击之后（更靠内，先拿到事件）：点击的长按判定一触发就吞掉后续事件，排在前面拖动就收不到。
             .then(dragHandle ?: Modifier)
             .heightIn(min = if (subtitle == null) RowOneLine else RowTwoLines)
+            .alpha(if (enabled) 1f else 0.38f)
             .padding(start = RowPad, end = 2.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
