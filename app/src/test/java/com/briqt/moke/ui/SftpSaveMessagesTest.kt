@@ -33,24 +33,22 @@ class SftpSaveMessagesTest {
             fun missing(vararg fields: SaveField) = context.saveMessage(
                 SaveResult.NotWritten(SaveStage.VERIFY, SaveReason.MissingAttributes(fields.toList()), false),
             )
-            assertEquals(
-                if (zh) "服务器未提供修改时间，无法安全保存。"
-                else "Cannot save safely. The server did not report modification time.",
-                missing(SaveField.MTIME),
-            )
+            fun text(id: Int, vararg args: Any) = context.getString(id, *args)
+            assertEquals(text(R.string.sftp_save_stopped, text(R.string.sftp_save_missing, text(R.string.sftp_save_mtime))),
+                missing(SaveField.MTIME))
             assertTrue(missing(SaveField.SIZE, SaveField.MODE).contains(
                 if (zh) "文件大小、类型和权限" else "file size, file type and permissions",
             ))
             assertEquals("", context.saveMessage(SaveResult.Committed(evidence)))
             for ((result, word) in listOf(
-                SaveResult.CommittedNeedsRefresh(SaveReason.Failed) to if (zh) "已保存" else "Saved",
-                SaveResult.Unknown(SaveStage.RENAME, true) to if (zh) "没有收到" else "No reply",
-                SaveResult.PossiblyPartial(SaveStage.WRITE) to if (zh) "不完整" else "incomplete",
-                SaveResult.Conflict(evidence, true) to if (zh) "临时文件" else "temporary file",
+                SaveResult.CommittedNeedsRefresh(SaveReason.Failed) to text(R.string.sftp_save_refresh),
+                SaveResult.Unknown(SaveStage.RENAME, true) to text(R.string.sftp_save_unknown),
+                SaveResult.PossiblyPartial(SaveStage.WRITE) to text(R.string.sftp_save_partial),
+                SaveResult.Conflict(evidence, true) to text(R.string.sftp_save_residue),
                 SaveResult.NotWritten(SaveStage.PERMISSIONS, SaveReason.Failed, false) to
-                    if (zh) "权限" else "permissions",
+                    text(R.string.sftp_save_permissions),
                 SaveResult.NotWritten(SaveStage.PERMISSIONS, SaveReason.Ownership, false) to
-                    if (zh) "未保存。此文件属于其他" else "Not saved. This file belongs to another",
+                    text(R.string.sftp_save_stopped, text(R.string.sftp_save_owner)),
             )) {
                 val message = context.saveMessage(result)
                 assertTrue(message, word in message && evidence.path !in message)
@@ -61,24 +59,21 @@ class SftpSaveMessagesTest {
             val others = SaveResult.NotWritten(SaveStage.PERMISSIONS, SaveReason.Ownership, false)
             for (written in listOf(true, false)) {
                 val before = UnsettledSave(written, null, FileEvidence("/private", null, null, null, 0u))
-                val known = when {
-                    written -> if (zh) "上次已保存" else "The last save was written"
-                    else -> if (zh) "没有收到上次保存的结果" else "The last save got no reply"
-                }
+                val known = text(if (written) R.string.sftp_save_unread else R.string.sftp_save_unanswered)
                 val checks = listOf(
                     context.saveMessage(stopped, IOException("offline"), before, check = true) to "offline",
-                    context.saveMessage(denied, null, before, check = true) to if (zh) "拒绝" else "denied",
-                    context.saveMessage(stopped, null, before, check = true) to if (zh) "未能核对" else "could not be checked",
-                    context.saveMessage(stopped, IOException("offline"), before) to if (zh) "这次没有写入" else "Nothing was written this time",
-                    context.saveMessage(others, null, before) to if (zh) "属于其他" else "belongs to another",
-                    context.saveAgain(before, R.string.sftp_save_again) to if (zh) "核对" else "check",
+                    context.saveMessage(denied, null, before, check = true) to text(R.string.sftp_permission_denied),
+                    context.saveMessage(stopped, null, before, check = true) to text(R.string.sftp_save_unchecked, known, "").trim(),
+                    context.saveMessage(stopped, IOException("offline"), before) to text(R.string.sftp_save_unwritten, known, "").trim(),
+                    context.saveMessage(others, null, before) to text(R.string.sftp_save_owner),
+                    context.saveAgain(before, R.string.sftp_save_again) to text(R.string.sftp_save_recheck, known),
                 )
                 for ((message, word) in checks) {
                     assertTrue(message, known in message && word in message)
                     assertFalse(message, listOf("未保存", "尚未", "Not saved", "not saved").any { it in message })
                 }
             }
-            assertEquals(if (zh) "未保存。offline" else "Not saved. offline", context.saveMessage(stopped, IOException("offline")))
+            assertEquals(text(R.string.sftp_save_stopped, "offline"), context.saveMessage(stopped, IOException("offline")))
         }
     }
 }

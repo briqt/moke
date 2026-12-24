@@ -51,7 +51,7 @@ v0.3.0-rc.1 及更早的版本在仓库改名前构建：文件名为 `moke-<tag
 ## 使用内置 Tailscale
 
 1. 在「设置 → 网络」添加 Tailscale，选择官方或自建控制服务器并完成登录。
-2. 新建或编辑主机，在「网络」中选择该 Tailscale 网络，点击「选择设备」；也可以手动填写 Tailscale IP 或 MagicDNS 名称。
+2. 新建或编辑主机，在「网络」中选择该 Tailscale 网络，点按「选择设备」；也可以手动填写 Tailscale IP 或 MagicDNS 名称。
 
 远端已启用 Tailscale SSH 且允许指定系统用户登录时，可选择「Tailscale SSH」认证，无需填写密码或私钥。此方式需直接通过所选网络访问 22 端口，不经跳板机。普通 SSH 仍使用主机配置的密码或私钥。
 

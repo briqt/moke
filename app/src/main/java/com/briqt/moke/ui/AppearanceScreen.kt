@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -37,12 +36,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.VerticalDivider
@@ -60,15 +57,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
 import com.briqt.moke.terminal.TerminalGlyphs
-import com.briqt.moke.terminal.FontCatalog
 import com.briqt.moke.terminal.FontInstallState
 import com.briqt.moke.terminal.HostTerminalSession
 import com.briqt.moke.terminal.PreviewTransport
@@ -76,10 +70,8 @@ import com.briqt.moke.terminal.TermColorScheme
 import com.briqt.moke.terminal.TerminalController
 import com.briqt.moke.terminal.TerminalThemes
 import com.briqt.moke.ui.theme.MokeDimens
-import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
 import com.termux.view.TerminalView
-import androidx.compose.material3.SliderDefaults
 
 private fun hex(s: String): Color = Color(android.graphics.Color.parseColor(s))
 
@@ -119,14 +111,13 @@ fun AppearanceScreen(
     onOpenFonts: () -> Unit,
     onBack: () -> Unit,
 ) {
-    // 中文界面显示字体/配色的中文名，英文界面显示其本名（英文）。
-    val zh = LocalConfiguration.current.locales[0].language == "zh"
     // 能力标签在 @Composable 作用域先取好（capTags 是普通局部函数，内部不能调 stringResource）。
     val tagBundled = stringResource(R.string.tag_bundled)
     val tagLocal = stringResource(R.string.tag_local)
     val tagCjk = stringResource(R.string.tag_cjk)
     val tagLigature = stringResource(R.string.tag_ligature)
     val tagLight = stringResource(R.string.tag_light_scheme)
+    val defaultSchemeTitle = stringResource(R.string.scheme_default)
     // 标签配色在 @Composable 作用域先取好（下方 capTags 等在普通 map 中构造 BadgeSpec）。
     // 能力标签一律中性：标签只说明事实，不抢可点元素的注意力。
     val cTertiary = MaterialTheme.colorScheme.onSurfaceVariant
@@ -137,13 +128,12 @@ fun AppearanceScreen(
     // 走共享 fontCapabilityBadges：与字体管理卡片里的同批标签文案/配色完全一致。
     fun capTags(spec: com.briqt.moke.terminal.FontSpec) =
         fontCapabilityBadges(spec, tagBundled, tagLocal, tagCjk, tagLigature, cTertiary, cPrimary, cSecondary)
-    fun fontName(spec: com.briqt.moke.terminal.FontSpec) = if (zh) spec.nameZh else spec.name
     // 主字体：内置 + 已安装（含用户上传）
     val primaryOptions = fonts.filter { it.bundled || installed(it.id) }.map { spec ->
         DropdownOption(
             id = spec.id,
-            title = fontName(spec),
-            subtitle = "${spec.name} · ${spec.license}",
+            title = spec.name,
+            subtitle = spec.license.takeIf { it.isNotEmpty() },
             tags = capTags(spec),
         )
     }
@@ -151,7 +141,8 @@ fun AppearanceScreen(
     val fallbackOptions = listOf(DropdownOption(id = "", title = stringResource(R.string.fallback_none))) +
         fonts.filter { (it.bundled || installed(it.id)) && (it.cjk || it.userUploaded) }.map { spec ->
             DropdownOption(
-                id = spec.id, title = fontName(spec), subtitle = spec.name,
+                id = spec.id,
+                title = spec.name,
                 tags = if (spec.userUploaded) listOf(BadgeSpec(tagLocal, cTertiary)) else listOf(BadgeSpec(tagCjk, cPrimary)),
             )
         }
@@ -159,8 +150,7 @@ fun AppearanceScreen(
     val schemeOptions = TerminalThemes.all.map { s ->
         DropdownOption(
             id = s.id,
-            title = if (zh) s.nameZh else s.name,
-            subtitle = if (zh) s.name else null,
+            title = if (s.id == TerminalThemes.DEFAULT_ID) defaultSchemeTitle else s.name,
             tags = if (!s.isDark) listOf(BadgeSpec(tagLight, cSecondary)) else emptyList(),
             leading = { SchemeSwatches(s) },
         )

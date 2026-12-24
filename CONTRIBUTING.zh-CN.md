@@ -149,6 +149,7 @@ Android 仪器测试工作流每周在模拟器上运行一次，也可手动启
 - 随 APK 提供的许可文本由构建脚本从 Rust、Go 与文件查看器依赖的锁定源码中收集。Android 库、字体与 `terminal-view/` 的文本在 `app/src/main/assets/notices/app.txt` 中维护，修改后须对照上游许可核对，并更新 `scripts/app-notices.sha256`。以下情况构建会失败：找不到组件自身的许可；组件没有版权行且未在 `scripts/notices.py` 中注明；其中登记的文件或版权行不见了；没有列出某个 Android 库的组名。这些检查不能发现缺少的每一份文件和上游的全部署名，也看不出已列出的组中新增组件的许可是否不同，新增和升级依赖时须人工核对源码。
 - 提交标题用一句简短的英文祈使句说明改动，正文写原因。发版与文档可用 `chore:`、`docs:` 前缀。
 - Kotlin 遵循官方代码风格（`kotlin.code.style=official`）。
+- 界面文字一律放进 `res/values` 与 `res/values-zh`，两种语言同时提交。用简短的书面语说明发生了什么、接下来怎么做，不写内部机制和实现限制。
 
 ## 发布规范
 

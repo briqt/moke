@@ -12,7 +12,6 @@ import com.briqt.moke.R
 data class FontSpec(
     val id: String,
     val name: String,
-    val nameZh: String,
     val license: String,
     val cjk: Boolean,
     val bundled: Boolean,
@@ -36,7 +35,6 @@ object FontCatalog {
         FontSpec(
             id = "jetbrains_mono",
             name = "JetBrains Mono",
-            nameZh = "JetBrains Mono",
             license = "OFL", cjk = false, bundled = true,
             url = null, archive = false, entryHint = "", approxBytes = 0,
             ligature = true,
@@ -45,7 +43,6 @@ object FontCatalog {
         FontSpec(
             id = "noto_sans_sc",
             name = "Noto Sans SC",
-            nameZh = "思源黑体（Noto Sans SC）",
             // 旧本地文件仍可使用；没有下载源时不向未安装用户显示此项。
             license = "OFL", cjk = true, bundled = false,
             url = null, archive = false, entryHint = "", approxBytes = 0,
@@ -54,7 +51,6 @@ object FontCatalog {
         FontSpec(
             id = "fira_code",
             name = "Fira Code",
-            nameZh = "Fira Code",
             license = "OFL", cjk = false, bundled = false,
             url = "https://github.com/tonsky/FiraCode/releases/download/6.2/Fira_Code_v6.2.zip",
             archive = true, entryHint = "FiraCode-Regular", approxBytes = 2_462_987L,
@@ -65,7 +61,6 @@ object FontCatalog {
         FontSpec(
             id = "maple_mono",
             name = "Maple Mono NF CN",
-            nameZh = "Maple Mono · 中英等宽",
             license = "OFL", cjk = true, bundled = false,
             // 高分屏用 unhinted 变体（Normal 无花体 + NL 无连字 + NF Nerd 图标 + CN 中文 2:1）
             url = "https://github.com/subframe7536/maple-font/releases/download/v7.9/MapleMonoNormalNL-NF-CN-unhinted.zip",
@@ -76,7 +71,6 @@ object FontCatalog {
         FontSpec(
             id = "hack",
             name = "Hack",
-            nameZh = "Hack",
             license = "MIT", cjk = false, bundled = false,
             url = "https://github.com/source-foundry/Hack/releases/download/v3.003/Hack-v3.003-ttf.zip",
             archive = true, entryHint = "Hack-Regular", approxBytes = 601_000L,
@@ -84,7 +78,7 @@ object FontCatalog {
             noteRes = R.string.font_note_hack,
         ),
         FontSpec(
-            id = "ibm_plex_mono", name = "IBM Plex Mono", nameZh = "IBM Plex Mono",
+            id = "ibm_plex_mono", name = "IBM Plex Mono",
             license = "OFL", cjk = false, bundled = false,
             url = "https://raw.githubusercontent.com/google/fonts/main/ofl/ibmplexmono/IBMPlexMono-Regular.ttf",
             archive = false, entryHint = "", approxBytes = 135_580L,
@@ -92,7 +86,7 @@ object FontCatalog {
             noteRes = R.string.font_note_ibm_plex_mono,
         ),
         FontSpec(
-            id = "source_code_pro", name = "Source Code Pro", nameZh = "Source Code Pro",
+            id = "source_code_pro", name = "Source Code Pro",
             license = "OFL", cjk = false, bundled = false,
             url = "https://raw.githubusercontent.com/google/fonts/main/ofl/sourcecodepro/SourceCodePro%5Bwght%5D.ttf",
             archive = false, entryHint = "", approxBytes = 212_340L,
@@ -100,7 +94,7 @@ object FontCatalog {
             noteRes = R.string.font_note_source_code_pro,
         ),
         FontSpec(
-            id = "roboto_mono", name = "Roboto Mono", nameZh = "Roboto Mono",
+            id = "roboto_mono", name = "Roboto Mono",
             license = "OFL", cjk = false, bundled = false,
             url = "https://raw.githubusercontent.com/google/fonts/main/ofl/robotomono/RobotoMono%5Bwght%5D.ttf",
             archive = false, entryHint = "", approxBytes = 183_700L,
@@ -108,7 +102,7 @@ object FontCatalog {
             noteRes = R.string.font_note_roboto_mono,
         ),
         FontSpec(
-            id = "ubuntu_mono", name = "Ubuntu Mono", nameZh = "Ubuntu Mono",
+            id = "ubuntu_mono", name = "Ubuntu Mono",
             license = "UFL", cjk = false, bundled = false,
             url = "https://raw.githubusercontent.com/google/fonts/main/ufl/ubuntumono/UbuntuMono-Regular.ttf",
             archive = false, entryHint = "", approxBytes = 205_748L,
@@ -116,7 +110,7 @@ object FontCatalog {
             noteRes = R.string.font_note_ubuntu_mono,
         ),
         FontSpec(
-            id = "inconsolata", name = "Inconsolata", nameZh = "Inconsolata",
+            id = "inconsolata", name = "Inconsolata",
             license = "OFL", cjk = false, bundled = false,
             url = "https://raw.githubusercontent.com/google/fonts/main/ofl/inconsolata/Inconsolata%5Bwdth,wght%5D.ttf",
             archive = false, entryHint = "", approxBytes = 347_180L,
@@ -124,7 +118,7 @@ object FontCatalog {
             noteRes = R.string.font_note_inconsolata,
         ),
         FontSpec(
-            id = "space_mono", name = "Space Mono", nameZh = "Space Mono",
+            id = "space_mono", name = "Space Mono",
             license = "OFL", cjk = false, bundled = false,
             url = "https://raw.githubusercontent.com/google/fonts/main/ofl/spacemono/SpaceMono-Regular.ttf",
             archive = false, entryHint = "", approxBytes = 99_356L,
@@ -132,7 +126,7 @@ object FontCatalog {
             noteRes = R.string.font_note_space_mono,
         ),
         FontSpec(
-            id = "anonymous_pro", name = "Anonymous Pro", nameZh = "Anonymous Pro",
+            id = "anonymous_pro", name = "Anonymous Pro",
             license = "OFL", cjk = false, bundled = false,
             url = "https://raw.githubusercontent.com/google/fonts/main/ofl/anonymouspro/AnonymousPro-Regular.ttf",
             archive = false, entryHint = "", approxBytes = 158_100L,
@@ -140,7 +134,7 @@ object FontCatalog {
             noteRes = R.string.font_note_anonymous_pro,
         ),
         FontSpec(
-            id = "cascadia_code", name = "Cascadia Code", nameZh = "Cascadia Code",
+            id = "cascadia_code", name = "Cascadia Code",
             license = "OFL", cjk = false, bundled = false,
             url = "https://raw.githubusercontent.com/google/fonts/main/ofl/cascadiacode/CascadiaCode%5Bwght%5D.ttf",
             archive = false, entryHint = "", approxBytes = 727_940L,
@@ -149,7 +143,7 @@ object FontCatalog {
             noteRes = R.string.font_note_cascadia_code,
         ),
         FontSpec(
-            id = "jetbrains_mono_nerd_font", name = "JetBrainsMono Nerd Font", nameZh = "JetBrainsMono Nerd Font",
+            id = "jetbrains_mono_nerd_font", name = "JetBrainsMono Nerd Font",
             license = "OFL", cjk = false, bundled = false,
             url = "https://raw.githubusercontent.com/ryanoasis/nerd-fonts/v3.4.0/patched-fonts/JetBrainsMono/Ligatures/Regular/JetBrainsMonoNerdFont-Regular.ttf",
             archive = false, entryHint = "", approxBytes = 2_469_104L,
@@ -158,7 +152,7 @@ object FontCatalog {
             noteRes = R.string.font_note_jetbrains_mono_nerd_font,
         ),
         FontSpec(
-            id = "victor_mono", name = "Victor Mono", nameZh = "Victor Mono",
+            id = "victor_mono", name = "Victor Mono",
             license = "OFL", cjk = false, bundled = false,
             url = "https://raw.githubusercontent.com/google/fonts/main/ofl/victormono/VictorMono%5Bwght%5D.ttf",
             archive = false, entryHint = "", approxBytes = 194_312L,
@@ -167,7 +161,7 @@ object FontCatalog {
             noteRes = R.string.font_note_victor_mono,
         ),
         FontSpec(
-            id = "dejavu_sans_mono", name = "DejaVu Sans Mono", nameZh = "DejaVu Sans Mono",
+            id = "dejavu_sans_mono", name = "DejaVu Sans Mono",
             license = "Bitstream Vera", cjk = false, bundled = false,
             url = "https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.zip",
             archive = true, entryHint = "DejaVuSansMono.ttf", approxBytes = 5_522_795L,

@@ -1109,7 +1109,7 @@ private fun SettingsMenuContent(
         if (startedOver) {
             Column(horizontalAlignment = Alignment.End) {
                 InfoNote(stringResource(R.string.settings_started_over), Modifier.fillMaxWidth(), error = true)
-                TextButton(onClick = onConfirmStartedOver) { Text(stringResource(R.string.action_ok)) }
+                TextButton(onClick = onConfirmStartedOver) { Text(stringResource(R.string.action_close)) }
             }
         }
         SectionHeader(stringResource(R.string.section_preferences))

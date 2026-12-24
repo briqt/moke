@@ -62,7 +62,7 @@ internal class TransferMessages(private val context: Context) : TransferStrings 
         else -> context.localized(R.string.transfer_unverified)
     }
     override fun describeFailure(t: Throwable, notice: String?): String {
-        val base = t.connectFailureText(context).takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+        val base = t.connectFailureText(context)
         return if (notice.isNullOrBlank()) base else "$notice\n$base"
     }
 }

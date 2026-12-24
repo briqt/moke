@@ -1,23 +1,23 @@
 <resources>
-    <string name="transfer_unverified">无法核实文件，请重新选择。</string>
-    <string name="transfer_length_mismatch">长度不符，预期 %1$d 字节，实际 %2$d 字节。</string>
-    <string name="transfer_length_grew">长度不符，预期 %1$d 字节，实际至少 %2$d 字节。</string>
-    <string name="transfer_check_failed">无法安全续传，请确认是否重新传输。</string>
+    <string name="transfer_unverified">无法确认文件，请重新选择。</string>
+    <string name="transfer_length_mismatch">文件大小不符，应为 %1$d 字节，实际为 %2$d 字节。</string>
+    <string name="transfer_length_grew">文件大小不符，应为 %1$d 字节，实际至少 %2$d 字节。</string>
+    <string name="transfer_check_failed">无法从中断处继续，需要重新传输。</string>
     <string name="transfer_partial">传输失败，目标文件可能不完整。</string>
-    <string name="transfer_unknown">写入结果未知，请核对目标文件。</string>
-    <string name="transfer_other_server">服务器的主机密钥与这项传输之前记下的不同，可能不是同一台机器，没有读写上面的文件。请刷新文件列表，再重新选择文件。</string>
-    <string name="transfer_other_folder">要上传到的文件夹已移走或指向别处，上传已停止。请刷新文件列表，再重新选择文件。</string>
+    <string name="transfer_unknown">无法确认文件是否完整写入，请检查目标文件。</string>
+    <string name="transfer_other_server">服务器的主机密钥与此传输记录的不同，可能不是同一台服务器，未读写任何文件。请刷新文件列表后重新选择文件。</string>
+    <string name="transfer_other_folder">上传目录已移动或指向其他位置，上传已停止。请刷新文件列表后重新选择文件。</string>
     <string name="transfer_restart">重新传输</string>
-    <string name="transfer_restart_upload">从头上传并覆盖已有远端文件？</string>
-    <string name="transfer_restart_download">保留原文件并重新下载到新文件？</string>
+    <string name="transfer_restart_upload">重新上传？远端已有的同名文件将被覆盖。</string>
+    <string name="transfer_restart_download">重新下载到新文件？现有文件会保留。</string>
     <string name="transfer_remove">移除传输</string>
-    <string name="transfer_remove_delete">未下载完的文件也会一并删除，无法恢复。</string>
+    <string name="transfer_remove_delete">未下载完的文件也会删除。此操作无法撤销。</string>
     <string name="transfer_remove_keep">未下载完的文件会保留在原目录。</string>
-    <string name="transfer_discard_kept">文件在下载中断后被修改过，已保留在「下载」中。</string>
-    <string name="transfer_discard_failed">无法删除未下载完的文件，已保留该传输。</string>
+    <string name="transfer_discard_kept">下载中断后文件被修改过，已保留在「下载」中。</string>
+    <string name="transfer_discard_failed">无法删除未下载完的文件，已保留此传输。</string>
     <string name="transfer_store_read">无法读取传输记录。</string>
     <string name="transfer_store_write">传输进度未保存，正在重试。</string>
-    <string name="transfer_source_changed">来源已变更，请重新选择文件。</string>
+    <string name="transfer_source_changed">源文件已更改，请重新选择。</string>
     <string name="transfer_store_skipped">已跳过 %1$d 条损坏的传输记录。</string>
     <string name="transfer_store_reset">传输记录已损坏，已备份并重置。</string>
 </resources>

@@ -34,7 +34,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -51,10 +50,6 @@ private fun fmtSize(bytes: Long): String = when {
     bytes >= 1_000_000 -> "${bytes / 1_000_000} MB"
     else -> "${bytes / 1000} KB"
 }
-
-/** 当前 UI 是否中文（决定字体展示用中文名/说明还是英文名）。 */
-@Composable
-private fun isZh(): Boolean = LocalConfiguration.current.locales[0].language == "zh"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -91,7 +86,7 @@ fun FontsScreen(
     pendingDelete?.let { spec ->
         ConfirmDialog(
             title = stringResource(R.string.font_delete_title),
-            message = stringResource(R.string.font_delete_confirm, if (isZh()) spec.nameZh else spec.name),
+            message = stringResource(R.string.font_delete_confirm, spec.name),
             confirmLabel = stringResource(R.string.action_delete),
             destructive = true,
             onConfirm = { pendingDelete = null; onDelete(spec.id) },
@@ -188,7 +183,6 @@ private fun FontCard(
     onSetPrimary: () -> Unit,
     onSetFallback: () -> Unit,
 ) {
-    val zh = isZh()
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = com.briqt.moke.ui.theme.MokeShapes.card,
@@ -214,14 +208,15 @@ private fun FontCard(
             val badgesBelow = largeText()
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
-                    // 中文界面显示中文名，英文界面显示字体本名（英文）。
-                    Text(if (zh) spec.nameZh else spec.name, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        spec.name + "  ·  " + spec.license,
-                        fontFamily = MokeMono,
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Text(spec.name, fontWeight = FontWeight.SemiBold)
+                    if (spec.license.isNotEmpty()) {
+                        Text(
+                            spec.license,
+                            fontFamily = MokeMono,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
                 if (!badgesBelow) badges()
             }

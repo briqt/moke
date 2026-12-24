@@ -35,7 +35,7 @@
     <string name="extra_keys_section_tools">面板与输入</string>
 
     <string name="extra_keys_combo_single">单步组合</string>
-    <string name="extra_keys_combo_prefix">双步前缀</string>
+    <string name="extra_keys_combo_prefix">前缀组合</string>
     <string name="extra_keys_combo_sends">发送序列：%1$s</string>
     <string name="extra_keys_combo_step1">第 1 步 · 前缀</string>
     <string name="extra_keys_combo_step2">第 2 步 · 按键</string>
@@ -57,7 +57,7 @@
 
     <string name="extra_keys_icon_return">回车</string>
     <string name="extra_keys_icon_backspace">退格</string>
-    <string name="extra_keys_icon_tab">制表键</string>
+    <string name="extra_keys_icon_tab">Tab</string>
     <string name="extra_keys_icon_space">空格</string>
     <string name="extra_keys_icon_first_page">行首</string>
     <string name="extra_keys_icon_last_page">行尾</string>

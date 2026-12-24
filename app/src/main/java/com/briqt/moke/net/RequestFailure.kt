@@ -14,6 +14,9 @@ private fun Throwable.causes() = generateSequence(this) { it.cause }.take(8)
 
 internal fun Throwable.outOfSpace(): Boolean = causes().any { it is ErrnoException && it.errno == OsConstants.ENOSPC }
 
+/** A system call on this device failed. Connections run in the kernel and never raise this type. */
+internal fun Throwable.localFile(): Boolean = causes().any { it is ErrnoException }
+
 /** Why a request to a public server failed, by kind rather than in the words of the exception; null for anything else. */
 @StringRes
 internal fun Throwable.requestFailure(): Int? = when {

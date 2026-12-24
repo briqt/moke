@@ -542,7 +542,7 @@ fun FilesScreen(
             onCopyPath = {
                 selected = null
                 scope.launch {
-                    clipboard.setClipEntry(ClipData.newPlainText("path", e.path).toClipEntry())
+                    clipboard.setClipEntry(ClipData.newPlainText("Moke Terminal", e.path).toClipEntry())
                     Toast.makeText(context, R.string.files_path_copied, Toast.LENGTH_SHORT).show()
                 }
             },

@@ -149,6 +149,7 @@ The release workflow runs the Rust tests again, signs the APK, verifies the pack
 - The build scripts collect the license texts that ship in the APK from the locked sources of Rust, Go and web viewer dependencies. For Android libraries, fonts and `terminal-view/`, edit `app/src/main/assets/notices/app.txt`, check the text against the upstream licenses, and update `scripts/app-notices.sha256`. The build fails when it finds no license for a component itself, when a component names no copyright holder and `scripts/notices.py` does not say so, when a file or copyright line listed there is gone, or when an Android library group is not listed. These checks do not find every missing file or upstream attribution, nor other terms in a new component of a listed group, so review the sources of new and updated dependencies by hand.
 - Write the commit title as a short English sentence in the imperative that says what changes, and give the reason in the body. Releases and documentation may use the `chore:` and `docs:` prefixes.
 - Follow the official Kotlin code style (`kotlin.code.style=official`).
+- Put all interface text in `res/values` and `res/values-zh`, both in the same change. Say in short, plain sentences what happened and what to do next. Leave out internal mechanics and implementation limits.
 
 ## Release convention
 

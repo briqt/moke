@@ -673,7 +673,7 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
         t is DirectoryPreviewException -> appContext.localized(R.string.viewer_is_directory)
         t is OtherServerException && terminalPreviewSessionId != null -> appContext.localized(R.string.terminal_preview_other_server)
         isMissingSftpPath(t) -> appContext.localized(R.string.viewer_file_missing, path)
-        else -> t.connectFailureText(appContext).ifBlank { t.javaClass.simpleName }
+        else -> t.connectFailureText(appContext)
     }
 
     /** [asked] is the question that this answers. It is asked again if there is no page to load from. */
@@ -1005,7 +1005,7 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
                 throw t
             } catch (t: Throwable) {
                 if (_viewerState.value.active) {
-                    val base = t.connectFailureText(appContext).ifBlank { t.javaClass.simpleName }
+                    val base = t.connectFailureText(appContext)
                     page.commit { _viewerState.update { it.copy(saveError = base, recovery = t.networkRecovery()) } }
                 } else {
                     page.fail(t)
@@ -1128,7 +1128,7 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
             if (t is OtherServerException) forgetListing(R.string.files_listing_other_key)
             val base = if (t is InvalidUploadNames) appContext.localized(R.string.files_upload_name_invalid)
                 else if (t is OtherServerException) _state.value.error
-                else t.connectFailureText(appContext).ifBlank { t.javaClass.simpleName }
+                else t.connectFailureText(appContext)
             _state.update { it.copy(
                 loading = false, error = withConnectionNotice(base, notice), notice = "",
                 recovery = recovery, loginNetwork = recovery?.takeIf { it.kind == RecoveryKind.LOGIN_NETWORK }?.network,

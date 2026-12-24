@@ -93,7 +93,7 @@ internal class KernelFiles(
     internal val retired: Deferred<Boolean> get() = checkNotNull(retirement.get())
 
     private suspend fun page(): FilePage = opening.withLock {
-        if (closed) throw IOException("session closed")
+        if (closed) throw IOException(app.localized(R.string.ssh_connection_reset))
         page?.let { return@withLock it }
         val admitting = attempt
         val (op, opened) = try {
@@ -177,9 +177,11 @@ internal class KernelFiles(
         }
     }
 
+    private fun invalidName() = IllegalArgumentException(app.localized(R.string.files_entry_name_invalid))
+
     /** Makes [name] in the directory listed at [origin]. */
     suspend fun mkdir(origin: FileOrigin, name: String) {
-        require(change(origin.server, PageChange.Mkdir(origin.listed(), name)) != PageChanged.Invalid) { "Invalid entry name" }
+        if (change(origin.server, PageChange.Mkdir(origin.listed(), name)) == PageChanged.Invalid) throw invalidName()
     }
 
     /** Creates an empty file in the directory listed at [origin] exclusively, failing on any existing entry. */
@@ -187,14 +189,14 @@ internal class KernelFiles(
         when (val created = change(origin.server, PageChange.Create(origin.listed(), rawName))) {
             is PageChanged.Created -> created.snapshot.remote(target) to FileOrigin(target, created.snapshot.server)
             PageChanged.Exists -> throw SftpEntryExistsException(app.localized(R.string.files_create_exists))
-            else -> throw IllegalArgumentException("Invalid entry name")
+            else -> throw invalidName()
         }
 
     /** Renames without replacing an existing entry; returns the new path. */
     suspend fun renameEntry(entry: RemoteEntry, newName: String): String =
         when (val renamed = change(checkNotNull(entry.origin).server, PageChange.Rename(entry.origin.listed(), entry.name, newName))) {
             is PageChanged.Path -> renamed.path
-            else -> throw IllegalArgumentException("Invalid entry name")
+            else -> throw invalidName()
         }
 
     /** Deletes a file, a link itself, or a real directory post-order, if [entry] still is what it was listed as. */

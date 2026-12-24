@@ -62,7 +62,7 @@ class FontDownloadTest {
     /** [onProgress] gets the job of the download. */
     private fun download(port: Int, archive: Boolean = false, sha256: String? = null, onProgress: (Job) -> Unit = {}): Result<Unit> = runBlocking {
         val job = coroutineContext.job
-        fonts.download(FontSpec(id = "font", name = "Font", nameZh = "Font", license = "", cjk = false, bundled = false,
+        fonts.download(FontSpec(id = "font", name = "Font", license = "", cjk = false, bundled = false,
             url = "http://127.0.0.1:$port/font", archive = archive, entryHint = "Font", approxBytes = 1, sha256 = sha256)) { onProgress(job) }
     }
 

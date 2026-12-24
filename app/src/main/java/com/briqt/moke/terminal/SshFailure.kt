@@ -46,17 +46,7 @@ internal fun Context.sshFailure(error: SshException, network: NetworkSummary?): 
             }
             approvalFailure(kind, TailscaleSshAuthText.banner(error.detail).message)
         }
-        is SshException.Sftp -> {
-            val message = when (error.status) {
-                SftpStatus.NO_SUCH_FILE -> R.string.transfer_remote_missing
-                SftpStatus.PERMISSION_DENIED -> R.string.sftp_permission_denied
-                SftpStatus.NO_CONNECTION, SftpStatus.CONNECTION_LOST -> R.string.ssh_connection_reset
-                SftpStatus.FILE_ALREADY_EXISTS -> R.string.files_create_exists
-                SftpStatus.OP_UNSUPPORTED -> R.string.sftp_unsupported
-                else -> R.string.sftp_operation_failed
-            }
-            SftpStatusException(error.status, localized(message))
-        }
+        is SshException.Sftp -> SftpStatusException(error.status, localized(SftpStatus.text(error.status)))
         // The server answered: it serves no files, so another connection would not help.
         is SshException.NoSftp -> SftpStatusException(SftpStatus.OP_UNSUPPORTED, localized(R.string.sftp_missing))
         is SshException.Cancelled -> CancellationException()

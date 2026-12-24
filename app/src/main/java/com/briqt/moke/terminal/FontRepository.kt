@@ -207,7 +207,7 @@ class FontRepository(private val context: Context) {
         FontCatalog.all.firstOrNull { it.id == id }?.let { return it }
         if (fileFor(id).exists()) {
             return FontSpec(
-                id = id, name = id, nameZh = id, license = "", cjk = true,
+                id = id, name = id, license = "", cjk = true,
                 bundled = false, url = null, archive = false, entryHint = "", approxBytes = 0,
             )
         }

@@ -13,8 +13,8 @@
     <string name="route_missing_jump_key">The jump host\'s SSH key was deleted. Edit the jump host to choose another.</string>
     <string name="badge_key_deleted">Key deleted</string>
 
-    <string name="keys_empty_title">No SSH keys yet</string>
-    <string name="keys_empty_hint">Generate or import an SSH key on this device to reuse across hosts.</string>
+    <string name="keys_empty_title">No SSH keys</string>
+    <string name="keys_empty_hint">Generate or import a key, then use it with any of your hosts.</string>
     <string name="key_action_generate">Generate new key</string>
     <string name="key_action_import">Import existing key</string>
     <string name="key_copy_public">Copy public key</string>
@@ -30,29 +30,29 @@
     <string name="key_generating">Generating…</string>
     <string name="key_algorithm">Algorithm</string>
     <string name="key_name_generate_hint">Leave empty to use %1$s</string>
-    <string name="key_name_import_hint">Leave empty to use key comment or algorithm</string>
+    <string name="key_name_import_hint">Leave empty to use the key comment or algorithm</string>
     <string name="key_name_duplicate">A key with this name already exists.</string>
     <string name="key_passphrase_optional">Key passphrase (optional)</string>
     <string name="field_key_passphrase">Key passphrase</string>
     <string name="key_import_file">Import from file</string>
     <string name="key_private_pem_hint">OpenSSH, PEM / PKCS#8 or PPK (.ppk)</string>
-    <string name="form_private_key_invalid">Unrecognized or unsupported private key.</string>
+    <string name="form_private_key_invalid">This private key isn\'t recognized or its format isn\'t supported.</string>
     <string name="form_key_passphrase_required">This key is encrypted. Enter its passphrase.</string>
     <string name="form_key_passphrase_wrong">Incorrect passphrase, or the key is corrupted.</string>
     <string name="key_file_empty">The selected file is empty.</string>
     <string name="key_file_too_large">The selected file is too large.</string>
-    <string name="key_file_read_failed">Cannot read the selected file.</string>
+    <string name="key_file_read_failed">Couldn\'t read the selected file.</string>
     <string name="key_label_fingerprint">Fingerprint</string>
     <string name="key_label_public">Public key (authorized_keys)</string>
-    <string name="key_public_unavailable">Public key cannot be derived from this legacy key.</string>
-    <string name="key_legacy_passphrase_hint">This key is encrypted. Enter its passphrase and save to unlock its public key and fingerprint.</string>
+    <string name="key_public_unavailable">The public key isn\'t available for this key.</string>
+    <string name="key_legacy_passphrase_hint">This key is encrypted. Enter its passphrase and save to show its public key and fingerprint.</string>
     <string name="key_replace_private">Replace private key</string>
     <string name="key_cancel_replace">Cancel replacement</string>
     <string name="key_delete">Delete key</string>
     <string name="key_delete_title">Delete “%1$s”?</string>
     <plurals name="key_delete_hosts">
-        <item quantity="one">Connections to %1$d host use this key. After deletion, update the key settings on the affected host or jump host.</item>
-        <item quantity="other">Connections to %1$d hosts use this key. After deletion, update the key settings on the affected hosts or jump hosts.</item>
+        <item quantity="one">Connections to %1$d host use this key. After deleting it, change the key on that host or its jump host.</item>
+        <item quantity="other">Connections to %1$d hosts use this key. After deleting it, change the key on those hosts or their jump hosts.</item>
     </plurals>
 
     <string name="key_select_placeholder">Select key</string>

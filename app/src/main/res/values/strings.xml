@@ -22,8 +22,8 @@
 
     <!-- 连接 / 主机列表 -->
     <string name="add_host">Add host</string>
-    <string name="empty_hosts_title">No hosts yet</string>
-    <string name="empty_hosts_hint">Tap + to add your first host</string>
+    <string name="empty_hosts_title">No hosts</string>
+    <string name="empty_hosts_hint">Tap + to add a host</string>
     <string name="ungrouped">Ungrouped</string>
     <string name="group_collapse">Collapse group</string>
     <string name="group_expand">Expand group</string>
@@ -50,41 +50,41 @@
     <string name="tmux_refresh">Refresh tmux sessions</string>
     <string name="tmux_retry">Retry</string>
     <string name="tmux_checking">Checking tmux…</string>
-    <string name="tmux_not_installed">tmux is not installed on the remote host</string>
-    <string name="tmux_control_unavailable">Could not verify remote tmux. Refresh to retry.</string>
-    <string name="tmux_invalid_response">The remote tmux response could not be understood</string>
-    <string name="tmux_action_failed">tmux action failed</string>
+    <string name="tmux_not_installed">tmux is not installed on the remote host.</string>
+    <string name="tmux_control_unavailable">Couldn\'t check tmux on the remote host. Refresh to try again.</string>
+    <string name="tmux_invalid_response">tmux on the remote host returned an unexpected response.</string>
+    <string name="tmux_action_failed">The tmux action failed.</string>
     <string name="tmux_target">Target: %1$s</string>
     <string name="tmux_via_jump">via %1$s</string>
     <string name="tmux_take_over_confirm_title">Take over tmux session?</string>
     <plurals name="tmux_take_over_confirm_message">
-        <item quantity="one">Detach %1$d existing client from “%2$s”, then attach this device. Programs in the session will keep running.</item>
-        <item quantity="other">Detach %1$d existing clients from “%2$s”, then attach this device. Programs in the session will keep running.</item>
+        <item quantity="one">This detaches %1$d client from “%2$s” and attaches this device. Programs in the session keep running.</item>
+        <item quantity="other">This detaches %1$d clients from “%2$s” and attaches this device. Programs in the session keep running.</item>
     </plurals>
     <string name="tmux_detach_confirm_title">Detach tmux clients?</string>
     <plurals name="tmux_detach_confirm_message">
-        <item quantity="one">Detach %1$d client from “%2$s”? Programs in the session will keep running.</item>
-        <item quantity="other">Detach %1$d clients from “%2$s”? Programs in the session will keep running.</item>
+        <item quantity="one">This detaches %1$d client from “%2$s”. Programs in the session keep running.</item>
+        <item quantity="other">This detaches %1$d clients from “%2$s”. Programs in the session keep running.</item>
     </plurals>
     <string name="tmux_kill_confirm_title">End tmux session?</string>
-    <string name="tmux_kill_confirm_message">Programs in “%1$s” will be terminated. This cannot be undone.</string>
+    <string name="tmux_kill_confirm_message">Programs in “%1$s” will be terminated. This can\'t be undone.</string>
     <string name="tmux_plain_shell">Use a plain shell</string>
     <string name="tmux_create_open">Create and open</string>
     <string name="tmux_more_for">Actions for %1$s</string>
-    <string name="tmux_current_unknown">Current session unconfirmed.</string>
-    <string name="tmux_detection_unsupported">tmux status detection is not supported on this host.</string>
-    <string name="tmux_owner_unavailable">Could not initialize tmux detection. Reconnect to retry.</string>
-    <string name="tmux_result_unknown">Operation result unconfirmed.</string>
+    <string name="tmux_current_unknown">Couldn\'t confirm the current session.</string>
+    <string name="tmux_detection_unsupported">This host doesn\'t support detecting the current tmux session.</string>
+    <string name="tmux_owner_unavailable">Couldn\'t detect the current tmux session. Reconnect to try again.</string>
+    <string name="tmux_result_unknown">Couldn\'t confirm whether the action succeeded.</string>
     <string name="tmux_session_changed">Session changed. Try again.</string>
-    <string name="tmux_name_exists">Session name already exists.</string>
+    <string name="tmux_name_exists">A session with this name already exists.</string>
     <string name="tmux_disconnected">Disconnected.</string>
     <string name="session_disconnect">Disconnect</string>
     <string name="session_close_plain_message">Disconnecting may stop programs in this terminal.</string>
     <string name="tmux_close_message">Disconnecting keeps the remote session. Ending the session stops its programs.</string>
-    <string name="tmux_close_unknown">The remote session cannot be verified. You can disconnect locally, but remote programs may stop.</string>
+    <string name="tmux_close_unknown">Couldn\'t check the remote session. Disconnecting may stop programs running there.</string>
     <plurals name="tmux_close_other_clients">
-        <item quantity="one">Ending also disconnects %1$d other client.</item>
-        <item quantity="other">Ending also disconnects %1$d other clients.</item>
+        <item quantity="one">Ending the session also disconnects %1$d other client.</item>
+        <item quantity="other">Ending the session also disconnects %1$d other clients.</item>
     </plurals>
     <plurals name="tmux_end_clients">
         <item quantity="one">This also disconnects %1$d client.</item>
@@ -115,7 +115,7 @@
     <string name="session_title_no_prefix">No prefix</string>
     <string name="session_title_use_automatic">Use automatic</string>
     <string name="session_title_preview">Preview: %1$s</string>
-    <string name="session_title_fields_hint">Leave empty to use automatic values. Each field is independent.</string>
+    <string name="session_title_fields_hint">Empty fields use automatic values.</string>
 
     <!-- 排序方式 -->
     <string name="sort_created">Created</string>
@@ -126,7 +126,7 @@
     <string name="sort_menu_hint">Sort by</string>
     <!-- 分组维度选项 -->
     <string name="group_none">None</string>
-    <string name="group_current_directory">Project (current directory)</string>
+    <string name="group_current_directory">Project (current folder)</string>
     <string name="group_connection">Host group</string>
     <string name="group_host">Host</string>
 
@@ -161,7 +161,7 @@
     <string name="label_protocol">Protocol</string>
     <string name="field_jump_host">Jump host</string>
     <string name="jump_none">None</string>
-    <string name="mosh_jump_hint">The jump host only starts mosh; mosh traffic then goes straight from this device to the host. If this device can\'t reach it directly, use SSH.</string>
+    <string name="mosh_jump_hint">The jump host only starts mosh. After that, this device talks to the host directly. If this device can\'t reach the host directly, use SSH.</string>
     <string name="field_startup_command">Startup command</string>
     <string name="startup_command_hint">e.g. powershell.exe, wsl, zsh -l</string>
     <string name="startup_command_tmux_note">Unavailable when terminal multiplexing is tmux</string>
@@ -171,7 +171,7 @@
     <!-- 终端 -->
     <string name="session_connect_failed">Connection failed</string>
     <string name="session_ended">Session ended</string>
-    <string name="session_restrained">The system may have restricted network access in the background. Allow background to reduce disconnections.</string>
+    <string name="session_restrained">The system may have restricted network access in the background. Allow background use to reduce disconnections.</string>
     <string name="reconnect">Reconnect</string>
     <string name="offline">offline</string>
     <string name="font_size">Font size</string>
@@ -183,7 +183,7 @@
     <string name="menu_extra_keys">Shortcut keys</string>
     <string name="extra_keys_reset">Restore default</string>
     <string name="extra_keys_reset_title">Reset shortcut keys?</string>
-    <string name="extra_keys_reset_message">Custom slots, key combos, and display settings will be reset.</string>
+    <string name="extra_keys_reset_message">Key slots, key combos and display settings will be reset.</string>
     <string name="key_mod_once">%1$s, next key</string>
     <string name="key_mod_locked">%1$s, locked</string>
     <string name="show_keyboard">Show keyboard</string>
@@ -202,8 +202,8 @@
     <string name="keys_section_ctrl">Control</string>
     <string name="composer_title">Text</string>
     <string name="composer_clear">Clear</string>
-    <string name="composer_send">Send</string>
-    <string name="composer_send_enter">Send + Enter</string>
+    <string name="composer_send">Insert</string>
+    <string name="composer_send_enter">Send</string>
 
     <!-- 外观 -->
     <string name="section_font">Font</string>
@@ -216,6 +216,7 @@
     <string name="line_spacing">Line spacing</string>
     <string name="letter_spacing">Letter spacing</string>
     <string name="color_scheme">Color scheme</string>
+    <string name="scheme_default">Default</string>
     <string name="cursor_block">Block</string>
     <string name="cursor_underline">Underline</string>
     <string name="cursor_bar">Bar</string>
@@ -227,7 +228,7 @@
 
     <!-- 字体能力标签 -->
     <string name="tag_bundled">Bundled</string>
-    <string name="tag_local">Local</string>
+    <string name="tag_local">Imported</string>
     <string name="tag_cjk">CJK</string>
     <string name="tag_ligature">Ligatures</string>
 
@@ -248,8 +249,8 @@
     <string name="check_update">Check for updates</string>
     <string name="up_to_date">Up to date</string>
     <string name="new_version">Update to %1$s</string>
-    <string name="about_pitch_title">Help make it better</string>
-    <string name="about_pitch_body">Moke Terminal is open source, and our goal is to make it the best SSH client on Android. If you run into a problem or have a suggestion, feedback is always welcome. If you like it, feel free to share it with friends.</string>
+    <string name="about_pitch_title">Help improve it</string>
+    <string name="about_pitch_body">Moke Terminal is open source, and its goal is to be the best SSH client on Android. Feedback and suggestions are welcome, and so is sharing it with friends.</string>
     <string name="about_feedback">Feedback</string>
     <string name="about_share">Share</string>
     <string name="about_share_chooser">Share Moke Terminal</string>
@@ -261,25 +262,25 @@
     <string name="licenses_core">Core library</string>
     <string name="licenses_network">Built-in network</string>
     <string name="licenses_viewer">File viewer</string>
-    <string name="licenses_unreadable">These licenses could not be read.</string>
+    <string name="licenses_unreadable">Couldn\'t read these licenses.</string>
 
     <!-- ViewModel / 数据 -->
-    <string name="license_local">Local</string>
-    <string name="note_local_import">Imported locally</string>
+    <string name="license_local">Unknown license</string>
+    <string name="note_local_import">Font imported from this device</string>
     <string name="duplicate_suffix">copy</string>
-    <string name="download_failed">Download failed</string>
-    <string name="import_failed">Import failed</string>
+    <string name="download_failed">Download failed.</string>
+    <string name="import_failed">Import failed.</string>
     <string name="font_default_name">Font</string>
     <string name="unnamed">Unnamed</string>
 
     <!-- 更新检查 -->
-    <string name="update_none">No public releases</string>
-    <string name="update_parse_failed">Could not parse version</string>
-    <string name="update_timeout">Timed out</string>
+    <string name="update_none">No public releases.</string>
+    <string name="update_parse_failed">Couldn\'t read the version info.</string>
+    <string name="update_timeout">Timed out.</string>
 
     <!-- 后台会话通知 -->
-    <string name="notif_channel_name">Session keep-alive</string>
-    <string name="notif_channel_desc">Keeps SSH / mosh sessions alive in the background</string>
+    <string name="notif_channel_name">Background sessions</string>
+    <string name="notif_channel_desc">Keeps sessions connected in the background</string>
     <string name="notif_transfer_channel_name">File transfers</string>
     <string name="notif_transfer_channel_desc">Keeps uploads and downloads running in the background</string>
     <string name="notif_transfer_title">Transferring files</string>
@@ -297,7 +298,7 @@
     <string name="files_new_file">New file</string>
     <string name="files_file_name">File name</string>
     <string name="files_file_name_invalid">Enter a file name without slashes or line breaks. Don\'t use . or ..</string>
-    <string name="files_create_exists">A file or folder with this name already exists</string>
+    <string name="files_create_exists">A file or folder with this name already exists.</string>
     <string name="files_new_folder">New folder</string>
     <string name="files_folder_name">Folder name</string>
     <string name="files_filter_action">Filter</string>
@@ -317,8 +318,8 @@
         <item quantity="other">Overwrite files on the server?</item>
     </plurals>
     <plurals name="files_overwrite_message">
-        <item quantity="one">This file already exists in this folder and will be replaced. If the transfer is interrupted, it may be left with only part of the new content.\n\n%1$s</item>
-        <item quantity="other">These files already exist in this folder and will be replaced. If the transfer is interrupted, a file may be left with only part of the new content.\n\n%1$s</item>
+        <item quantity="one">This file already exists in this folder and will be overwritten. If the transfer is interrupted, it may be left with only part of the new content.\n\n%1$s</item>
+        <item quantity="other">These files already exist in this folder and will be overwritten. If the transfer is interrupted, a file may be left with only part of the new content.\n\n%1$s</item>
     </plurals>
     <string name="files_overwrite_confirm">Overwrite</string>
     <string name="files_download">Download</string>
@@ -336,24 +337,24 @@
     <string name="files_transfer_cancelled">Cancelled</string>
     <string name="files_transfer_queued">Queued</string>
     <string name="transfer_interrupted">Transfer interrupted</string>
-    <string name="transfer_host_gone">That host no longer exists</string>
-    <string name="transfer_remote_missing">The remote file is gone</string>
-    <string name="transfer_local_unwritable">Cannot write to the local file</string>
-    <string name="transfer_local_unreadable">Cannot read the local file</string>
-    <string name="transfer_local_seek_failed">Cannot resume: the local file could not be positioned</string>
-    <string name="transfer_create_failed">Could not create the file in the download folder</string>
+    <string name="transfer_host_gone">This host no longer exists.</string>
+    <string name="transfer_remote_missing">The remote file doesn\'t exist.</string>
+    <string name="transfer_local_unwritable">Couldn\'t write to the file on this device.</string>
+    <string name="transfer_local_unreadable">Couldn\'t read the file on this device.</string>
+    <string name="transfer_local_seek_failed">Couldn\'t resume the transfer. Start it again.</string>
+    <string name="transfer_create_failed">Couldn\'t create the file in the download folder.</string>
 
     <!-- 传输层（终端内提示，换行 \r\n 由代码补） -->
     <string name="ssh_via_jump">[moke-terminal] Connecting via jump host %1$s…</string>
     <string name="sftp_permission_denied">Permission denied by the server.</string>
-    <string name="sftp_missing">File transfer (SFTP) cannot be used on this server.</string>
+    <string name="sftp_missing">File transfer (SFTP) isn\'t available on this server.</string>
     <string name="sftp_unsupported">The server does not support this file operation.</string>
-    <string name="viewer_is_directory">Can\'t preview a folder.</string>
+    <string name="viewer_is_directory">This is a folder and can\'t be previewed.</string>
     <string name="files_recovery_pending">The previous file connection hasn\'t closed yet. Try again.</string>
     <string name="sftp_operation_failed">The remote file operation failed.</string>
     <string name="ssh_auth_failed">SSH authentication failed. Check your credentials.</string>
-    <string name="ssh_auth_input">This server asks for a code or an approval to sign in. That is only possible in a terminal.</string>
-    <string name="ssh_unknown_host">Could not resolve the host name.</string>
+    <string name="ssh_auth_input">This server asks for a code or an approval to sign in, which is only possible in a terminal.</string>
+    <string name="ssh_unknown_host">Couldn\'t resolve the host name.</string>
     <string name="ssh_connection_reset">The SSH connection was closed.</string>
     <string name="ssh_protocol_error">SSH protocol error.</string>
     <string name="ssh_connection_lost">[SSH connection lost: %1$s]</string>
@@ -368,21 +369,21 @@
     <string name="mosh_interrupted">The mosh connection was interrupted.</string>
     <string name="mosh_client_starting">[moke-terminal] Port %1$d</string>
     <string name="hostkey_first_seen">First connection to %1$s; host fingerprint saved: %2$s</string>
-    <string name="hostkey_first_seen_unsaved">First connection to %1$s; trusted this time, but the host fingerprint %2$s could not be saved</string>
+    <string name="hostkey_first_seen_unsaved">First connection to %1$s; trusted this time, but the host fingerprint %2$s couldn\'t be saved</string>
     <string name="hostkey_changed">Host key changed. Connection rejected.\nSaved %1$s\nThis connection %2$s</string>
     <string name="hostkey_changed_title">Host key changed</string>
     <string name="hostkey_changed_rejected">Connection rejected.</string>
     <string name="hostkey_changed_saved">Saved</string>
     <string name="hostkey_changed_current">This connection</string>
-    <string name="hostkey_changed_ask">If the server key was replaced, clear the saved host fingerprint?</string>
-    <string name="hostkey_rejected">Host key for %1$s was not trusted; connection aborted.</string>
+    <string name="hostkey_changed_ask">Clear the saved fingerprint only if you know the server\'s key was replaced.</string>
+    <string name="hostkey_rejected">The host key for %1$s wasn\'t trusted. Connection cancelled.</string>
     <string name="hostkey_confirm_title">Trust this host?</string>
     <string name="hostkey_confirm_trust">Trust</string>
     <string name="menu_auto_trust_hostkey">Automatically trust new hosts</string>
     <string name="hostkey_clear">Clear saved host fingerprint</string>
     <string name="hostkey_clear_hint">Saved: %1$s</string>
     <string name="hostkey_clear_confirm">Clear the fingerprint saved for %1$s? The next connection treats it as a new host.</string>
-    <string name="hostkey_none">No fingerprint saved for this host yet</string>
+    <string name="hostkey_none">No fingerprint saved for this host</string>
     <string name="hostkey_cleared">Cleared</string>
     <string name="hostkey_clear_failed">Couldn\'t clear the host fingerprint. Try again.</string>
 
@@ -405,7 +406,7 @@
     <string name="kbmode_standard">Standard</string>
     <string name="kbmode_standard_desc">Works with most keyboards</string>
     <string name="kbmode_ime">IME first</string>
-    <string name="kbmode_ime_desc">For Chinese</string>
+    <string name="kbmode_ime_desc">For typing Chinese</string>
 
     <!-- 关闭会话二次确认 -->
     <string name="menu_confirm_close">Ask before closing</string>
@@ -424,7 +425,7 @@
     <string name="ignore_battery_optimizations">Ignore battery optimizations</string>
     <string name="action_allow_background">Allow background</string>
     <string name="menu_background_wakelock">Keep awake in background</string>
-    <string name="menu_background_wakelock_desc">Prevents disconnects when screen is off; uses more battery</string>
+    <string name="menu_background_wakelock_desc">Reduces disconnections while the screen is off. Uses more battery.</string>
     <string name="menu_ongoing_notification">Ongoing notification</string>
     <string name="section_ui">Interface</string>
     <string name="menu_tmux_scroll_setup">tmux scrolling</string>
@@ -445,83 +446,83 @@
     <!-- 0.1.20: credential store / connect feedback / font notes -->
     <string name="hosts_unreadable_title">Couldn\'t read saved hosts. The stored data has been kept.</string>
     <string name="ssh_connecting">[moke-terminal] Connecting to %1$s…</string>
-    <string name="mosh_bootstrap_unparsed">Could not start mosh</string>
-    <string name="mosh_server_missing">Couldn\'t find mosh-server. Check its installation and PATH.</string>
-    <string name="mosh_server_exit_status">mosh-server exited with status %1$d</string>
+    <string name="mosh_bootstrap_unparsed">Couldn\'t start mosh.</string>
+    <string name="mosh_server_missing">mosh-server wasn\'t found on the host. Check that it is installed and in PATH.</string>
+    <string name="mosh_server_exit_status">mosh-server exited with status %1$d.</string>
     <string name="mosh_bootstrap_timeout">mosh-server timed out after %1$d seconds.</string>
-    <string name="font_note_jetbrains_mono">Bundled default · CJK uses the system unless a fallback is selected</string>
-    <string name="font_note_noto_sans_sc">Local CJK font · Common Han characters</string>
-    <string name="font_note_fira_code">Ligatures</string>
-    <string name="font_note_maple_mono">Rounded monospace · CJK (2:1) + Nerd icons · unhinted for hi-dpi</string>
-    <string name="font_note_hack">Coding monospace · Latin only, no ligatures</string>
-    <string name="font_note_ibm_plex_mono">By IBM</string>
-    <string name="font_note_source_code_pro">Adobe coding monospace</string>
-    <string name="font_note_roboto_mono">The monospace member of the Roboto family</string>
-    <string name="font_note_ubuntu_mono">Ubuntu\'s system monospace</string>
+    <string name="font_note_jetbrains_mono">Default font · CJK uses the fallback or system font</string>
+    <string name="font_note_noto_sans_sc">Simplified Chinese · Common characters</string>
+    <string name="font_note_fira_code">Coding font · Ligatures</string>
+    <string name="font_note_maple_mono">Rounded monospace · Chinese and Nerd icons</string>
+    <string name="font_note_hack">Coding font · No ligatures</string>
+    <string name="font_note_ibm_plex_mono">Monospace by IBM</string>
+    <string name="font_note_source_code_pro">Coding font by Adobe</string>
+    <string name="font_note_roboto_mono">Monospace version of Roboto</string>
+    <string name="font_note_ubuntu_mono">Ubuntu\'s monospace font</string>
     <string name="font_note_inconsolata">Narrow monospace</string>
-    <string name="font_note_space_mono">Retro geometric monospace</string>
-    <string name="font_note_anonymous_pro">Coding monospace</string>
-    <string name="font_note_cascadia_code">Microsoft\'s terminal font · ligatures</string>
-    <string name="font_note_jetbrains_mono_nerd_font">JetBrains Mono + Nerd icons</string>
-    <string name="font_note_victor_mono">Ligatures + cursive italics</string>
-    <string name="font_note_dejavu_sans_mono">Broad glyph coverage</string>
+    <string name="font_note_space_mono">Geometric monospace</string>
+    <string name="font_note_anonymous_pro">Coding font</string>
+    <string name="font_note_cascadia_code">Microsoft\'s terminal font · Ligatures</string>
+    <string name="font_note_jetbrains_mono_nerd_font">JetBrains Mono · Nerd icons</string>
+    <string name="font_note_victor_mono">Ligatures · Cursive italics</string>
+    <string name="font_note_dejavu_sans_mono">Covers many characters</string>
 
     <!-- 0.1.20-rc.2: session status lines + font errors (issue #1) -->
-    <string name="term_connect_failed">[connect failed: %1$s]</string>
+    <string name="term_connect_failed">[connection failed: %1$s]</string>
     <string name="term_session_ended">[session ended]</string>
     <string name="term_session_ended_code">[session ended, exit code %1$d]</string>
-    <string name="font_no_url">This font has no download URL</string>
-    <string name="font_checksum_failed">Checksum mismatch (sha256)</string>
-    <string name="font_zip_entry_missing">No ttf matching \'%1$s\' inside the archive</string>
-    <string name="font_read_failed">Cannot read the selected file</string>
-    <string name="font_save_failed">Couldn\'t save the font on this device</string>
-    <string name="font_unpack_failed">The downloaded archive is damaged</string>
-    <string name="font_invalid">Not a valid font file (TTF / OTF required)</string>
+    <string name="font_no_url">This font can\'t be downloaded.</string>
+    <string name="font_checksum_failed">The downloaded file is incomplete or was altered. Download it again.</string>
+    <string name="font_zip_entry_missing">The downloaded archive doesn\'t contain the font (%1$s).</string>
+    <string name="font_read_failed">Couldn\'t read the selected file.</string>
+    <string name="font_save_failed">Couldn\'t save the font on this device.</string>
+    <string name="font_unpack_failed">The downloaded archive is damaged.</string>
+    <string name="font_invalid">This isn\'t a valid font file. Only TTF and OTF are supported.</string>
     <!-- Confirmations for destructive actions -->
     <string name="host_delete_title">Delete host</string>
     <string name="host_delete_confirm">Delete “%1$s”? This can\'t be undone.</string>
-    <string name="host_delete_also">Also removed: %1$s.</string>
+    <string name="host_delete_also">Also deleted: %1$s.</string>
     <string name="host_delete_password">saved password</string>
     <string name="host_delete_private_key">private key</string>
     <string name="host_delete_key_kept">The SSH key is kept.</string>
     <string name="sessions_clear_ended_title">Clear ended sessions</string>
     <plurals name="sessions_clear_ended_confirm">
-        <item quantity="one">Clear %1$d ended session? Its terminal output is discarded.</item>
-        <item quantity="other">Clear %1$d ended sessions? Their terminal output is discarded.</item>
+        <item quantity="one">Clear %1$d ended session? Its terminal output is deleted too.</item>
+        <item quantity="other">Clear %1$d ended sessions? Their terminal output is deleted too.</item>
     </plurals>
     <string name="action_clear">Clear</string>
     <string name="font_delete_title">Delete font</string>
-    <string name="font_delete_confirm">Delete “%1$s”? You\'ll need to download or import it again to use it.</string>
+    <string name="font_delete_confirm">Delete “%1$s”? To use it again, download or import it again.</string>
     <string name="action_clear_fingerprint">Clear</string>
-    <string name="reset_default_confirm">Reset the terminal\'s font, size, spacing, color scheme and cursor to their defaults? The app theme and wallpaper colors stay as they are.</string>
+    <string name="reset_default_confirm">The terminal\'s font, size, spacing, color scheme and cursor will be reset. The app theme and wallpaper colors stay as they are.</string>
     <!-- 终端链接操作条 -->
-    <string name="terminal_preview_unavailable">File preview is unavailable for this session.</string>
-    <string name="terminal_preview_other_server">The server\'s host key is not the one it had when this session connected, so it may be another machine. No file was opened there. Open a new session to view files there.</string>
+    <string name="terminal_preview_unavailable">This session can\'t preview the file.</string>
+    <string name="terminal_preview_other_server">The server\'s host key differs from the one this session connected with, so it may be another server. The file wasn\'t opened. To view it, open a new session.</string>
     <string name="link_copy">Copy link</string>
     <string name="link_open">Open</string>
     <string name="link_copied">Link copied</string>
-    <string name="link_open_failed">No app can open this link</string>
+    <string name="link_open_failed">No app can open this link.</string>
     <!-- 端口转发 -->
     <string name="fwd_title">Port forwarding</string>
     <string name="fwd_add">Add</string>
     <string name="fwd_add_title">Add port forward</string>
-    <string name="fwd_empty">No forwards yet</string>
+    <string name="fwd_empty">No port forwards</string>
     <string name="fwd_connecting">Remote %1$s · connecting…</string>
     <string name="fwd_row_remote">Remote %1$s</string>
     <string name="fwd_failed">Forward unavailable</string>
     <!-- Also shown for tmux, and in a terminal opened from another one. -->
-    <string name="session_other_server">The host key is not the one this session started with. The operation was stopped. Verify the server, then reconnect.</string>
+    <string name="session_other_server">The host key differs from the one this session connected with. The operation was stopped. Verify the server, then reconnect.</string>
     <string name="fwd_copy_address">Copy address</string>
     <string name="fwd_stop">Stop</string>
     <string name="fwd_remote_port">Remote port</string>
     <string name="fwd_local_port">Local port</string>
     <string name="fwd_local_port_hint">Leave empty to pick automatically</string>
-    <string name="fwd_local_port_invalid">Enter 1024–65535, or leave empty</string>
-    <string name="fwd_open_failed">Could not forward port %1$d</string>
+    <string name="fwd_local_port_invalid">Enter 1024–65535, or leave empty.</string>
+    <string name="fwd_open_failed">Couldn\'t forward port %1$d.</string>
     <string name="link_forward_open">Forward &amp; open</string>
     <string name="link_cut_hint">Address may be incomplete</string>
     <string name="link_incomplete_copy_hint">Host or port may be incomplete. Copy only.</string>
-    <string name="path_directory_unknown">Can\'t resolve path. Copy only.</string>
+    <string name="path_directory_unknown">Couldn\'t resolve the path. Copy only.</string>
     <string name="path_directory_changed">Folder changed. Select the path again.</string>
     <string name="viewer_file_missing">File not found: %1$s</string>
     <string name="menu_port_forward">Port forwarding</string>
@@ -535,28 +536,28 @@
     <string name="route_missing_host">This host no longer exists.</string>
     <string name="route_missing_jump">This host\'s jump host was deleted. Edit the host to choose another.</string>
     <string name="route_missing_network">This host\'s network was deleted. Edit the host to choose another.</string>
-    <string name="route_jump_chain">This host\'s jump host uses a jump host itself. Only one jump host is supported.</string>
+    <string name="route_jump_chain">This host\'s jump host has a jump host of its own. Only one level is supported.</string>
     <string name="route_unreadable_networks">Couldn\'t read saved networks. The stored data has been kept. Try again.</string>
     <string name="route_changed">Connection settings have changed. Open the connection again.</string>
     <string name="route_loading">Saved hosts are still loading. Try again in a moment.</string>
     <string name="net_via">[moke-terminal] Connecting through “%1$s”…</string>
     <string name="net_err_needs_login">“%1$s” is not logged in.</string>
-    <string name="net_err_control_changed">The control server for “%1$s” changed. Check its settings or add a new network instead of reusing the previous login.</string>
+    <string name="net_err_control_changed">The control server for “%1$s” changed, so the previous login can\'t be used. Check its settings or add a new network.</string>
     <string name="net_err_login_expired">The login for “%1$s” has expired. Log in again.</string>
     <string name="net_err_needs_machine_auth">“%1$s” is waiting for an administrator to approve this device.</string>
-    <string name="net_err_registration_refused">The control server for “%1$s” refused to register this device. Check the auth key or the device authorization.</string>
-    <string name="net_err_not_ready">“%1$s” cannot reach its control server right now.</string>
+    <string name="net_err_registration_refused">The control server for “%1$s” refused to add this device. Check the auth key or the device approval settings.</string>
+    <string name="net_err_not_ready">“%1$s” can\'t reach its control server right now.</string>
     <string name="net_err_not_in_tailnet">The host is not in “%1$s”.</string>
     <string name="net_err_name_not_found">No device with this name in “%1$s”.</string>
-    <string name="net_err_peer_cap_mismatch">The control server for “%1$s” reported an incompatible capability version, so Tailscale nodes older than 1.106 cannot complete the handshake. Update the control server or update Tailscale on the host to 1.106 or later.</string>
-    <string name="net_err_target_unreachable">The host cannot be reached (it may be offline).</string>
+    <string name="net_err_peer_cap_mismatch">The control server for “%1$s” isn\'t compatible with the older Tailscale (below 1.106) on the host, so the host can\'t be reached. Update the control server, or update Tailscale on the host to 1.106 or later.</string>
+    <string name="net_err_target_unreachable">The host can\'t be reached. It may be offline.</string>
     <string name="net_err_target_refused">The host refused the connection.</string>
     <string name="net_err_timeout">The connection timed out.</string>
-    <string name="net_err_proxy_unreachable">Cannot reach the proxy “%1$s”.</string>
+    <string name="net_err_proxy_unreachable">Couldn\'t reach the proxy “%1$s”.</string>
     <string name="net_err_proxy_auth">The proxy “%1$s” rejected the username or password.</string>
     <string name="net_err_proxy_refused">The proxy “%1$s” refused the connection.</string>
-    <string name="net_err_proxy_tls">The certificate of the proxy “%1$s” could not be verified.</string>
-    <string name="net_err_proxy_no_udp">The proxy “%1$s” cannot carry UDP, so mosh cannot use it.</string>
+    <string name="net_err_proxy_tls">The certificate of the proxy “%1$s” couldn\'t be verified.</string>
+    <string name="net_err_proxy_no_udp">The proxy “%1$s” doesn\'t support UDP, so mosh can\'t use it.</string>
     <string name="net_err_in_use">“%1$s” is still in use. Close the sessions using it first.</string>
     <string name="net_err_busy">“%1$s” is temporarily unavailable. Try again shortly.</string>
     <string name="net_err_limit">Too many networks are in use at once. Try again shortly or close some sessions.</string>
@@ -570,7 +571,7 @@
     <string name="section_tailscale">Tailscale</string>
     <string name="section_proxy">Proxies</string>
     <string name="tailscale_empty">Connect to hosts in your tailnet without using the system VPN slot.</string>
-    <string name="proxy_empty">Reach hosts through a SOCKS or HTTP proxy.</string>
+    <string name="proxy_empty">Connect to hosts through a SOCKS or HTTP proxy.</string>
     <string name="add_tailnet">Add Tailscale</string>
     <string name="add_proxy">Add proxy</string>
     <string name="tailnet_limit">Up to %1$d Tailscale networks.</string>
@@ -580,7 +581,7 @@
     <string name="net_state_not_logged_in">Not logged in</string>
     <string name="net_state_logged_in">Logged in</string>
     <string name="net_state_active">Active</string>
-    <string name="net_state_connected">Connected to tailnet</string>
+    <string name="net_state_connected">Connected</string>
     <string name="net_state_waiting_browser">Awaiting authorization</string>
     <string name="net_state_waiting_approval">Awaiting approval</string>
     <string name="net_state_expired">Login expired</string>
@@ -594,27 +595,27 @@
     <string name="network_new_proxy">Add proxy</string>
     <string name="field_control">Control server</string>
     <string name="field_control_url">Server URL</string>
-    <string name="control_url_invalid">Enter an HTTPS URL with a host, without credentials, query or fragment (up to 4096 UTF-8 bytes).</string>
-    <string name="control_locked_note">Add a new network to change the control server.</string>
+    <string name="control_url_invalid">Enter a valid HTTPS address, without a username, password, ? or #.</string>
+    <string name="control_locked_note">To use another control server, add a new network.</string>
     <string name="field_device_name">Device name</string>
-    <string name="device_name_hint">This device\'s name in the tailnet. An empty value uses the default name.</string>
+    <string name="device_name_hint">This device\'s name in the tailnet. Leave empty to use the default.</string>
     <string name="action_login">Log in</string>
     <string name="action_save_and_login">Save and log in</string>
     <string name="field_login_method">Login method</string>
     <string name="login_method_browser">Browser</string>
     <string name="field_auth_key">Auth key</string>
-    <string name="auth_key_hint">Used for this registration only. Not saved.</string>
+    <string name="auth_key_hint">Used for this login only. Not saved.</string>
     <string name="action_reopen_login">Open authorization page</string>
     <string name="action_logout">Log out</string>
     <string name="logout_title">Log out of “%1$s”?</string>
-    <string name="logout_message">This device leaves the tailnet and needs to log in again to use it.</string>
-    <string name="network_name_duplicate">A network with this name already exists</string>
+    <string name="logout_message">This device will leave the tailnet. To use it again, log in again.</string>
+    <string name="network_name_duplicate">A network with this name already exists.</string>
     <string name="field_proxy_type">Type</string>
     <string name="field_proxy_host">Proxy address *</string>
     <string name="proxy_http_plaintext_note">The username and password are sent to the proxy in plain text.</string>
     <string name="field_extra_ca">Extra certificate (optional)</string>
     <string name="extra_ca_hint">PEM format. Only needed if the system doesn\'t trust the proxy certificate.</string>
-    <string name="proxy_no_udp_note">This type can\'t carry mosh. Use a SOCKS5 proxy with UDP support, or switch to SSH.</string>
+    <string name="proxy_no_udp_note">This type doesn\'t support mosh. Use a SOCKS5 proxy with UDP support, or switch to SSH.</string>
     <plurals name="proxy_no_udp_mosh_hosts">
         <item quantity="one">%1$d mosh host uses this proxy and won\'t connect with this type.</item>
         <item quantity="other">%1$d mosh hosts use this proxy and won\'t connect with this type.</item>
@@ -622,20 +623,20 @@
     <string name="network_delete">Delete network</string>
     <string name="network_delete_title">Delete “%1$s”?</string>
     <plurals name="network_delete_hosts">
-        <item quantity="one">Connections to %1$d host depend on this network. After deletion, update the relevant host or jump host connection settings.</item>
-        <item quantity="other">Connections to %1$d hosts depend on this network. After deletion, update the relevant host or jump host connection settings.</item>
+        <item quantity="one">Connections to %1$d host use this network. After deleting it, change the network on that host or its jump host.</item>
+        <item quantity="other">Connections to %1$d hosts use this network. After deleting it, change the network on those hosts or their jump hosts.</item>
     </plurals>
     <plurals name="network_close_sessions">
-        <item quantity="one">%1$d session connected through it will be closed.</item>
-        <item quantity="other">%1$d sessions connected through it will be closed.</item>
+        <item quantity="one">%1$d session using this network will be closed.</item>
+        <item quantity="other">%1$d sessions using this network will be closed.</item>
     </plurals>
-    <string name="network_stops_files">File pages and transfers using the affected network will stop.</string>
+    <string name="network_stops_files">File pages and transfers using this network will stop.</string>
     <string name="network_delete_tailnet">This device also leaves the tailnet.</string>
     <string name="network_delete_plain">This can\'t be undone.</string>
-    <string name="network_logout_offline">This device\'s login to “%1$s” was removed, but the control server could not be told. Remove this device in its admin console.</string>
+    <string name="network_logout_offline">This device logged out of “%1$s”, but the control server couldn\'t be notified. Remove this device in its admin console.</string>
     <string name="network_logout_unconfirmed">Couldn\'t confirm the logout. Go back, open this network again, and check its login.</string>
-    <string name="network_delete_unconfirmed">Couldn\'t confirm that the network was deleted. Go back and see whether it is still in the list.</string>
-    <string name="network_delete_check_login">If it is, open it and check its login. This device may already be logged out.</string>
+    <string name="network_delete_unconfirmed">Couldn\'t confirm that the network was deleted. Go back and check the list.</string>
+    <string name="network_delete_check_login">If it\'s still listed, open it and check its login. This device may already be logged out.</string>
     <string name="network_saved_sessions_unaffected">Saved. Connected sessions keep their settings; new connections use the new ones.</string>
     <string name="network_saved_device_name_next_start">The device name takes effect the next time this network starts. Existing connections are unaffected.</string>
     <string name="field_network">Network</string>
@@ -646,11 +647,11 @@
     <string name="network_missing_option">Deleted network</string>
     <string name="network_missing_error">The selected network was deleted. Choose another.</string>
     <string name="network_via_jump">Connects through the jump host “%1$s”, using its network (%2$s).</string>
-    <string name="mosh_needs_udp_network">“%1$s” can\'t carry mosh. Use a SOCKS5 proxy with UDP support, or switch to SSH.</string>
+    <string name="mosh_needs_udp_network">“%1$s” doesn\'t support mosh. Use a SOCKS5 proxy with UDP support, or switch to SSH.</string>
     <string name="badge_network_deleted">Network deleted</string>
     <string name="badge_jump_deleted">Jump host deleted</string>
     <string name="preflight_login_title">Log in to “%1$s”</string>
-    <string name="preflight_login_message">Log in to “%1$s”, then return here to retry the connection.</string>
+    <string name="preflight_login_message">Log in to “%1$s”, then return here to connect again.</string>
     <string name="preflight_refused_title">Can\'t connect</string>
     <plurals name="host_delete_jump_users">
         <item quantity="one">%1$d host uses it as a jump host and won\'t connect after it is deleted.</item>
@@ -662,22 +663,22 @@
     <string name="field_name_required">Name *</string>
     <string name="action_cancel_login">Cancel login</string>
     <string name="preflight_expired_title">The login for “%1$s” has expired</string>
-    <string name="preflight_expired_message">Log in to “%1$s” again, then return here to retry the connection.</string>
+    <string name="preflight_expired_message">Log in to “%1$s” again, then return here to connect again.</string>
     <string name="files_folder_name_invalid">Enter a folder name without slashes or line breaks. Don\'t use . or ..</string>
-    <string name="files_path_invalid">Enter a path without line breaks.</string>
+    <string name="files_path_invalid">Enter a valid path without line breaks.</string>
     <string name="files_upload_name_invalid">The file name is invalid. The file wasn\'t uploaded.</string>
-    <string name="files_listing_other_key">The server\'s host key is not the one it had when the files were listed, so it may be another machine. Nothing was changed there. Refresh to open it again.</string>
+    <string name="files_listing_other_key">The server\'s host key differs from the one it had when the files were listed, so it may be another server. Nothing was changed. Refresh to open it again.</string>
     <string name="files_listing_key_cleared">The saved host fingerprint was cleared, so the file list was closed. Refresh to open it again.</string>
     <string name="files_listing_elsewhere">The connection settings or the network login changed, so the file list was loaded again.</string>
     <string name="files_listing_stale">This item or its folder has changed since it was listed. Nothing was changed. Refresh and try again.</string>
-    <string name="files_delete_stopped">The folder changed while it was being deleted, so deleting stopped. Some of it may already be gone. Refresh to see what is left.</string>
+    <string name="files_delete_stopped">The folder changed while it was being deleted, so deleting stopped. Some items may already be deleted. Refresh to check.</string>
     <string name="files_upload_location_changed">The upload location or connection settings changed. Select the files again.</string>
-    <string name="files_upload_duplicate_name">Selected files have the same name. Upload them separately or rename them.</string>
+    <string name="files_upload_duplicate_name">Some selected files have the same name. Upload them separately or rename them.</string>
     <string name="transfer_download_destination_changed">Connection settings changed. Start a new download.</string>
-    <string name="transfer_download_destination_unverified">The original download source can no longer be verified. Download the file again from Files.</string>
+    <string name="transfer_download_destination_unverified">The original download source can\'t be confirmed. Download the file again from Files.</string>
     <string name="transfer_destination_changed">Connection settings changed. Start a new upload.</string>
-    <string name="transfer_destination_unverified">The original upload destination can no longer be verified. Select the files again from Files.</string>
-    <string name="transfer_overwrite_required">A file with this name exists remotely. Upload it again from Files and confirm replacement.</string>
+    <string name="transfer_destination_unverified">The original upload destination can\'t be confirmed. Select the files again from Files.</string>
+    <string name="transfer_overwrite_required">A file with this name already exists on the server. Upload it again from Files and confirm the overwrite.</string>
     <string name="hosts_loading">Loading saved hosts…</string>
     <string name="action_edit_host">Edit host</string>
     <string name="action_edit_jump_host">Edit jump host</string>
@@ -701,7 +702,7 @@
     <string name="store_failure_encryption">Couldn\'t encrypt the changes. The stored data has not been replaced.</string>
     <string name="store_failure_io">Couldn\'t write to storage. Check available space and try again.</string>
     <string name="store_failure_missing">This item was deleted. Go back and add it again if needed.</string>
-    <string name="store_failure_conflict">This item changed elsewhere. Go back and reopen it before saving.</string>
+    <string name="store_failure_conflict">This item was changed elsewhere. Go back and open it again before saving.</string>
     <string name="store_failure_duplicate_name">An entry with this name already exists. Choose another name.</string>
     <string name="store_failure_tailnet_limit">The Tailscale network limit has been reached. Remove an unused network first.</string>
     <string name="store_failure_invalid">Check the highlighted fields and try again.</string>
@@ -709,14 +710,14 @@
     <string name="networks_unreadable">Couldn\'t read saved networks. The stored data has been kept.</string>
     <string name="files_transfer_failed">Failed</string>
     <string name="form_name_required">Enter a name.</string>
-    <string name="form_host_invalid">Enter a host name or IP address without spaces, a URL scheme or a path.</string>
+    <string name="form_host_invalid">Enter a host name or IP address, without spaces, a path or a prefix such as https://.</string>
     <string name="form_port_invalid">Enter a port from 1 to 65535.</string>
-    <string name="form_username_invalid">Enter a username without control characters.</string>
+    <string name="form_username_invalid">Enter a valid username.</string>
     <string name="form_private_key_required">Enter a private key.</string>
-    <string name="device_name_invalid">Use 1–63 UTF-8 bytes, without spaces, dots, slashes, tabs or line breaks.</string>
-    <string name="auth_key_invalid">Enter an auth key without internal spaces, tabs or line breaks (up to 4096 UTF-8 bytes).</string>
-    <string name="proxy_username_invalid">Use up to 255 UTF-8 bytes, without NUL or line breaks. HTTP and HTTPS usernames cannot contain a colon.</string>
-    <string name="proxy_password_invalid">Use up to 255 UTF-8 bytes, without NUL or line breaks.</string>
+    <string name="device_name_invalid">Use up to 63 characters (fewer for non-Latin text), without spaces, dots, slashes or line breaks.</string>
+    <string name="auth_key_invalid">Enter a valid auth key without spaces or line breaks.</string>
+    <string name="proxy_username_invalid">The username is too long or contains invalid characters. HTTP and HTTPS usernames can\'t contain a colon.</string>
+    <string name="proxy_password_invalid">The password is too long or contains invalid characters.</string>
     <string name="extra_ca_invalid">Enter a valid PEM certificate, or leave this empty.</string>
     <string name="network_edit_tailnet">Edit Tailscale</string>
     <string name="network_edit_proxy">Edit proxy</string>
@@ -725,24 +726,26 @@
     <string name="net_return_after_login">Complete authorization in the browser, then return to Moke Terminal.</string>
     <string name="net_logged_in_hint">Select this network under Network when editing a host.</string>
     <string name="terminal_keyboard_space_hidden">Not enough space. Keyboard hidden.</string>
-    <string name="tmux_name_invalid">Enter a session name without dots, colons or control characters.</string>
+    <string name="tmux_name_invalid">Enter a session name without dots or colons.</string>
     <string name="tmux_rename_title">Rename tmux session</string>
+    <string name="error_unexpected">Something went wrong. Try again.</string>
+    <string name="error_local_file">Couldn\'t read or write a file on this device.</string>
     <string name="form_action_failed">Couldn\'t complete the action. Your input is kept. Try again.</string>
     <string name="extra_key_slot">Row %1$d, key %2$d: %3$s</string>
 
     <!-- File rename / delete / built-in viewer & editor -->
     <string name="files_action_open">Open</string>
     <string name="files_open_external">Open in another app</string>
-    <string name="files_open_external_failed">No app can open this file</string>
+    <string name="files_open_external_failed">No app can open this file.</string>
     <string name="files_rename_title">Rename</string>
     <string name="files_entry_name">Name</string>
     <string name="files_entry_name_invalid">Enter a valid name without slashes or line breaks. Don\'t use . or ..</string>
     <string name="files_delete_file_title">Delete file?</string>
-    <string name="files_delete_file_confirm">Delete “%1$s”? This cannot be undone.</string>
+    <string name="files_delete_file_confirm">Delete “%1$s”? This can\'t be undone.</string>
     <string name="files_delete_symlink_title">Delete symbolic link?</string>
-    <string name="files_delete_symlink_confirm">Delete link “%1$s”? Its target will not be deleted. This cannot be undone.</string>
+    <string name="files_delete_symlink_confirm">Delete the link “%1$s”? What it points to is not deleted. This can\'t be undone.</string>
     <string name="files_delete_folder_title">Delete folder?</string>
-    <string name="files_delete_folder_confirm">Delete “%1$s” and all of its contents? This cannot be undone.</string>
+    <string name="files_delete_folder_confirm">Delete “%1$s” and all of its contents? This can\'t be undone.</string>
     <string name="viewer_mode_preview">Preview</string>
     <string name="viewer_mode_source">Source</string>
     <string name="viewer_mode_edit">Edit</string>
@@ -753,7 +756,7 @@
     <string name="viewer_search_hint">Find in file</string>
     <string name="viewer_search_prev">Previous match</string>
     <string name="viewer_search_next">Next match</string>
-    <string name="viewer_binary_message">Binary file cannot be previewed as text.</string>
+    <string name="viewer_binary_message">This is a binary file and can\'t be previewed as text.</string>
     <string name="viewer_oversized_text_message">This file is larger than %1$s. View the last 512 KB read-only, or download the full file.</string>
     <string name="viewer_confirm_large_message">This file is %1$s. Previewing it downloads the whole file.</string>
     <string name="viewer_continue_preview">Preview anyway</string>
@@ -761,20 +764,19 @@
     <string name="viewer_large_readonly_notice">Large file · Read-only</string>
     <string name="viewer_large_markdown_notice">Large file · Read-only, showing source</string>
     <string name="viewer_render_gone_message">Preview stopped. The file may be too large, or the page failed.</string>
-    <string name="viewer_editor_gone_message">The editor stopped and unsaved changes were lost. Read the file again to see what it holds now.</string>
+    <string name="viewer_editor_gone_message">The editor stopped and unsaved changes were lost. Read the file again.</string>
     <string name="viewer_read_again">Read again</string>
     <string name="viewer_jump_top">Go to top</string>
     <string name="viewer_jump_bottom">Go to bottom</string>
     <string name="viewer_view_tail_512k">View last 512 KB</string>
     <string name="viewer_tail_banner">Showing last 512 KB (read-only)</string>
-    <string name="viewer_oversized_media_message">Files larger than %1$s cannot be previewed directly. Download the file to view it.</string>
-    <string name="viewer_lossy_readonly_notice">Contains unrecognized byte sequences · Read-only</string>
-    <string name="viewer_charset_lossy">UTF-8 (lossy)</string>
+    <string name="viewer_oversized_media_message">Files larger than %1$s can\'t be previewed. Download the file to view it.</string>
+    <string name="viewer_lossy_readonly_notice">Some characters can\'t be read · Read-only</string>
     <string name="viewer_other_target">This host\'s connection settings or network login changed. Open the file again.</string>
     <string name="viewer_conflict_title">Remote file changed</string>
-    <string name="viewer_conflict_message">This file was modified on the server after you opened it. Overwrite the remote file?</string>
-    <string name="viewer_image_decode_failed">Could not decode this image.</string>
-    <string name="viewer_pdf_open_failed">Could not open this PDF document.</string>
+    <string name="viewer_conflict_message">This file was changed on the server after you opened it. Overwrite it?</string>
+    <string name="viewer_image_decode_failed">Couldn\'t show this image.</string>
+    <string name="viewer_pdf_open_failed">Couldn\'t open this PDF.</string>
     <string name="viewer_pdf_page">Page %1$d</string>
 
     <!-- Terminal local scrollback search -->
@@ -784,7 +786,7 @@
     <string name="terminal_search_next">Next match</string>
 
     <!-- Telnet -->
-    <string name="telnet_cleartext_hint">Telnet transmits in cleartext. Recommended over built-in Tailscale or a jump host on private networks.</string>
+    <string name="telnet_cleartext_hint">Telnet sends everything, including passwords, in plain text.</string>
     <string name="telnet_connecting">[moke-terminal] Connecting to %1$s (Telnet)…</string>
     <string name="telnet_connection_lost">[Telnet connection lost: %1$s]</string>
     <string name="telnet_connection_closed">connection closed</string>
@@ -793,16 +795,16 @@
     <string name="telnet_charset_gb18030">GB18030 / GBK</string>
     <string name="field_telnet_backspace">Backspace key</string>
     <string name="telnet_backspace_del">Standard (DEL)</string>
-    <string name="telnet_backspace_del_desc">Sends 0x7F · Default for modern devices</string>
+    <string name="telnet_backspace_del_desc">Sends 0x7F · Works with most systems and devices</string>
     <string name="telnet_backspace_ctrl_h">Ctrl+H (^H)</string>
-    <string name="telnet_backspace_ctrl_h_desc">Sends 0x08 · For legacy switches and VTYs</string>
+    <string name="telnet_backspace_ctrl_h_desc">Sends 0x08 · For older switches and serial devices</string>
     <string name="host_section_target">Target &amp; routing</string>
     <string name="host_section_auth">Authentication &amp; session</string>
     <!-- 终端附件：粘贴或分享文件上传 -->
     <string name="attach_menu">Upload attachments</string>
     <string name="attach_images">Choose images</string>
     <string name="attach_documents">Choose files</string>
-    <string name="attach_picker_failed">Could not open the file picker.</string>
+    <string name="attach_picker_failed">Couldn\'t open the file picker.</string>
     <string name="attach_paste_upload">Upload and paste</string>
     <plurals name="attach_uploading">
         <item quantity="one">Uploading %1$d file · %2$s</item>
@@ -823,17 +825,17 @@
     <string name="attach_upload">Upload</string>
     <string name="attach_session_gone">Session disconnected</string>
     <string name="attach_insert">Insert path</string>
-    <string name="terminal_copy_failed">Could not copy the selection. Try again.</string>
-    <string name="terminal_selection_missed">The text changed too fast to select.</string>
+    <string name="terminal_copy_failed">Couldn\'t copy the selection. Try again.</string>
+    <string name="terminal_selection_missed">The text changed. Select it again.</string>
     <string name="terminal_frame_too_large">This terminal frame is too large to display.</string>
-    <string name="terminal_input_rejected">Input could not be sent.</string>
-    <string name="attach_insert_failed">Could not insert the path. Try again or copy it.</string>
-    <string name="attach_copy_failed">Could not copy path. Try again.</string>
+    <string name="terminal_input_rejected">The input wasn\'t sent.</string>
+    <string name="attach_insert_failed">Couldn\'t insert the path. Try again or copy it.</string>
+    <string name="attach_copy_failed">Couldn\'t copy the path. Try again.</string>
     <string name="attach_failed">Upload failed: %1$s</string>
-    <string name="attach_unsafe_dir">The remote folder %1$s is not private to this account. Upload stopped.</string>
-    <string name="attach_other_server">The server\'s host key is not the one it had when this session connected, so it may be another machine. Nothing was uploaded. Open a new session to upload there.</string>
+    <string name="attach_unsafe_dir">The remote folder %1$s isn\'t private to this account. Upload stopped.</string>
+    <string name="attach_other_server">The server\'s host key differs from the one this session connected with, so it may be another server. Nothing was uploaded. To upload, open a new session.</string>
     <string name="attach_unreadable">Couldn\'t read the file to upload.</string>
-    <string name="attach_telnet">Telnet sessions can\'t upload files.</string>
+    <string name="attach_telnet">Telnet sessions don\'t support uploading files.</string>
     <string name="attach_busy">Upload in progress</string>
     <string name="attach_no_name">Too many files with this name on the server. Couldn\'t create a new one.</string>
     <string name="share_target_label">Upload to terminal</string>
@@ -846,13 +848,13 @@
         <item quantity="one">Upload and insert path</item>
         <item quantity="other">Upload and insert paths</item>
     </plurals>
-    <string name="share_no_session">No sessions available. Connect, then select the files again.</string>
-    <string name="share_connect">Go to hosts</string>
+    <string name="share_no_session">No sessions available. Connect to a host, then select the files again.</string>
+    <string name="share_connect">Go to Hosts</string>
     <string name="attach_upload_in_progress">Uploading</string>
     <string name="attach_connecting">Connecting</string>
-    <string name="attach_missing_user">Missing remote username</string>
+    <string name="attach_missing_user">No username set</string>
     <string name="attach_changed">The session has changed. Select again.</string>
-    <string name="share_no_files">Only files and images can be shared to Moke Terminal.</string>
-    <string name="terminal_engine_error">Terminal engine failed. The session has stopped.</string>
+    <string name="share_no_files">Only files and images can be shared.</string>
+    <string name="terminal_engine_error">The terminal had an internal error. The session has stopped.</string>
     <string name="terminal_copy_label">Copy text</string>
 </resources>

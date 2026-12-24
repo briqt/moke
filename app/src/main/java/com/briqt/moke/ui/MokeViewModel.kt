@@ -412,7 +412,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         .map { users ->
             FontCatalog.visibleFonts { fonts.fileFor(it).isFile } + users.map { uf ->
                 FontSpec(
-                    id = uf.id, name = uf.name, nameZh = uf.name, license = str(R.string.license_local),
+                    id = uf.id, name = uf.name, license = str(R.string.license_local),
                     cjk = false, bundled = false, url = null, archive = false,
                     entryHint = "", approxBytes = 0, userUploaded = true, noteRes = R.string.note_local_import,
                 )

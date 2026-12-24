@@ -1,5 +1,7 @@
 package com.briqt.moke.terminal.sftp
 
+import androidx.annotation.StringRes
+import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.SftpAttrs
 import com.briqt.moke.data.RouteUnavailable
 import com.briqt.moke.net.NetworkException
@@ -22,9 +24,19 @@ internal object SftpStatus {
     const val OP_UNSUPPORTED = 8u
     const val NO_SUCH_PATH = 10u
     const val FILE_ALREADY_EXISTS = 11u
+
+    @StringRes
+    fun text(status: UInt): Int = when (status) {
+        NO_SUCH_FILE -> R.string.transfer_remote_missing
+        PERMISSION_DENIED -> R.string.sftp_permission_denied
+        NO_CONNECTION, CONNECTION_LOST -> R.string.ssh_connection_reset
+        FILE_ALREADY_EXISTS -> R.string.files_create_exists
+        OP_UNSUPPORTED -> R.string.sftp_unsupported
+        else -> R.string.sftp_operation_failed
+    }
 }
 
-internal class SftpStatusException(val statusCode: UInt, message: String = "SFTP status $statusCode") : IOException(message)
+internal class SftpStatusException(val statusCode: UInt, message: String? = null) : IOException(message)
 
 internal enum class SftpFileType { REGULAR, DIRECTORY, SYMLINK, OTHER }
 
@@ -50,7 +62,7 @@ data class SftpAttributes(
 /** UID and GID form a single optional field in SFTP v3. Never infer ownership from defaults. */
 internal fun SftpAttrs.attributes(): SftpAttributes {
     val length = size?.toLong()
-    if (length != null && length < 0) throw IOException("Invalid remote file size")
+    if (length != null && length < 0) throw IOException()
     return SftpAttributes(length, mtime?.toLong(), uid, mode, gid)
 }
 

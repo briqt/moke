@@ -51,27 +51,30 @@ internal fun Context.saveMessage(
 }
 
 /** Why the server's file was left alone. Unless [plain], without saying that the text was not saved. */
-private fun Context.refusal(result: SaveResult.NotWritten, plain: Boolean): String = when (val reason = result.reason) {
-    is SaveReason.MissingAttributes -> {
-        val fields = reason.fields.joinToString(localized(R.string.sftp_save_separator)) {
-            localized(when (it) {
-                SaveField.SIZE -> R.string.sftp_save_size
-                SaveField.MTIME -> R.string.sftp_save_mtime
-                SaveField.MODE -> R.string.sftp_save_mode
+private fun Context.refusal(result: SaveResult.NotWritten, plain: Boolean): String {
+    fun because(text: String) = if (plain) localized(R.string.sftp_save_stopped, text) else text
+    return when (val reason = result.reason) {
+        is SaveReason.MissingAttributes -> {
+            val fields = reason.fields.joinToString(localized(R.string.sftp_save_separator)) {
+                localized(when (it) {
+                    SaveField.SIZE -> R.string.sftp_save_size
+                    SaveField.MTIME -> R.string.sftp_save_mtime
+                    SaveField.MODE -> R.string.sftp_save_mode
+                })
+            }
+            because(localized(R.string.sftp_save_missing, fields))
+        }
+        SaveReason.Denied -> localized(if (plain) R.string.sftp_save_denied else R.string.sftp_permission_denied)
+        SaveReason.Ownership -> because(localized(R.string.sftp_save_owner))
+        SaveReason.InvalidTarget -> because(localized(R.string.sftp_save_invalid))
+        SaveReason.Failed -> when {
+            result.stage == SaveStage.RENAME -> localized(R.string.sftp_save_replace)
+            !plain -> ""
+            else -> localized(when (result.stage) {
+                SaveStage.VERIFY -> R.string.sftp_save_verify
+                SaveStage.PERMISSIONS -> R.string.sftp_save_permissions
+                else -> R.string.sftp_save_failed
             })
         }
-        localized(R.string.sftp_save_missing, fields)
-    }
-    SaveReason.Denied -> localized(if (plain) R.string.sftp_save_denied else R.string.sftp_permission_denied)
-    SaveReason.Ownership -> localized(R.string.sftp_save_owner).let { if (plain) localized(R.string.sftp_save_stopped, it) else it }
-    SaveReason.InvalidTarget -> localized(R.string.sftp_save_invalid)
-    SaveReason.Failed -> when {
-        result.stage == SaveStage.RENAME -> localized(R.string.sftp_save_replace)
-        !plain -> ""
-        else -> localized(when (result.stage) {
-            SaveStage.VERIFY -> R.string.sftp_save_verify
-            SaveStage.PERMISSIONS -> R.string.sftp_save_permissions
-            else -> R.string.sftp_save_failed
-        })
     }
 }

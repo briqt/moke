@@ -6,6 +6,8 @@ import com.briqt.moke.data.MissingKind
 import com.briqt.moke.data.Route
 import com.briqt.moke.data.UnreadableKind
 import com.briqt.moke.localized
+import com.briqt.moke.terminal.sftp.SftpStatus
+import com.briqt.moke.terminal.sftp.SftpStatusException
 
 /** 把 netbridge 的错误码说成人话（网络名带进句子，便于分辨是哪个网络）。 */
 fun NetworkException.describe(context: Context): String {
@@ -36,9 +38,15 @@ fun NetworkException.describe(context: Context): String {
     return context.localized(id, name)
 }
 
-/** 连接失败的统一说法：网络错误说人话，其余沿用原消息。 */
-fun Throwable.connectFailureText(context: Context): String =
-    routeUnavailable()?.let { it.refusal?.refusalText(context) ?: context.localized(R.string.route_changed) } ?: networkException()?.describe(context) ?: message ?: javaClass.simpleName
+/** What to tell the user about a failure. The words of the system or a class name never stand in for a missing text. */
+fun Throwable.connectFailureText(context: Context): String {
+    routeUnavailable()?.let { return it.refusal?.refusalText(context) ?: context.localized(R.string.route_changed) }
+    networkException()?.let { return it.describe(context) }
+    if (outOfSpace()) return context.localized(R.string.store_failure_io)
+    if (localFile()) return context.localized(R.string.error_local_file)
+    if (this is SftpStatusException) return message ?: context.localized(SftpStatus.text(statusCode))
+    return message?.takeIf { it.isNotBlank() } ?: context.localized(R.string.error_unexpected)
+}
 
 /** 不能连的路由为什么不能连。 */
 fun Route.refusalText(context: Context): String? = when (this) {

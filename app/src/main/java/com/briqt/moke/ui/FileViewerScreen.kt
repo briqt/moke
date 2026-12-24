@@ -774,9 +774,7 @@ private sealed interface DiscardTarget {
     data class SwitchMode(val mode: DocViewMode) : DiscardTarget
 }
 
-@Composable
 private fun charsetLabel(charset: TextCharset, bom: Boolean = false): String = when {
-    charset == TextCharset.LOSSY_UTF8 -> stringResource(R.string.viewer_charset_lossy)
     charset == TextCharset.UTF_8 && bom -> "UTF-8 BOM"
     else -> charset.displayName
 }
