@@ -83,6 +83,8 @@ internal class NotedFiles {
         @Volatile var failing: Exception? = null
         /** Listings wait for this after they were noted. */
         @Volatile var gate: CompletableDeferred<Unit>? = null
+        /** Reading a file waits for this before anything is read. */
+        @Volatile var reading: CompletableDeferred<Unit>? = null
         /** The host key of whatever is at the address now. */
         @Volatile var key = "SHA256:first"
         @Volatile var size = 2L
@@ -139,6 +141,7 @@ internal class NotedFiles {
     }
     @Implementation suspend fun inspectAndRead(path: String, confirmed: Boolean, onProgress: (Long, Long) -> Unit, server: HostKeys?): RemoteFileContent {
         if (server != null && server != origin.server) throw OtherServerException("another server")
+        reading?.await()
         note("read $path")
         return RemoteFileContent.Text(snapshot(path), ViewerFormat.CODE_OR_TEXT, DecodedText("A\n", TextCharset.UTF_8, false, LineEnding.LF), origin)
     }
@@ -175,6 +178,7 @@ class ListingTargetTest {
         NotedFiles.asked.clear()
         NotedFiles.failing = null
         NotedFiles.gate = null
+        NotedFiles.reading = null
         NotedFiles.key = "SHA256:first"
         NotedFiles.size = 2
         NotedFiles.leads = { it }
@@ -496,11 +500,11 @@ class ListingTargetTest {
     /** A file that was tapped but not read yet is not read from another machine later. */
     @Test(timeout = 60_000)
     fun aDocumentIsReadLaterOnlyFromWhereItWasListed() = listing {
-        val gate = CompletableDeferred<Unit>().also { NotedFiles.gate = it }
+        val gate = CompletableDeferred<Unit>().also { NotedFiles.reading = it }
         files.openDocument(entry("doc"))
         files.hide()
         until { files.paused }
-        NotedFiles.gate = null
+        NotedFiles.reading = null
         gate.complete(Unit)
         NotedFiles.key = "SHA256:second"
         // Clearing the old key forgets the listing, not where the file was tapped.

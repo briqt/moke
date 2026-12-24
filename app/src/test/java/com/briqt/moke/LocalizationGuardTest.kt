@@ -24,7 +24,7 @@ class LocalizationGuardTest {
     private data class Allow(val marker: String, val why: String)
 
     private val han = Regex("[\\u4e00-\\u9fff]")
-    private val stringLiteral = Regex(""""((?:[^"\\]|\\.)*)"""")
+    private val stringLiteral = Regex(""""([^"\\]*+(?:\\.[^"\\]*+)*+)"""")
 
     @Test
     fun `产品代码里没有面向用户的中文字面量`() {
