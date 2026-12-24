@@ -80,7 +80,10 @@ internal class HostTerminalSession(
     val acceptsInput: Boolean get() = takesInput && terminal.usable
 
     /** The server asks something else, or nothing any more: text still being composed was not meant for that. */
-    fun onOtherQuestion() = controller.dropComposition()
+    fun onOtherQuestion(asked: Boolean) {
+        controller.dropComposition()
+        if (asked) controller.sayQuestion()
+    }
 
     override fun onPasteTextFromClipboard() = controller.onPasteTextFromClipboard(this)
 

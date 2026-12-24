@@ -849,6 +849,15 @@ open class TerminalController(
         if (view?.mokeDropComposition() == true) restartInput()
     }
 
+    /** The server asks something to sign in, which appears without a sound: a screen reader says the line once it is drawn. */
+    internal fun sayQuestion() {
+        val asked = view ?: return
+        asked.postDelayed({
+            val screen = asked.currentSession?.emulator ?: return@postDelayed
+            screen.visibleText(screen.drawnRow).lines().lastOrNull { it.isNotBlank() }?.let { asked.announceForAccessibility(it.trim()) }
+        }, 300)
+    }
+
     override fun shouldBackButtonBeMappedToEscape(): Boolean = false
     /** 仅「字符模式」上报密码变体 inputType（逐字符、不学习不纠错）。 */
     override fun shouldEnforceCharBasedInput(): Boolean = keyboardMode == KeyboardMode.SECURE

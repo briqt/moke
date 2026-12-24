@@ -164,7 +164,7 @@ internal abstract class KernelTerminal(context: Context) {
                         }
                         if (question != snapshot.question) {
                             question = snapshot.question
-                            session.onOtherQuestion()
+                            session.onOtherQuestion(asked = question != 0uL)
                         }
                         engine.project(terminal, snapshot)
                         if (!over && (snapshot.update.eof || snapshot.stage == Stage.ENGINE_FAULT)) {
