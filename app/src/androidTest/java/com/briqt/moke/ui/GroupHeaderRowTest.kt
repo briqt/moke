@@ -10,6 +10,7 @@ import android.view.ViewTreeObserver
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -137,7 +138,7 @@ class GroupHeaderRowTest {
                                 modifier = Modifier.fillMaxSize().safeDrawingPadding(),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                GroupedReorderableList(
+                                ReorderableGroups(
                                     groups = currentGroups,
                                     itemKey = { it },
                                     collapsed = collapsed,
@@ -148,6 +149,8 @@ class GroupHeaderRowTest {
                                         fixture.reorderCalls++
                                     },
                                     onReorderItems = { _, _ -> fail("A header drag must not reorder group items") },
+                                    onItemHold = { fail("A header drag must not hold an item") },
+                                    contentPadding = PaddingValues(0.dp),
                                     modifier = Modifier.width(240.dp).height(460.dp).onGloballyPositioned {
                                         fixture.listBounds = it.unclippedBoundsInWindow()
                                     },
@@ -193,7 +196,7 @@ class GroupHeaderRowTest {
     private fun assertHeaderAndDragZoneBounds(fixture: Fixture) {
         onUi("Check header and whole-row drag bounds in each narrow production header") { _, _ ->
             val list = checkNotNull(fixture.listBounds)
-            val minimumHeight = 36f * fixture.density
+            val minimumHeight = 48f * fixture.density
             val tolerance = 1f // Layout rounds dp to whole pixels.
             fixture.order.forEach { key ->
                 val header = fixture.headers.getValue(key)
@@ -202,7 +205,7 @@ class GroupHeaderRowTest {
                 assertTrue("$key drag zone must stay inside its header", header.contains(handle, tolerance))
                 assertEquals("$key drag zone must span from the leading edge", header.left, handle.left, tolerance)
                 assertEquals("$key drag zone must span to the trailing edge", header.right, handle.right, tolerance)
-                assertTrue("$key drag zone height must be at least 36dp", handle.height + tolerance >= minimumHeight)
+                assertTrue("$key drag zone height must be at least 48dp", handle.height + tolerance >= minimumHeight)
             }
         }
     }
