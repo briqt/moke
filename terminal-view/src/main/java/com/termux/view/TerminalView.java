@@ -1116,8 +1116,8 @@ public final class TerminalView extends View {
         if (mEmulator == null) return;
         checkInputContext();
         if (control == TerminalEngine.Control.MOUSE_OFF) {
-            // It may be on again by now. A scroll goes on then, but what a click aimed at may be gone.
-            mTouchBeganOnGrid = false;
+            // It may be on again by now. A scroll goes on then, but what a tap aimed at may be gone.
+            if (!isSelectingText() && !mGestureRecognizer.isInProgress()) mGestureRecognizer.dragOnly();
             releaseMouse(null);
             mMouseButton = 0;
         }

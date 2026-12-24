@@ -24,6 +24,7 @@ import com.termux.view.ScrollMotion
 import com.termux.view.ScrollViewport
 import com.termux.view.TerminalEngine
 import com.termux.view.TerminalView
+import com.termux.view.TerminalViewClient
 import com.termux.view.textselection.TextSelectionCursorController
 import com.termux.view.textselection.TextSelectionHandleView
 import java.net.InetAddress
@@ -1946,6 +1947,32 @@ class KernelScrollTest {
                 all(replaced)
                 finger.at(MotionEvent.ACTION_UP, 4.0)
             })
+            // Nor does it select anything of what came instead by resting on it.
+            var presses = 0
+            view.setTerminalViewClient(object : TerminalViewClient by session.controller {
+                override fun onLongPress(event: MotionEvent): Boolean { presses++; return true }
+            })
+            for (gone in listOf(false, true)) {
+                finger.at(MotionEvent.ACTION_DOWN, 4.0)
+                // Without the time that output takes to come: a long press is one after some of it.
+                if (gone) view.onEngineControl(TerminalEngine.Control.MOUSE_OFF)
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+                assertEquals(1, presses)
+                finger.at(MotionEvent.ACTION_UP, 4.0)
+            }
+            view.setTerminalViewClient(session.controller)
+            // The same if it is only known that something was missed.
+            val handle = checkNotNull(app.kernelHost.start().terminal(checkNotNull(session.transport.root)))
+            try {
+                val now = hand.last(handle)
+                assertEquals(emptyList<String>(), heard(finger) {
+                    finger.at(MotionEvent.ACTION_DOWN, 4.0)
+                    val missed = now.update.copy(encodingRevision = now.update.encodingRevision + 1, events = emptyList())
+                    screen.project(handle, now.copy(gap = true, update = missed))
+                    finger.at(MotionEvent.ACTION_UP, 4.0)
+                    screen.project(handle, now)
+                })
+            } finally { handle.close() }
             assertEquals(listOf("0;2;4M", "0;2;4m"), heard(finger) { tap() })
             height(16)
             settled()

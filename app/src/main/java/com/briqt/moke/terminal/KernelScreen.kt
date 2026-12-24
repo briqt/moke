@@ -123,6 +123,7 @@ internal class KernelScreen(
         if (next.gap) {
             full = true
             controller.invalidateDirectoryEvidence()
+            if (update.encodingRevision != previous?.encodingRevision) controller.onControl(Control.MOUSE_OFF)
         }
         if (title != next.title) {
             title = next.title
