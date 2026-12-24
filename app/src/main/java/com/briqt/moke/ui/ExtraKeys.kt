@@ -1053,6 +1053,7 @@ fun TextBlockComposer(
     // In a low window a long text leaves room for the row of buttons, the bars and a few lines of the terminal.
     // Without it the send buttons end up below the edge.
     val tallest = if (low) rowHeight else (LocalWindowInfo.current.containerDpSize.height - rowHeight - 200.dp).coerceIn(40.dp, 120.dp)
+    val name = stringResource(R.string.key_text)
     val field: @Composable (Modifier) -> Unit = { modifier ->
         val scroll = rememberScrollState()
         BasicTextField(
@@ -1061,6 +1062,7 @@ fun TextBlockComposer(
             modifier = modifier
                 .heightIn(min = 40.dp, max = tallest)
                 .focusRequester(focusRequester)
+                .semantics { contentDescription = name }
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)

@@ -1105,18 +1105,18 @@ private fun TransferQueueSheet(
                         val actions: @Composable () -> Unit = {
                             when {
                                 t.active -> TextButton(onClick = { onCancel(t.id) }) {
-                                    Text(stringResource(R.string.files_transfer_cancel))
+                                    NamedAction(stringResource(R.string.files_transfer_cancel), t.name)
                                 }
                                 t.state == TransferState.DONE -> TextButton(onClick = { onRemove(t) }) {
-                                    Text(stringResource(R.string.files_transfer_remove))
+                                    NamedAction(stringResource(R.string.files_transfer_remove), t.name)
                                 }
                                 else -> {
                                     val idle = t.leftover != TransferLeftover.DELETING
                                     TextButton(onClick = { onResume(t) }, enabled = idle) {
-                                        Text(stringResource(if (t.restartId == null) R.string.files_transfer_resume else R.string.transfer_restart))
+                                        NamedAction(stringResource(if (t.restartId == null) R.string.files_transfer_resume else R.string.transfer_restart), t.name)
                                     }
                                     TextButton(onClick = { onRemove(t) }, enabled = idle) {
-                                        Text(stringResource(R.string.files_transfer_remove))
+                                        NamedAction(stringResource(R.string.files_transfer_remove), t.name)
                                     }
                                 }
                             }
@@ -1166,6 +1166,10 @@ private fun TransferQueueSheet(
         }
     }
 }
+
+/** Read aloud with [what] it is done to, which the row itself shows. */
+@Composable
+private fun NamedAction(label: String, what: String) = Text(label, Modifier.semantics { contentDescription = "$label $what" })
 
 /** Moves while the transfer does; one that stopped shows how far it got. */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)

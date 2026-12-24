@@ -4,7 +4,10 @@ import android.content.Context
 import android.os.Build
 import android.view.WindowManager
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -47,13 +50,16 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -88,13 +94,20 @@ internal fun PanelFrame(content: @Composable ColumnScope.() -> Unit) {
 
 @Composable
 internal fun <T> PanelTabs(labels: List<Triple<T, String, Int>>, selected: T, onSelect: (T) -> Unit, modifier: Modifier = Modifier) {
-    Row(modifier.height(40.dp).background(MaterialTheme.colorScheme.surfaceContainerHighest, MokeShapes.button).padding(3.dp).selectableGroup()) {
+    // Drawn lower than it can be hit.
+    val field = MaterialTheme.colorScheme.surfaceContainerHighest
+    Row(modifier.height(48.dp).drawBehind {
+        drawRoundRect(field, Offset(0f, 4.dp.toPx()), Size(size.width, 40.dp.toPx()), CornerRadius(10.dp.toPx()))
+    }.padding(horizontal = 3.dp).selectableGroup()) {
         labels.forEach { (tab, label, count) ->
             val on = tab == selected
+            val touched = remember { MutableInteractionSource() }
             Row(
-                Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(8.dp))
+                Modifier.weight(1f).fillMaxHeight()
+                    .selectable(on, touched, indication = null, role = Role.Tab) { onSelect(tab) }.padding(vertical = 7.dp)
+                    .clip(RoundedCornerShape(8.dp)).indication(touched, LocalIndication.current)
                     .then(if (on) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier)
-                    .selectable(on, role = Role.Tab) { onSelect(tab) }.padding(horizontal = 4.dp),
+                    .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
             ) {

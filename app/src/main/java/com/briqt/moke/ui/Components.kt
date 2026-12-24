@@ -575,13 +575,13 @@ internal fun BackButton(onBack: (() -> Unit)?) {
 
 /** A page's title in its top bar: one line, and a stop for a screen reader's navigation by headings. */
 @Composable
-internal fun TopBarTitle(text: String) {
+internal fun TopBarTitle(text: String, modifier: Modifier = Modifier) {
     Text(
         text,
         style = MaterialTheme.typography.titleLarge,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.semantics { heading() },
+        modifier = modifier.semantics { heading() },
     )
 }
 

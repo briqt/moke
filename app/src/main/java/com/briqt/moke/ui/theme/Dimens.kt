@@ -19,7 +19,7 @@ internal fun Dp.fitting(vararg lines: TextStyle, around: Dp): Dp = with(LocalDen
 /** 墨客杂项设计常量（非颜色 / 非形状）。集中放置，避免同一数值在多页各写一遍。 */
 object MokeDimens {
     /** 终端顶栏高度：标题只有一行小字，系统字号放到最大（2 倍）也放得下，不占终端的地方。 */
-    val terminalTopBarHeight = 44.dp
+    val terminalTopBarHeight = 48.dp
 
     /** 各页 TopAppBar 的统一高度：平时与终端顶栏一致，大字号下标题放不下时才长高。 */
     val topBarHeight: Dp @Composable get() = terminalTopBarHeight.fitting(MaterialTheme.typography.titleMedium, around = 4.dp)

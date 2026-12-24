@@ -2,6 +2,7 @@ package com.briqt.moke.ui
 
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.platform.LocalWindowInfo
 
 import android.app.Activity
@@ -241,6 +242,7 @@ fun HomeScreen(
                             HomeTab.Sessions -> stringResource(R.string.nav_sessions)
                             HomeTab.Settings -> stringResource(R.string.nav_settings)
                         },
+                        Modifier.padding(start = 4.dp),
                     )
                 },
                 // 会话页：有已结束会话时出现「清理已结束」图标，多于一个会话时出现 ⋮（分组 / 排序单选）。
@@ -627,14 +629,13 @@ internal fun GroupHeaderRow(
 ) {
     Row(
         modifier = Modifier
-            .padding(top = 8.dp)
             .fillMaxWidth()
-            .clip(MokeShapes.control)
+            .clip(MokeShapes.card)
             .background(if (dragging) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent)
             // onLongClick 只用来吞掉长按后的单击（长按交给拖动），否则长按松手会顺带折叠。
             .combinedClickable(onClick = onToggle, onLongClick = {})
             .then(dragHandle)
-            .heightIn(min = 36.dp)
+            .heightIn(min = 48.dp)
             .padding(start = RowPad, end = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1052,7 +1053,7 @@ private fun SettingsMenuContent(
     CenteredScrollColumn(contentPadding = padding) {
         if (startedOver) {
             Column(horizontalAlignment = Alignment.End) {
-                InfoNote(stringResource(R.string.settings_started_over), Modifier.fillMaxWidth(), error = true)
+                InfoNote(stringResource(R.string.settings_started_over), Modifier.fillMaxWidth().padding(horizontal = RowPad), error = true)
                 TextButton(onClick = onConfirmStartedOver) { Text(stringResource(R.string.action_close)) }
             }
         }
@@ -1116,11 +1117,11 @@ private fun LanguageDialog(current: String, onDismiss: () -> Unit, onPick: (Stri
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.menu_language)) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
                 options.forEach { (tag, label) ->
                     Row(
                         modifier = Modifier.fillMaxWidth().clip(MokeShapes.control)
-                            .selectable(current == tag, role = androidx.compose.ui.semantics.Role.RadioButton) { onPick(tag) }.heightIn(min = 46.dp),
+                            .selectable(current == tag, role = androidx.compose.ui.semantics.Role.RadioButton) { onPick(tag) }.heightIn(min = 48.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         RadioButton(selected = current == tag, onClick = null)

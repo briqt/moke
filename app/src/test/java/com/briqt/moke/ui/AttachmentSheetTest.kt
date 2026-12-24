@@ -154,8 +154,9 @@ class AttachmentSheetTest {
             AttachmentSourceSheet(ts, manager.attachmentUploads, target, { error("Unexpected picker") }, {})
         }) { all, _ ->
             val labels = all.mapNotNull { it.text() }
-            assertTrue(all.single { it.text() == target }.size.height <= 60 * app.resources.displayMetrics.density)
-            assertEquals(listOf(app.getString(R.string.attach_menu), target,
+            val shown = all.single { it.config.getOrNull(SemanticsProperties.ContentDescription)?.singleOrNull() == target }
+            assertTrue(shown.size.height <= 60 * app.resources.displayMetrics.density)
+            assertEquals(listOf(app.getString(R.string.attach_menu),
                 app.getString(R.string.attach_images), app.getString(R.string.attach_documents)), labels)
         }
     }
