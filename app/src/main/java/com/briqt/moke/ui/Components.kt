@@ -118,7 +118,7 @@ fun MokeBadge(text: String, color: Color, modifier: Modifier = Modifier) {
             color = color,
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
         )
     }
 }

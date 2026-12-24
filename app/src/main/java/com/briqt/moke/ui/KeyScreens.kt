@@ -588,15 +588,15 @@ fun KeyEditScreen(
                 failure?.takeUnless {
                     (it == StoreFailure.UNREADABLE && keyState == ListState.Unreadable) ||
                         (it == StoreFailure.DUPLICATE_NAME && nameError != null)
-                }?.let { InfoNote(stringResource(storeFailureMessage(it)), error = true) }
-                fileError?.let { InfoNote(it, error = true) }
+                }?.let { FormNote(stringResource(storeFailureMessage(it)), error = true) }
+                fileError?.let { FormNote(it, error = true) }
                 if (activeMode == null && parseError == KeyParseError.INVALID_KEY) {
-                    InfoNote(stringResource(R.string.form_private_key_invalid), error = true)
+                    FormNote(stringResource(R.string.form_private_key_invalid), error = true)
                 }
                 when (keyState) {
-                    ListState.Loading -> InfoNote(stringResource(R.string.keys_loading))
+                    ListState.Loading -> FormNote(stringResource(R.string.keys_loading))
                     ListState.Unreadable -> {
-                        InfoNote(stringResource(R.string.keys_unreadable), error = true)
+                        FormNote(stringResource(R.string.keys_unreadable), error = true)
                         TextButton(onClick = onRetryKeys, enabled = !submitting) {
                             Text(stringResource(R.string.action_retry))
                         }
@@ -633,7 +633,7 @@ fun KeyEditScreen(
                     copyPublicKey(context, base.publicKey)
                 }
                 if (needsLegacyPassphrase) {
-                    InfoNote(stringResource(R.string.key_legacy_passphrase_hint))
+                    FormNote(stringResource(R.string.key_legacy_passphrase_hint))
                     FormTextField(
                         value = passphrase,
                         onValueChange = {
@@ -646,14 +646,7 @@ fun KeyEditScreen(
                         enabled = !submitting,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                         visualTransformation = if (showPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showPassphrase = !showPassphrase }) {
-                                Icon(
-                                    if (showPassphrase) MokeIcons.VisibilityOff else MokeIcons.Visibility,
-                                    contentDescription = stringResource(if (showPassphrase) R.string.action_hide else R.string.action_reveal),
-                                )
-                            }
-                        },
+                        trailingIcon = { RevealToggle(showPassphrase) { showPassphrase = !showPassphrase } },
                         modifier = Modifier.editorTarget(targets[2]),
                     )
                 }
@@ -715,12 +708,8 @@ fun KeyEditScreen(
             when (activeMode) {
                 null -> Unit
                 KeyCreateMode.GENERATE -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            stringResource(R.string.key_algorithm),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    Column {
+                        FormSectionHeader(stringResource(R.string.key_algorithm))
                         MokeSegmentedChoices(
                             options = KeyGenAlgorithm.entries.map { it.defaultName },
                             selectedIndex = KeyGenAlgorithm.entries.indexOf(algorithm).coerceAtLeast(0),
@@ -735,14 +724,7 @@ fun KeyEditScreen(
                         enabled = !submitting,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                         visualTransformation = if (showPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showPassphrase = !showPassphrase }) {
-                                Icon(
-                                    if (showPassphrase) MokeIcons.VisibilityOff else MokeIcons.Visibility,
-                                    contentDescription = stringResource(if (showPassphrase) R.string.action_hide else R.string.action_reveal),
-                                )
-                            }
-                        },
+                        trailingIcon = { RevealToggle(showPassphrase) { showPassphrase = !showPassphrase } },
                     )
                 }
                 KeyCreateMode.IMPORT -> {
@@ -788,14 +770,7 @@ fun KeyEditScreen(
                         enabled = !submitting,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                         visualTransformation = if (showPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showPassphrase = !showPassphrase }) {
-                                Icon(
-                                    if (showPassphrase) MokeIcons.VisibilityOff else MokeIcons.Visibility,
-                                    contentDescription = stringResource(if (showPassphrase) R.string.action_hide else R.string.action_reveal),
-                                )
-                            }
-                        },
+                        trailingIcon = { RevealToggle(showPassphrase) { showPassphrase = !showPassphrase } },
                         modifier = Modifier.editorTarget(targets[2]),
                     )
                 }
@@ -887,7 +862,7 @@ private fun KeyMetadataSummary(
                     Text(stringResource(R.string.key_copy_public), modifier = Modifier.padding(start = 8.dp))
                 }
             } else if (showUnavailableNote) {
-                InfoNote(stringResource(R.string.key_public_unavailable))
+                FormNote(stringResource(R.string.key_public_unavailable))
             }
         }
     }

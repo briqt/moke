@@ -303,8 +303,8 @@ fun HostEditScreen(
         ) {
             Column(modifier = Modifier.editorTarget(targets[7])) {
                 failure?.takeUnless { it == StoreFailure.UNREADABLE && hostStoreState == ListState.Unreadable }
-                    ?.let { InfoNote(stringResource(storeFailureMessage(it)), error = true) }
-                if (hostStoreState == ListState.Unreadable) InfoNote(stringResource(R.string.hosts_unreadable_title), error = true)
+                    ?.let { FormNote(stringResource(storeFailureMessage(it)), error = true) }
+                if (hostStoreState == ListState.Unreadable) FormNote(stringResource(R.string.hosts_unreadable_title), error = true)
             }
             val main: @Composable ColumnScope.() -> Unit = {
             FormSectionHeader(stringResource(R.string.host_section_connection))
@@ -342,7 +342,7 @@ fun HostEditScreen(
                 if (!isTelnet) FormTextField(username, { username = it }, stringResource(R.string.field_username), error = usernameError, submitted = submitted,
                     enabled = !submitting, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next), modifier = Modifier.editorTarget(targets[2]))
             }
-            if (isTelnet) InfoNote(stringResource(R.string.telnet_cleartext_hint))
+            if (isTelnet) FormNote(stringResource(R.string.telnet_cleartext_hint))
             if (!isTelnet) {
                 val authOptions = listOf(AuthType.PASSWORD, AuthType.KEY, AuthType.TAILSCALE_SSH)
                 MokeSegmentedChoices(
@@ -359,7 +359,7 @@ fun HostEditScreen(
                     FormTextField(password, { password = it; authenticationChosen = true }, stringResource(R.string.field_password), enabled = !submitting,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
                         visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = { RevealToggle(showPassword) { showPassword = !showPassword } })
+                        trailingIcon = { RevealToggle(showPassword, !submitting) { showPassword = !showPassword } })
                 } else if (authType == AuthType.KEY) {
                     Column(modifier = Modifier.editorTarget(targets[3])) {
                         RichDropdown(
@@ -386,9 +386,9 @@ fun HostEditScreen(
                                 )
                             },
                         )
-                        if (keyState == ListState.Loading) InfoNote(stringResource(R.string.keys_loading))
+                        if (keyState == ListState.Loading) FormNote(stringResource(R.string.keys_loading))
                         if (keyState == ListState.Unreadable) {
-                            InfoNote(stringResource(R.string.keys_unreadable), error = true)
+                            FormNote(stringResource(R.string.keys_unreadable), error = true)
                             TextButton(onClick = onRetryNetworks) { Text(stringResource(R.string.action_retry)) }
                         }
                         if (selectedKey != null && selectedKey.publicKey.isNotBlank()) {
@@ -404,7 +404,7 @@ fun HostEditScreen(
                     }
                 } else {
                     Column(Modifier.editorTarget(targets[3])) {
-                        InfoNote(keyError ?: stringResource(R.string.tailnet_ssh_hint), error = keyError != null && submitted)
+                        FormNote(keyError ?: stringResource(R.string.tailnet_ssh_hint), error = keyError != null && submitted)
                     }
                 }
                 FormSectionHeader(stringResource(R.string.host_persistence))
@@ -446,9 +446,9 @@ fun HostEditScreen(
                             DropdownMenuItem(text = { Text(stringResource(R.string.network_new_proxy_item)) }, onClick = { dismiss(); editingNetwork = null; creatingNetwork = NetworkKind.PROXY })
                         },
                     )
-                    if (networkState == ListState.Loading) InfoNote(stringResource(R.string.networks_loading))
+                    if (networkState == ListState.Loading) FormNote(stringResource(R.string.networks_loading))
                     if (networkState == ListState.Unreadable) {
-                        InfoNote(stringResource(R.string.networks_unreadable), error = true)
+                        FormNote(stringResource(R.string.networks_unreadable), error = true)
                         TextButton(onClick = onRetryNetworks) { Text(stringResource(R.string.action_retry)) }
                     }
                 }
@@ -460,7 +460,7 @@ fun HostEditScreen(
                         if (jumpKeyError && !keyFieldVisible && keyState == ListState.Unreadable) {
                             TextButton(onClick = onRetryNetworks) { Text(stringResource(R.string.action_retry)) }
                         }
-                        if (!isTelnet && useMosh && jumpHostId.isNotEmpty()) InfoNote(stringResource(R.string.mosh_jump_hint))
+                        if (!isTelnet && useMosh && jumpHostId.isNotEmpty()) FormNote(stringResource(R.string.mosh_jump_hint))
                     }
                 }
             }
@@ -469,7 +469,7 @@ fun HostEditScreen(
                     jumpHost.networkId.isEmpty() -> stringResource(R.string.network_direct)
                     else -> loadedNetworks.firstOrNull { it.id == jumpHost.networkId }?.name ?: stringResource(R.string.network_missing_option)
                 }
-                InfoNote(stringResource(R.string.network_via_jump, jumpHost.displayName, via))
+                FormNote(stringResource(R.string.network_via_jump, jumpHost.displayName, via))
             }
             // 不常用的放进「更多选项」：默认收起，填过内容或有待改的错误时自动展开。
             var moreOpen by remember(base.id) {
@@ -612,26 +612,6 @@ private fun ExpandRow(text: String, open: Boolean, onClick: () -> Unit) {
     ) {
         Text(text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
         Icon(if (open) MokeIcons.KeyboardArrowUp else MokeIcons.KeyboardArrowDown, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
-    }
-}
-
-/** Two short fields share a line, evenly unless [secondWidth] is given; with large text each has its own. */
-@Composable
-private fun FieldPair(first: @Composable (Modifier) -> Unit, secondWidth: Dp? = null, second: @Composable (Modifier) -> Unit) {
-    if (largeText()) {
-        first(Modifier)
-        second(Modifier)
-    } else Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        first(Modifier.weight(1f))
-        second(if (secondWidth != null) Modifier.width(secondWidth) else Modifier.weight(1f))
-    }
-}
-
-@Composable
-private fun RevealToggle(revealed: Boolean, onToggle: () -> Unit) {
-    IconButton(onClick = onToggle) {
-        Icon(if (revealed) MokeIcons.VisibilityOff else MokeIcons.Visibility,
-            contentDescription = stringResource(if (revealed) R.string.action_hide else R.string.action_reveal))
     }
 }
 

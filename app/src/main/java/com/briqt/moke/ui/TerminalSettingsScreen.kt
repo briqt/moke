@@ -270,7 +270,7 @@ fun TerminalSettingsScreen(
                     onCheckedChange = onKeepScreenOn,
                 )
                 SwitchRow(
-                    icon = MokeIcons.Shield,
+                    icon = MokeIcons.Help,
                     title = stringResource(R.string.menu_confirm_close),
                     checked = confirmClose,
                     onCheckedChange = onConfirmClose,
@@ -279,7 +279,7 @@ fun TerminalSettingsScreen(
             SectionHeader(stringResource(R.string.section_host_verification))
             SettingsGroup {
                 SwitchRow(
-                    icon = MokeIcons.Key,
+                    icon = MokeIcons.Shield,
                     title = stringResource(R.string.menu_auto_trust_hostkey),
                     checked = autoTrustNewHostKey,
                     onCheckedChange = onAutoTrustNewHostKey,

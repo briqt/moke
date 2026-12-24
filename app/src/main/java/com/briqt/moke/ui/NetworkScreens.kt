@@ -396,15 +396,15 @@ fun NetworkEditScreen(
             Column(modifier = Modifier.editorTarget(targets[9])) {
                 failure?.let {
                     val lines = action?.failure(it, kind) ?: listOf(R.string.store_save_failed, storeFailureMessage(it))
-                    InfoNote(lines.map { line -> stringResource(line) }.joinToString("\n"), error = true)
+                    FormNote(lines.map { line -> stringResource(line) }.joinToString("\n"), error = true)
                 }
                 when (networkState) {
-                    ListState.Loading -> InfoNote(stringResource(R.string.networks_loading))
+                    ListState.Loading -> FormNote(stringResource(R.string.networks_loading))
                     ListState.Unreadable -> {
-                        InfoNote(stringResource(R.string.networks_unreadable), error = true)
+                        FormNote(stringResource(R.string.networks_unreadable), error = true)
                         TextButton(onClick = onRetryNetworks, enabled = !submitting) { Text(stringResource(R.string.action_retry)) }
                     }
-                    is ListState.Ready -> if (atLimit) InfoNote(stringResource(R.string.tailnet_limit, MAX_TAILNET_ENTRIES), error = true)
+                    is ListState.Ready -> if (atLimit) FormNote(stringResource(R.string.tailnet_limit, MAX_TAILNET_ENTRIES), error = true)
                 }
             }
             FormTextField(name, { name = it }, stringResource(R.string.field_name_required), error = nameError, submitted = submitted,
@@ -415,7 +415,7 @@ fun NetworkEditScreen(
                         if (official) 0 else 1, { official = it == 0; controlEdited() }, enabled = !controlLocked && !submitting)
                     if (!official) FormTextField(controlUrl, { controlUrl = it; controlEdited() }, stringResource(R.string.field_control_url), error = urlError,
                         submitted = submitted, enabled = !controlLocked && !submitting, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next), modifier = Modifier.editorTarget(targets[1]))
-                    if (controlLocked) InfoNote(stringResource(R.string.control_locked_note))
+                    if (controlLocked) FormNote(stringResource(R.string.control_locked_note))
                     FormTextField(deviceName, { deviceName = it }, stringResource(R.string.field_device_name), error = deviceError, submitted = submitted,
                         hint = stringResource(R.string.device_name_hint), enabled = !submitting, modifier = Modifier.editorTarget(targets[2]))
                     TailnetLoginPanel(phase!!, live.nodes[id], live.leases[id] ?: 0, flow, official, !submitting,
@@ -431,31 +431,29 @@ fun NetworkEditScreen(
                         proxyPort = changedProxyPort(proxyPort, proxyType, next)
                         proxyType = next
                     }, enabled = !submitting)
-                    FormTextField(proxyHost, { proxyHost = it }, stringResource(R.string.field_proxy_host), error = hostError, submitted = submitted,
-                        enabled = !submitting, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next), modifier = Modifier.editorTarget(targets[3]))
-                    FormTextField(proxyPort, { proxyPort = it }, stringResource(R.string.field_port), error = portError, submitted = submitted,
-                        enabled = !submitting, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next), modifier = Modifier.editorTarget(targets[4]))
+                    FieldGroup {
+                    FieldPair({ FormTextField(proxyHost, { proxyHost = it }, stringResource(R.string.field_proxy_host), error = hostError, submitted = submitted,
+                        enabled = !submitting, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next), modifier = it.editorTarget(targets[3]))
+                    }, secondWidth = 96.dp) { FormTextField(proxyPort, { proxyPort = it }, stringResource(R.string.field_port), error = portError, submitted = submitted,
+                        enabled = !submitting, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next), modifier = it.editorTarget(targets[4])) }
                     FormTextField(username, { username = it }, stringResource(if (proxyType == ProxyType.SOCKS4) R.string.field_user_id_optional else R.string.field_proxy_username),
                         error = userError, submitted = submitted, enabled = !submitting, modifier = Modifier.editorTarget(targets[5]))
                     if (proxyType != ProxyType.SOCKS4) FormTextField(password, { password = it }, stringResource(R.string.field_proxy_password),
                         error = passwordError, submitted = submitted, enabled = !submitting, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), modifier = Modifier.editorTarget(targets[6]),
                         visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = { IconButton(onClick = { showPassword = !showPassword }) {
-                            Icon(if (showPassword) MokeIcons.VisibilityOff else MokeIcons.Visibility, contentDescription = stringResource(if (showPassword) R.string.action_hide else R.string.action_reveal))
-                        } })
-                    if (proxyType == ProxyType.HTTP && (username.isNotEmpty() || password.isNotEmpty())) InfoNote(stringResource(R.string.proxy_http_plaintext_note))
+                        trailingIcon = { RevealToggle(showPassword) { showPassword = !showPassword } })
+                    }
+                    if (proxyType == ProxyType.HTTP && (username.isNotEmpty() || password.isNotEmpty())) FormNote(stringResource(R.string.proxy_http_plaintext_note))
                     if (proxyType == ProxyType.HTTPS) FormTextField(extraCa, { extraCa = it }, stringResource(R.string.field_extra_ca),
                         error = caError, submitted = submitted, hint = stringResource(R.string.extra_ca_hint), singleLine = false, minLines = 2, maxLines = 6,
                         enabled = !submitting, modifier = Modifier.editorTarget(targets[7]))
                     if (!proxyType.carriesUdp) {
                         val mosh = moshHostsUsing(id)
-                        InfoNote(if (mosh > 0) pluralStringResource(R.plurals.proxy_no_udp_mosh_hosts, mosh, mosh) else stringResource(R.string.proxy_no_udp_note), error = mosh > 0)
-                    } else InfoNote(stringResource(R.string.proxy_socks5_udp_note))
+                        FormNote(if (mosh > 0) pluralStringResource(R.plurals.proxy_no_udp_mosh_hosts, mosh, mosh) else stringResource(R.string.proxy_no_udp_note), error = mosh > 0)
+                    } else FormNote(stringResource(R.string.proxy_socks5_udp_note))
                 }
             }
-            if (savedEntry != null) TextButton(onClick = { confirmDelete = true }, enabled = !submitting, contentPadding = PaddingValues(horizontal = 4.dp)) {
-                Text(stringResource(R.string.network_delete), color = MaterialTheme.colorScheme.error)
-            }
+            if (savedEntry != null) RemoveRow(stringResource(R.string.network_delete), !submitting) { confirmDelete = true }
         }
     }
     savedEntry?.let { stored ->
@@ -485,8 +483,8 @@ fun NetworkEditScreen(
 /** Unified segmented choices for 2–4 option network settings. */
 @Composable
 private fun LabeledChoices(label: String, options: List<String>, selected: Int, onSelect: (Int) -> Unit, enabled: Boolean = true) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Column {
+        FormSectionHeader(label)
         MokeSegmentedChoices(
             options = options,
             selectedIndex = selected,

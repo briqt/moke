@@ -398,19 +398,16 @@ fun WebDavEditScreen(
             FormTextField(url, { url = it }, stringResource(R.string.webdav_url), error = urlError, submitted = submitted,
                 hint = stringResource(R.string.webdav_url_hint), enabled = !submitting,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
+            FieldGroup {
             FormTextField(username, { username = it }, stringResource(R.string.webdav_username), error = userError, submitted = submitted,
                 enabled = !submitting, modifier = Modifier.fillMaxWidth())
             FormTextField(password, { password = it }, stringResource(R.string.webdav_password), error = passError, submitted = submitted,
                 hint = stringResource(R.string.webdav_password_hint), enabled = !submitting,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    IconButton(onClick = { showPassword = !showPassword }) {
-                        Icon(if (showPassword) MokeIcons.VisibilityOff else MokeIcons.Visibility,
-                            contentDescription = stringResource(if (showPassword) R.string.action_hide else R.string.action_reveal))
-                    }
-                },
+                trailingIcon = { RevealToggle(showPassword) { showPassword = !showPassword } },
                 modifier = Modifier.fillMaxWidth())
+            }
             FormTextField(directory, { directory = it }, stringResource(R.string.webdav_directory),
                 hint = stringResource(R.string.webdav_directory_hint), enabled = !submitting, modifier = Modifier.fillMaxWidth())
             FormSectionHeader(stringResource(R.string.sync_encryption))
@@ -421,12 +418,10 @@ fun WebDavEditScreen(
             FormTextField(syncConfirm, { syncConfirm = it }, stringResource(R.string.sync_password_confirm), error = confirmError, submitted = submitted,
                 enabled = !submitting, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-            InfoNote(stringResource(R.string.sync_password_note))
-            error?.let { InfoNote(syncErrorText(it), error = true) }
+            FormNote(stringResource(R.string.sync_password_note))
+            error?.let { FormNote(syncErrorText(it), error = true) }
             if (initial != null) {
-                TextButton(onClick = { confirmRemove = true }, enabled = !submitting, modifier = Modifier.padding(top = 8.dp).sizeIn(minHeight = 48.dp)) {
-                    Text(stringResource(R.string.webdav_remove), color = MaterialTheme.colorScheme.error)
-                }
+                RemoveRow(stringResource(R.string.webdav_remove), !submitting) { confirmRemove = true }
             }
         }
     }

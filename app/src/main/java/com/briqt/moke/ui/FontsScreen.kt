@@ -1,5 +1,6 @@
 package com.briqt.moke.ui
 
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.material3.DropdownMenuItem
@@ -166,7 +167,11 @@ private fun FontRow(
 ) {
     var menu by remember { mutableStateOf(false) }
     val installed = state == FontInstallState.Installed
-    val note = if (spec.noteRes != 0) stringResource(spec.noteRes) else ""
+    // An imported font has nothing written about it but what it is.
+    val note = if (spec.noteRes != 0) stringResource(spec.noteRes) else fontCapabilityBadges(
+        spec, stringResource(R.string.tag_bundled), stringResource(R.string.tag_local), stringResource(R.string.tag_cjk), stringResource(R.string.tag_ligature),
+        Color.Unspecified, Color.Unspecified, Color.Unspecified,
+    ).joinToString(" · ") { it.text }
     val size = fmtSize(spec.approxBytes)
     val moreOf = stringResource(R.string.action_more_of, spec.name)
     Column {
@@ -213,13 +218,6 @@ private fun FontRow(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-        }
-        val badges = fontCapabilityBadges(
-            spec, stringResource(R.string.tag_bundled), stringResource(R.string.tag_local), stringResource(R.string.tag_cjk), stringResource(R.string.tag_ligature),
-            MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        if (badges.isNotEmpty()) FlowRow(Modifier.padding(start = 48.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            badges.forEach { MokeBadge(it.text, it.color) }
         }
     }
 }
