@@ -397,7 +397,8 @@ class ListingTargetTest {
             // Who sent the end of a file is not known.
             NotedFiles.gate = null
             gate.complete(Unit)
-            until { entry("doc").size == 9L }
+            refreshed()
+            assertEquals(9L, entry("doc").size)
             assertEquals(key, state.origin?.server?.target)
             NotedFiles.size = 11
             files.openDocument(entry("doc"))
@@ -432,12 +433,55 @@ class ListingTargetTest {
         files.setDocMode(DocViewMode.SOURCE)
         files.refreshDocument()
         until { !files.viewer.value.refreshing }
-        assertEquals(listOf("old read /doc", "old read /doc"), NotedFiles.asked.toList())
+        assertEquals(listOf("old read /doc", "old list /sub", "old read /doc"), NotedFiles.asked.toList())
 
         files.closeDocument()
         files.refresh()
         until { !state.loading && state.path == "/" }
         assertEquals("new list /", NotedFiles.asked.last())
+    }
+
+    /** On a wide window both are in sight at once. */
+    @Test(timeout = 60_000)
+    fun aListingAndADocumentDoNotEndEachOther() = listing {
+        val gate = CompletableDeferred<Unit>().also { NotedFiles.gate = it }
+        files.navigate("/", state.origin)
+        until { NotedFiles.asked.any { "list" in it } }
+        files.openDocument(entry("doc"))
+        NotedFiles.gate = null
+        gate.complete(Unit)
+        until { files.viewer.value.content != null && !state.loading }
+        assertEquals("/", state.path)
+        val text = files.viewer.value
+        files.refresh()
+        until { NotedFiles.asked.count { "list /" in it } == 2 && !state.loading }
+        assertEquals("", state.error)
+        assertEquals(text, files.viewer.value)
+    }
+
+    /** What was not read yet when the document was left is read once it is looked at again. */
+    @Test(timeout = 60_000)
+    fun aDocumentThatWasLeftUnreadIsReadLater() = listing {
+        files.openDocument(entry("doc"))
+        files.hide()
+        assertFalse(files.viewer.value.loading)
+        until { files.paused }
+        files.reconnect()
+        until { files.viewer.value.content != null }
+        assertEquals("", files.viewer.value.error)
+    }
+
+    /** Leaving ends a refresh whose settings are still being read, which would connect with nobody to end it. */
+    @Test(timeout = 60_000)
+    fun nothingConnectsBehindAPageThatWasLeft() = listing {
+        app.withRoutesHeld {
+            files.refresh()
+            files.hide()
+        }
+        ended { app.fileRoute(host.id) }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(files.paused)
+        assertEquals(emptyList<String>(), NotedFiles.asked.toList())
     }
 
     @Test(timeout = 60_000)

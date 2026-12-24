@@ -49,7 +49,7 @@ class SftpSaveIntegrationTest {
         val files = FilesController(app, this)
         try {
             withTrustedHostKey(KnownHosts.idOf(host.host, host.port)) {
-                files.open(host.summary(), null, null, null)
+                files.open(FilesConfig(host.summary()))
                 withTimeout(15_000) { files.state.first { it.path.isNotEmpty() || it.error.isNotEmpty() } }
                 assertEquals("", files.state.value.error)
                 val name = "save-${UUID.randomUUID()}.txt"

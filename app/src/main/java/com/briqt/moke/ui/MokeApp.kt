@@ -64,10 +64,12 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
 
     val sessions by vm.sessions.sessions.collectAsState()
     val ids = sessions.map { it.id }
-    LaunchedEffect(ids) { nav.change { retain(ids, nav.room) } }
-
     val workspace = nav.workspace
     val screen = nav.screen
+    val draft = screen is Screen.FileViewer && vm.files(screen.place).viewer.collectAsState().value.let { it.unsaved || it.saving }
+    // A document outlasts its session as long as there is something in it that is nowhere else.
+    val held = if (draft) screen.sessionId else null
+    LaunchedEffect(ids, held) { nav.change { retain((ids + listOfNotNull(held)).distinct(), nav.room) } }
     val arrangement = workspace.arrange(nav.room, wide = window.homeNavMode != HomeNavMode.Bottom)
     val terminal = screen.terminal
     val session = terminal?.let { page -> sessions.firstOrNull { it.id == page.sessionId } ?: vm.sessions.get(page.sessionId) }
@@ -80,7 +82,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
     val shareUpload by vm.shareUpload.collectAsState()
     // Queued until editing finishes, instead of discarding a draft or an unsaved file.
     val editing = screen is Screen.Edit || screen is Screen.NetworkEdit || screen is Screen.KeyEdit || screen is Screen.SyncSetup ||
-        app.networkOver != null || screen is Screen.FileViewer && vm.files(screen.place).viewer.collectAsState().value.let { it.unsaved || it.saving }
+        app.networkOver != null || draft
     LaunchedEffect(openSessionsRequest, screen, editing) {
         val request = openSessionsRequest ?: return@LaunchedEffect
         if (editing) return@LaunchedEffect
@@ -140,12 +142,12 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
             list = { ListPage(app, arrangement, sessions) },
             middle = {
                 when {
-                    terminal != null && session == null -> GoneSession(app, terminal.sessionId)
-                    terminal != null && session != null -> key(terminal.sessionId) {
-                        SessionVisit(app, session, terminal.visit)
+                    terminal != null && session == null && held == null -> GoneSession(app, terminal.sessionId)
+                    terminal != null -> key(terminal.sessionId) {
+                        if (session != null) SessionVisit(app, session, terminal.visit)
                         if (screen is Screen.FileViewer) DocumentPage(app, screen)
-                        else TerminalPage(app, terminal, session, arrangement, pickAttachments, back)
-                        if (!nav.room.panes && arrangement.side == Place.OVER && window.homeNavMode == HomeNavMode.Bottom) {
+                        else if (session != null) TerminalPage(app, terminal, session, arrangement, pickAttachments, back)
+                        if (session != null && !nav.room.panes && arrangement.side == Place.OVER && window.homeNavMode == HomeNavMode.Bottom) {
                             if (workspace.panel == SidePanel.TMUX) TmuxSide(app, terminal, session, sheet = true, onDone = closeOver, onClose = closeOver)
                             else ForwardsSide(session, sheet = true, onClose = closeOver)
                         }
@@ -213,7 +215,7 @@ private fun KeepFiles(vm: MokeViewModel, nav: Navigator, arrangement: PaneLayout
                 when (place) {
                     is FilesPlace.OfSession -> vm.sessions.get(place.sessionId)?.takeUnless { it.host.isTelnet }?.let { ts -> files.show(ts.host, ts.takeIf { it.alive.value }) }
                     is FilesPlace.OfHost -> files.reconnect()
-                    is FilesPlace.FromTerminal -> Unit
+                    is FilesPlace.FromTerminal -> vm.sessions.get(place.sessionId)?.let(files::showAgain)
                 }
                 // Turning to another session is often followed by coming back.
                 onDispose { files.hide(soon = nav.screen.sessionId.let { it != null && it != session }) }
@@ -228,7 +230,8 @@ private fun KeepFiles(vm: MokeViewModel, nav: Navigator, arrangement: PaneLayout
         else -> null
     }
     LaunchedEffect(listed, screen) { listed?.let { vm.files(it).reconnect() } }
-    val host = hostFiles(screen)?.hostId
+    // The settings lie in front of what is open, which is there when they are left.
+    val host = hostFiles(nav.workspace.work)?.hostId
     DisposableEffect(host) { onDispose { if (host != null) vm.closeFiles(FilesPlace.OfHost(host)) } }
 }
 
@@ -298,8 +301,10 @@ private fun ListPage(app: AppPages, arrangement: PaneLayout, sessions: List<com.
         onAddHost = { nav.leave { go(Screen.Edit(null, landing(work))) } },
         onEditHost = { host -> nav.leave { go(Screen.Edit(host.id, landing(work))) } },
         onOpenHostFiles = { host ->
-            nav.leave { go(Screen.Files(host.id, landing(work))) }
-            if (nav.screen.let { it is Screen.Files && it.hostId == host.id }) vm.files(FilesPlace.OfHost(host.id)).openRecent(host)
+            nav.ask {
+                nav.change { go(Screen.Files(host.id, landing(work))) }
+                vm.files(FilesPlace.OfHost(host.id)).openRecent(host)
+            }
         },
         onDuplicateHost = { vm.duplicate(it) },
         onDeleteHost = { vm.delete(it) },
@@ -307,8 +312,8 @@ private fun ListPage(app: AppPages, arrangement: PaneLayout, sessions: List<com.
         onReorderHosts = { vm.reorderHosts(it) },
         onOpenSession = { id -> if (id == page.sessionId) nav.change { dismissList() } else nav.leave { show(id) } },
         onOpenSessionFiles = { ts -> nav.leave { go(if (ts.id == work.sessionId) checkNotNull(work.terminal) else Screen.Terminal(ts.id)).let { if (it.side.docked || !it.side.over) it.open(SidePanel.FILES, nav.room) else it } } },
-        onCloseSession = { id -> vm.closeSession(id) },
-        onCloseEndedSessions = { vm.closeEndedSessions() },
+        onCloseSession = { id -> if (id == page.sessionId) nav.ask { vm.closeSession(id) } else vm.closeSession(id) },
+        onCloseEndedSessions = { if (sessions.any { it.id == page.sessionId && !it.alive.value }) nav.ask { vm.closeEndedSessions() } else vm.closeEndedSessions() },
         onDuplicateSession = { id -> nav.ask { app.launchSessionRequest("duplicate:$id", nav.screen, context) { vm.duplicateSession(id) } } },
         onReorderSessions = { vm.reorderSessions(it) },
         keyboardMode = keyboardMode,

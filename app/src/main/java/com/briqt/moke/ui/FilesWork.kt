@@ -21,33 +21,36 @@ private class ObsoleteFilesOperation : CancellationException("obsolete files ope
 /** Page ownership and latest-operation publication; no Android or SFTP implementation required. */
 internal class FilesWork<C : Closeable> {
     internal class Page<C : Closeable>(val connection: C) { val io = Mutex() }
-    internal class Ticket<C : Closeable>(val page: Page<C>, val operation: Long)
+    /** [operation] is given once. A listing and a document are read beside each other, so one never supersedes the other. */
+    internal class Ticket<C : Closeable>(val page: Page<C>, val operation: Long, val forDocument: Boolean = false)
     private val lock = Any()
     private var page: Page<C>? = null
     private var operation = 0L
-    /** The last operation that was for an open document and not for the listing. */
+    private var listing = 0L
     private var document = 0L
 
     fun attach(connection: C): Ticket<C> = synchronized(lock) {
         check(page == null)
         val next = Page(connection)
         page = next
-        Ticket(next, ++operation)
+        listing = ++operation
+        Ticket(next, listing)
     }
     fun begin(forDocument: Boolean = false): Ticket<C>? = synchronized(lock) {
-        page?.let { Ticket(it, ++operation) }?.also { if (forDocument) document = it.operation }
+        page?.let { Ticket(it, ++operation, forDocument) }?.also { if (forDocument) document = operation else listing = operation }
     }
-    /** Whatever was asked for the listing until now comes too late. What a document is waiting for does not. */
-    fun endListing() = synchronized(lock) { if (document != operation) operation++ }
-    fun snapshot(): Ticket<C>? = synchronized(lock) { page?.let { Ticket(it, operation) } }
+    /** Whatever was asked for the listing until now comes too late. */
+    fun endListing() = synchronized(lock) { listing = ++operation }
+    /** What was last asked for the listing. */
+    fun snapshot(): Ticket<C>? = synchronized(lock) { page?.let { Ticket(it, listing) } }
     fun isAttached(): Boolean = synchronized(lock) { page != null }
-    fun detachPage(): Page<C>? = synchronized(lock) { operation++; page.also { page = null } }
+    fun detachPage(): Page<C>? = synchronized(lock) { page.also { page = null } }
     fun detach(): C? = detachPage()?.connection
     suspend fun closeAndDrain(retired: Page<C>) {
         runCatching { retired.connection.close() }
         retired.io.withLock { runCatching { retired.connection.close() } }
     }
-    fun current(ticket: Ticket<C>): Boolean = synchronized(lock) { page === ticket.page && operation == ticket.operation }
+    fun current(ticket: Ticket<C>): Boolean = synchronized(lock) { page === ticket.page && ticket.operation == if (ticket.forDocument) document else listing }
     private fun owns(ticket: Ticket<C>): Boolean = synchronized(lock) { page === ticket.page }
 
     /** null is no authorization; an empty list is returned only after a complete successful check. */

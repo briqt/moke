@@ -26,6 +26,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /** What the pages have in common: the model, where the user is, and how a session is opened from there. */
@@ -40,27 +41,28 @@ internal class AppPages(val vm: MokeViewModel, val nav: Navigator, private val s
     /** The visit of a terminal whose keyboard was put away for something that covers it, and comes back after that. */
     var keyboardAway by mutableStateOf<Any?>(null)
 
-    /** Opens a session and shows it, unless the user went on meanwhile. Returns whether there is one. */
+    /**
+     * Opens a session and shows it, unless the user went on meanwhile. Returns whether there is one. A draft in [source]
+     * is asked for before, and again if there is one by the time the session is there.
+     */
     suspend fun requestSession(key: String, source: Screen, open: suspend () -> String?): Boolean {
         if (key in pending || nav.screen !== source) return false
         val visit = nav.visit
         pending = pending + key
         return try {
+            nav.clear()
+            if (nav.screen !== source || nav.visit !== visit) return false
             val id = open()?.takeIf { it.isNotBlank() } ?: return false
-            var shown = false
-            try {
-                currentCoroutineContext().ensureActive()
-                // A completed connection may remain in the background; neither navigation nor its
-                // automatic tmux sheet may replay when the user later visits that connection.
-                if (nav.screen === source && nav.visit === visit) {
-                    val target = Screen.Terminal(id)
-                    vm.tmuxSessionOpened(id, target.visit.takeIf { lifecycle.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) })
-                    nav.go(target)
-                    shown = true
-                }
-            } finally {
-                if (!shown) vm.tmuxSessionOpened(id, null)
+            // A completed connection may remain in the background; neither navigation nor its
+            // automatic tmux sheet may replay when the user later visits that connection.
+            val stay = { vm.tmuxSessionOpened(id, null) }
+            if (!currentCoroutineContext().isActive || nav.screen !== source || nav.visit !== visit) stay()
+            else nav.ask(kept = stay) {
+                val target = Screen.Terminal(id)
+                vm.tmuxSessionOpened(id, target.visit.takeIf { lifecycle.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) })
+                nav.go(target)
             }
+            currentCoroutineContext().ensureActive()
             true
         } finally {
             pending = pending - key

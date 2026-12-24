@@ -305,7 +305,7 @@ class TerminalPreviewTest {
             awaitState { sessionFiles.state.value.path.isNotEmpty() }
             assertEquals("/other", sessionFiles.state.value.path)
 
-            // Another login may have other files under the same path, so it is given none of the session's.
+            // Another login may have other files under the same path, and the session would be sent paths of those.
             ops.clear()
             val key = KeyEntry(id = "rel-key", name = "key", privateKeyPem = "sample")
             assertTrue(app.kernelStores.putKey(key, false, null) is Saved)
@@ -314,9 +314,9 @@ class TerminalPreviewTest {
             assertFalse(preview.preview(ts, "/work/src/main.rs") { true })
             assertFalse(vm.canPreviewPath(ts))
             sessionFiles.open(host.summary(), ts)
-            awaitState { sessionFiles.state.value.path.isNotEmpty() }
-            assertEquals("/", sessionFiles.state.value.path)
-            assertEquals(listOf("directory connection", "list /"), ops.toList())
+            awaitState { sessionFiles.state.value.error.isNotEmpty() }
+            assertEquals(app.localized(R.string.route_changed), sessionFiles.state.value.error)
+            assertEquals(emptyList<String>(), ops.toList())
 
             // Once the session route changes, confirmTerminalDirectory rejects the captured evidence.
             assertTrue(app.kernelStores.putHost(host.copy(port = 2222), true) is Saved)

@@ -44,6 +44,7 @@ import com.briqt.moke.terminal.sftp.anyServer
 import com.briqt.moke.terminal.sftp.listed
 import com.briqt.moke.ui.DocViewMode
 import com.briqt.moke.ui.FileViewerUiState
+import com.briqt.moke.ui.FilesConfig
 import com.briqt.moke.ui.FilesController
 import com.briqt.moke.ui.FilesPlace
 import com.briqt.moke.ui.FilesWork
@@ -340,10 +341,10 @@ class KernelNetworkTest {
         val releases = CompletableDeferred<Unit>()
         try {
             files.open(target.summary())
-            other.open(neighbor.summary(), null, sibling.summary(), null, binding = binding)
+            other.open(FilesConfig(neighbor.summary(), null, sibling.summary(), binding = binding))
             // Named by the page itself until its first operation reaches the kernel.
             assertEquals(sibling.id, other.activeNetwork.value)
-            newer.open(target.summary(), null, network.summary(), null, networkEpoch = 1, binding = binding)
+            newer.open(FilesConfig(target.summary(), null, network.summary(), networkEpoch = 1, binding = binding))
             until { listOf(old, other, newer).all { it.state.value.error.isNotEmpty() } }
             for (page in listOf(old, other, newer)) assertEquals(Phase.OPEN, page.phase())
             val opened = checkNotNull(old.page()?.authentication?.fileRoot)
@@ -391,7 +392,7 @@ class KernelNetworkTest {
                 assertEquals(Phase.OPEN, page.phase())
             }
             assertEquals(untouched, listOf(other, newer).map { it.state.value })
-            late.open(target.summary(), null, network.summary(), null, binding = binding)
+            late.open(FilesConfig(target.summary(), null, network.summary(), binding = binding))
             assertNull(late.page())
             assertNull(late.activeNetwork.value)
             assertEquals(app.localized(R.string.session_connect_failed), late.state.value.error)

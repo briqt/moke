@@ -8,6 +8,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
  * Where the user is. A page moves on by itself with [change]; what is beside it uses [leave], which lets a page with a
@@ -22,7 +24,8 @@ internal class Navigator {
     /** Another object with every page that is opened, so that a late answer can tell whether it is still wanted. */
     var visit by mutableStateOf(Any())
         private set
-    private val drafts = mutableListOf<(() -> Unit) -> Unit>()
+    /** Those that lie over others come later. */
+    private val drafts = mutableListOf<Ask>()
 
     val screen: Screen get() = workspace.screen
 
@@ -40,8 +43,16 @@ internal class Navigator {
         if (workspace.step().screen === workspace.screen) change(step) else ask { change(step) }
     }
 
-    /** Runs [then] at once, or when the user gave up the draft of the page. */
-    fun ask(then: () -> Unit) { drafts.lastOrNull()?.invoke(then) ?: then() }
+    /** Runs [then] once there is no draft left: at once, or when the user gave it up. [kept] if they did not. */
+    fun ask(kept: () -> Unit = {}, then: () -> Unit) = ask(drafts.toList(), kept, then)
+
+    private fun ask(left: List<Ask>, kept: () -> Unit, then: () -> Unit) {
+        val top = left.lastOrNull() ?: return then()
+        top { givenUp -> if (givenUp) ask(left.dropLast(1), kept, then) else kept() }
+    }
+
+    /** The same for what is under way already, which ends here if the draft is kept. */
+    suspend fun clear() = suspendCancellableCoroutine { waiting -> ask(kept = { waiting.cancel() }) { waiting.resume(Unit) } }
 
     fun resize(next: WorkspaceRoom) {
         val before = room
@@ -52,17 +63,20 @@ internal class Navigator {
     /** The font changed, which decides only about what is opened from now on. */
     fun measure(next: WorkspaceRoom) { room = next }
 
-    fun guard(asks: (() -> Unit) -> Unit): () -> Unit {
+    fun guard(asks: Ask): () -> Unit {
         drafts += asks
         return { drafts -= asks }
     }
 }
 
+/** Answers whether the page has no draft any more, for which it may have to ask the user. */
+internal typealias Ask = (answer: (givenUp: Boolean) -> Unit) -> Unit
+
 internal val LocalNavigator = staticCompositionLocalOf<Navigator?> { null }
 
 /** While this is shown, whatever leads away from the page goes through [asks]. */
 @Composable
-internal fun LeaveGuard(asks: (then: () -> Unit) -> Unit) {
+internal fun LeaveGuard(asks: Ask) {
     val current by rememberUpdatedState(asks)
     val navigator = LocalNavigator.current ?: return
     DisposableEffect(navigator) {

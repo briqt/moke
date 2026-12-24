@@ -30,6 +30,7 @@ internal fun FilesPage(
     ts: TermSession?,
     form: FilesForm,
     onOpenDocument: (hostId: String) -> Unit,
+    /** Sends what is given to the terminal and shows it, unless a draft is in the way. */
     onSentToTerminal: () -> Unit,
     onBack: () -> Unit,
     /** The document that is open beside them. */
@@ -57,8 +58,8 @@ internal fun FilesPage(
                     // Release the old SFTP lease before login can start a replacement identity.
                     if (!files.pauseForRecovery(recovery.network?.id) || nav.screen !== page) return@launch
                     when (recovery.kind) {
-                        RecoveryKind.LOGIN_NETWORK, RecoveryKind.VIEW_NETWORK, RecoveryKind.EDIT_NETWORK -> app.editNetwork(recovery)
-                        RecoveryKind.EDIT_HOST -> files.state.value.host?.let { app.editHost(app.recoveryHost(it, recovery)) }
+                        RecoveryKind.LOGIN_NETWORK, RecoveryKind.VIEW_NETWORK, RecoveryKind.EDIT_NETWORK -> nav.ask { app.editNetwork(recovery) }
+                        RecoveryKind.EDIT_HOST -> files.state.value.host?.let { nav.ask { app.editHost(app.recoveryHost(it, recovery)) } }
                         RecoveryKind.RETRY -> {
                             vm.refreshNetworkReads()
                             if (nav.screen === page) files.refresh()
@@ -96,9 +97,12 @@ internal fun FilesPage(
         onNavigate = files::navigate,
         onRefresh = { files.refresh() },
         onGoto = files::goto,
+        // The new file opens where another document may be.
+        onBeforeNewFile = { then -> nav.ask(then = then) },
         onCreateFile = { name, origin ->
+            val before = files.viewer.value.opened
             val created = files.createFile(name, origin)
-            if (created && files.viewer.value.active) files.state.value.host?.let { onOpenDocument(it.id) }
+            if (created && files.viewer.value.let { it.active && it.opened != before }) files.state.value.host?.let { onOpenDocument(it.id) }
             created
         },
         onMkdir = files::mkdir,
@@ -117,7 +121,7 @@ internal fun FilesPage(
         onDownload = { entry -> files.download(entry, treeUri.takeIf { it.isNotBlank() }?.toUri()) },
         onPickDownloadDir = { treePicker.launch(null) },
         onSendToTerminal = if (canSend && ts != null) {
-            { path: String -> vm.sendToTerminal(ts.id, path); onSentToTerminal() }
+            { path: String -> nav.ask { vm.sendToTerminal(ts.id, path); onSentToTerminal() } }
         } else null,
         onClearError = { files.clearError() },
         onRecover = recover,
@@ -172,7 +176,9 @@ internal fun DocumentPage(app: AppPages, page: Screen.FileViewer) {
             }
         }
     }
-    FileViewerScreen(
+    // An editor that is on its way out must not speak for the document that took its place.
+    fun shown() = files.viewer.value.opened == state.opened
+    key(state.opened) { FileViewerScreen(
         state = state,
         hostId = page.hostId,
         primaryFontId = vm.fonts.effectivePrimaryId(primaryFontId),
@@ -202,10 +208,10 @@ internal fun DocumentPage(app: AppPages, page: Screen.FileViewer) {
         onLoadTail = { files.loadTail() },
         onSetDocMode = { files.setDocMode(it) },
         onToggleWrap = { files.toggleWrap() },
-        onEditorState = files::updateEditorState,
-        onSavedShown = { files.savedShown(it) },
-        onEditorLost = { files.editorLost() },
-        onSave = { content -> files.saveText(content) },
+        onEditorState = { saved, dirty, undo, redo -> if (shown()) files.updateEditorState(saved, dirty, undo, redo) },
+        onSavedShown = { if (shown()) files.savedShown(it) },
+        onEditorLost = { if (shown()) files.editorLost() },
+        onSave = { content -> if (shown()) files.saveText(content) },
         onConfirmConflictOverwrite = { files.confirmConflictOverwrite(it) },
         onDismissConflict = { files.dismissConflict(it) },
         onClearSaveError = { files.clearSaveError() },
@@ -216,7 +222,7 @@ internal fun DocumentPage(app: AppPages, page: Screen.FileViewer) {
             app.leave(page, page.back)
             if (direct == null) files.closeDocument() else vm.closeFiles(page.place)
         },
-    )
+    ) }
     app.networkOver?.let { entry ->
         FullScreenLayer {
             NetworkEditor(vm, entry.kind, entry.id) {

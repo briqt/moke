@@ -205,12 +205,12 @@ fun FileViewerScreen(
     }
 
     BackHandler(onBack = ::requestBack)
-    LeaveGuard { then ->
+    LeaveGuard { answer ->
         when {
             // Its outcome is still to be told.
-            state.saving -> Unit
-            isEditing && state.unsaved -> pendingDiscardTarget = DiscardTarget.Leave(then)
-            else -> { keyboard?.hide(); then() }
+            state.saving -> answer(false)
+            isEditing && state.unsaved -> pendingDiscardTarget = DiscardTarget.Leave(answer)
+            else -> { keyboard?.hide(); answer(true) }
         }
     }
 
@@ -697,11 +697,11 @@ fun FileViewerScreen(
                     is DiscardTarget.Leave -> {
                         if (content is RemoteFileContent.Text) trustedHandle.discardEdits(jsModeOf(content, state.modeBeforeEdit))
                         onSetDocMode(state.modeBeforeEdit)
-                        target.then()
+                        target.answer(true)
                     }
                 }
             },
-            onDismiss = { pendingDiscardTarget = null },
+            onDismiss = { pendingDiscardTarget = null; (target as? DiscardTarget.Leave)?.answer?.invoke(false) },
         )
     }
 
@@ -762,7 +762,7 @@ private fun jsModeOf(content: RemoteFileContent.Text, mode: DocViewMode) = when 
 private sealed interface DiscardTarget {
     data class SwitchMode(val mode: DocViewMode) : DiscardTarget
     /** Something beside the document was chosen. */
-    data class Leave(val then: () -> Unit) : DiscardTarget
+    data class Leave(val answer: (Boolean) -> Unit) : DiscardTarget
 }
 
 private fun charsetLabel(charset: TextCharset, bom: Boolean = false): String = when {

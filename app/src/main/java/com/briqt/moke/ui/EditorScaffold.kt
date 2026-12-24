@@ -52,16 +52,24 @@ internal fun EditorScaffold(
     var stopping by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val held = submitting && (onStop == null || stopping)
-    /** Where to instead of back, when something beside the page was chosen. */
-    var elsewhere by remember { mutableStateOf<(() -> Unit)?>(null) }
-    fun leave(to: (() -> Unit)?) {
+    /** What waits for the draft to be given up, when something beside the page was chosen. */
+    var elsewhere by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+    fun leave(to: ((Boolean) -> Unit)?) {
+        elsewhere?.invoke(false)
         elsewhere = to
-        fun ask() { if (dirty || unconfirmed != null) confirmLeave = true else (to ?: onLeave)() }
-        if (!submitting) ask()
-        else if (onStop != null && !stopping) {
-            stopping = true
-            scope.launch {
-                try { if (onStop()) ask() } finally { stopping = false }
+        fun answer(givenUp: Boolean) { elsewhere = null; to?.invoke(givenUp) }
+        fun ask() {
+            if (dirty || unconfirmed != null) confirmLeave = true
+            else if (to == null) onLeave() else answer(true)
+        }
+        when {
+            !submitting -> ask()
+            onStop == null || stopping -> answer(false)
+            else -> {
+                stopping = true
+                scope.launch {
+                    try { if (onStop()) ask() else answer(false) } finally { stopping = false }
+                }
             }
         }
     }
@@ -94,8 +102,13 @@ internal fun EditorScaffold(
             confirmLabel = stringResource(if (unconfirmed == null) R.string.action_discard_changes else R.string.action_leave_page),
             dismissLabel = stringResource(R.string.action_keep_editing),
             destructive = true,
-            onConfirm = { confirmLeave = false; (elsewhere ?: onLeave)() },
-            onDismiss = { confirmLeave = false },
+            onConfirm = {
+                confirmLeave = false
+                // The page goes with its draft, so that nothing can be added to it until what was chosen is there.
+                onLeave()
+                elsewhere.let { elsewhere = null; it?.invoke(true) }
+            },
+            onDismiss = { confirmLeave = false; elsewhere.let { elsewhere = null; it?.invoke(false) } },
         )
     }
 }

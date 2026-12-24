@@ -20,6 +20,7 @@ import com.briqt.moke.localized
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.terminal.KernelOwner
+import com.briqt.moke.ui.FilesConfig
 import com.briqt.moke.ui.FilesController
 import com.briqt.moke.ui.FilesWork
 import com.briqt.moke.ui.PreviewTestStorage
@@ -224,18 +225,18 @@ class KernelFilesLifecycleTest {
         val controller = controller(first)
         try {
             // The replacement has no lease. Its listing cannot start in the cancelled page scope.
-            controller.retry(target, null, network)
+            controller.retry(FilesConfig(target, null, network))
             withTimeout(5_000) { checking.await() }
             assertFalse(controller.pauseForRecovery(500))
             assertFalse(first.retired.isCompleted)
 
             // Another network can recover without waiting for this one.
             val other = NetworkEntry().summary()
-            controller.resume(target.copy(networkId = other.id), null, other)
+            controller.resume(FilesConfig(target.copy(networkId = other.id), null, other))
             assertTrue(controller.pauseForRecovery(2_000))
 
             // A refused binding has no attached page but still needs the old network for login.
-            controller.retry(target, null, null, "expired", NetworkRecovery(RecoveryKind.LOGIN_NETWORK, network))
+            controller.retry(FilesConfig(target, null, null, "expired", NetworkRecovery(RecoveryKind.LOGIN_NETWORK, network)))
             assertFalse(controller.pauseForRecovery(500))
             val retry = async(start = CoroutineStart.UNDISPATCHED) { controller.pauseForRecovery() }
             assertFalse(retry.isCompleted)

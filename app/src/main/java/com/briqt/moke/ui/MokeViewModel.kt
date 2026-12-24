@@ -74,6 +74,7 @@ import com.briqt.moke.update.UpdateChecker
 import com.briqt.moke.update.UpdateInfo
 import com.briqt.moke.update.UpdateStatus
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -945,12 +946,24 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The files of [place]; asked for the first time, nothing is open there. */
     fun files(place: FilesPlace): FilesModel = places.value[place]
-        ?: FilesModel(application, viewModelScope, sessions) { _networkNotice.value = it }.also { made -> places.update { it + (place to made) } }
+        ?: FilesModel(application, viewModelScope, sessions, place) { _networkNotice.value = it }.also { made ->
+            // A page on its way out may still ask for those of a session that is gone.
+            if (place.sessionId.let { it == null || sessions.get(it) != null }) places.update { it + (place to made) }
+        }
 
     /** Ends what is open at [place]. */
     fun closeFiles(place: FilesPlace) {
         places.value[place]?.close()
         places.update { it - place }
+    }
+
+    /** The session of [place] is gone. What is being written is seen through, and a draft stays until its page is left. */
+    private fun retireFiles(place: FilesPlace) {
+        val files = places.value[place] ?: return
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            files.viewer.first { !it.saving && !it.unsaved }
+            if (places.value[place] === files) closeFiles(place)
+        }
     }
 
     /** 各文件页经过的网络。还没连接过的文件页内核不知道，确认提示要另外算上它们。 */
@@ -1147,8 +1160,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         transfers.uploadCompletions.onEach { (hostId, dir) -> places.value.values.forEach { it.uploaded(hostId, dir) } }.launchIn(viewModelScope)
         sessions.sessions.onEach { current ->
             val ids = current.map { it.id }.toSet()
-            places.value.keys.filter { it is FilesPlace.OfSession && it.sessionId !in ids || it is FilesPlace.FromTerminal && it.sessionId !in ids }
-                .forEach(::closeFiles)
+            places.value.keys.filter { place -> place.sessionId.let { it != null && it !in ids } }.forEach(::retireFiles)
             sheetEndJobs.keys.filterNot { it in ids }.forEach { sheetEndJobs.remove(it)?.cancel() }
             tmuxSheets.retainSources(current.map { it.scopeKey }.toSet())
             for (ts in current) {

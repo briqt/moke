@@ -144,6 +144,7 @@ fun FilesScreen(
     onRefresh: () -> Unit,
     onGoto: suspend (String, FileOrigin?) -> Boolean,
     onCreateFile: suspend (String, FileOrigin?) -> Boolean = { _, _ -> false },
+    onBeforeNewFile: (then: () -> Unit) -> Unit = { it() },
     onMkdir: suspend (String, FileOrigin?) -> Boolean,
     onRename: suspend (RemoteEntry, String) -> Boolean = { _, _ -> false },
     onDelete: suspend (RemoteEntry) -> Boolean = { false },
@@ -286,7 +287,7 @@ fun FilesScreen(
                             text = { Text(stringResource(R.string.files_new_file)) },
                             leadingIcon = { Icon(MokeIcons.NoteAdd, null, Modifier.size(20.dp)) },
                             enabled = state.canUpload,
-                            onClick = { menuOpen = false; newFileOpen = true },
+                            onClick = { menuOpen = false; onBeforeNewFile { newFileOpen = true } },
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.files_new_folder)) },

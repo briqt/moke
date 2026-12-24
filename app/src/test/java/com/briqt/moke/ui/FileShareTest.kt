@@ -111,7 +111,7 @@ class FileShareTest {
         }
         /** A page with the report open. */
         suspend fun opened(): HeldShare {
-            controller.open(Host().summary(), null, null, null)
+            controller.open(FilesConfig(Host().summary()))
             until { controller.state.value.path.isNotEmpty() }
             controller.openViewerPath("/report", "report", controller.state.value.origin?.target)
             until { viewer.value.content != null }

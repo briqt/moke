@@ -192,6 +192,22 @@ class FilesWorkTest {
         assertEquals("/original", active.copy(browsingActive = false).path)
     }
 
+    @Test fun `a listing and a document only supersede their own kind`() {
+        val work = FilesWork<Connection>()
+        val listing = work.attach(Connection())
+        val document = checkNotNull(work.begin(forDocument = true))
+        assertTrue(work.current(listing) && work.current(document))
+        assertEquals(listing.operation, work.snapshot()?.operation)
+        val next = checkNotNull(work.begin())
+        assertFalse(work.current(listing))
+        work.endListing()
+        assertFalse(work.current(next))
+        assertTrue(work.current(document))
+        checkNotNull(work.begin(forDocument = true))
+        assertFalse(work.current(document))
+        assertNull(work.detachPage()?.let { work.snapshot() })
+    }
+
     @Test fun `queued obsolete operation never reaches the connection`() = runBlocking {
         val work = FilesWork<Connection>()
         val old = work.attach(Connection())

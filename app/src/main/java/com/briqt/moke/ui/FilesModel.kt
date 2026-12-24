@@ -5,7 +5,6 @@ import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
 import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.Route
-import com.briqt.moke.data.TmuxTargetStamp
 import com.briqt.moke.localized
 import com.briqt.moke.net.NetworkCuts
 import com.briqt.moke.net.recovery
@@ -14,6 +13,7 @@ import com.briqt.moke.terminal.SessionManager
 import com.briqt.moke.terminal.TermSession
 import com.briqt.moke.terminal.sftp.EnqueueResult
 import com.briqt.moke.terminal.sftp.FileOrigin
+import com.briqt.moke.terminal.sftp.FileRoute
 import com.briqt.moke.terminal.sftp.RemoteEntry
 import com.briqt.moke.terminal.sftp.fileRoute
 import kotlinx.coroutines.CoroutineScope
@@ -32,10 +32,11 @@ import kotlinx.coroutines.withContext
 
 /** Whose files are looked at. Each place has its own directory, open document and connection. */
 sealed interface FilesPlace {
-    data class OfHost(val hostId: String) : FilesPlace
-    data class OfSession(val sessionId: String) : FilesPlace
+    val sessionId: String?
+    data class OfHost(val hostId: String) : FilesPlace { override val sessionId get() = null }
+    data class OfSession(override val sessionId: String) : FilesPlace
     /** The document that was opened from a path in the terminal. */
-    data class FromTerminal(val sessionId: String) : FilesPlace
+    data class FromTerminal(override val sessionId: String) : FilesPlace
 }
 
 /** The files of one [FilesPlace]. It stays while its session does, connected only while it is on screen. */
@@ -43,6 +44,7 @@ class FilesModel internal constructor(
     private val application: MokeApplication,
     private val scope: CoroutineScope,
     private val sessions: SessionManager,
+    private val place: FilesPlace? = null,
     private val notice: (String?) -> Unit,
 ) {
     private val transfers = application.transfers
@@ -58,6 +60,22 @@ class FilesModel internal constructor(
 
     private var leaving: Job? = null
 
+    /** Where [host] leads by now. The files of a session stay where that is, whatever its host was changed to since. */
+    private suspend fun configOf(host: HostSummary): FilesConfig {
+        val saved = application.fileRoute(host.id)
+        currentCoroutineContext().ensureActive()
+        val route = saved.route
+        val ok = route as? Route.Ok
+        val here = ok == null || place !is FilesPlace.OfSession || sessions.get(place.sessionId)?.let { leadsTo(it, saved) } == true
+        return FilesConfig(
+            ok?.host ?: host, ok?.jump, ok?.network, if (here) route.refusalText(application) else str(R.string.route_changed),
+            route.recovery, saved.epoch, saved.root,
+        )
+    }
+
+    private fun leadsTo(ts: TermSession, saved: FileRoute): Boolean =
+        sessions.previewRoute(ts, saved.route, saved.epoch)?.let { it.network == null || ts.fileBinding == saved.root } == true
+
     /** Shows the files again as they were left, or in the directory the terminal of [from] has changed to since. */
     fun show(host: HostSummary, from: TermSession?) {
         leaving?.cancel()
@@ -66,12 +84,15 @@ class FilesModel internal constructor(
         if (!paused) return
         opening?.cancel()
         opening = scope.launch {
-            val saved = application.fileRoute(host.id)
-            currentCoroutineContext().ensureActive()
-            val route = saved.route
-            val ok = route as? Route.Ok
-            controller.revisit(ok?.host ?: host, ok?.jump, ok?.network, from, route.refusalText(application), route.recovery, saved.epoch, saved.root)
+            controller.revisit(configOf(host), from)
         }
+    }
+
+    /** A document from the terminal of [ts] is looked at again. It is read now if it was left before that. */
+    fun showAgain(ts: TermSession) {
+        leaving?.cancel()
+        val path = viewer.value.path
+        if (controller.unread) opening = scope.launch { if (!preview(ts, path, retry = true) { viewer.value.path == path }) controller.unreadable() }
     }
 
     /** Connects again after [hide] or a login, or to where its host leads by now. What is on its way is not touched. */
@@ -114,16 +135,11 @@ class FilesModel internal constructor(
         if (host.isTelnet) return
         close()
         opening = scope.launch {
-            val saved = application.fileRoute(host.id)
-            currentCoroutineContext().ensureActive()
-            val route = saved.route
-            val ok = route as? Route.Ok
-            val source = if (selectRecent && ok != null) {
-                val stamp = TmuxTargetStamp.of(ok.host, ok.jump, ok.network)
-                selectHostCwdSession(sessions.sessions.value, stamp, saved.epoch)
+            val config = configOf(host)
+            val source = if (selectRecent && config.refusal == null) {
+                selectHostCwdSession(sessions.sessions.value, config.targetStamp, config.networkEpoch)
             } else from
-            controller.open(ok?.host ?: host, ok?.jump, ok?.network, source, route.refusalText(application),
-                route.recovery, saved.epoch, saved.root)
+            controller.open(config, source)
         }
     }
 
@@ -134,17 +150,17 @@ class FilesModel internal constructor(
         // A path is opened where it was seen, whoever is at the address by now.
         val server = ts.transport.server() ?: return false
         val saved = application.fileRoute(ts.host.id)
-        val route = sessions.previewRoute(ts, saved.route, saved.epoch) ?: return false
-        if (!stillVisible() || route.network != null && ts.fileBinding != saved.root) return false
+        val route = sessions.previewRoute(ts, saved.route, saved.epoch)?.takeIf { leadsTo(ts, saved) } ?: return false
+        if (!stillVisible()) return false
         if (retry) {
             val document = viewer.value
             if (!document.active || document.path != path || document.loading || document.saving ||
                 controller.terminalPreviewSessionId != ts.id) return false
-            controller.resume(route.host, route.jump, route.network, networkEpoch = saved.epoch, binding = saved.root)
+            controller.resume(FilesConfig(route.host, route.jump, route.network, networkEpoch = saved.epoch, binding = saved.root))
             controller.retryViewer()
         } else {
             invalidateUploadSelection()
-            opening?.cancel()
+            leaving?.cancel()
             controller.openTerminalViewer(ts, route, path, server)
         }
         return true
@@ -174,31 +190,27 @@ class FilesModel internal constructor(
     fun navigate(path: String, origin: FileOrigin?) { invalidateUploadSelection(); controller.navigate(path, origin) }
     fun refresh() { invalidateUploadSelection(); refresh(auto = false) }
 
-    private fun refresh(auto: Boolean) = scope.launch {
+    private fun refresh(auto: Boolean) {
         val before = state.value
-        val host = before.host ?: return@launch
-        if (auto && !controller.canAutoRefresh) return@launch
-        val target = if (auto) controller.captureUploadTarget(before.path, before.origin) else null
-        val saved = application.fileRoute(host.id)
-        val route = saved.route
-        if (state.value !== before) return@launch
-        if (auto && (target == null || route !is Route.Ok || !target.destination.matches(route))) return@launch
-        val ok = route as? Route.Ok
-        val epoch = saved.epoch
-        controller.retry(ok?.host ?: host, ok?.jump, ok?.network, route.refusalText(application), route.recovery, epoch, saved.root)
+        val host = before.host ?: return
+        if (auto && !controller.canAutoRefresh) return
+        val target = if (auto) controller.captureUploadTarget(before.path, before.origin) ?: return else null
+        opening?.cancel()
+        // Ends with the page: nothing connects again behind it.
+        opening = scope.launch {
+            val config = configOf(host)
+            if (state.value !== before || target != null && (config.refusal != null || !target.destination.matches(Route.Ok(config.host, config.jump, config.network)))) return@launch
+            controller.retry(config)
+        }
     }
 
     suspend fun resumeForRecovery(hostId: String, forDocument: Boolean = false): Boolean {
         if (controller.terminalPreviewSessionId != null) return false
         val before = state.value
         val host = before.host?.takeIf { it.id == hostId } ?: return false
-        val saved = application.fileRoute(hostId)
-        val route = saved.route
-        currentCoroutineContext().ensureActive()
+        val config = configOf(host)
         if (state.value !== before) return false
-        val ok = route as? Route.Ok
-        val epoch = saved.epoch
-        controller.resume(ok?.host ?: host, ok?.jump, ok?.network, route.refusalText(application), route.recovery, epoch, saved.root, forDocument)
+        controller.resume(config, forDocument)
         return true
     }
 

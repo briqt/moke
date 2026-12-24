@@ -200,7 +200,7 @@ class EditorDraftTest {
         try {
             val saved = app.fileRoute(host.id)
             val route = saved.route as Route.Ok
-            controller.open(route.host, route.jump, route.network, null, networkEpoch = saved.epoch - behind, binding = saved.root)
+            controller.open(FilesConfig(route.host, route.jump, route.network, networkEpoch = saved.epoch - behind, binding = saved.root))
             until { controller.state.value.path.isNotEmpty() }
             controller.openViewerPath("/doc", "doc", controller.state.value.origin?.target)
             until { state.content != null }
@@ -408,7 +408,7 @@ class EditorDraftTest {
     private suspend fun attachAgain(): Route.Ok {
         val saved = app.fileRoute(host.id)
         return (saved.route as Route.Ok).also {
-            controller.resume(it.host, it.jump, it.network, networkEpoch = saved.epoch, binding = saved.root)
+            controller.resume(FilesConfig(it.host, it.jump, it.network, networkEpoch = saved.epoch, binding = saved.root))
         }
     }
 

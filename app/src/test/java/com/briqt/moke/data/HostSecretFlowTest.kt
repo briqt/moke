@@ -23,6 +23,7 @@ import com.briqt.moke.terminal.sftp.legacyDownload
 import com.briqt.moke.terminal.sftp.transferFixture
 import com.briqt.moke.terminal.sftp.TransferTask
 import com.briqt.moke.terminal.sftp.UploadDestination
+import com.briqt.moke.ui.FilesConfig
 import com.briqt.moke.ui.FilesController
 import com.briqt.moke.ui.Screen
 import kotlinx.coroutines.CoroutineScope
@@ -88,7 +89,7 @@ class HostSecretFlowTest : PreferencesStoreFixture() {
         val files = FilesController(app, scope)
         val session = app.sessions.open(route.host, route.jump, route.network, refusal = "unavailable", networkEpoch = 0, ephemeral = true)
         try {
-            files.open(route.host, route.jump, route.network, session, refusal = "unavailable")
+            files.open(FilesConfig(route.host, route.jump, route.network, refusal = "unavailable"), session)
             safe(files.state.value)
             safe(session.host)
             val destination = UploadDestination.from(route.host, route.jump, route.network)
