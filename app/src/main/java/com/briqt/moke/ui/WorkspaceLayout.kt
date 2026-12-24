@@ -152,10 +152,10 @@ private fun BoxScope.Over(visible: Boolean, onDismiss: () -> Unit, beside: Modif
     }
 }
 
+/** One drawing for each, chosen or not: some have no filled form, and that of others is another shape. */
 internal data class NavEntry(
     val tab: HomeTab,
     val icon: androidx.compose.ui.graphics.vector.ImageVector,
-    val iconSelected: androidx.compose.ui.graphics.vector.ImageVector,
     val label: String,
     val count: Int? = null,
     /** What the dot on the icon stands for; no dot without it. */
@@ -184,7 +184,7 @@ internal fun WorkspaceRail(
                 NavigationRailItem(
                     selected = selected == entry.tab,
                     onClick = { onSelect(entry.tab) },
-                    icon = { NavIcon(entry, selected == entry.tab) },
+                    icon = { NavIcon(entry) },
                     modifier = Modifier.describeNews(entry),
                     label = { Text(entry.label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium) },
                     colors = NavigationRailItemDefaults.colors(

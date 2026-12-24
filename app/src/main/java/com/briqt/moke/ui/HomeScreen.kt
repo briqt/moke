@@ -264,7 +264,7 @@ fun HomeScreen(
                     ShortNavigationBarItem(
                         selected = tab == entry.tab,
                         onClick = { switchTab(entry.tab) },
-                        icon = { NavIcon(entry, tab == entry.tab) },
+                        icon = { NavIcon(entry) },
                         modifier = Modifier.describeNews(entry),
                         label = { Text(entry.label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium) },
                         colors = ShortNavigationBarItemDefaults.colors().copy(
@@ -406,18 +406,18 @@ internal fun removedWithHost(host: HostSummary): List<Int> = buildList {
 
 @Composable
 internal fun navEntries(sessions: Int, update: UpdateInfo?): List<NavEntry> = listOf(
-    NavEntry(HomeTab.Connections, MokeIcons.Dns, MokeIcons.DnsFill, stringResource(R.string.nav_connections)),
-    NavEntry(HomeTab.Sessions, MokeIcons.Terminal, MokeIcons.TerminalFill, stringResource(R.string.nav_sessions), sessions.takeIf { it > 0 }),
+    NavEntry(HomeTab.Connections, MokeIcons.DnsFill, stringResource(R.string.nav_connections)),
+    NavEntry(HomeTab.Sessions, MokeIcons.Terminal, stringResource(R.string.nav_sessions), sessions.takeIf { it > 0 }),
     // 有新版时给「设置」点一方朱砂小印（顺着分组一路指到「关于」）。
-    NavEntry(HomeTab.Settings, MokeIcons.Settings, MokeIcons.SettingsFill, stringResource(R.string.nav_settings),
+    NavEntry(HomeTab.Settings, MokeIcons.Settings, stringResource(R.string.nav_settings),
         news = update?.let { stringResource(R.string.update_found, it.tag) }),
 )
 
 /** The label under the icon names it, so that a screen reader does not say it twice. */
 @Composable
-internal fun NavIcon(entry: NavEntry, selected: Boolean) {
+internal fun NavIcon(entry: NavEntry) {
     BadgedBox(badge = { if (entry.count != null) CountBadge(entry.count.toString()) else if (entry.news != null) Dot() }) {
-        Icon(if (selected) entry.iconSelected else entry.icon, contentDescription = null, modifier = Modifier.size(22.dp))
+        Icon(entry.icon, contentDescription = null, modifier = Modifier.size(22.dp))
     }
 }
 
@@ -1060,15 +1060,16 @@ private fun SettingsMenuContent(
             NavRow(MokeIcons.CloudSync, stringResource(R.string.menu_sync), syncSubtitle, onClick = onOpenSync, current = entry == Screen.Sync)
         }
         // 有新版时在「关于」上点一方朱砂小印（静默检查的唯一提示）。
-        NavRow(
-            MokeIcons.Info,
-            stringResource(R.string.menu_about),
-            modifier = Modifier.padding(top = 16.dp),
-            current = entry == Screen.About,
-            subtitle = updateInfo?.let { stringResource(R.string.update_found, it.tag) }.orEmpty(),
-            onClick = onOpenAbout,
-            showDot = updateInfo != null,
-        )
+        SettingsGroup(Modifier.padding(top = 16.dp)) {
+            NavRow(
+                MokeIcons.Info,
+                stringResource(R.string.menu_about),
+                current = entry == Screen.About,
+                subtitle = updateInfo?.let { stringResource(R.string.update_found, it.tag) }.orEmpty(),
+                onClick = onOpenAbout,
+                showDot = updateInfo != null,
+            )
+        }
     }
 
     if (langDialog) {

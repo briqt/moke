@@ -252,12 +252,6 @@ fun SyncScreen(
                     settings.webDav.username.takeIf { it.isNotBlank() },
                     settings.webDav.url.toHttpUrlOrNull()?.host,
                 ).joinToString(" · ")
-                ListRow(
-                    mark = { RowGlyph(MokeIcons.Cloud) },
-                    title = "WebDAV",
-                    subtitle = webdavSummary.takeIf { it.isNotEmpty() },
-                    onClick = onSetup,
-                )
                 val lastBackupSubtitle = settings.lastBackupMillis?.let { millis ->
                     val locale = LocalConfiguration.current.locales[0]
                     val zone = ZoneId.systemDefault()
@@ -280,12 +274,20 @@ fun SyncScreen(
                         uploading = false
                     }
                 }
-                ListRow(
-                    mark = { if (uploading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else RowGlyph(MokeIcons.Upload) },
-                    title = stringResource(if (uploading) R.string.sync_uploading else R.string.sync_upload),
-                    subtitle = lastBackupSubtitle,
-                    onClick = ::upload,
-                )
+                SettingsGroup {
+                    ListRow(
+                        mark = { RowGlyph(MokeIcons.Cloud) },
+                        title = "WebDAV",
+                        subtitle = webdavSummary.takeIf { it.isNotEmpty() },
+                        onClick = onSetup,
+                    )
+                    ListRow(
+                        mark = { if (uploading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else RowGlyph(MokeIcons.Upload) },
+                        title = stringResource(if (uploading) R.string.sync_uploading else R.string.sync_upload),
+                        subtitle = lastBackupSubtitle,
+                        onClick = ::upload,
+                    )
+                }
                 uploadError?.let { InfoNote(syncErrorText(it), Modifier.padding(horizontal = RowPad, vertical = 6.dp), error = true) }
                 uploadNote?.let { (name, _) ->
                     val parsed = BackupName.parse(name)
@@ -305,7 +307,7 @@ fun SyncScreen(
                     is Listing.Ready -> if (l.items.isEmpty()) {
                         RowsNote(stringResource(R.string.sync_no_backups))
                     } else {
-                        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                        SettingsGroup {
                             l.items.forEachIndexed { i, b ->
                                 ListRow(
                                     mark = { RowGlyph(MokeIcons.PhoneAndroid) },

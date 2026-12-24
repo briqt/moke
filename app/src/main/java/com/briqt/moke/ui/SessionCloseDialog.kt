@@ -103,7 +103,8 @@ internal fun SessionCloseDialog(
                 Text(stringResource(if (submitting) R.string.action_working else R.string.tmux_kill))
             }
             // What leaves the most intact is the one that stands out.
-            MokeButton(onClick = onDisconnect, enabled = !submitting, tonal = true) { Text(stringResource(R.string.session_disconnect)) }
+            if (selection != null) MokeButton(onClick = onDisconnect, enabled = !submitting, tonal = true) { Text(stringResource(R.string.session_disconnect)) }
+            else TextButton(onClick = onDisconnect, enabled = !submitting) { Text(stringResource(R.string.session_disconnect)) }
         }
     }
 }

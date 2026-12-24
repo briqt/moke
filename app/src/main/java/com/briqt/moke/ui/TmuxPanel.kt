@@ -208,7 +208,7 @@ internal fun TmuxSessionSheet(
                         if (state.sessions.isEmpty()) item("empty") {
                             TmuxStatusText(stringResource(R.string.tmux_empty))
                         }
-                        items(state.sessions, key = { "${it.id}:${it.created}" }) { row ->
+                        segments(state.sessions, key = { "${it.id}:${it.created}" }) { row ->
                             val rowKey = "${row.id}:${row.created}"
                             val selected = state.selectionFor(row)
                             val current = isCurrentTmuxRow(state, row)
@@ -366,7 +366,7 @@ private fun TmuxSessionRow(
     val openLabel = stringResource(if (current) R.string.tmux_return else R.string.tmux_attach)
     val workingDescription = stringResource(R.string.action_working)
     Row(
-        Modifier.fillMaxWidth().clip(MokeShapes.card).current(current)
+        Modifier.fillMaxWidth().segment(current)
             .clickable(enabled = enabled, onClickLabel = openLabel, onClick = onOpen)
             .semantics { if (loading) stateDescription = workingDescription }
             .padding(start = RowPad),

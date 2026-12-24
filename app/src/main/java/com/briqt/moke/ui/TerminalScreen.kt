@@ -74,6 +74,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -92,6 +93,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -981,7 +983,7 @@ fun TerminalScreen(
                             }
                         },
                         onDismiss = { keysOpen = false },
-                        modifier = Modifier.align(Alignment.BottomCenter),
+                        modifier = Modifier.align(Alignment.BottomCenter).outset(if (panes) 12.dp else 4.dp),
                     )
                 }
             }
@@ -1148,6 +1150,13 @@ fun TerminalScreen(
 private fun WithTmuxState(ts: TermSession, content: @Composable (com.briqt.moke.terminal.TmuxUiState) -> Unit) {
     val state by ts.tmuxState.collectAsState()
     content(state)
+}
+
+/** As wide as if what it is in had not kept [by] free at both sides. */
+private fun Modifier.outset(by: Dp) = layout { measurable, constraints ->
+    val more = by.roundToPx() * 2
+    val placed = measurable.measure(constraints.copy(minWidth = constraints.minWidth + more, maxWidth = constraints.maxWidth + more))
+    layout(placed.width - more, placed.height) { placed.placeRelative(-more / 2, 0) }
 }
 
 /**
@@ -1325,7 +1334,7 @@ private fun TerminalTopBar(
     val tools: @Composable () -> Unit = {
         // 端口转发在手机上只在有转发时出现（交互原则 P1），角标是转发条数。
         if (!panes && forwardCount > 0) BarTool(MokeIcons.SwapHoriz, stringResource(R.string.menu_port_forward), forwardCount) { onOpenPanel(SidePanel.FORWARDS) }
-        BarTool(MokeIcons.Folder, stringResource(R.string.files_open)) { onOpenPanel(SidePanel.FILES) }
+        BarTool(MokeIcons.FolderFill, stringResource(R.string.files_open)) { onOpenPanel(SidePanel.FILES) }
         // Keep discovery/retry and the known list count stable. Read feedback belongs to the
         // sheet, and the count is never proof of this terminal's current attachment.
         BarTool(MokeIcons.DashboardFill, stringResource(R.string.tmux_open), tmuxCount) { onOpenPanel(SidePanel.TMUX) }
@@ -1362,7 +1371,8 @@ private fun TerminalTopBar(
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        // Most often it ends with the folder one is in.
+                        overflow = TextOverflow.MiddleEllipsis,
                         modifier = Modifier.weight(1f, fill = false).semantics { heading() },
                     )
                     Box(Modifier.padding(start = 8.dp)) { ProtocolBadge(protocol) }
@@ -1579,7 +1589,7 @@ internal fun TerminalTopBarOverflowMenu(
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 12.dp).weight(1f),
+                    modifier = Modifier.padding(start = 16.dp).weight(1f),
                 )
                 IconButton(onClick = { onFontSize(fontSizeSp - 0.5f) }, modifier = Modifier.size(36.dp)) {
                     Icon(MokeIcons.Remove, contentDescription = stringResource(R.string.action_of, stringResource(R.string.font_size), stringResource(R.string.decrease)), tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))

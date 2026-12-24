@@ -480,9 +480,8 @@ private fun KeyRow(
             KeyCap(
                 label = label,
                 icon = primaryIcon,
-                active = state.active,
+                active = state.active || isPanel && panelOpen,
                 locked = state == ModState.Locked,
-                filled = state == ModState.Locked || isPanel && panelOpen,
                 keyHeight = keyHeight,
                 denseColumns = dense,
                 isRepeatable = repeatable,
@@ -539,7 +538,7 @@ fun KeyboardPanel(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 5.dp)
+                .padding(horizontal = KEY_GAP)
                 .padding(bottom = 6.dp),
         ) {
             Box(
@@ -564,7 +563,7 @@ fun KeyboardPanel(
                     modifier = Modifier.padding(start = 3.dp, top = if (index == 0) 0.dp else 9.dp, bottom = 4.dp),
                 )
                 val rows = if (perRow > 0) section.rows.flatten().chunked(perRow) else section.rows
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(KEY_GAP), modifier = Modifier.fillMaxWidth()) {
                     rows.forEach { row ->
                         KeyRow(
                             row = row,
@@ -730,7 +729,7 @@ internal fun KeyFace(
         val quiet = if (color == MaterialTheme.colorScheme.onSurface) MaterialTheme.colorScheme.onSurfaceVariant else color.copy(alpha = .7f)
         val hintSize = if (low) 8.sp else 9.sp
         if (hintIcon != null) Icon(hintIcon, contentDescription = null, tint = quiet, modifier = Modifier.size(if (low) 9.dp else 11.dp))
-        else if (two) KeyText(hint.orEmpty(), hintSize, quiet, if (low) 9.sp else 11.sp)
+        else if (two) KeyText(hint.orEmpty(), if (ExtraKeyLayout.visualUnits(hint.orEmpty()) == 1) hintSize * 1.3f else hintSize, quiet, if (low) 9.sp else 11.sp)
         val arrow = ARROWS[label]
         val mark = when {
             low -> if (two) 15.dp else 17.dp
@@ -744,7 +743,7 @@ internal fun KeyFace(
                 val units = ExtraKeyLayout.visualUnits(label)
                 val size = when {
                     units >= 6 -> if (low || dense) 10.sp else 11.sp
-                    units == 1 && !two -> if (low || dense) 15.sp else 17.sp
+                    units == 1 -> if (low || dense) 15.sp else 17.sp
                     low || dense -> 12.sp
                     else -> 14.sp
                 }
@@ -1080,10 +1079,10 @@ fun TextBlockComposer(
         }
     }
     val buttons: @Composable () -> Unit = {
-        TextButton(onClick = { onValueChange("") }, button, shape = MokeShapes.button, contentPadding = narrow) { Text(stringResource(R.string.composer_clear)) }
+        TextButton(onClick = { onValueChange("") }, button, enabled = value.isNotEmpty(), shape = MokeShapes.button, contentPadding = narrow) { Text(stringResource(R.string.composer_clear)) }
     }
     val send: @Composable () -> Unit = {
-        TextButton(onClick = { onSend(value, false) }, button, shape = MokeShapes.button, contentPadding = narrow) { Text(stringResource(R.string.composer_send)) }
+        TextButton(onClick = { onSend(value, false) }, button, enabled = value.isNotEmpty(), shape = MokeShapes.button, contentPadding = narrow) { Text(stringResource(R.string.composer_send)) }
         MokeButton(onClick = { onSend(value, true) }, button) { Text(stringResource(R.string.composer_send_enter)) }
     }
     Surface(color = ground, contentColor = MaterialTheme.colorScheme.onSurface, modifier = Modifier.fillMaxWidth()) {

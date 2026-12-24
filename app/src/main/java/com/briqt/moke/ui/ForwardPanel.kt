@@ -103,7 +103,7 @@ fun ForwardPanel(
                         modifier = Modifier.padding(horizontal = RowPad, vertical = 12.dp),
                     )
                 }
-                items(entries, key = { "forward:${it.target.address}" }) { e ->
+                segments(entries, key = { "forward:${it.target.address}" }) { e ->
                     ForwardRow(
                         entry = e,
                         onOpen = { onOpen(e.localUrl) },
@@ -151,7 +151,7 @@ private fun ForwardRow(
 ) {
     val active = entry.state == PortForwards.State.ACTIVE
     val address = entry.target.address
-    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = RowPad), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().segment().heightIn(min = 56.dp).padding(start = RowPad), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(RowIcon), contentAlignment = Alignment.Center) {
             if (active) StateDot(true) else Icon(MokeIcons.Error, contentDescription = null, Modifier.size(RowIcon), tint = MaterialTheme.colorScheme.error)
         }

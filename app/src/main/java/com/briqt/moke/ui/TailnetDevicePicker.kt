@@ -156,7 +156,7 @@ internal fun TailnetDevicePicker(
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            items(filtered, key = { "device:" + it.id }) { device ->
+            segments(filtered, key = { "device:" + it.id }) { device ->
                 val sshLabel = stringResource(R.string.auth_tailscale_ssh)
                 val details = listOf(device.os, if (device.tailscaleSsh) sshLabel else "").filter { it.isNotBlank() }
                 val subtitle = buildAnnotatedString {

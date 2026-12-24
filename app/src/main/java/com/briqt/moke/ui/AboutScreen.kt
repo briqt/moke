@@ -104,27 +104,25 @@ fun AboutScreen(
                 update = UpdateStatus.Checking
                 scope.launch { update = UpdateChecker.check(version, context, includePrerelease) }
             }
-            ListRow(
-                mark = { RowGlyph(MokeIcons.Info) },
-                title = stringResource(R.string.label_version),
-                subtitle = "v$version",
-                onClick = { if (update != UpdateStatus.Checking) check() },
-                trailing = {
-                    when (val u = update) {
-                        UpdateStatus.Idle -> TextButton(onClick = ::check) { Text(stringResource(R.string.check_update)) }
-                        UpdateStatus.Checking -> CircularProgressIndicator(modifier = Modifier.padding(end = 12.dp).size(20.dp), strokeWidth = 2.dp)
-                        is UpdateStatus.UpToDate -> Text(stringResource(R.string.up_to_date), color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(end = 12.dp))
-                        is UpdateStatus.Available -> MokeButton(onClick = {
-                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u.url))) }
-                        }) { Text(stringResource(R.string.new_version, u.latest)) }
-                        is UpdateStatus.Failed -> TextButton(onClick = ::check) { Text(stringResource(R.string.action_retry)) }
-                    }
-                },
-            )
-            (update as? UpdateStatus.Failed)?.let { InfoNote(it.message, Modifier.padding(horizontal = RowPad, vertical = 6.dp), error = true) }
-
             SettingsGroup {
+                ListRow(
+                    mark = { RowGlyph(MokeIcons.Info) },
+                    title = stringResource(R.string.label_version),
+                    subtitle = "v$version",
+                    onClick = { if (update != UpdateStatus.Checking) check() },
+                    trailing = {
+                        when (val u = update) {
+                            UpdateStatus.Idle -> TextButton(onClick = ::check) { Text(stringResource(R.string.check_update)) }
+                            UpdateStatus.Checking -> CircularProgressIndicator(modifier = Modifier.padding(end = 12.dp).size(20.dp), strokeWidth = 2.dp)
+                            is UpdateStatus.UpToDate -> Text(stringResource(R.string.up_to_date), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(end = 12.dp))
+                            is UpdateStatus.Available -> MokeButton(onClick = {
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u.url))) }
+                            }) { Text(stringResource(R.string.new_version, u.latest)) }
+                            is UpdateStatus.Failed -> TextButton(onClick = ::check) { Text(stringResource(R.string.action_retry)) }
+                        }
+                    },
+                )
                 SwitchRow(
                     icon = MokeIcons.Science,
                     title = stringResource(R.string.include_prerelease),
@@ -165,6 +163,7 @@ fun AboutScreen(
                     onClick = onOpenLicenses,
                 )
             }
+            (update as? UpdateStatus.Failed)?.let { InfoNote(it.message, Modifier.padding(horizontal = RowPad, vertical = 6.dp), error = true) }
 
             val shareText = stringResource(R.string.about_share_text, UpdateChecker.REPO_URL)
             val shareChooser = stringResource(R.string.about_share_chooser)

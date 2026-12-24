@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.FlowRowScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
@@ -60,6 +61,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
@@ -70,6 +72,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
@@ -77,6 +80,7 @@ import com.briqt.moke.ui.theme.LocalRaised
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.extra
+import com.briqt.moke.ui.theme.pickedGround
 
 /** The side of a wide window: its tabs, then the page of the chosen one. */
 @Composable
@@ -159,19 +163,19 @@ internal fun SheetTitle(title: String, detail: String = "", spoken: String = det
 /** Keeps clear of the lowest 32, where a swipe leads home. */
 @Composable
 internal fun PanelFoot(content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)).padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), content = content)
+    Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)).padding(horizontal = RowSide, vertical = 8.dp), content = content)
 }
 
 /** The one thing a panel lets one add, across its foot. */
 @Composable
 internal fun PanelAction(icon: ImageVector, text: String, enabled: Boolean = true, onClick: () -> Unit) {
     Surface(
-        onClick = onClick, enabled = enabled, shape = MokeShapes.card, color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        onClick = onClick, enabled = enabled, shape = MokeShapes.card, color = MaterialTheme.pickedGround,
         contentColor = MaterialTheme.colorScheme.onSurface, modifier = Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.5f),
     ) {
-        Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.heightIn(min = 48.dp).padding(horizontal = RowPad), verticalAlignment = Alignment.CenterVertically) {
             RowGlyph(icon)
-            Text(text, Modifier.padding(start = 12.dp), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(text, Modifier.padding(start = 14.dp), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -234,7 +238,9 @@ internal fun DialogSurface(
 ) {
     BasicAlertDialog(onDismissRequest, modifier.widthIn(min = 280.dp, max = 340.dp), properties) {
         BlurBehind()
-        Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = MaterialTheme.colorScheme.onSurface) {
+        // A long list is seen to go on, and the page to be still there. In a low window nothing is given away.
+        val tall = LocalConfiguration.current.screenHeightDp.takeIf { it >= 600 }
+        Surface(Modifier.heightIn(max = tall?.let { (it * .8f).dp } ?: Dp.Unspecified), shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = MaterialTheme.colorScheme.onSurface) {
             CompositionLocalProvider(LocalRaised provides true) {
                 Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
             }
@@ -287,7 +293,11 @@ internal fun MenuItem(
     modifier: Modifier = Modifier,
     leadingIcon: @Composable (() -> Unit)? = null,
     enabled: Boolean = true,
-) = DropdownMenuItem({ ProvideTextStyle(MaterialTheme.typography.bodyLarge, text) }, onClick, modifier, leadingIcon, enabled = enabled)
+    /** What [modifier] keeps free at the sides, so that all of a menu starts at one line. */
+    inset: Dp = 0.dp,
+) = DropdownMenuItem({ ProvideTextStyle(MaterialTheme.typography.bodyLarge, text) }, onClick, modifier,
+    leadingIcon = leadingIcon?.let { { Box(Modifier.size(RowIcon), propagateMinConstraints = true) { it() } } }, enabled = enabled,
+    contentPadding = PaddingValues(horizontal = 12.dp - inset))
 
 /** Between the groups of a menu. The line of a page would not be seen on the ground of a menu. */
 @Composable

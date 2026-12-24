@@ -117,10 +117,18 @@ private val MokeTypography: Typography = Typography().let { t ->
 /** Whether what is shown lies on a dialog or a sheet, where a field needs a ground of its own to be seen. */
 val LocalRaised = staticCompositionLocalOf { false }
 
+/** Under a row of a group, a field and what else can be picked. On a dialog or a sheet it is worked out from that. */
+val MaterialTheme.rowGround: Color
+    @Composable get() = if (LocalRaised.current) colorScheme.onSurface.copy(alpha = .06f) else colorScheme.surfaceContainerLow
+
+/** The same, for the one that is picked. */
+val MaterialTheme.pickedGround: Color
+    @Composable get() = if (LocalRaised.current) colorScheme.onSurface.copy(alpha = .16f) else colorScheme.secondaryContainer
+
 /** 输入框：填充、不描边，和列表行一个样；光标与选区手柄为朱砂印色。 */
 @Composable
 fun mokeTextFieldColors(): TextFieldColors {
-    val ground = if (LocalRaised.current) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surface
+    val ground = MaterialTheme.rowGround
     return TextFieldDefaults.colors(
         focusedContainerColor = ground,
         unfocusedContainerColor = ground,
@@ -146,7 +154,7 @@ fun mokeSwitchColors(): SwitchColors = SwitchDefaults.colors(
     checkedTrackColor = MaterialTheme.colorScheme.primary,
     checkedBorderColor = Color.Transparent,
     uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+    uncheckedTrackColor = MaterialTheme.colorScheme.secondaryContainer,
     uncheckedBorderColor = Color.Transparent,
     disabledCheckedBorderColor = Color.Transparent,
     disabledUncheckedBorderColor = Color.Transparent,

@@ -3,13 +3,15 @@ package com.briqt.moke.ui
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -81,8 +83,7 @@ fun <T> ReorderableGroups(
                     travel += amount.getDistance()
                     val shown = grid.layoutInfo
                     // With nothing beside it a row only goes up and down.
-                    val aside = shown.maxSpan > 1 && !isHeaderKey(key)
-                    offset += if (aside) amount else Offset(0f, amount.y)
+                    offset += if (shown.maxSpan > 1 && !isHeaderKey(key)) amount else Offset(0f, amount.y)
                     val own = shown.visibleItemsInfo.firstOrNull { it.key == key } ?: return@detectDragGesturesAfterLongPress
                     val middle = Rect(own.offset.toOffset() + offset, own.size.toSize()).center
                     val order = places()
@@ -96,6 +97,7 @@ fun <T> ReorderableGroups(
             )
         }
 
+    val aside by remember { derivedStateOf { grid.layoutInfo.maxSpan > 1 } }
     val lifted = { key: String ->
         if (key == dragged) Modifier.zIndex(1f).graphicsLayer { translationX = offset.x; translationY = offset.y } else Modifier
     }
@@ -119,18 +121,21 @@ fun <T> ReorderableGroups(
                     }
                 }
             }
-            if (group.key !in collapsed) items(group.items, key = itemKey) { item ->
+            if (group.key !in collapsed) itemsIndexed(group.items, key = { _, item -> itemKey(item) }) { index, item ->
                 val key = itemKey(item)
                 fun siblings() = working.first { it.key == group.key }.items
-                Box(lifted(key)) {
-                    itemContent(item, key == dragged, handle(
-                        key, group.key,
-                        places = { siblings().map(itemKey) },
-                        move = { from, to ->
-                            working = working.map { if (it.key == group.key) it.copy(items = it.items.moved(from, to)) else it }
-                        },
-                        drop = { moved -> if (moved) reorderItems(group.key, siblings()) else hold(item) },
-                    ))
+                Box(lifted(key).then(if (aside) Modifier.padding(start = 4.dp, end = 4.dp, bottom = 8.dp) else Modifier)) {
+                    // Beside each other they do not make up one group.
+                    Segment(if (aside) 0 else index, if (aside) 1 else group.items.size) {
+                        itemContent(item, key == dragged, handle(
+                            key, group.key,
+                            places = { siblings().map(itemKey) },
+                            move = { from, to ->
+                                working = working.map { if (it.key == group.key) it.copy(items = it.items.moved(from, to)) else it }
+                            },
+                            drop = { moved -> if (moved) reorderItems(group.key, siblings()) else hold(item) },
+                        ))
+                    }
                 }
             }
         }

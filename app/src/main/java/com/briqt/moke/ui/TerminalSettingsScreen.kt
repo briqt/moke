@@ -204,7 +204,7 @@ fun TerminalSettingsScreen(
             SectionHeader(stringResource(R.string.section_background_notifications))
             SettingsGroup {
                 SwitchRow(
-                    icon = MokeIcons.BatterySaver,
+                    icon = MokeIcons.Battery,
                     title = stringResource(R.string.ignore_battery_optimizations),
                     checked = ignoringBatteryOptimizations,
                     onCheckedChange = {

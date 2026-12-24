@@ -172,18 +172,23 @@ fun NetworksScreen(
                 }
                 is ListState.Ready -> {
                     SectionHeader(stringResource(R.string.section_tailscale))
-                    tailnets.forEach { e ->
-                        val phase = live.phase(e.id)
-                        NetworkRow(e, tailnetPhaseLabel(phase, live.leases[e.id] ?: 0), tailnetPhaseColor(phase)) { onOpen(e) }
+                    val full = tailnets.size >= MAX_TAILNET_ENTRIES
+                    SettingsGroup {
+                        tailnets.forEach { e ->
+                            val phase = live.phase(e.id)
+                            NetworkRow(e, tailnetPhaseLabel(phase, live.leases[e.id] ?: 0), tailnetPhaseColor(phase)) { onOpen(e) }
+                        }
+                        if (!full) NavRow(MokeIcons.Add, stringResource(R.string.add_tailnet), if (tailnets.isEmpty()) stringResource(R.string.tailscale_empty) else "", { onAdd(NetworkKind.TAILSCALE) })
                     }
-                    if (tailnets.size >= MAX_TAILNET_ENTRIES) RowsNote(stringResource(R.string.tailnet_limit, MAX_TAILNET_ENTRIES))
-                    else NavRow(MokeIcons.Add, stringResource(R.string.add_tailnet), if (tailnets.isEmpty()) stringResource(R.string.tailscale_empty) else "", { onAdd(NetworkKind.TAILSCALE) })
+                    if (full) RowsNote(stringResource(R.string.tailnet_limit, MAX_TAILNET_ENTRIES))
                     SectionHeader(stringResource(R.string.section_proxy))
-                    proxies.forEach { e ->
-                        val leases = live.leases[e.id] ?: 0
-                        NetworkRow(e, if (leases > 0) activeLabel(leases) else null, MaterialTheme.extra.ok) { onOpen(e) }
+                    SettingsGroup {
+                        proxies.forEach { e ->
+                            val leases = live.leases[e.id] ?: 0
+                            NetworkRow(e, if (leases > 0) activeLabel(leases) else null, MaterialTheme.extra.ok) { onOpen(e) }
+                        }
+                        NavRow(MokeIcons.Add, stringResource(R.string.add_proxy), if (proxies.isEmpty()) stringResource(R.string.proxy_empty) else "", { onAdd(NetworkKind.PROXY) })
                     }
-                    NavRow(MokeIcons.Add, stringResource(R.string.add_proxy), if (proxies.isEmpty()) stringResource(R.string.proxy_empty) else "", { onAdd(NetworkKind.PROXY) })
                     RowsNote(stringResource(R.string.network_usage_hint), Modifier.padding(top = 12.dp))
                 }
             }

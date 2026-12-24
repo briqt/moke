@@ -1,6 +1,10 @@
 package com.briqt.moke.ui
 
+import android.app.Application
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.vector.VectorGroup
 import androidx.compose.ui.graphics.vector.VectorPath
 import androidx.compose.ui.unit.dp
@@ -10,8 +14,18 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = Application::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class MokeIconsTest {
+    private fun Rect.expandToInclude(other: Rect) =
+        Rect(minOf(left, other.left), minOf(top, other.top), maxOf(right, other.right), maxOf(bottom, other.bottom))
+
     private fun collectPaths(group: VectorGroup): List<VectorPath> = buildList {
         for (node in group) {
             when (node) {
@@ -60,8 +74,12 @@ class MokeIconsTest {
             val vector = getter.invoke(MokeIcons) as ImageVector
             assertEquals("$name defaultWidth", 24.dp, vector.defaultWidth)
             assertEquals("$name defaultHeight", 24.dp, vector.defaultHeight)
-            assertEquals("$name viewportWidth", 872f, vector.viewportWidth)
-            assertEquals("$name viewportHeight", 872f, vector.viewportHeight)
+            // Nothing outside of this is drawn.
+            for (path in collectPaths(vector.root)) {
+                val drawn = PathParser().addPathNodes(path.pathData).toPath().getBounds().translate(vector.root.first().let { it as VectorGroup }.let { Offset(it.translationX, it.translationY) })
+                val room = Rect(-4f, -4f, vector.viewportWidth + 4f, vector.viewportHeight + 4f)
+                assertEquals("$name is cut off: $drawn", room, room.expandToInclude(drawn))
+            }
             assertEquals("$name autoMirror", name in expectedAutoMirrored, vector.autoMirror)
 
             val paths = collectPaths(vector.root)

@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
@@ -96,6 +97,8 @@ import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.extra
 import com.briqt.moke.ui.theme.mokeMenuBorder
 import com.briqt.moke.ui.theme.mokeSwitchColors
+import com.briqt.moke.ui.theme.pickedGround
+import com.briqt.moke.ui.theme.rowGround
 import kotlinx.coroutines.delay
 
 /** 徽标 / 能力标签规格：文案 + 强调色（背景取该色的淡版）。 */
@@ -144,11 +147,13 @@ fun fontCapabilityBadges(
 }
 
 /*
- * A list is rows on the page, without a ground or lines of their own; room above a heading sets groups apart. What is
- * marked starts at 20 from the edge and what is said at 54, on every page. The padding of the row is part of that, so
- * that the ground of the current row reaches out around both.
+ * Rows that belong together are the segmented list of Material: each has a ground, with a small gap to the next, and
+ * the group is round at its corners. It starts where the fields of a form do. A list as long as that of files has no
+ * ground: there the names are all there is to see.
  */
-internal val RowSide = 6.dp
+internal val RowSide = 12.dp
+/** Beside rows without a ground of their own. */
+internal val PlainRowSide = 6.dp
 internal val RowPad = 14.dp
 internal val RowIcon = 20.dp
 /** Around a page of rows, and around a form, whose fields have a ground of their own. */
@@ -173,10 +178,37 @@ internal fun SectionHeader(
     )
 }
 
+/** The shape of a row within its group, or null for a row on the page itself, which has no ground. */
+internal val LocalSegment = androidx.compose.runtime.compositionLocalOf<androidx.compose.ui.graphics.Shape?> { null }
+private val SegmentGap = 2.dp
+
 /** 设置分组：相邻的 [NavRow] / [SwitchRow]。 */
 @Composable
 fun SettingsGroup(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Column(modifier = modifier.fillMaxWidth(), content = content)
+    Column(modifier.fillMaxWidth().clip(MokeShapes.card), Arrangement.spacedBy(SegmentGap)) {
+        val column = this
+        CompositionLocalProvider(LocalSegment provides MokeShapes.xs) { column.content() }
+    }
+}
+
+/** One of the [count] rows of a group in a lazy list. */
+@Composable
+internal fun Segment(index: Int, count: Int, content: @Composable () -> Unit) {
+    val top = if (index == 0) MokeShapes.card.topStart else MokeShapes.xs.topStart
+    val bottom = if (index == count - 1) MokeShapes.card.topStart else MokeShapes.xs.topStart
+    Box(Modifier.padding(top = if (index == 0) 0.dp else SegmentGap)) {
+        CompositionLocalProvider(LocalSegment provides androidx.compose.foundation.shape.RoundedCornerShape(top, top, bottom, bottom), content)
+    }
+}
+
+internal fun <T : Any> androidx.compose.foundation.lazy.LazyListScope.segments(items: List<T>, key: (T) -> Any, row: @Composable (T) -> Unit) =
+    items(items.size, key = { key(items[it]) }) { index -> Segment(index, items.size) { row(items[index]) } }
+
+/** The ground of a row and its place in the group. */
+@Composable
+internal fun Modifier.segment(current: Boolean = false): Modifier {
+    val shape = LocalSegment.current
+    return clip(shape ?: MokeShapes.card).then(if (shape != null && !current) Modifier.background(MaterialTheme.rowGround) else Modifier).current(current)
 }
 
 /** The ground of a row that is shown in the middle, or was picked: filled, with a short bar at its start. */
@@ -184,7 +216,7 @@ fun SettingsGroup(modifier: Modifier = Modifier, content: @Composable ColumnScop
 internal fun Modifier.current(on: Boolean): Modifier {
     if (!on) return this
     val bar = MaterialTheme.colorScheme.onSurface
-    return background(MaterialTheme.colorScheme.surfaceContainerHighest).drawBehind {
+    return background(MaterialTheme.pickedGround).drawBehind {
         val height = 18.dp.toPx(); val width = 3.dp.toPx()
         val x = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl) size.width - 5.dp.toPx() - width else 5.dp.toPx()
         drawRoundRect(bar, Offset(x, (size.height - height) / 2), androidx.compose.ui.geometry.Size(width, height), androidx.compose.ui.geometry.CornerRadius(width / 2))
@@ -203,8 +235,7 @@ private fun SettingsRowShell(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(MokeShapes.card)
-            .current(current)
+            .segment(current)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .heightIn(min = if (lines > 1) RowTwoLines else RowOneLine)
             .padding(horizontal = RowPad, vertical = 6.dp),
@@ -397,8 +428,9 @@ internal fun MenuChoice(chosen: Boolean, onClick: () -> Unit, text: @Composable 
         text = text,
         leadingIcon = { if (chosen) Icon(MokeIcons.Check, contentDescription = null, Modifier.size(20.dp)) else Box(Modifier.size(20.dp)) },
         onClick = onClick,
+        inset = 4.dp,
         modifier = Modifier.padding(horizontal = 4.dp).clip(MokeShapes.control)
-            .background(if (chosen) MaterialTheme.colorScheme.surfaceContainerHighest else Color.Transparent).semantics { selected = chosen },
+            .background(if (chosen) MaterialTheme.colorScheme.onSurface.copy(alpha = .1f) else Color.Transparent).semantics { selected = chosen },
     )
 }
 
@@ -422,7 +454,7 @@ fun MokeSegmentedChoices(
             Box(
                 Modifier.weight(1f).fillMaxHeight()
                     .clip(RoundedCornerShape(start, end, end, start))
-                    .background(if (chosen) MaterialTheme.colorScheme.secondaryContainer else if (LocalRaised.current) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surface)
+                    .background(if (chosen) MaterialTheme.pickedGround else MaterialTheme.rowGround)
                     .selectable(chosen, enabled, androidx.compose.ui.semantics.Role.RadioButton) { onSelect(index) }
                     .heightIn(min = 40.dp).padding(horizontal = 6.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
@@ -510,17 +542,17 @@ fun CountBadge(text: String, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             // Clear of the drawing under it.
-            .offset(x = 5.dp, y = (-3).dp)
-            .heightIn(min = 16.dp)
-            .widthIn(min = 16.dp)
+            .offset(x = 4.dp, y = (-1).dp)
+            .heightIn(min = 14.dp)
+            .widthIn(min = 14.dp)
             .background(MaterialTheme.colorScheme.secondaryContainer, MokeShapes.seal)
-            .padding(horizontal = 4.dp),
+            .padding(horizontal = 3.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text,
             color = MaterialTheme.colorScheme.onSecondaryContainer,
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelSmall.copy(lineHeight = 14.sp),
             fontWeight = FontWeight.SemiBold,
         )
     }
@@ -548,7 +580,7 @@ internal fun TopBarTitle(text: String, modifier: Modifier = Modifier) {
 @Composable
 fun MokeButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, tonal: Boolean = false, content: @Composable RowScope.() -> Unit) {
     val colors = if (tonal) androidx.compose.material3.ButtonDefaults.buttonColors(
-        containerColor = if (LocalRaised.current) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest, contentColor = MaterialTheme.colorScheme.onSurface,
+        containerColor = MaterialTheme.pickedGround, contentColor = MaterialTheme.colorScheme.onSurface,
     ) else androidx.compose.material3.ButtonDefaults.buttonColors()
     androidx.compose.material3.Button(onClick, modifier, enabled, MokeShapes.button, colors, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 8.dp), content = content)
 }
@@ -612,8 +644,7 @@ fun ListRow(
         modifier = modifier
             .fillMaxWidth()
             .then(if (dragging) Modifier.shadow(6.dp, MokeShapes.card) else Modifier)
-            .clip(MokeShapes.card)
-            .then(if (dragging) Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh) else Modifier.current(current))
+            .then(if (dragging) Modifier.clip(MokeShapes.card).background(MaterialTheme.colorScheme.surfaceContainerHigh) else Modifier.segment(current))
             .then(
                 if (longClick != null) Modifier.combinedClickable(enabled, onClick = onClick, onLongClick = longClick)
                 else Modifier.clickable(enabled, onClick = onClick)
@@ -761,7 +792,7 @@ fun SliderSettingRow(
                 colors = androidx.compose.material3.SliderDefaults.colors(
                     thumbColor = MaterialTheme.colorScheme.onSurface,
                     activeTrackColor = MaterialTheme.colorScheme.onSurface,
-                    inactiveTrackColor = MaterialTheme.colorScheme.outlineVariant,
+                    inactiveTrackColor = MaterialTheme.colorScheme.secondaryContainer,
                     activeTickColor = androidx.compose.ui.graphics.Color.Transparent,
                     inactiveTickColor = androidx.compose.ui.graphics.Color.Transparent,
                 ),

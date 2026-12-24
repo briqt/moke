@@ -931,7 +931,7 @@ private fun EntryRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = RowSide)
+            .padding(horizontal = PlainRowSide)
             .clip(MokeShapes.card)
             .current(current)
             .combinedClickableCompat(onClick = onClick, onLongClick = onLongClick, longLabel = stringResource(R.string.action_more))
@@ -984,12 +984,12 @@ private fun EntrySheet(entry: RemoteEntry, actions: List<List<EntryAction>>, onD
     MokeSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             SheetTitle(entry.name, listOf(entry.path, entry.permissions).filter { it.isNotBlank() }.joinToString("  "))
-            actions.forEach { group ->
-                Spacer(Modifier.height(8.dp))
+            actions.forEachIndexed { index, group ->
+                if (index == 0) Spacer(Modifier.height(8.dp)) else MenuLine()
                 group.forEach { action ->
                     val color = if (action.danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = RowSide).clip(MokeShapes.card).clickable(onClick = action.run).heightIn(min = 48.dp).padding(horizontal = RowPad),
+                        Modifier.fillMaxWidth().padding(horizontal = PlainRowSide).clip(MokeShapes.card).clickable(onClick = action.run).heightIn(min = 48.dp).padding(horizontal = RowPad),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         RowGlyph(action.icon, if (action.danger) color else MaterialTheme.colorScheme.onSurfaceVariant)

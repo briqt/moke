@@ -127,7 +127,7 @@ fun FontsScreen(
                     }
                 }
             }
-            items(sortedFonts, key = { it.id }) { spec ->
+            segments(sortedFonts, key = { it.id }) { spec ->
                 CenteredItem {
                     FontRow(
                         spec = spec,

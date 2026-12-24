@@ -11,8 +11,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -149,16 +151,15 @@ fun KeysScreen(
                 CenteredScrollColumn(
                     contentPadding = padding,
                 ) {
+                    Spacer(Modifier.height(8.dp))
                     deleteFailure?.let {
                         InfoNote(stringResource(storeFailureMessage(it)), Modifier.padding(horizontal = RowPad), error = true)
                     }
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
+                    SettingsGroup {
                         entries.forEachIndexed { index, entry ->
                             val used = hostsUsing(entry.id)
                             val usedText = if (used > 0) pluralStringResource(R.plurals.key_used_by_hosts, used, used) else null
-                            val subtitle = listOfNotNull(entry.algorithmLabel, entry.fingerprint, usedText).filter { it.isNotBlank() }.joinToString(" · ")
+                            val subtitle = listOfNotNull(entry.algorithmLabel, shortFingerprint(entry.fingerprint), usedText).filter { it.isNotBlank() }.joinToString(" · ")
                             val copyPublicDesc = stringResource(R.string.action_of, entry.name, stringResource(R.string.key_copy_public))
                             Box {
                                 ListRow(
@@ -624,17 +625,19 @@ fun KeyEditScreen(
                         modifier = Modifier.editorTarget(targets[2]),
                     )
                 }
-                NavRow(MokeIcons.Upload, stringResource(R.string.key_replace_private), onClick = {
-                    if (!submitting) {
-                        replacingKey = true
-                        replaceMode = KeyCreateMode.IMPORT
-                        algorithm = KeyGenAlgorithm.ED25519
-                        privateKeyPem = ""
-                        passphrase = ""
-                        parseError = null
-                        fileError = null
-                    }
-                })
+                SettingsGroup {
+                    NavRow(MokeIcons.Upload, stringResource(R.string.key_replace_private), onClick = {
+                        if (!submitting) {
+                            replacingKey = true
+                            replaceMode = KeyCreateMode.IMPORT
+                            algorithm = KeyGenAlgorithm.ED25519
+                            privateKeyPem = ""
+                            passphrase = ""
+                            parseError = null
+                            fileError = null
+                        }
+                    })
+                }
             } else if (editing && replacingKey) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -891,3 +894,6 @@ private fun readBoundedUtf8(context: Context, uri: android.net.Uri): FileReadOut
 } catch (_: Exception) {
     FileReadOutcome.Failed
 }
+
+/** Enough of it to tell keys apart in a list; the page of the key has all of it. */
+private fun shortFingerprint(all: String) = if (all.length <= 26) all else all.take(17) + "…" + all.takeLast(6)
