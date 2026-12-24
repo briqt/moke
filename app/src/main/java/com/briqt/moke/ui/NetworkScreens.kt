@@ -385,7 +385,7 @@ fun NetworkEditScreen(
         kind == NetworkKind.TAILSCALE -> R.string.network_new_tailnet
         else -> R.string.network_new_proxy
     })
-    EditorScaffold(title, rawDraft() != baseline, submitting, onLeave = { onClose(savedEntry?.id) }, onSave = { submit() },
+    EditorScaffold(title, { rawDraft() != baseline }, submitting, onLeave = { onClose(savedEntry?.id) }, onSave = { submit() },
         submittingLabel = if (action != null) R.string.action_working else R.string.action_saving) { padding ->
         CenteredScrollColumn(
             contentPadding = padding,

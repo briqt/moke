@@ -34,7 +34,8 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun EditorScaffold(
     title: String,
-    dirty: Boolean,
+    /** Read when it matters, since what was typed last may not have been drawn yet. */
+    dirty: () -> Boolean,
     submitting: Boolean,
     onLeave: () -> Unit,
     onSave: (() -> Unit)? = null,
@@ -54,12 +55,14 @@ internal fun EditorScaffold(
     val held = submitting && (onStop == null || stopping)
     /** What waits for the draft to be given up, when something beside the page was chosen. */
     var elsewhere by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+    /** The draft was given up, and the page is on its way out. */
+    var left by remember { mutableStateOf(false) }
     fun leave(to: ((Boolean) -> Unit)?) {
-        elsewhere?.invoke(false)
+        if (left) { to?.invoke(true); return }
         elsewhere = to
         fun answer(givenUp: Boolean) { elsewhere = null; to?.invoke(givenUp) }
         fun ask() {
-            if (dirty || unconfirmed != null) confirmLeave = true
+            if (dirty() || unconfirmed != null) confirmLeave = true
             else if (to == null) onLeave() else answer(true)
         }
         when {
@@ -104,6 +107,7 @@ internal fun EditorScaffold(
             destructive = true,
             onConfirm = {
                 confirmLeave = false
+                left = elsewhere != null
                 // The page goes with its draft, so that nothing can be added to it until what was chosen is there.
                 onLeave()
                 elsewhere.let { elsewhere = null; it?.invoke(true) }

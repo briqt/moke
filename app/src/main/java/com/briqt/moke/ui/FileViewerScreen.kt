@@ -83,6 +83,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun FileViewerScreen(
     state: FileViewerUiState,
+    /** The state as it is by now, which may not have been drawn yet. */
+    current: () -> FileViewerUiState = { state },
     hostId: String,
     primaryFontId: String = FontCatalog.DEFAULT_ID,
     fallbackFontId: String = "",
@@ -206,10 +208,11 @@ fun FileViewerScreen(
 
     BackHandler(onBack = ::requestBack)
     LeaveGuard { answer ->
+        val now = current()
         when {
             // Its outcome is still to be told.
-            state.saving -> answer(false)
-            isEditing && state.unsaved -> pendingDiscardTarget = DiscardTarget.Leave(answer)
+            now.saving -> answer(false)
+            now.content is RemoteFileContent.Text && now.docMode == DocViewMode.EDIT && now.unsaved -> pendingDiscardTarget = DiscardTarget.Leave(answer)
             else -> { keyboard?.hide(); answer(true) }
         }
     }

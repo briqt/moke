@@ -59,17 +59,26 @@ class FilesModel internal constructor(
     val paused: Boolean get() = controller.isPaused
 
     private var leaving: Job? = null
+    /** What was asked to be opened, until that is where the settings are known to lead. */
+    private var asked: (() -> Unit)? = null
+    /** Whether it is on screen. */
+    internal var visible = false
+        private set
 
-    /** Where [host] leads by now. The files of a session stay where that is, whatever its host was changed to since. */
+    /**
+     * Where [host] leads by now. The files of a session stay on its server, whatever its host was changed to and whoever
+     * is at the address since. They wait until the session is there.
+     */
     private suspend fun configOf(host: HostSummary): FilesConfig {
         val saved = application.fileRoute(host.id)
         currentCoroutineContext().ensureActive()
         val route = saved.route
         val ok = route as? Route.Ok
-        val here = ok == null || place !is FilesPlace.OfSession || sessions.get(place.sessionId)?.let { leadsTo(it, saved) } == true
+        val session = if (place is FilesPlace.OfSession) sessions.get(place.sessionId) else null
+        val here = ok == null || place !is FilesPlace.OfSession || session != null && leadsTo(session, saved)
         return FilesConfig(
             ok?.host ?: host, ok?.jump, ok?.network, if (here) route.refusalText(application) else str(R.string.route_changed),
-            route.recovery, saved.epoch, saved.root,
+            route.recovery, saved.epoch, saved.root, if (here) session?.transport?.server() else null,
         )
     }
 
@@ -78,6 +87,7 @@ class FilesModel internal constructor(
 
     /** Shows the files again as they were left, or in the directory the terminal of [from] has changed to since. */
     fun show(host: HostSummary, from: TermSession?) {
+        visible = true
         leaving?.cancel()
         val before = state.value
         if (before.host?.id != host.id || before.path.isBlank() && !viewer.value.active) return open(host, from)
@@ -90,6 +100,7 @@ class FilesModel internal constructor(
 
     /** A document from the terminal of [ts] is looked at again. It is read now if it was left before that. */
     fun showAgain(ts: TermSession) {
+        visible = true
         leaving?.cancel()
         val path = viewer.value.path
         if (controller.unread) opening = scope.launch { if (!preview(ts, path, retry = true) { viewer.value.path == path }) controller.unreadable() }
@@ -97,12 +108,16 @@ class FilesModel internal constructor(
 
     /** Connects again after [hide] or a login, or to where its host leads by now. What is on its way is not touched. */
     fun reconnect() {
+        visible = true
         leaving?.cancel()
-        if (paused && opening?.isActive != true) state.value.host?.let { show(it, null) }
+        if (opening?.isActive == true) return
+        asked?.let { return it() }
+        if (paused) state.value.host?.let { show(it, null) }
     }
 
     /** Lets go of the connection and keeps what is shown. [soon]: only after a while, since it may be looked at again. */
     fun hide(soon: Boolean = false) {
+        visible = false
         leaving?.cancel()
         opening?.cancel()
         invalidateUploadSelection()
@@ -134,11 +149,14 @@ class FilesModel internal constructor(
     private fun openPage(host: HostSummary, from: TermSession?, selectRecent: Boolean) {
         if (host.isTelnet) return
         close()
+        asked = { openPage(host, from, selectRecent) }
+        controller.expect(host)
         opening = scope.launch {
             val config = configOf(host)
             val source = if (selectRecent && config.refusal == null) {
                 selectHostCwdSession(sessions.sessions.value, config.targetStamp, config.networkEpoch)
             } else from
+            asked = null
             controller.open(config, source)
         }
     }
@@ -177,6 +195,7 @@ class FilesModel internal constructor(
         leaving?.cancel()
         opening?.cancel()
         opening = null
+        asked = null
         invalidateUploadSelection()
         controller.close()
     }
@@ -191,6 +210,7 @@ class FilesModel internal constructor(
     fun refresh() { invalidateUploadSelection(); refresh(auto = false) }
 
     private fun refresh(auto: Boolean) {
+        asked?.let { return if (auto) Unit else it() }
         val before = state.value
         val host = before.host ?: return
         if (auto && !controller.canAutoRefresh) return

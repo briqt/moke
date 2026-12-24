@@ -346,7 +346,7 @@ fun WebDavEditScreen(
     var unconfirmed by remember { mutableStateOf(false) }
     var confirmRemove by remember { mutableStateOf(false) }
     val baseline = remember { listOf(url, username, password, directory, "", "") }
-    val dirty = listOf(url, username, password, directory, syncPassword, syncConfirm) != baseline
+    val dirty = { listOf(url, username, password, directory, syncPassword, syncConfirm) != baseline }
 
     val urlError = if (url.trim().toHttpUrlOrNull()?.isHttps != true) stringResource(R.string.webdav_url_invalid) else null
     val userError = if (username.isBlank()) stringResource(R.string.webdav_required) else null

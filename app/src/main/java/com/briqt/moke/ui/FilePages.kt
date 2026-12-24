@@ -180,6 +180,7 @@ internal fun DocumentPage(app: AppPages, page: Screen.FileViewer) {
     fun shown() = files.viewer.value.opened == state.opened
     key(state.opened) { FileViewerScreen(
         state = state,
+        current = { files.viewer.value },
         hostId = page.hostId,
         primaryFontId = vm.fonts.effectivePrimaryId(primaryFontId),
         fallbackFontId = vm.fonts.effectiveFallbackId(fallbackFontId),

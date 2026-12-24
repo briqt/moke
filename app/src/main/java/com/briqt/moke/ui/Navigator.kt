@@ -43,12 +43,24 @@ internal class Navigator {
         if (workspace.step().screen === workspace.screen) change(step) else ask { change(step) }
     }
 
-    /** Runs [then] once there is no draft left: at once, or when the user gave it up. [kept] if they did not. */
-    fun ask(kept: () -> Unit = {}, then: () -> Unit) = ask(drafts.toList(), kept, then)
+    private class Question(val of: Ask, val kept: () -> Unit)
+    private var open: Question? = null
+
+    /**
+     * Runs [then] once there is no draft left: at once, or when the user gave it up. [kept] if they did not, or are
+     * being asked for something else already.
+     */
+    fun ask(kept: () -> Unit = {}, then: () -> Unit) { if (open == null) ask(drafts.toList(), kept, then) else kept() }
 
     private fun ask(left: List<Ask>, kept: () -> Unit, then: () -> Unit) {
         val top = left.lastOrNull() ?: return then()
-        top { givenUp -> if (givenUp) ask(left.dropLast(1), kept, then) else kept() }
+        val question = Question(top, kept).also { open = it }
+        top { givenUp ->
+            if (open === question) {
+                open = null
+                if (givenUp) ask(left.dropLast(1), kept, then) else kept()
+            }
+        }
     }
 
     /** The same for what is under way already, which ends here if the draft is kept. */
@@ -65,7 +77,11 @@ internal class Navigator {
 
     fun guard(asks: Ask): () -> Unit {
         drafts += asks
-        return { drafts -= asks }
+        return {
+            drafts -= asks
+            // Gone with its page before the user answered.
+            open?.takeIf { it.of === asks }?.let { open = null; it.kept() }
+        }
     }
 }
 

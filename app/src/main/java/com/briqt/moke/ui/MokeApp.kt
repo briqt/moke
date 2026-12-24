@@ -218,7 +218,7 @@ private fun KeepFiles(vm: MokeViewModel, nav: Navigator, arrangement: PaneLayout
                     is FilesPlace.FromTerminal -> vm.sessions.get(place.sessionId)?.let(files::showAgain)
                 }
                 // Turning to another session is often followed by coming back.
-                onDispose { files.hide(soon = nav.screen.sessionId.let { it != null && it != session }) }
+                onDispose { vm.hideFiles(place, soon = nav.screen.sessionId.let { it != null && it != session }) }
             }
         }
     }
@@ -568,7 +568,7 @@ internal fun <T> EditorRecord(
         content(record.value)
         return
     }
-    EditorScaffold(stringResource(title), dirty = false, submitting = false, onLeave = close) { padding ->
+    EditorScaffold(stringResource(title), dirty = { false }, submitting = false, onLeave = close) { padding ->
         Column(
             Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),

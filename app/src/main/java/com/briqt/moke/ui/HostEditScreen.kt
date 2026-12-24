@@ -292,7 +292,7 @@ fun HostEditScreen(
     val tailnets = loadedNetworks.filter { it.kind == NetworkKind.TAILSCALE }
     EditorScaffold(
         title = stringResource(if (initial == null) R.string.add_host else R.string.host_edit_title),
-        dirty = rawDraft() != baseline, submitting = submitting, onLeave = onCancel, onSave = ::save,
+        dirty = { rawDraft() != baseline }, submitting = submitting, onLeave = onCancel, onSave = ::save,
     ) { padding ->
         CenteredScrollColumn(
             contentPadding = padding,

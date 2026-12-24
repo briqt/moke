@@ -28,9 +28,27 @@ class NavigatorTest {
         answers.getValue("host")(false)
         assertEquals(0 to 1, went to kept)
         over()
+        asked.clear()
         nav.ask { went++ }
         answers.getValue("host")(true)
         assertEquals(1, went)
+    }
+
+    @Test
+    fun oneQuestionIsOpenAtATimeAndEveryOneIsAnsweredOnce() {
+        val said = mutableListOf<String>()
+        val end = draft("document")
+        nav.ask(kept = { said += "first kept" }) { said += "first" }
+        nav.ask(kept = { said += "second kept" }) { said += "second" }
+        assertEquals(listOf("document"), asked)
+        assertEquals(listOf("second kept"), said)
+        val answer = answers.getValue("document")
+        end()
+        assertEquals("gone before it was answered", listOf("second kept", "first kept"), said)
+        answer(true)
+        assertEquals(2, said.size)
+        nav.ask { said += "third" }
+        assertEquals("third", said.last())
     }
 
     @Test

@@ -134,6 +134,7 @@ internal class NotedFiles {
         return SftpAttributes(2, 1, null, 0x8180u, null)
     }
     @Implementation suspend fun inspectAndRead(path: String, confirmed: Boolean, onProgress: (Long, Long) -> Unit, server: HostKeys?): RemoteFileContent {
+        if (server != null && server != origin.server) throw OtherServerException("another server")
         note("read $path")
         return RemoteFileContent.Text(snapshot(path), ViewerFormat.CODE_OR_TEXT, DecodedText("A\n", TextCharset.UTF_8, false, LineEnding.LF), origin)
     }
@@ -469,6 +470,37 @@ class ListingTargetTest {
         files.reconnect()
         until { files.viewer.value.content != null }
         assertEquals("", files.viewer.value.error)
+    }
+
+    /** Left before it was known where the host leads, the files are opened when they are shown again. */
+    @Test(timeout = 60_000)
+    fun filesThatWereLeftBeforeTheyOpenedAreOpenedLater() = listing {
+        app.withRoutesHeld {
+            files.open(host.summary())
+            assertTrue(state.loading)
+            files.hide()
+        }
+        ended { app.fileRoute(host.id) }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(emptyList<String>(), NotedFiles.asked.toList())
+        files.reconnect()
+        until { state.path == "/" && !state.loading }
+        assertEquals("", state.error)
+    }
+
+    /** A file that was tapped but not read yet is not read from another machine later. */
+    @Test(timeout = 60_000)
+    fun aDocumentIsReadLaterOnlyFromWhereItWasListed() = listing {
+        val gate = CompletableDeferred<Unit>().also { NotedFiles.gate = it }
+        files.openDocument(entry("doc"))
+        files.hide()
+        until { files.paused }
+        NotedFiles.gate = null
+        gate.complete(Unit)
+        NotedFiles.key = "SHA256:second"
+        files.reconnect()
+        until { !files.viewer.value.loading && files.viewer.value.error.isNotEmpty() }
+        assertEquals(null, files.viewer.value.content)
     }
 
     /** Leaving ends a refresh whose settings are still being read, which would connect with nobody to end it. */

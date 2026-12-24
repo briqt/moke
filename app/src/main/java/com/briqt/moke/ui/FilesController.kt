@@ -189,6 +189,8 @@ internal data class FilesConfig(
     val recovery: NetworkRecovery? = null,
     val networkEpoch: Long = 0L,
     val binding: OperationId? = null,
+    /** The only server these files may come from. */
+    val server: HostKeys? = null,
 ) {
     val destination = UploadDestination.from(host, jump, network)
     val target = EffectiveTarget(host.routeSpec(), jump?.routeSpec(), network?.routeSpec())
@@ -228,6 +230,9 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
     private val _activeNetwork = MutableStateFlow<String?>(null)
     /** The network the attached page goes through, connected or not. */
     internal val activeNetwork: StateFlow<String?> = _activeNetwork.asStateFlow()
+
+    /** Something of [host] is about to be opened, once it is known where that leads. */
+    internal fun expect(host: HostSummary) { _state.value = FilesUiState(host = host, loading = true) }
 
     internal fun open(config: FilesConfig, from: TermSession? = null) {
         close()
@@ -272,7 +277,16 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
     internal fun revisit(config: FilesConfig, from: TermSession?) {
         if (_viewerState.value.active) {
             resume(config, forDocument = true)
-            if (unread) retryViewer()
+            if (unread) {
+                // Read later, it has to come from the server that listed it.
+                val listed = _state.value.origin
+                _viewerState.update {
+                    val origin = it.origin
+                    if (origin == null || origin.hasServer() || listed == null || !same(listed.target, origin.target)) it
+                    else it.copy(origin = FileOrigin(origin.target, listed.server))
+                }
+                retryViewer()
+            }
             return
         }
         disconnect()
@@ -374,7 +388,7 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
             loginNetwork = config.recovery?.takeIf { config.refusal != null && it.kind == RecoveryKind.LOGIN_NETWORK }?.network,
         )
         if (config.refusal != null) return null
-        val ticket = work.attach(KernelFiles(config.host, config.jump, appContext, config.network, config.networkEpoch, config.binding))
+        val ticket = work.attach(KernelFiles(config.host, config.jump, appContext, config.network, config.networkEpoch, config.binding, only = config.server))
         work.commit(ticket) { _state.update { it.copy(browsingActive = true) } }
         _activeNetwork.value = config.network?.id
         // The caller read the route before; its network may have been revoked since.
@@ -975,7 +989,7 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
             viewerJob = null
             disconnect()
             viewerJob = asking
-            bind(FilesConfig(route.host, route.jump, route.network, null, null, saved.epoch, saved.root), _state.value, loading = false)
+            bind(FilesConfig(route.host, route.jump, route.network, null, null, saved.epoch, saved.root, before?.server), _state.value, loading = false)
         }
     }
 
@@ -1151,7 +1165,7 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
         val recovery = t.networkRecovery()
         work.commit(ticket) {
             val notice = ticket.page.connection.consumeNotice()
-            if (t is OtherServerException) forgetListing(R.string.files_listing_other_key)
+            if (t is OtherServerException) forgetListing(if (configuration?.server == null) R.string.files_listing_other_key else R.string.session_other_server)
             val base = if (t is InvalidUploadNames) appContext.localized(R.string.files_upload_name_invalid)
                 else if (t is OtherServerException) _state.value.error
                 else t.connectFailureText(appContext)

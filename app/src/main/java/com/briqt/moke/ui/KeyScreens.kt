@@ -572,7 +572,7 @@ fun KeyEditScreen(
 
     EditorScaffold(
         title = title,
-        dirty = rawDraft() != baseline,
+        dirty = { rawDraft() != baseline },
         submitting = submitting,
         onLeave = { onClose(null) },
         onSave = ::submit,

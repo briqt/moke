@@ -959,12 +959,18 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         places.update { it - place }
     }
 
+    /** [place] is not on screen any more. */
+    fun hideFiles(place: FilesPlace, soon: Boolean) {
+        places.value[place]?.hide(soon)
+        if (place.sessionId.let { it != null && sessions.get(it) == null }) retireFiles(place)
+    }
+
     /** The session of [place] is gone. What is being written is seen through, and a draft stays until its page is left. */
     private fun retireFiles(place: FilesPlace) {
         val files = places.value[place] ?: return
         viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            files.viewer.first { !it.saving && !it.unsaved }
-            if (places.value[place] === files) closeFiles(place)
+            files.viewer.first { !it.saving }
+            if (places.value[place] === files && !(files.visible && files.viewer.value.unsaved)) closeFiles(place)
         }
     }
 
