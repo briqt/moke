@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 中文（简体）。默认/兜底为 values/strings.xml（英文）。 -->
 <resources>
-    <string name="app_name">Moke</string>
-    <string name="app_title">Moke · 墨客</string>
+    <string name="app_name">Moke Terminal</string>
 
     <!-- 通用动作 -->
     <string name="action_back">返回</string>
@@ -244,11 +243,11 @@
     <string name="up_to_date">已是最新</string>
     <string name="new_version">新版 %1$s</string>
     <string name="about_pitch_title">一起把它做好</string>
-    <string name="about_pitch_body">墨客是一个开源项目，目标是做 Android 上最好用的 SSH 客户端。遇到问题或有什么建议，欢迎随时反馈；觉得好用的话，不妨分享给身边的朋友。</string>
+    <string name="about_pitch_body">Moke Terminal 是一个开源项目，目标是做 Android 上最好用的 SSH 客户端。遇到问题或有什么建议，欢迎随时反馈；觉得好用的话，不妨分享给身边的朋友。</string>
     <string name="about_feedback">反馈</string>
     <string name="about_share">分享</string>
-    <string name="about_share_chooser">分享墨客</string>
-    <string name="about_share_text">推荐一个开源的 Android SSH / mosh 终端：Moke · 墨客\n%1$s</string>
+    <string name="about_share_chooser">分享 Moke Terminal</string>
+    <string name="about_share_text">推荐一个开源的 Android SSH / mosh 终端：Moke Terminal\n%1$s</string>
     <string name="licenses_header">开源与许可</string>
     <string name="licenses_body">本应用以 GPL-3.0-or-later 发布，包含以下第三方组件。</string>
     <string name="licenses_app">应用与字体</string>
@@ -709,7 +708,7 @@
     <string name="network_edit_proxy">编辑代理</string>
     <string name="proxy_socks5_udp_note">使用 mosh 还需要 SOCKS5 服务端支持 UDP 转发。</string>
     <string name="net_waiting_approval_hint">管理员批准本机后才能连接。</string>
-    <string name="net_return_after_login">在浏览器完成授权后返回墨客。</string>
+    <string name="net_return_after_login">在浏览器完成授权后返回 Moke Terminal。</string>
     <string name="net_logged_in_hint">在主机编辑页的「网络」中选择此网络。</string>
     <string name="terminal_keyboard_space_hidden">空间不足，已收起软键盘。</string>
     <string name="tmux_name_invalid">请填写会话名，不含点、冒号或控制字符。</string>
@@ -833,7 +832,7 @@
     <string name="attach_connecting">连接中</string>
     <string name="attach_missing_user">缺少远端用户名</string>
     <string name="attach_changed">会话已变化，请重新选择</string>
-    <string name="share_no_files">只能把文件或图片分享到墨客。</string>
+    <string name="share_no_files">只能把文件或图片分享到 Moke Terminal。</string>
     <string name="terminal_engine_error">终端引擎出错，会话已停止。</string>
     <string name="terminal_copy_label">复制文本</string>
 </resources>

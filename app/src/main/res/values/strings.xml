@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 默认语言 = English（兜底）；中文见 values-zh/strings.xml。 -->
 <resources>
-    <string name="app_name">Moke</string>
-    <string name="app_title">Moke · 墨客</string>
+    <string name="app_name">Moke Terminal</string>
 
     <!-- 通用动作 -->
     <string name="action_back">Back</string>
@@ -250,13 +249,13 @@
     <string name="up_to_date">Up to date</string>
     <string name="new_version">Update to %1$s</string>
     <string name="about_pitch_title">Help make it better</string>
-    <string name="about_pitch_body">Moke is open source, and our goal is to make it the best SSH client on Android. If you run into a problem or have a suggestion, feedback is always welcome. If you like it, feel free to share it with friends.</string>
+    <string name="about_pitch_body">Moke Terminal is open source, and our goal is to make it the best SSH client on Android. If you run into a problem or have a suggestion, feedback is always welcome. If you like it, feel free to share it with friends.</string>
     <string name="about_feedback">Feedback</string>
     <string name="about_share">Share</string>
-    <string name="about_share_chooser">Share Moke</string>
-    <string name="about_share_text">Moke · 墨客, an open-source SSH / mosh terminal for Android\n%1$s</string>
+    <string name="about_share_chooser">Share Moke Terminal</string>
+    <string name="about_share_text">Moke Terminal, an open-source SSH / mosh terminal for Android\n%1$s</string>
     <string name="licenses_header">Open source &amp; licenses</string>
-    <string name="licenses_body">Moke is released under GPL-3.0-or-later and includes the third-party components below.</string>
+    <string name="licenses_body">Moke Terminal is released under GPL-3.0-or-later and includes the third-party components below.</string>
     <string name="licenses_app">App and fonts</string>
     <string name="licenses_terminal">Terminal engine</string>
     <string name="licenses_core">Core library</string>
@@ -723,7 +722,7 @@
     <string name="network_edit_proxy">Edit proxy</string>
     <string name="proxy_socks5_udp_note">mosh also requires the SOCKS5 server to support UDP forwarding.</string>
     <string name="net_waiting_approval_hint">An administrator must approve this device before it can connect.</string>
-    <string name="net_return_after_login">Complete authorization in the browser, then return to Moke.</string>
+    <string name="net_return_after_login">Complete authorization in the browser, then return to Moke Terminal.</string>
     <string name="net_logged_in_hint">Select this network under Network when editing a host.</string>
     <string name="terminal_keyboard_space_hidden">Not enough space. Keyboard hidden.</string>
     <string name="tmux_name_invalid">Enter a session name without dots, colons or control characters.</string>
@@ -853,7 +852,7 @@
     <string name="attach_connecting">Connecting</string>
     <string name="attach_missing_user">Missing remote username</string>
     <string name="attach_changed">The session has changed. Select again.</string>
-    <string name="share_no_files">Only files and images can be shared to Moke.</string>
+    <string name="share_no_files">Only files and images can be shared to Moke Terminal.</string>
     <string name="terminal_engine_error">Terminal engine failed. The session has stopped.</string>
     <string name="terminal_copy_label">Copy text</string>
 </resources>

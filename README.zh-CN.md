@@ -1,6 +1,6 @@
 <div align="center">
 
-# Moke · 墨客
+# Moke Terminal
 
 **Android 原生终端，用手机或平板通过 SSH、mosh 和 Telnet 连接服务器、照看远端会话。**
 
@@ -53,7 +53,7 @@ gh attestation verify moke-<tag>.apk --repo briqt/moke
 
 远端已启用 Tailscale SSH 且允许指定系统用户登录时，可选择「Tailscale SSH」认证，无需填写密码或私钥。此方式需直接通过所选网络访问 22 端口，不经跳板机。普通 SSH 仍使用主机配置的密码或私钥。
 
-内置网络仅供 Moke 的连接使用，不为其他应用提供网络接入。
+内置网络仅供 Moke Terminal 的连接使用，不为其他应用提供网络接入。
 
 ## 使用 mosh
 
@@ -81,4 +81,4 @@ gh attestation verify moke-<tag>.apk --repo briqt/moke
 
 ## 许可
 
-Moke 采用 **GPL-3.0-or-later**，见 [LICENSE](LICENSE)。内置的 `terminal-view/` 模块采用 Apache-2.0。各目录适用的许可见 [COPYRIGHT.md](COPYRIGHT.md)，第三方组件、字体及其许可见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.zh-CN.md)。分发时须遵守各组件许可及对应源码提供义务。
+Moke Terminal 采用 **GPL-3.0-or-later**，见 [LICENSE](LICENSE)。内置的 `terminal-view/` 模块采用 Apache-2.0。各目录适用的许可见 [COPYRIGHT.md](COPYRIGHT.md)，第三方组件、字体及其许可见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.zh-CN.md)。分发时须遵守各组件许可及对应源码提供义务。

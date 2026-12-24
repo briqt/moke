@@ -5,10 +5,10 @@
     <string name="diag_subtitle_empty">No records</string>
     <string name="diag_subtitle_count">%1$d recent</string>
     <string name="diag_empty_title">No crash reports</string>
-    <string name="diag_empty_body">If Moke exits unexpectedly, a sanitized report is saved locally here. Nothing is sent automatically.</string>
+    <string name="diag_empty_body">If Moke Terminal exits unexpectedly, a sanitized report is saved locally here. Nothing is sent automatically.</string>
     <string name="diag_privacy_note">Hosts, addresses, credentials, and terminal content are stripped and never sent automatically. Sending generates a Report ID that auto-fills when opening a GitHub Issue.</string>
     <string name="diag_privacy_note_offline">Hosts, addresses, credentials, and terminal content are stripped and stored only on this device. You can copy the report or open a GitHub Issue.</string>
-    <string name="diag_crash_title">Moke closed unexpectedly</string>
+    <string name="diag_crash_title">Moke Terminal closed unexpectedly</string>
     <string name="diag_crash_subtitle">Hosts, addresses, keys, and terminal content are stripped below; nothing is sent automatically. Tap “Send crash report” to submit anonymously (tapping “GitHub Issue” afterward pre-fills the Report ID), or review later in Settings → About → Crash reports.</string>
     <string name="diag_crash_subtitle_offline">Hosts, addresses, keys, and terminal content are stripped below and stored only on this device. Copy the report or tap “GitHub Issue” to submit feedback, or review later in Settings → About → Crash reports.</string>
     <string name="diag_report_missing">No diagnostic report data available.</string>

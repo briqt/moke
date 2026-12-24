@@ -304,7 +304,7 @@ fun HomeScreen(
                 title = {
                     TopBarTitle(
                         when (tab) {
-                            HomeTab.Connections -> stringResource(R.string.app_title)
+                            HomeTab.Connections -> stringResource(R.string.app_name)
                             HomeTab.Sessions -> stringResource(R.string.nav_sessions)
                             HomeTab.Settings -> stringResource(R.string.nav_settings)
                         },

@@ -1,4 +1,4 @@
-# Contributing to Moke
+# Contributing to Moke Terminal
 
 **English** · [简体中文](CONTRIBUTING.zh-CN.md)
 

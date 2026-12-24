@@ -17,6 +17,6 @@ labels: question
 
 **环境 / Environment**
 
-- Moke 版本 / Version：
+- Moke Terminal 版本 / Version：
 - 设备与系统 / Device：机型 model · Android 版本 version
 - 连接方式 / Connection：SSH · mosh · Telnet · 是否经跳板机、代理或 Tailscale via jump host, proxy or Tailscale

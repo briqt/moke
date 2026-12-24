@@ -124,7 +124,7 @@ fun AboutScreen(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 AppMark(56.dp)
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(stringResource(R.string.app_title), style = MaterialTheme.typography.titleLarge)
+                    Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge)
                     Text(
                         stringResource(R.string.app_tagline),
                         style = MaterialTheme.typography.bodyMedium,

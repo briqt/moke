@@ -1,4 +1,4 @@
-# 参与 Moke
+# 参与 Moke Terminal
 
 [English](CONTRIBUTING.md) · **简体中文**
 

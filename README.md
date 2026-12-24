@@ -1,6 +1,6 @@
 <div align="center">
 
-# Moke · 墨客
+# Moke Terminal
 
 **A native Android terminal for reaching servers and looking after remote sessions from a phone or tablet, over SSH, mosh and Telnet.**
 
@@ -53,7 +53,7 @@ gh attestation verify moke-<tag>.apk --repo briqt/moke
 
 If the target has Tailscale SSH enabled and its policy permits the requested system user, choose **Tailscale SSH** authentication without a password or private key. This requires a direct connection over the selected network on port 22, without a jump host. Ordinary SSH still uses the password or private key configured for the host.
 
-The built-in network is used only for Moke connections; it does not provide network access for other apps.
+The built-in network is used only for connections of Moke Terminal; it does not provide network access for other apps.
 
 ## Use mosh
 
@@ -81,4 +81,4 @@ See [CONTRIBUTING](CONTRIBUTING.md) for build instructions and contribution guid
 
 ## License
 
-Moke is released under **GPL-3.0-or-later**; see [LICENSE](LICENSE). The vendored `terminal-view/` module is under Apache-2.0. [COPYRIGHT.md](COPYRIGHT.md) lists what applies to each directory, and [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md) lists third-party components, fonts and their licenses. Anyone distributing Moke must meet the applicable license and corresponding-source requirements.
+Moke Terminal is released under **GPL-3.0-or-later**; see [LICENSE](LICENSE). The vendored `terminal-view/` module is under Apache-2.0. [COPYRIGHT.md](COPYRIGHT.md) lists what applies to each directory, and [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md) lists third-party components, fonts and their licenses. Anyone distributing Moke must meet the applicable license and corresponding-source requirements.

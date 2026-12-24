@@ -62,7 +62,7 @@ class LicensesTest {
         val assets = ApplicationProvider.getApplicationContext<Context>().assets
         // One component of each file, and a holder that its text must name.
         val expected = listOf(
-            "Moke" to "briqt and contributors",
+            "Moke Terminal" to "briqt and contributors",
             "libghostty-vt" to "Mitchell Hashimoto",
             "aws-lc-sys" to "Joshua E. Hill",
             "github.com/tailscale/wireguard-go" to "WireGuard LLC",
