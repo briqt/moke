@@ -267,7 +267,8 @@ class WebDavClient internal constructor(
                 }.flatMap { it.childrenNS("prop") }
                 if (okProps.any { p -> p.childrenNS("resourcetype").any { it.childrenNS("collection").isNotEmpty() } }) continue
                 val name = url.pathSegments.lastOrNull { it.isNotEmpty() } ?: continue
-                if (!BackupName.isBackup(name)) continue
+                // No file has a slash in its name, and with one it could pass for a file of another directory.
+                if (!BackupName.isBackup(name) || '/' in name) continue
                 val size = okProps.firstNotNullOfOrNull { it.firstText("getcontentlength")?.trim()?.toLongOrNull() } ?: -1L
                 val modified = okProps.firstNotNullOfOrNull { it.firstText("getlastmodified") }?.let(::parseHttpDate)
                 val etag = okProps.firstNotNullOfOrNull { it.firstText("getetag") }?.trim()?.takeIf(strongTag::matches)

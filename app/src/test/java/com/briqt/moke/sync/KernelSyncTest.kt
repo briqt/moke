@@ -94,7 +94,9 @@ class KernelSyncTest {
                 when (val op = call.op) {
                     DavOp.Ensure, is DavOp.Delete -> SyncReply.Done
                     is DavOp.Create -> { name = op.name; blob = op.bytes; SyncReply.Created }
-                    DavOp.List -> SyncReply.Listed(JSONArray().put(JSONObject().put("name", name)
+                    DavOp.List -> if (JSONObject(call.config.decodeToString()).getString("directory") != config.directory) {
+                        SyncReply.DavFailed("NOT_FOUND", 404)
+                    } else SyncReply.Listed(JSONArray().put(JSONObject().put("name", name)
                         .put("size", blob.size)).toString().encodeToByteArray())
                     is DavOp.Get -> { check(name == op.name); SyncReply.Body(blob, null) }
                 }

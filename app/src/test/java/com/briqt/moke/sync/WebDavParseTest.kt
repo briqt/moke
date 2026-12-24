@@ -32,13 +32,15 @@ class WebDavParseTest {
     }
 
     @Test
-    fun `绝对 URL 形式的 href 与大写前缀命名空间`() {
+    fun `绝对 URL 形式的 href 与大写前缀命名空间，名字里不收斜杠`() {
         val xml = """<?xml version="1.0" encoding="utf-8"?>
 <D:multistatus xmlns:D="DAV:">
 <D:response><D:href>https://dav.example.com/remote.php/dav/files/me/moke</D:href>
 <D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
 <D:response><D:href>https://dav.example.com/remote.php/dav/files/me/moke/a.mokesync</D:href>
 <D:propstat><D:prop><D:resourcetype></D:resourcetype><D:getcontentlength>7</D:getcontentlength></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
+<D:response><D:href>https://dav.example.com/remote.php/dav/files/me/moke/%2Fmoke%2Fb.mokesync</D:href>
+<D:propstat><D:prop><D:resourcetype></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
 </D:multistatus>"""
         assertEquals(listOf(RemoteFile("a.mokesync", 7, null)), WebDavClient.parseMultistatus(xml, dir))
     }
