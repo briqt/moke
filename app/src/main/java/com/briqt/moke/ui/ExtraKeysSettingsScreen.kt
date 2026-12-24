@@ -1,7 +1,6 @@
 package com.briqt.moke.ui
 
 import android.os.SystemClock
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
@@ -9,7 +8,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -18,7 +16,6 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
@@ -28,13 +25,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -51,8 +49,8 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,9 +69,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
@@ -88,11 +84,11 @@ import com.briqt.moke.terminal.KeySeq
 import com.briqt.moke.terminal.ModKind
 import com.briqt.moke.terminal.ModState
 import com.briqt.moke.terminal.Modifiers
+import com.briqt.moke.ui.theme.LocalRaised
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
-import com.briqt.moke.ui.theme.fitting
 import kotlin.math.hypot
 
 fun extraKeyHeightLabelRes(height: ExtraKeyHeight): Int = when (height) {
@@ -241,8 +237,7 @@ fun ExtraKeysSettingsScreen(
                     }
                     Column(
                         modifier = Modifier.align(Alignment.CenterHorizontally)
-                            .widthIn(max = MokeDimens.contentMaxWidth).fillMaxWidth().padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                            .widthIn(max = MokeDimens.contentMaxWidth).fillMaxWidth().padding(RowsPadding),
                     ) {
 
                     SectionHeader(stringResource(R.string.extra_keys_section_layout))
@@ -409,8 +404,8 @@ private fun ExtraKeysBarEditor(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(36.dp.fitting(MaterialTheme.typography.labelMedium, around = 12.dp))
-                        .padding(horizontal = 10.dp),
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -702,14 +697,19 @@ private fun EditableSlotKeyFace(
         modifier = modifier,
         shape = MokeShapes.keycap,
         color = if (highlighted) {
-            MaterialTheme.colorScheme.surfaceContainerHigh
+            MaterialTheme.colorScheme.inverseSurface
         } else {
             MaterialTheme.colorScheme.surfaceContainerHighest
         },
-        border = if (highlighted) BorderStroke(1.5.dp, MaterialTheme.colorScheme.onSurface) else null,
+        contentColor = if (highlighted) {
+            MaterialTheme.colorScheme.inverseOnSurface
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
     ) {
         CompositionLocalProvider(LocalDensity provides clampedDensity) {
             Box(Modifier.fillMaxSize()) {
+                val fg = LocalContentColor.current
                 if (icon != null) {
                     val iconModifier = if (hasSecondary) {
                         Modifier.align(Alignment.Center).padding(top = 2.dp)
@@ -719,7 +719,7 @@ private fun EditableSlotKeyFace(
                     Icon(
                         icon,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurface,
+                        tint = fg,
                         modifier = iconModifier.size(if (hasSecondary) 18.dp else 20.dp),
                     )
                 } else {
@@ -737,7 +737,7 @@ private fun EditableSlotKeyFace(
                         fontSize = fontSize,
                         lineHeight = fontSize,
                         fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = fg,
                         maxLines = 1,
                         softWrap = false,
                         modifier = Modifier.align(Alignment.Center),
@@ -745,7 +745,11 @@ private fun EditableSlotKeyFace(
                 }
 
                 if (secondary != null) {
-                    val hintColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                    val hintColor = if (highlighted) {
+                        fg.copy(alpha = 0.7f)
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                    }
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
@@ -836,7 +840,7 @@ private fun SlotEditorSheet(
                     .navigationBarsPadding(),
             ) {
                 @Composable
-                fun HeaderRow(modifier: Modifier = Modifier) {
+                fun PreviewAndTabRow(modifier: Modifier = Modifier) {
                     Row(
                         modifier = modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -846,48 +850,28 @@ private fun SlotEditorSheet(
                             slot = slot,
                             compactSymbols = compactSymbols,
                             denseColumns = false,
-                            highlighted = true,
+                            highlighted = false,
                             modifier = Modifier.width(62.dp).height(42.dp),
                         )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                stringResource(R.string.extra_keys_slot_editor_title, row + 1, col + 1),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.semantics { heading() },
-                            )
-                        }
-                        TextButton(onClick = onDismiss) {
-                            Text(stringResource(R.string.extra_keys_done))
-                        }
+                        MokeSegmentedChoices(
+                            options = listOf(
+                                stringResource(R.string.extra_keys_tab_primary),
+                                stringResource(R.string.extra_keys_tab_secondary),
+                            ),
+                            selectedIndex = if (activeTab == SlotActionTab.SECONDARY) 1 else 0,
+                            onSelect = { activeTab = if (it == 1) SlotActionTab.SECONDARY else SlotActionTab.PRIMARY },
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
 
                 if (!compactSheet) {
-                    HeaderRow(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .padding(bottom = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        SlotActionSelector(
-                            label = stringResource(R.string.extra_keys_tab_primary),
-                            value = slot.primary.localizedEffectiveLabel(compactSymbols),
-                            selected = activeTab == SlotActionTab.PRIMARY,
-                            onClick = { activeTab = SlotActionTab.PRIMARY },
-                            modifier = Modifier.weight(1f),
-                        )
-                        SlotActionSelector(
-                            label = stringResource(R.string.extra_keys_tab_secondary),
-                            value = slot.secondary?.localizedEffectiveLabel(compactSymbols)
-                                ?: stringResource(R.string.extra_keys_secondary_none),
-                            selected = activeTab == SlotActionTab.SECONDARY,
-                            onClick = { activeTab = SlotActionTab.SECONDARY },
-                            modifier = Modifier.weight(1f),
-                        )
+                    SheetTitle(stringResource(R.string.extra_keys_slot_editor_title, row + 1, col + 1)) {
+                        TextButton(onClick = onDismiss) {
+                            Text(stringResource(R.string.extra_keys_done))
+                        }
                     }
+                    PreviewAndTabRow(modifier = Modifier.padding(horizontal = 16.dp).padding(top = 4.dp, bottom = 10.dp))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
 
@@ -901,65 +885,64 @@ private fun SlotEditorSheet(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     if (compactSheet) {
-                        HeaderRow()
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            SlotActionSelector(
-                                label = stringResource(R.string.extra_keys_tab_primary),
-                                value = slot.primary.localizedEffectiveLabel(compactSymbols),
-                                selected = activeTab == SlotActionTab.PRIMARY,
-                                onClick = { activeTab = SlotActionTab.PRIMARY },
-                                modifier = Modifier.weight(1f),
-                            )
-                            SlotActionSelector(
-                                label = stringResource(R.string.extra_keys_tab_secondary),
-                                value = slot.secondary?.localizedEffectiveLabel(compactSymbols)
-                                    ?: stringResource(R.string.extra_keys_secondary_none),
-                                selected = activeTab == SlotActionTab.SECONDARY,
-                                onClick = { activeTab = SlotActionTab.SECONDARY },
-                                modifier = Modifier.weight(1f),
-                            )
+                        SheetTitle(stringResource(R.string.extra_keys_slot_editor_title, row + 1, col + 1)) {
+                            TextButton(onClick = onDismiss) {
+                                Text(stringResource(R.string.extra_keys_done))
+                            }
                         }
+                        PreviewAndTabRow()
                     }
 
-                    // 动作来源类型切换
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (activeTab == SlotActionTab.SECONDARY) {
-                            ChoiceChipButton(
-                                text = stringResource(R.string.extra_keys_secondary_none),
-                                selected = sourceKind == ActionSourceKind.NONE,
-                                onClick = { updateActiveSpec(null) },
-                            )
+                    val sourceOptions = if (activeTab == SlotActionTab.SECONDARY) {
+                        listOf(
+                            stringResource(R.string.extra_keys_secondary_none),
+                            stringResource(R.string.extra_keys_type_builtin),
+                            stringResource(R.string.extra_keys_type_combo),
+                        )
+                    } else {
+                        listOf(
+                            stringResource(R.string.extra_keys_type_builtin),
+                            stringResource(R.string.extra_keys_type_combo),
+                        )
+                    }
+                    val sourceSelectedIndex = if (activeTab == SlotActionTab.SECONDARY) {
+                        when (sourceKind) {
+                            ActionSourceKind.NONE -> 0
+                            ActionSourceKind.BUILTIN -> 1
+                            ActionSourceKind.COMBO -> 2
                         }
-                        ChoiceChipButton(
-                            text = stringResource(R.string.extra_keys_type_builtin),
-                            selected = sourceKind == ActionSourceKind.BUILTIN,
-                            onClick = {
-                                if (sourceKind != ActionSourceKind.BUILTIN) {
+                    } else {
+                        if (sourceKind == ActionSourceKind.COMBO) 1 else 0
+                    }
+                    MokeSegmentedChoices(
+                        options = sourceOptions,
+                        selectedIndex = sourceSelectedIndex,
+                        onSelect = { index ->
+                            val picked = if (activeTab == SlotActionTab.SECONDARY) {
+                                when (index) {
+                                    0 -> ActionSourceKind.NONE
+                                    1 -> ActionSourceKind.BUILTIN
+                                    else -> ActionSourceKind.COMBO
+                                }
+                            } else {
+                                if (index == 1) ActionSourceKind.COMBO else ActionSourceKind.BUILTIN
+                            }
+                            when (picked) {
+                                ActionSourceKind.NONE -> updateActiveSpec(null)
+                                ActionSourceKind.BUILTIN -> if (sourceKind != ActionSourceKind.BUILTIN) {
                                     val defaultId = if (activeTab == SlotActionTab.PRIMARY) "esc" else "home"
                                     updateActiveSpec(ExtraKeySpec.Builtin(defaultId))
                                 }
-                            },
-                        )
-                        ChoiceChipButton(
-                            text = stringResource(R.string.extra_keys_type_combo),
-                            selected = sourceKind == ActionSourceKind.COMBO,
-                            onClick = {
-                                if (sourceKind != ActionSourceKind.COMBO) {
+                                ActionSourceKind.COMBO -> if (sourceKind != ActionSourceKind.COMBO) {
                                     updateActiveSpec(
                                         ExtraKeySpec.CustomCombo(
                                             steps = listOf(ComboStepSpec.PREFIX_CTRL_B, ComboStepSpec(ComboTarget.KEY_D)),
                                         ),
                                     )
                                 }
-                            },
-                        )
-                    }
+                            }
+                        },
+                    )
 
                     key(activeTab) {
                         when (activeSpec) {
@@ -1088,37 +1071,28 @@ private fun ComboKeyBuilder(
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                ChoiceChipButton(
-                    text = stringResource(R.string.extra_keys_combo_single),
-                    selected = !isTwoStep,
-                    onClick = {
-                        if (isTwoStep) {
-                            val second = combo.steps.last()
-                            val next = if (!second.ctrl && !second.alt && !second.shift && second.target.category == ComboTargetCategory.LETTERS) {
-                                second.copy(alt = true)
-                            } else {
-                                second
-                            }
-                            onChange(listOf(next))
+            MokeSegmentedChoices(
+                options = listOf(
+                    stringResource(R.string.extra_keys_combo_single),
+                    stringResource(R.string.extra_keys_combo_prefix),
+                ),
+                selectedIndex = if (isTwoStep) 1 else 0,
+                onSelect = { index ->
+                    if (index == 0 && isTwoStep) {
+                        val second = combo.steps.last()
+                        val next = if (!second.ctrl && !second.alt && !second.shift && second.target.category == ComboTargetCategory.LETTERS) {
+                            second.copy(alt = true)
+                        } else {
+                            second
                         }
-                    },
-                )
-                ChoiceChipButton(
-                    text = stringResource(R.string.extra_keys_combo_prefix),
-                    selected = isTwoStep,
-                    onClick = {
-                        if (!isTwoStep) {
-                            val first = ComboStepSpec.PREFIX_CTRL_B
-                            val second = combo.steps.first().copy(ctrl = false, alt = false, shift = false)
-                            onChange(listOf(first, second))
-                        }
-                    },
-                )
-            }
+                        onChange(listOf(next))
+                    } else if (index == 1 && !isTwoStep) {
+                        val first = ComboStepSpec.PREFIX_CTRL_B
+                        val second = combo.steps.first().copy(ctrl = false, alt = false, shift = false)
+                        onChange(listOf(first, second))
+                    }
+                },
+            )
             Text(
                 stringResource(R.string.extra_keys_combo_sends, encodedPreview),
                 fontFamily = MokeMono,
@@ -1257,11 +1231,10 @@ private fun ComboKeyBuilder(
 
         val targets = remember(selectedCategory) { ComboTarget.forCategory(selectedCategory) }
         val cols = if (selectedCategory == ComboTargetCategory.NAVIGATION || selectedCategory == ComboTargetCategory.FUNCTION) 6 else 7
-        // 按最多 5 行（5×36dp + 4×4dp = 196dp）预留网格最小高度，切换分类时下方区域与滚动条不抽动。
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 196.dp),
+                .heightIn(min = 216.dp),
             contentAlignment = Alignment.TopStart,
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1319,37 +1292,35 @@ private fun DisplayOverrideSection(
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            ChoiceChipButton(
-                text = stringResource(R.string.extra_keys_display_default),
-                selected = mode == DisplayOverrideMode.DEFAULT,
-                onClick = {
-                    mode = DisplayOverrideMode.DEFAULT
-                    textFieldValue = TextFieldValue("")
-                    onChange(spec.withDisplay("", null))
-                },
-            )
-            ChoiceChipButton(
-                text = stringResource(R.string.extra_keys_display_text),
-                selected = mode == DisplayOverrideMode.TEXT,
-                onClick = {
-                    mode = DisplayOverrideMode.TEXT
-                    if (spec.customIcon != null) {
-                        onChange(spec.withDisplay(textFieldValue.text, null))
+        MokeSegmentedChoices(
+            options = listOf(
+                stringResource(R.string.extra_keys_display_default),
+                stringResource(R.string.extra_keys_display_text),
+                stringResource(R.string.extra_keys_display_icon),
+            ),
+            selectedIndex = mode.ordinal,
+            onSelect = { index ->
+                when (index) {
+                    0 -> {
+                        mode = DisplayOverrideMode.DEFAULT
+                        textFieldValue = TextFieldValue("")
+                        onChange(spec.withDisplay("", null))
                     }
-                },
-            )
-            ChoiceChipButton(
-                text = stringResource(R.string.extra_keys_display_icon),
-                selected = mode == DisplayOverrideMode.ICON,
-                onClick = {
-                    mode = DisplayOverrideMode.ICON
-                    textFieldValue = TextFieldValue("")
-                    val initialIcon = spec.customIcon ?: ExtraKeyIcon.TERMINAL
-                    onChange(spec.withDisplay("", initialIcon))
-                },
-            )
-        }
+                    1 -> {
+                        mode = DisplayOverrideMode.TEXT
+                        if (spec.customIcon != null) {
+                            onChange(spec.withDisplay(textFieldValue.text, null))
+                        }
+                    }
+                    else -> {
+                        mode = DisplayOverrideMode.ICON
+                        textFieldValue = TextFieldValue("")
+                        val initialIcon = spec.customIcon ?: ExtraKeyIcon.TERMINAL
+                        onChange(spec.withDisplay("", initialIcon))
+                    }
+                }
+            },
+        )
 
         when (mode) {
             DisplayOverrideMode.DEFAULT -> Unit
@@ -1404,7 +1375,7 @@ private fun DisplayOverrideSection(
                                 Surface(
                                     selected = selected,
                                     onClick = { onChange(spec.withDisplay("", iconSpec)) },
-                                    modifier = Modifier.weight(1f).height(38.dp),
+                                    modifier = Modifier.weight(1f).height(40.dp),
                                     shape = MokeShapes.keycap,
                                     color = if (selected) {
                                         MaterialTheme.colorScheme.inverseSurface
@@ -1436,74 +1407,14 @@ private fun DisplayOverrideSection(
 }
 
 @Composable
-private fun SlotActionSelector(
-    label: String,
-    value: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        selected = selected,
-        onClick = onClick,
-        modifier = modifier.heightIn(min = 44.dp),
-        shape = MokeShapes.control,
-        color = selectedKeyColor(selected),
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = selectedKeyBorder(selected),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                label,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
-            Text(
-                value,
-                style = MaterialTheme.typography.labelLarge.copy(fontFamily = MokeMono),
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-/** Selected keys follow the visual language: raised base with an ink outline, never an inverse block. */
-@Composable
-private fun selectedKeyColor(selected: Boolean) =
-    if (selected) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainer
-
-@Composable
-private fun selectedKeyBorder(selected: Boolean) =
-    if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.onSurface) else null
-
-@Composable
 private fun BarModeSwitch(trying: Boolean, onTrying: (Boolean) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        listOf(false to R.string.extra_keys_mode_edit, true to R.string.extra_keys_mode_try).forEach { (mode, res) ->
-            Surface(
-                selected = trying == mode,
-                onClick = { onTrying(mode) },
-                shape = MokeShapes.pill,
-                color = selectedKeyColor(trying == mode),
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                border = selectedKeyBorder(trying == mode),
-            ) {
-                Text(
-                    stringResource(res),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = if (trying == mode) FontWeight.SemiBold else FontWeight.Medium,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                    maxLines = 1,
-                )
-            }
-        }
+    CompositionLocalProvider(LocalRaised provides true) {
+        MokeSegmentedChoices(
+            options = listOf(stringResource(R.string.extra_keys_mode_edit), stringResource(R.string.extra_keys_mode_try)),
+            selectedIndex = if (trying) 1 else 0,
+            onSelect = { onTrying(it == 1) },
+            modifier = Modifier.width(168.dp),
+        )
     }
 }
 
@@ -1517,19 +1428,22 @@ private fun ChoiceChipButton(
     Surface(
         selected = selected,
         onClick = onClick,
-        shape = MokeShapes.pill,
-        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-        contentColor = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-        border = if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.onSurface) else null,
+        shape = MokeShapes.button,
+        color = if (selected) MaterialTheme.colorScheme.inverseSurface else MaterialTheme.colorScheme.surfaceContainerHighest,
+        contentColor = if (selected) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.onSurface,
     ) {
-        Text(
-            text,
-            fontFamily = if (mono) MokeMono else null,
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            maxLines = 1,
-        )
+        Box(
+            modifier = Modifier.heightIn(min = 40.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text,
+                fontFamily = if (mono) MokeMono else null,
+                fontSize = 13.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -1544,11 +1458,10 @@ private fun ActionPickerChip(
     Surface(
         selected = selected,
         onClick = onClick,
-        modifier = modifier.height(36.dp),
+        modifier = modifier.height(40.dp),
         shape = MokeShapes.keycap,
-        color = selectedKeyColor(selected),
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = selectedKeyBorder(selected),
+        color = if (selected) MaterialTheme.colorScheme.inverseSurface else MaterialTheme.colorScheme.surfaceContainerHighest,
+        contentColor = if (selected) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.onSurface,
     ) {
         Row(
             modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
@@ -1588,11 +1501,10 @@ private fun PickerKeyChip(
     Surface(
         selected = selected,
         onClick = onClick,
-        modifier = modifier.height(36.dp),
+        modifier = modifier.height(40.dp),
         shape = MokeShapes.keycap,
-        color = selectedKeyColor(selected),
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = selectedKeyBorder(selected),
+        color = if (selected) MaterialTheme.colorScheme.inverseSurface else MaterialTheme.colorScheme.surfaceContainerHighest,
+        contentColor = if (selected) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.onSurface,
     ) {
         CompositionLocalProvider(LocalDensity provides clampedDensity) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
