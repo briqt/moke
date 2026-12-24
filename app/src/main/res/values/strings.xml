@@ -353,6 +353,7 @@
     <string name="files_recovery_pending">The previous file connection hasn\'t closed yet. Try again.</string>
     <string name="sftp_operation_failed">The remote file operation failed.</string>
     <string name="ssh_auth_failed">SSH authentication failed. Check your credentials.</string>
+    <string name="ssh_auth_input">This server asks for input to sign in, such as a code. That is only possible in a terminal.</string>
     <string name="ssh_unknown_host">Could not resolve the host name.</string>
     <string name="ssh_connection_reset">The SSH connection was closed.</string>
     <string name="ssh_protocol_error">SSH protocol error.</string>

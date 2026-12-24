@@ -6,6 +6,7 @@
 
 use crate::{Credential, HostKeyInfo, HostKeyVerdict, HostKeys, SshError};
 use std::{pin::Pin, sync::Arc};
+use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Hop {
@@ -52,6 +53,16 @@ impl Drop for GatewayLease {
     }
 }
 
+/// What a server wants to know to let the user in, as it words it. The text
+/// is not fit to be shown before control characters are taken out.
+pub struct Question {
+    /// What it says before its first question of a round.
+    pub lead: String,
+    pub prompt: String,
+    /// The answer may be shown while it is typed.
+    pub echo: bool,
+}
+
 pub trait AsyncHooks: Send + Sync + 'static {
     fn before_dial(&self, hop: Hop) -> Hook<()>;
     fn open_dial(&self, hop: Hop) -> Hook<Option<GatewayLease>>;
@@ -59,6 +70,15 @@ pub trait AsyncHooks: Send + Sync + 'static {
     fn verify_host_key(&self, hop: Hop, key: HostKeyInfo) -> Hook<HostKeyVerdict>;
     fn credentials(&self, hop: Hop, cancelled: Box<dyn Fn() -> bool + Send>) -> Hook<Credential>;
     fn auth_banner(&self, hop: Hop, text: String) -> Hook<()>;
+    /// Whether there is a terminal to ask the user in. By default there is
+    /// none, so a wrapper has to pass this and `ask_user` on like the others.
+    fn asks(&self) -> bool {
+        false
+    }
+    /// The user's answer.
+    fn ask_user(&self, _: Hop, _: Question) -> Hook<Zeroizing<String>> {
+        Box::pin(async { Err(SshError::AuthInput) })
+    }
 }
 
 /// Keeps a route to the servers it is for. A hop that shows another key ends
@@ -99,5 +119,11 @@ impl AsyncHooks for Expecting {
     }
     fn auth_banner(&self, hop: Hop, text: String) -> Hook<()> {
         self.hooks.auth_banner(hop, text)
+    }
+    fn asks(&self) -> bool {
+        self.hooks.asks()
+    }
+    fn ask_user(&self, hop: Hop, question: Question) -> Hook<Zeroizing<String>> {
+        self.hooks.ask_user(hop, question)
     }
 }

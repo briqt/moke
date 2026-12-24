@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! One ordered terminal owner. Connection, writer and display never wait on a view.
+mod ask;
 mod borrow;
 mod display;
 #[cfg(test)]
@@ -471,6 +472,7 @@ async fn run_screen(
     let _sound = display.sound.take().filter(|_| result.is_ok());
     display.access = None;
     display.insert.take();
+    display.asking.take();
     display.claim.take();
     display.queue = Writes::default();
     let outcome = match inbox.end.get() {
@@ -543,6 +545,7 @@ fn advance(
             let clean: String = line.chars().filter(|c| !c.is_control()).collect();
             d.feed(format!("{clean}\r\n").into_bytes())
         }
+        crate::platform::Progress::Ask(question) => d.ask(question),
         crate::platform::Progress::Failure(line) => {
             // A localized diagnostic is plain text, never terminal controls.
             let clean: String = line
@@ -634,6 +637,7 @@ async fn establish(
         notices,
         approval: DialApproval::new(port),
             dial: crate::platform::NetworkDial::session(port, op, op),
+        seen: d.seen.clone(),
     });
     let mut opening = connector(Opening {
         platform,

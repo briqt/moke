@@ -54,6 +54,8 @@ internal abstract class KernelTerminal(context: Context) {
     @Volatile private var admittedRoot: OperationId? = null
     private val admission = CompletableDeferred<OperationId?>()
     @Volatile private var ready = false
+    /** The server asks something to sign in, and what is typed answers it. */
+    @Volatile private var asked = false
     var registration: Job? = null
     @Volatile var admitted = false
         private set
@@ -109,7 +111,7 @@ internal abstract class KernelTerminal(context: Context) {
     /** The live handle while the session accepts work. */
     protected fun usableHandle(): TerminalHandle? = handle?.takeIf { usable }
     /** Whether input reaches the session now; anything sent before or after that is dropped. */
-    internal open val usable: Boolean get() = ready && !closed.get()
+    internal open val usable: Boolean get() = (ready || asked) && !closed.get()
 
     /** Creates the screen [session] shows, before [start]. */
     open fun create(session: HostTerminalSession, controller: TerminalController, size: VtSize): KernelScreen =
@@ -160,6 +162,7 @@ internal abstract class KernelTerminal(context: Context) {
                             ready = true
                             onEstablished?.invoke()
                         }
+                        asked = snapshot.stage == Stage.ASKING
                         engine.project(terminal, snapshot)
                         if (!over && (snapshot.update.eof || snapshot.stage == Stage.ENGINE_FAULT)) {
                             over = true
@@ -297,7 +300,7 @@ internal abstract class KernelTerminal(context: Context) {
     }
 
     private fun enqueue(cost: Int, action: suspend (TerminalHandle) -> InputResult) {
-        if (!ready || closed.get()) return
+        if (!usable) return
         if (cost > LIMIT) return rejected()
         if (pendingBytes.addAndGet(cost) > LIMIT || !dispatch {
                 try {

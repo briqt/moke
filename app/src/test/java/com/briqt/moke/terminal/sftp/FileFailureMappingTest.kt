@@ -38,6 +38,7 @@ class FileFailureMappingTest {
         "HostKeyRejected" -> SshException.HostKeyRejected()
         "HostKeyChanged" -> SshException.HostKeyChanged()
         "AuthFailed" -> SshException.AuthFailed()
+        "AuthInput" -> SshException.AuthInput()
         "TailscaleAuth" -> SshException.TailscaleAuth(
             SshApprovalKind.valueOf(error.getString("approval").replace(Regex("(?<=.)([A-Z])"), "_$1").uppercase()), "",
         )

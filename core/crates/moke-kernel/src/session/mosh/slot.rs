@@ -121,6 +121,8 @@ struct State<C> {
     timer: u64,
     /// Another server answered the latest dial, at this time.
     elsewhere: Option<Instant>,
+    /// The server asks for input to sign in, so there is no other connection.
+    asks: bool,
 }
 
 pub(crate) struct Slot<C: Conn> {
@@ -150,6 +152,7 @@ impl<C: Conn> Slot<C> {
                 closed: false,
                 timer: 0,
                 elsewhere: None,
+                asks: false,
             }),
             dialing: tokio::sync::Mutex::new(()),
             dial,
@@ -224,6 +227,9 @@ impl<C: Conn> Slot<C> {
             if repeated && state.elsewhere.is_some_and(|at| at.elapsed() < LOOK_AGAIN) {
                 return Err(Unreached::OtherServer);
             }
+            if state.asks {
+                return Err(Unreached::Asks);
+            }
             state.holds = 0;
             state.current.take()
         };
@@ -234,6 +240,7 @@ impl<C: Conn> Slot<C> {
         let mut state = self.state.lock().unwrap();
         let other = matches!(dialed, Err(Unreached::OtherServer));
         state.elsewhere = other.then(Instant::now);
+        state.asks = matches!(dialed, Err(Unreached::Asks));
         let fresh = dialed?;
         if state.closed {
             drop(state);

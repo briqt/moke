@@ -82,6 +82,14 @@
   {
    "stage": "connect",
    "error": {
+    "kind": "AuthInput"
+   },
+   "host": null,
+   "retry": false
+  },
+  {
+   "stage": "connect",
+   "error": {
     "kind": "TailscaleAuth",
     "approval": "Cancelled"
    },

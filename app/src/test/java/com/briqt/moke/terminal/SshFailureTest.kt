@@ -36,7 +36,7 @@ class SshFailureTest {
     private fun translate(error: SshException) = context.sshFailure(error, network)
 
     @Test fun rejectedKeysAndFailedCredentialsDoNotRetryEvenWhenWrapped() {
-        for (error in listOf(SshException.HostKeyRejected(), SshException.HostKeyChanged(), SshException.AuthFailed())) {
+        for (error in listOf(SshException.HostKeyRejected(), SshException.HostKeyChanged(), SshException.AuthFailed(), SshException.AuthInput())) {
             val failure = translate(error)
             assertTrue(failure is SshIdentityException)
             assertFalse(shouldRetrySftpBrowse(failure))

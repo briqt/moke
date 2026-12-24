@@ -202,6 +202,9 @@ pub struct Display {
     pub(crate) capability: Option<TmuxCapability>,
     pub(crate) failure: Option<SshError>,
     pub(crate) failure_key: String,
+    /// It was on show at least once.
+    pub(super) seen: Arc<std::sync::atomic::AtomicBool>,
+    pub(super) asking: Option<ask::Asking>,
     pub(crate) ready: Option<moke_domain::tmux_machine::TmuxReady>,
     pub(crate) exit: Option<u32>,
     pub(crate) display_code: i32,
@@ -268,6 +271,8 @@ impl Display {
             capability: None,
             failure: None,
             failure_key: String::new(),
+            seen: Arc::default(),
+            asking: None,
             ready: None,
             display_code: 0,
             exit: None,
@@ -581,6 +586,9 @@ impl Display {
         }
         let visibility =
             (context.visible, context.epoch) != (self.context.visible, self.context.epoch);
+        if context.visible {
+            self.seen.store(true, std::sync::atomic::Ordering::Release);
+        }
         if context != self.context
             && let Some(receipt) = self.insert.take()
         {
@@ -664,7 +672,8 @@ impl Display {
         }
     }
     pub fn input(&mut self, input: Input, mut source: Source) -> InputResult {
-        if self.stage != Stage::Ready {
+        let asking = self.stage == Stage::Asking && matches!(source, Source::User | Source::Submit);
+        if self.stage != Stage::Ready && !asking {
             return if self.stage.terminal() || self.stage == Stage::Draining {
                 InputResult::Closed
             } else {
@@ -704,7 +713,11 @@ impl Display {
                 bytes.repeat(count)
             }
         };
-        self.queue.admit(self.stage, bytes, source)
+        match source {
+            Source::Mouse if asking => InputResult::NotReady,
+            _ if asking => self.answer(bytes),
+            _ => self.queue.admit(self.stage, bytes, source),
+        }
     }
     pub fn detach(&mut self, binding: i64) {
         let _ = self.terminal.detach_view(binding);

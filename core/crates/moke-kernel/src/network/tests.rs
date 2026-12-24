@@ -2941,6 +2941,7 @@ async fn a_failed_route_review_returns_the_ticket_and_is_explained_once() {
                 notices,
                 approval: DialApproval::new(&port),
                 dial: NetworkDial::session(&port, ROOT, ROOT),
+                seen: Arc::default(),
             };
             let access = async {
                 platform.before_dial(Hop::Target).await.unwrap();

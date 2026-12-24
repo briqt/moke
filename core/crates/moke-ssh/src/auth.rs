@@ -6,17 +6,28 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::hooks::{AsyncHooks, Question};
 use crate::runtime::SshExecutor;
 use aws_lc_rs::{constant_time, hmac, rand};
-use russh::MethodKind;
-use russh::client::{AuthResult, Handle, Handler, KeyboardInteractiveAuthResponse as Challenge};
+use russh::client::{
+    AuthResult, Handle, Handler, KeyboardInteractiveAuthResponse as Challenge, Prompt,
+};
 use russh::keys::{PrivateKey, PrivateKeyWithHashAlg};
-use tokio::time::timeout;
+use russh::{MethodKind, MethodSet};
+#[cfg(not(test))]
+use tokio::time::{Instant, timeout};
 use zeroize::Zeroizing;
 
 use crate::{Credential, Hop, IoKind, SshError, TailscaleAuthKind, session::Stop};
+#[cfg(test)]
+use replies::clock::{Instant, timeout};
 
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long the user may take over one question.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long a server may take over an answer where the user can be asked. It
+/// may wait for an approval on another device.
+const ANSWERED_TIMEOUT: Duration = Duration::from_secs(120);
 /// How many rounds of one conversation the saved password answers. A server
 /// may ask for it twice; one that still asks after that does not take it, and
 /// may lock the account or the address for trying on.
@@ -25,6 +36,15 @@ const PASSWORD_ROUNDS: usize = 2;
 /// tell something do not count: a server may send them while it waits for an
 /// approval, and the time for signing in limits them.
 const QUESTION_ROUNDS: usize = 32;
+
+/// Who signs in to a server, and who is asked what it wants to know.
+pub(crate) struct Peer<'a> {
+    pub(crate) user: &'a str,
+    pub(crate) hop: Hop,
+    pub(crate) hooks: &'a dyn AsyncHooks,
+    /// How the server names its software.
+    pub(crate) server: &'a [u8],
+}
 
 /// Lives only on the connection attempt, never on the authenticated session.
 pub(crate) struct Authentication {
@@ -152,35 +172,91 @@ impl Authentication {
     pub(crate) async fn authenticate<H: Handler>(
         &mut self,
         handle: &mut Handle<H>,
-        user: &str,
-        hop: Hop,
+        peer: &Peer<'_>,
         credential: Credential,
         auth_timeout: Duration,
     ) -> Result<(), SshError> {
         if !matches!(credential, Credential::Key { .. }) {
             self.jump_key = None;
         }
+        let user = peer.user;
+        let mut left = auth_timeout;
         match credential {
             Credential::Password(password) => {
-                timeout(auth_timeout, authenticate_password(handle, user, password)).await?
+                let password = Zeroizing::new(password);
+                // Where the user can be asked, OpenSSH says first what it
+                // takes, as for its own client. If it asks for a code besides,
+                // it may not let anybody in whose password it refused before
+                // that. Another server may list nothing here, which ends the
+                // connection.
+                if peer.hooks.asks() && peer.server.starts_with(b"SSH-2.0-OpenSSH") {
+                    let none = handle.authenticate_none(user);
+                    let listed = match within(&mut left, none).await? {
+                        AuthResult::Success => return Ok(()),
+                        AuthResult::Failure {
+                            remaining_methods, ..
+                        } => remaining_methods,
+                    };
+                    if listed.contains(&MethodKind::KeyboardInteractive) {
+                        return match converse(handle, peer, Some(&password), &mut left).await? {
+                            Talk::Refused { methods, asked }
+                                if !asked && methods.contains(&MethodKind::Password) =>
+                            {
+                                let reply = handle.authenticate_password(user, password.as_str());
+                                done(within(&mut left, reply).await?)
+                            }
+                            talk => talk.done(),
+                        };
+                    }
+                }
+                let reply = handle.authenticate_password(user, password.as_str());
+                match within(&mut left, reply).await? {
+                    AuthResult::Failure {
+                        remaining_methods, ..
+                    } if remaining_methods.contains(&MethodKind::KeyboardInteractive) => {
+                        let talk = converse(handle, peer, Some(&password), &mut left).await?;
+                        talk.done()
+                    }
+                    reply => done(reply),
+                }
             }
             Credential::Key { pem, passphrase } => {
                 // Bounded local key derivation must not consume the peer's response time.
-                let key = self.load(hop, pem, passphrase).await?;
+                let key = self.load(peer.hop, pem, passphrase).await?;
                 check_active(&self.stop, &self.disconnected)?;
-                timeout(auth_timeout, async {
+                let reply = async {
                     let hash = if key.algorithm().is_rsa() {
                         handle.best_supported_rsa_hash().await?.flatten()
                     } else {
                         None
                     };
                     let key = PrivateKeyWithHashAlg::new(key, hash);
-                    match handle.authenticate_publickey(user, key).await? {
-                        AuthResult::Success => Ok(()),
-                        AuthResult::Failure { .. } => Err(SshError::AuthFailed),
+                    handle.authenticate_publickey(user, key).await
+                };
+                match within(&mut left, reply).await? {
+                    // The key was accepted, and the server wants more.
+                    AuthResult::Failure {
+                        remaining_methods: more,
+                        partial_success: true,
+                    } if more.contains(&MethodKind::KeyboardInteractive) => {
+                        converse(handle, peer, None, &mut left).await?.done()
                     }
-                })
-                .await?
+                    AuthResult::Failure {
+                        remaining_methods: more,
+                        partial_success: true,
+                    } if more.contains(&MethodKind::Password) => {
+                        let question = Question {
+                            lead: String::new(),
+                            prompt: "Password: ".into(),
+                            echo: false,
+                        };
+                        let password = ask(peer, question).await?;
+                        left = ANSWERED_TIMEOUT;
+                        let reply = handle.authenticate_password(user, password.as_str());
+                        done(within(&mut left, reply).await?)
+                    }
+                    reply => done(reply),
+                }
             }
             Credential::None => {
                 // The approval banner and disconnect text can contain a private link.
@@ -198,52 +274,97 @@ impl Authentication {
     }
 }
 
-async fn authenticate_password<H: Handler>(
-    handle: &mut Handle<H>,
-    user: &str,
-    password: String,
-) -> Result<(), SshError> {
-    match handle
-        .authenticate_password(user, password.as_str())
-        .await?
-    {
-        AuthResult::Success => return Ok(()),
-        AuthResult::Failure {
-            remaining_methods, ..
-        } if remaining_methods.contains(&MethodKind::KeyboardInteractive) => {}
-        AuthResult::Failure { .. } => return Err(SshError::AuthFailed),
+fn done(reply: AuthResult) -> Result<(), SshError> {
+    match reply {
+        AuthResult::Success => Ok(()),
+        AuthResult::Failure { .. } => Err(SshError::AuthFailed),
     }
-    let mut request = handle
-        .authenticate_keyboard_interactive_start(user, None)
-        .await?;
-    let (mut password_rounds, mut question_rounds) = (0, 0);
-    loop {
-        match request {
-            Challenge::Success => return Ok(()),
-            Challenge::Failure { .. } => return Err(SshError::AuthFailed),
-            Challenge::InfoRequest { prompts, .. } => {
-                let mut asks_password = false;
-                let answers: Vec<_> = prompts
-                    .into_iter()
-                    .map(|p| {
-                        if password_prompt(&p.prompt, p.echo) {
-                            asks_password = true;
-                            password.clone()
-                        } else {
-                            String::new()
-                        }
-                    })
-                    .collect();
-                password_rounds += usize::from(asks_password);
-                question_rounds += usize::from(!answers.is_empty());
-                if password_rounds > PASSWORD_ROUNDS || question_rounds > QUESTION_ROUNDS {
-                    return Err(SshError::AuthFailed);
-                }
-                request = handle
-                    .authenticate_keyboard_interactive_respond(answers)
-                    .await?;
-            }
+}
+
+/// How a conversation ended.
+enum Talk {
+    Accepted,
+    Refused {
+        methods: MethodSet,
+        /// The user answered something in it.
+        asked: bool,
+    },
+}
+impl Talk {
+    fn done(self) -> Result<(), SshError> {
+        match self {
+            Self::Accepted => Ok(()),
+            Self::Refused { .. } => Err(SshError::AuthFailed),
         }
+    }
+}
+
+/// Waits for the server's reply. The time for that adds up in `left`, and
+/// does not include what the user takes to answer.
+async fn within<T, E: Into<SshError>>(
+    left: &mut Duration,
+    reply: impl Future<Output = Result<T, E>>,
+) -> Result<T, SshError> {
+    let asked = Instant::now();
+    let reply = timeout(*left, reply).await;
+    *left = left.saturating_sub(asked.elapsed());
+    reply?.map_err(Into::into)
+}
+
+async fn ask(peer: &Peer<'_>, question: Question) -> Result<Zeroizing<String>, SshError> {
+    timeout(ANSWER_TIMEOUT, peer.hooks.ask_user(peer.hop, question)).await?
+}
+
+/// Answers a server's questions one by one: those for `password` with it, and
+/// whatever else it wants to know by asking the user.
+async fn converse<H: Handler>(
+    handle: &mut Handle<H>,
+    peer: &Peer<'_>,
+    password: Option<&Zeroizing<String>>,
+    left: &mut Duration,
+) -> Result<Talk, SshError> {
+    let start = handle.authenticate_keyboard_interactive_start(peer.user, None);
+    let mut request = within(left, start).await?;
+    let (mut password_rounds, mut question_rounds, mut asked) = (0, 0, false);
+    loop {
+        let (name, instructions, prompts) = match request {
+            Challenge::Success => return Ok(Talk::Accepted),
+            Challenge::Failure {
+                remaining_methods: methods,
+                ..
+            } => return Ok(Talk::Refused { methods, asked }),
+            Challenge::InfoRequest {
+                name,
+                instructions,
+                prompts,
+            } => (name, instructions, prompts),
+        };
+        let saved = |p: &Prompt| password.filter(|_| password_prompt(&p.prompt, p.echo));
+        password_rounds += usize::from(prompts.iter().any(|p| saved(p).is_some()));
+        question_rounds += usize::from(!prompts.is_empty());
+        if password_rounds > PASSWORD_ROUNDS || question_rounds > QUESTION_ROUNDS {
+            return Err(SshError::AuthFailed);
+        }
+        let mut lead = format!("{name}\n{instructions}");
+        let mut answers = Vec::with_capacity(prompts.len());
+        for prompt in prompts {
+            if let Some(password) = saved(&prompt) {
+                answers.push(password.to_string());
+                continue;
+            }
+            let question = Question {
+                lead: std::mem::take(&mut lead),
+                prompt: prompt.prompt,
+                echo: prompt.echo,
+            };
+            answers.push(ask(peer, question).await?.to_string());
+            asked = true;
+        }
+        if !answers.is_empty() && peer.hooks.asks() {
+            *left = ANSWERED_TIMEOUT;
+        }
+        let respond = handle.authenticate_keyboard_interactive_respond(answers);
+        request = within(left, respond).await?;
     }
 }
 
@@ -318,24 +439,23 @@ mod tests {
                 passphrase: Some(pass.into()),
             };
             let mut auth = Authentication::new(executor.clone(), Stop::new(), Stop::new());
+            let peer = super::Peer {
+                user: "user",
+                hop: Hop::Target,
+                hooks: &replies::user(None),
+                server: b"",
+            };
             // A wrong passphrase is a local failure even if the network budget is zero.
             assert_eq!(
-                auth.authenticate(
-                    &mut client,
-                    "user",
-                    Hop::Target,
-                    credential("wrong"),
-                    Duration::ZERO
-                )
-                .await,
+                auth.authenticate(&mut client, &peer, credential("wrong"), Duration::ZERO)
+                    .await,
                 Err(SshError::AuthFailed)
             );
             // A valid key still has to meet the peer's response deadline.
             assert_eq!(
                 auth.authenticate(
                     &mut client,
-                    "user",
-                    Hop::Target,
+                    &peer,
                     credential("pw-test"),
                     Duration::from_millis(10)
                 )

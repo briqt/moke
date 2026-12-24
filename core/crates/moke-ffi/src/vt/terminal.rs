@@ -19,6 +19,7 @@ pub enum Stage {
     Connecting,
     Trust,
     Authenticating,
+    Asking,
     Opening,
     Ready,
     Draining,

@@ -43,6 +43,7 @@ pub enum SshError {
         reason: String,
     },
     NoSftp,
+    AuthInput,
 }
 
 impl std::fmt::Display for SshError {
@@ -85,6 +86,7 @@ impl From<ssh::SshError> for SshError {
             E::Protocol { reason } => Self::Protocol { reason },
             E::Sftp { status } => Self::Sftp { status },
             E::NoSftp => Self::NoSftp,
+            E::AuthInput => Self::AuthInput,
         }
     }
 }

@@ -91,12 +91,15 @@ pub enum Unreached {
     /// The command did not end by itself in time, so its channel was closed
     /// from this side.
     Unfinished,
+    /// The server asks for input to sign in, which only the terminal can take.
+    Asks,
     Failed,
 }
 impl From<SshError> for Unreached {
     fn from(error: SshError) -> Self {
         match error {
             SshError::OtherHostKey => Self::OtherServer,
+            SshError::AuthInput => Self::Asks,
             _ => Self::Failed,
         }
     }

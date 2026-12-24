@@ -1003,6 +1003,14 @@ mod control {
             assert_eq!(slot.run("poll".into()).await, Err(Unreached::Failed));
             assert_eq!(count(), dialed);
         }
+        // Without a terminal to ask in, each dial would only be another
+        // failed sign-in.
+        leads.send_replace(Unreached::Asks);
+        for _ in 0..3 {
+            assert_eq!(slot.run("poll".into()).await, Err(Unreached::Asks));
+            assert_eq!(slot.borrow().await.err(), Some(Unreached::Asks));
+            assert_eq!(count(), 7);
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -1185,6 +1193,7 @@ mod approval {
             notices: notices.clone(),
             approval: DialApproval::new(port),
             dial: crate::platform::NetworkDial::session(port, op(1), op(1)),
+            seen: Arc::default(),
         })
     }
 

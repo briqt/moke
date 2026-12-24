@@ -14,6 +14,8 @@ pub enum Stage {
     Connecting,
     Trust,
     Authenticating,
+    /// The server asks something to sign in. What is typed answers it.
+    Asking,
     Opening,
     Ready,
     Draining,

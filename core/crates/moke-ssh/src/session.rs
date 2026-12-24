@@ -363,7 +363,7 @@ impl SshConnect {
         })
     }
 
-    async fn login<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+    pub(crate) async fn login<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         &self,
         stream: S,
         endpoint: &Target,
@@ -411,14 +411,14 @@ impl SshConnect {
             .credentials(hop, Box::new(move || cancelled.stopped()))
             .await?;
         approval.store(matches!(credential, Credential::None), Ordering::Release);
+        let peer = auth::Peer {
+            user: &endpoint.user,
+            hop,
+            hooks: self.hooks.as_ref(),
+            server: server.get().map_or(&[], Vec::as_slice),
+        };
         let result = auth
-            .authenticate(
-                &mut handle,
-                &endpoint.user,
-                hop,
-                credential,
-                HANDSHAKE_TIMEOUT,
-            )
+            .authenticate(&mut handle, &peer, credential, HANDSHAKE_TIMEOUT)
             .await;
         if banner_failed.load(Ordering::Acquire) {
             return Err(SshError::Callback);
@@ -434,7 +434,7 @@ impl SshConnect {
     }
 }
 
-struct Link {
+pub(crate) struct Link {
     received: Arc<AtomicU64>,
     handle: Arc<Handle<ClientHandler>>,
     kex: Arc<OnceLock<String>>,

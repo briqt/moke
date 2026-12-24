@@ -293,6 +293,7 @@ impl<H: Handshake> Dialer<H> {
             epoch: SessionNetworkEpoch(self.epoch),
             notices,
             approval: approval.clone(),
+            seen: Arc::default(),
             dial: crate::platform::NetworkDial::new(crate::network::Holder {
                 root: self.root,
                 kind: crate::network::HolderKind::Files,
@@ -337,7 +338,7 @@ impl<H: Handshake> Dialer<H> {
         let record = |line: Progress, host: &mut bool| match line {
             Progress::Failure(_) => *host = true,
             Progress::Notice(text) => *self.notice.lock().unwrap() = Some(text),
-            Progress::Stage(_) => {}
+            Progress::Stage(_) | Progress::Ask(_) => {}
         };
         let result = loop {
             tokio::select! {

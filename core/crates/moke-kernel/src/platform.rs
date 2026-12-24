@@ -18,14 +18,18 @@ use crate::network::{Binding, Connection, Grant, Holder, HolderKind, Lease, Revi
 use moke_domain::{EffectiveTarget, RouteNetworkConfig, network::codes::NetCode};
 use moke_ssh::{
     Credential, DialTicket, Hop, HostKeyInfo, HostKeyVerdict, SshError,
-    hooks::{AsyncHooks, GatewayLease, Hook},
+    hooks::{AsyncHooks, GatewayLease, Hook, Question},
 };
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::sync::{oneshot, watch};
+use zeroize::Zeroizing;
 
 /// One request to the host platform. Connection requests (`Prepare`, `Route`,
 /// `Diagnostic`) serve every link. `Verify`, `Authenticate`, `Banner` and
@@ -393,6 +397,19 @@ pub enum Progress {
     Stage(crate::rules::Stage),
     Notice(String),
     Failure(String),
+    /// Only for a terminal. Dropping it says that there is nobody to ask.
+    Ask(Asked),
+}
+
+/// A question of a server and where its answer goes. Never log either.
+pub struct Asked {
+    /// The account and the server that wants to know, as `user@host`.
+    pub from: String,
+    pub lead: String,
+    pub prompt: String,
+    pub echo: bool,
+    /// `None` once the user gave up.
+    pub answer: oneshot::Sender<Option<Zeroizing<String>>>,
 }
 
 /// A request without a usable answer.
@@ -425,6 +442,9 @@ pub struct Platform {
     /// prompt its authentication ends.
     pub approval: Arc<DialApproval>,
     pub(crate) dial: Arc<NetworkDial>,
+    /// The terminal that connects was on show at least once, so that a server
+    /// can ask the user in it. Stays false for a dial without a terminal.
+    pub(crate) seen: Arc<AtomicBool>,
 }
 impl Platform {
     /// The request whose answer showed the prompt on show for this dial.
@@ -836,6 +856,34 @@ impl AsyncHooks for Platform {
             })
             .await
             .map(|_| ())
+        })
+    }
+    fn asks(&self) -> bool {
+        self.seen.load(Ordering::Acquire)
+    }
+    fn ask_user(&self, hop: Hop, question: Question) -> Hook<Zeroizing<String>> {
+        if !self.asks() {
+            return Box::pin(async { Err(SshError::AuthInput) });
+        }
+        let host = match hop {
+            Hop::Jump => self.target.jump.as_ref(),
+            Hop::Target => Some(&self.target.host),
+        };
+        let from = host.map(|h| format!("{}@{}", h.endpoint.username, h.endpoint.address));
+        let (answer, entered) = oneshot::channel();
+        let asked = Progress::Ask(Asked {
+            from: from.unwrap_or_default(),
+            lead: question.lead,
+            prompt: question.prompt,
+            echo: question.echo,
+            answer,
+        });
+        let notices = self.notices.clone();
+        Box::pin(async move {
+            let sent = notices.send(asked).await;
+            sent.map_err(|_| SshError::Cancelled)?;
+            let entered = entered.await.map_err(|_| SshError::AuthInput)?;
+            entered.ok_or(SshError::Cancelled)
         })
     }
 }

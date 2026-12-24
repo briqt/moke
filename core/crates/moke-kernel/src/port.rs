@@ -602,6 +602,7 @@ mod bridge_tests {
             notices,
             approval: dial.clone(),
             dial: crate::platform::NetworkDial::session(&port, root, root),
+            seen: Arc::default(),
         };
         let asking = tokio::spawn(async move {
             platform

@@ -61,6 +61,9 @@ pub enum SshError {
     Callback,
     /// Any other protocol or implementation failure.
     Protocol { reason: String },
+    /// The server asks for something only the user knows, such as a code, and
+    /// this connection has no terminal to ask in.
+    AuthInput,
 }
 
 impl fmt::Display for SshError {
@@ -78,6 +81,7 @@ impl fmt::Display for SshError {
             Self::Cancelled => f.write_str("cancelled"),
             Self::Callback => f.write_str("host callback failed"),
             Self::Protocol { reason } => write!(f, "SSH protocol error: {reason}"),
+            Self::AuthInput => f.write_str("the server asks for input to sign in"),
         }
     }
 }

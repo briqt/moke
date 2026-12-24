@@ -37,6 +37,7 @@ internal fun Context.sshFailure(error: SshException, network: NetworkSummary?): 
         is SshException.HostKeyRejected, is SshException.HostKeyChanged ->
             SshIdentityException(localized(R.string.hostkey_changed_rejected))
         is SshException.AuthFailed -> SshIdentityException(localized(R.string.ssh_auth_failed))
+        is SshException.AuthInput -> SshIdentityException(localized(R.string.ssh_auth_input))
         is SshException.TailscaleAuth -> {
             val kind = when (error.kind) {
                 SshApprovalKind.CANCELLED -> TailscaleSshAuthFailureKind.CANCELLED

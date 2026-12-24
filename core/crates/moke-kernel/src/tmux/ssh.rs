@@ -17,7 +17,7 @@ impl From<Result<String, Unreached>> for TmuxAnswer {
             Ok(text) => Self::Output { text: Some(text) },
             Err(Unreached::OtherServer) => Self::OtherServer,
             Err(Unreached::Unfinished) => Self::Unfinished,
-            Err(Unreached::Failed) => Self::Output { text: None },
+            Err(Unreached::Asks | Unreached::Failed) => Self::Output { text: None },
         }
     }
 }
@@ -178,6 +178,7 @@ impl Native {
             epoch: SessionNetworkEpoch(self.scope.network_epoch as u64),
             notices,
             approval: DialApproval::new(&self.port),
+            seen: Arc::default(),
             dial: crate::platform::NetworkDial::new(crate::network::Holder {
                 root,
                 kind: crate::network::HolderKind::TmuxWrite,

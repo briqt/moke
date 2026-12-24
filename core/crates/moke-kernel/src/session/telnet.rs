@@ -8,10 +8,11 @@ use super::*;
 use moke_ssh::{
     ByteStream, ChannelRead, ConnectOptions, Credential, DialTicket, Hop, HostKeyInfo,
     HostKeyVerdict, SshConnect, dial,
-    hooks::{AsyncHooks, GatewayLease, Hook},
+    hooks::{AsyncHooks, GatewayLease, Hook, Question},
 };
 use moke_telnet::{Backspace, Charset, Inbound, NawsGate, Outbound};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use zeroize::Zeroizing;
 
 const READ: usize = 32 * 1024;
 /// A peer that never takes the greeting must not hold the session before Ready.
@@ -156,6 +157,12 @@ impl<H: AsyncHooks> AsyncHooks for JumpOnly<H> {
     }
     fn auth_banner(&self, _: Hop, text: String) -> Hook<()> {
         self.0.auth_banner(Hop::Jump, text)
+    }
+    fn asks(&self) -> bool {
+        self.0.asks()
+    }
+    fn ask_user(&self, _: Hop, question: Question) -> Hook<Zeroizing<String>> {
+        self.0.ask_user(Hop::Jump, question)
     }
 }
 
@@ -583,6 +590,12 @@ mod tests {
         fn auth_banner(&self, hop: Hop, _: String) -> Hook<()> {
             self.note(hop, ())
         }
+        fn asks(&self) -> bool {
+            true
+        }
+        fn ask_user(&self, hop: Hop, question: Question) -> Hook<Zeroizing<String>> {
+            self.note(hop, question.prompt.into())
+        }
     }
 
     #[tokio::test]
@@ -601,6 +614,14 @@ mod tests {
             .await
             .unwrap();
         jump.auth_banner(Hop::Target, String::new()).await.unwrap();
+        let question = Question {
+            lead: String::new(),
+            prompt: "Code: ".into(),
+            echo: true,
+        };
+        assert!(jump.asks());
+        let answer = jump.ask_user(Hop::Target, question).await.unwrap();
+        assert_eq!(answer.as_str(), "Code: ");
         let ticket = Arc::new(DialTicket {
             host: String::new(),
             port: 0,
@@ -611,6 +632,6 @@ mod tests {
             jump.dial_error(ticket).await.unwrap().as_deref(),
             Some("code")
         );
-        assert_eq!(*hops.0.lock().unwrap(), [Hop::Jump; 5]);
+        assert_eq!(*hops.0.lock().unwrap(), [Hop::Jump; 6]);
     }
 }

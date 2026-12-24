@@ -80,6 +80,7 @@ pub fn browse_retry(error: &SshError, host_reported: bool) -> bool {
         | SshError::OtherHostKey
         | SshError::AuthFailed
         | SshError::NoSftp
+        | SshError::AuthInput
         | SshError::TailscaleAuth { .. } => false,
         SshError::Dial { code } => NetCode::parse(code).retryable(),
         SshError::Callback => !host_reported,
@@ -108,6 +109,7 @@ pub fn network_lost(error: &SshError) -> bool {
         | SshError::OtherHostKey
         | SshError::AuthFailed
         | SshError::NoSftp
+        | SshError::AuthInput
         | SshError::TailscaleAuth { .. }
         | SshError::Callback
         | SshError::Protocol { .. } => false,
@@ -169,6 +171,7 @@ mod tests {
             "HostKeyChanged" => SshError::HostKeyChanged,
             "AuthFailed" => SshError::AuthFailed,
             "NoSftp" => SshError::NoSftp,
+            "AuthInput" => SshError::AuthInput,
             "TailscaleAuth" => SshError::TailscaleAuth {
                 kind: match value["approval"].as_str().unwrap() {
                     "Cancelled" => TailscaleAuthKind::Cancelled,
@@ -222,6 +225,7 @@ mod tests {
             SshError::HostKeyChanged,
             SshError::OtherHostKey,
             SshError::AuthFailed,
+            SshError::AuthInput,
             SshError::TailscaleAuth {
                 kind: TailscaleAuthKind::TimedOut,
                 detail: String::new(),

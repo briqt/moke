@@ -211,6 +211,7 @@ impl Dialer {
             notices,
             approval: DialApproval::new(&self.port),
             dial: crate::platform::NetworkDial::session(&self.port, self.root, self.session),
+            seen: Arc::default(),
         });
         let withdraw = Withdraw {
             platform: platform.clone(),

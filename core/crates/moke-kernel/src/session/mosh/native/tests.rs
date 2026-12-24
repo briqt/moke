@@ -385,6 +385,7 @@ async fn exercise(case: Scenario) {
                 notices,
                 approval: DialApproval::new(&port),
                 dial: crate::platform::NetworkDial::session(&port, op, op),
+                seen: Arc::default(),
             });
             let mut setup = Setup::new(platform, Arc::default()).await.unwrap();
             let cell = Cell {
@@ -755,6 +756,7 @@ async fn a_link_that_cannot_open_reports_its_own_reason() {
         notices: mpsc::channel(1).0,
         approval: DialApproval::new(&port),
         dial: crate::platform::NetworkDial::session(&port, fake::op(1), fake::op(1)),
+        seen: Arc::default(),
     });
     let pools = Pools::new(port.handle.clone(), 1, 1, 1);
     // Another owner keeps the only place the driver could prepare its screen.
