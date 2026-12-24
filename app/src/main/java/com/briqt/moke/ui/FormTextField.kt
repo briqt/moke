@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.takeOrElse
@@ -80,8 +81,43 @@ private fun fieldContentPadding(hasLabel: Boolean) = if (hasLabel) {
     TextFieldDefaults.contentPaddingWithoutLabel(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 12.dp)
 }
 
-/** The one text field of the app: filled, without a line, and a little lower than Material's. */
+/** What is the same for a field of plain text and one that knows its selection: [field] draws the text inside of it. */
 @OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Framed(
+    text: String, modifier: Modifier, textStyle: TextStyle, enabled: Boolean, isError: Boolean, singleLine: Boolean, visualTransformation: VisualTransformation,
+    label: @Composable (() -> Unit)?, placeholder: @Composable (() -> Unit)?, leadingIcon: @Composable (() -> Unit)?,
+    trailingIcon: @Composable (() -> Unit)?, supportingText: @Composable (() -> Unit)?,
+    field: @Composable (Modifier, TextStyle, Brush, MutableInteractionSource, @Composable (@Composable () -> Unit) -> Unit) -> Unit,
+) {
+    val touched = remember { MutableInteractionSource() }
+    val focused by touched.collectIsFocusedAsState()
+    val colors = mokeTextFieldColors()
+    val color = textStyle.color.takeOrElse {
+        when {
+            !enabled -> colors.disabledTextColor
+            isError -> colors.errorTextColor
+            focused -> colors.focusedTextColor
+            else -> colors.unfocusedTextColor
+        }
+    }
+    val shape = fieldShape(supportingText != null)
+    CompositionLocalProvider(LocalTextSelectionColors provides colors.textSelectionColors) {
+        field(
+            modifier.defaultMinSize(minWidth = TextFieldDefaults.MinWidth, minHeight = 50.dp),
+            textStyle.merge(TextStyle(color = color)), SolidColor(if (isError) colors.errorCursorColor else colors.cursorColor), touched,
+        ) { inner ->
+            TextFieldDefaults.DecorationBox(
+                value = text, innerTextField = inner, enabled = enabled, singleLine = singleLine, visualTransformation = visualTransformation,
+                interactionSource = touched, isError = isError, label = label, placeholder = placeholder, leadingIcon = leadingIcon,
+                trailingIcon = trailingIcon, supportingText = supportingText, shape = shape, colors = colors,
+                contentPadding = fieldContentPadding(label != null),
+            )
+        }
+    }
+}
+
+/** The one text field of the app: filled, without a line, and a little lower than Material's. */
 @Composable
 internal fun MokeTextField(
     value: String,
@@ -102,61 +138,16 @@ internal fun MokeTextField(
     singleLine: Boolean = false,
     maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
     minLines: Int = 1,
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val focused by interactionSource.collectIsFocusedAsState()
-    val colors = mokeTextFieldColors()
-    val textColor = textStyle.color.takeOrElse {
-        when {
-            !enabled -> colors.disabledTextColor
-            isError -> colors.errorTextColor
-            focused -> colors.focusedTextColor
-            else -> colors.unfocusedTextColor
-        }
-    }
-    val shape = fieldShape(supportingText != null)
-    CompositionLocalProvider(LocalTextSelectionColors provides colors.textSelectionColors) {
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            modifier = modifier
-                .semantics { if (isError) error("") }
-                .defaultMinSize(minWidth = TextFieldDefaults.MinWidth, minHeight = 50.dp),
-            enabled = enabled,
-            readOnly = readOnly,
-            textStyle = textStyle.merge(TextStyle(color = textColor)),
-            cursorBrush = SolidColor(if (isError) colors.errorCursorColor else colors.cursorColor),
-            visualTransformation = visualTransformation,
-            keyboardOptions = keyboardOptions,
-            keyboardActions = keyboardActions,
-            interactionSource = interactionSource,
-            singleLine = singleLine,
-            maxLines = maxLines,
-            minLines = minLines,
-            decorationBox = { innerTextField ->
-                TextFieldDefaults.DecorationBox(
-                    value = value,
-                    visualTransformation = visualTransformation,
-                    innerTextField = innerTextField,
-                    placeholder = placeholder,
-                    label = label,
-                    leadingIcon = leadingIcon,
-                    trailingIcon = trailingIcon,
-                    supportingText = supportingText,
-                    shape = shape,
-                    singleLine = singleLine,
-                    enabled = enabled,
-                    isError = isError,
-                    interactionSource = interactionSource,
-                    colors = colors,
-                    contentPadding = fieldContentPadding(label != null),
-                )
-            },
-        )
-    }
+) = Framed(
+    value, modifier, textStyle, enabled, isError, singleLine, visualTransformation, label, placeholder, leadingIcon, trailingIcon, supportingText,
+) { framed, style, cursor, touched, frame ->
+    BasicTextField(
+        value, onValueChange, framed, enabled = enabled, readOnly = readOnly, textStyle = style, keyboardOptions = keyboardOptions, keyboardActions = keyboardActions,
+        singleLine = singleLine, maxLines = maxLines, minLines = minLines, visualTransformation = visualTransformation,
+        interactionSource = touched, cursorBrush = cursor, decorationBox = frame,
+    )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MokeTextField(
     value: TextFieldValue,
@@ -176,57 +167,14 @@ internal fun MokeTextField(
     singleLine: Boolean = false,
     maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
     minLines: Int = 1,
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val focused by interactionSource.collectIsFocusedAsState()
-    val colors = mokeTextFieldColors()
-    val textColor = textStyle.color.takeOrElse {
-        when {
-            !enabled -> colors.disabledTextColor
-            isError -> colors.errorTextColor
-            focused -> colors.focusedTextColor
-            else -> colors.unfocusedTextColor
-        }
-    }
-    val shape = fieldShape(supportingText != null)
-    CompositionLocalProvider(LocalTextSelectionColors provides colors.textSelectionColors) {
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            modifier = modifier
-                .semantics { if (isError) error("") }
-                .defaultMinSize(minWidth = TextFieldDefaults.MinWidth, minHeight = 50.dp),
-            enabled = enabled,
-            textStyle = textStyle.merge(TextStyle(color = textColor)),
-            cursorBrush = SolidColor(if (isError) colors.errorCursorColor else colors.cursorColor),
-            visualTransformation = visualTransformation,
-            keyboardOptions = keyboardOptions,
-            keyboardActions = keyboardActions,
-            interactionSource = interactionSource,
-            singleLine = singleLine,
-            maxLines = maxLines,
-            minLines = minLines,
-            decorationBox = { innerTextField ->
-                TextFieldDefaults.DecorationBox(
-                    value = value.text,
-                    visualTransformation = visualTransformation,
-                    innerTextField = innerTextField,
-                    placeholder = placeholder,
-                    label = label,
-                    leadingIcon = leadingIcon,
-                    trailingIcon = trailingIcon,
-                    supportingText = supportingText,
-                    shape = shape,
-                    singleLine = singleLine,
-                    enabled = enabled,
-                    isError = isError,
-                    interactionSource = interactionSource,
-                    colors = colors,
-                    contentPadding = fieldContentPadding(label != null),
-                )
-            },
-        )
-    }
+) = Framed(
+    value.text, modifier, textStyle, enabled, isError, singleLine, visualTransformation, label, placeholder, leadingIcon, trailingIcon, supportingText,
+) { framed, style, cursor, touched, frame ->
+    BasicTextField(
+        value, onValueChange, framed, enabled = enabled, textStyle = style, keyboardOptions = keyboardOptions, keyboardActions = keyboardActions,
+        singleLine = singleLine, maxLines = maxLines, minLines = minLines, visualTransformation = visualTransformation,
+        interactionSource = touched, cursorBrush = cursor, decorationBox = frame,
+    )
 }
 
 /** Show validation after blur or submit, and clear it as soon as the value is corrected. */
@@ -332,7 +280,7 @@ private fun FormTextFieldFeedback(
     content(
         modifier.fillMaxWidth().onFocusChanged {
             if (it.isFocused) focusedBefore = true else if (focusedBefore) blurred = true
-        },
+        }.semantics { visibleError?.let(::error) },
         visibleError != null,
         (visibleError ?: hint)?.let { message -> { Text(message) } },
     )

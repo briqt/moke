@@ -1070,7 +1070,7 @@ private fun TransferBar(
                         IconButton(onClick = onDismiss) {
                             Icon(
                                 MokeIcons.Close,
-                                contentDescription = stringResource(R.string.action_close) + " " + task.name,
+                                contentDescription = stringResource(R.string.action_of, task.name, stringResource(R.string.action_close)),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(16.dp),
                             )
@@ -1169,7 +1169,10 @@ private fun TransferQueueSheet(
 
 /** Read aloud with [what] it is done to, which the row itself shows. */
 @Composable
-private fun NamedAction(label: String, what: String) = Text(label, Modifier.semantics { contentDescription = "$label $what" })
+private fun NamedAction(label: String, what: String) {
+    val spoken = stringResource(R.string.action_of, what, label)
+    Text(label, Modifier.semantics { contentDescription = spoken })
+}
 
 /** Moves while the transfer does; one that stopped shows how far it got. */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)

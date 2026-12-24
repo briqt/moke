@@ -187,7 +187,7 @@ private fun ForwardRow(
 @Composable
 private fun RowAction(icon: ImageVector, label: String, what: String, onClick: () -> Unit) {
     IconButton(onClick = onClick, modifier = Modifier.width(40.dp).heightIn(min = 48.dp)) {
-        Icon(icon, contentDescription = "$label $what", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Icon(icon, contentDescription = stringResource(R.string.action_of, what, label), Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

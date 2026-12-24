@@ -792,7 +792,7 @@ fun SliderSettingRow(
     }
     val controls: @Composable RowScope.(Modifier) -> Unit = { button ->
         androidx.compose.material3.IconButton(onClick = onMinus, modifier = button) {
-            Icon(MokeIcons.Remove, contentDescription = title + " " + stringResource(R.string.decrease), modifier = Modifier.size(18.dp))
+            Icon(MokeIcons.Remove, contentDescription = stringResource(R.string.action_of, title, stringResource(R.string.decrease)), modifier = Modifier.size(18.dp))
         }
         CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
             androidx.compose.material3.Slider(
@@ -812,7 +812,7 @@ fun SliderSettingRow(
             )
         }
         androidx.compose.material3.IconButton(onClick = onPlus, modifier = button) {
-            Icon(MokeIcons.Add, contentDescription = title + " " + stringResource(R.string.increase), modifier = Modifier.size(18.dp))
+            Icon(MokeIcons.Add, contentDescription = stringResource(R.string.action_of, title, stringResource(R.string.increase)), modifier = Modifier.size(18.dp))
         }
     }
     SettingsRowShell(onClick = null) {
