@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="terminal_input">Input</string>
+    <string name="scroll_temporary">Solo per questa connessione. Torna su automatico quando scrivi o esci.</string>
+    <string name="scroll_wheel_description">Invia eventi della rotella del mouse al programma remoto.</string>
+    <string name="scroll_arrows_description">Invia i tasti freccia. Può spostare il cursore, cambiare selezione o richiamare la cronologia.</string>
+    <string name="scroll_temporary_wheel">Rotella</string>
+    <string name="scroll_temporary_arrows">Frecce</string>
+    <string name="scroll_reset_automatic">Ripristina automatico</string>
+</resources>

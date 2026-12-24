@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sftp_save_missing">O servidor não informou: %1$s. Não é seguro salvar.</string>
+    <string name="sftp_save_separator">", "</string>
+    <string name="sftp_save_size">tamanho do arquivo</string>
+    <string name="sftp_save_mtime">data de modificação</string>
+    <string name="sftp_save_mode">tipo e permissões do arquivo</string>
+    <string name="sftp_save_invalid">Não foi possível confirmar que é um arquivo comum.</string>
+    <string name="sftp_save_denied">Permissão negada. Arquivo não salvo.</string>
+    <string name="sftp_save_owner">Este arquivo pertence a outro usuário ou grupo e salvá-lo mudaria quem pode acessá-lo. Use uma conta com permissão de escrita.</string>
+    <string name="sftp_save_permissions">Não foi possível verificar as permissões do arquivo. Arquivo não salvo.</string>
+    <string name="sftp_save_failed">Arquivo não salvo. Verifique a conexão e tente novamente.</string>
+    <string name="sftp_save_verify">Não foi possível verificar o arquivo remoto. Arquivo não salvo.</string>
+    <string name="sftp_save_replace">Não foi possível substituir o arquivo remoto.</string>
+    <string name="sftp_save_residue">Um arquivo temporário pode permanecer no servidor.</string>
+    <string name="sftp_save_refresh">Salvo. Atualize antes de editar novamente.</string>
+    <string name="sftp_save_partial">O arquivo remoto pode estar vazio ou incompleto. Salvar novamente o verificará primeiro.</string>
+    <string name="sftp_save_unknown">O servidor não confirmou o salvamento, então o arquivo pode ou não ter sido gravado. Salvar novamente o verificará primeiro.</string>
+    <string name="sftp_save_check">Verificar arquivo remoto</string>
+    <string name="sftp_save_unanswered">O servidor não confirmou o último salvamento.</string>
+    <string name="sftp_save_unread">O último salvamento foi gravado, mas não foi possível reler o arquivo.</string>
+    <string name="sftp_save_matches_draft">O arquivo remoto corresponde ao seu rascunho. Grave novamente para confirmar.</string>
+    <string name="sftp_save_matches_sent">O arquivo remoto é o seu último salvamento. Sobrescrever com o rascunho atual?</string>
+    <string name="sftp_save_matches_neither">O arquivo remoto não corresponde ao seu último salvamento nem ao rascunho. Outra pessoa ou programa pode tê-lo alterado. Sobrescrever com seu rascunho?</string>
+    <string name="sftp_save_not_compared">Não foi possível comparar o arquivo remoto. Sobrescrever com seu rascunho?</string>
+    <string name="sftp_save_rewrite">Gravar novamente</string>
+    <string name="sftp_save_late">O último salvamento ainda pode ser gravado depois e sobrescrever este arquivo. Verifique o arquivo após salvar.</string>
+    <string name="sftp_save_missing_prompt">O arquivo remoto não existe mais. Criar novamente?</string>
+    <string name="sftp_save_recreate">Recriar</string>
+    <string name="sftp_save_link">Sobrescrever o arquivo para o qual este link aponta agora?</string>
+    <string name="sftp_save_elsewhere">O caminho agora leva a outra pasta, então pode não ser o arquivo que você abriu. Sobrescrever com seu rascunho?</string>
+    <string name="sftp_save_elsewhere_link">O caminho agora leva a outra pasta, onde este nome é um link simbólico. Sobrescrever o arquivo apontado com seu rascunho?</string>
+    <string name="sftp_save_elsewhere_missing">O caminho agora leva a outra pasta, que não tem este arquivo. Criar lá?</string>
+    <string name="sftp_save_again">Não salvo. Salve novamente para verificar o arquivo remoto.</string>
+    <string name="sftp_save_ahead">Uma versão anterior foi salva, mas suas edições posteriores não. Salvar novamente verificará o arquivo primeiro.</string>
+    <string name="sftp_save_stopped">Não salvo. %1$s</string>
+    <string name="sftp_save_other_target">As configurações de conexão deste host foram alteradas ou removidas após abrir o arquivo, então seu rascunho não pode ser salvo no local original. Copie o necessário e abra o arquivo novamente.</string>
+    <string name="sftp_save_other_key">A chave do host do servidor difere da usada ao abrir o arquivo, então pode ser outro servidor. Copie o necessário e abra o arquivo novamente.</string>
+    <string name="sftp_save_answer_stale">O rascunho ou a conexão mudou após a confirmação. Salve novamente.</string>
+    <string name="sftp_save_unchecked">%1$s Desta vez não foi possível verificar o arquivo remoto. %2$s</string>
+    <string name="sftp_save_unwritten">%1$s Nada foi gravado desta vez. %2$s</string>
+    <string name="sftp_save_recheck">%1$s Toque em Salvar novamente para verificar o arquivo.</string>
+    <string name="sftp_save_retry">Ainda não salvo. Toque em Salvar novamente.</string>
+    <string name="sftp_save_look">Não foi possível confirmar se o último salvamento foi concluído. Atualize para ver o arquivo remoto.</string>
+</resources>

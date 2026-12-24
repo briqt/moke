@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tailscale_ssh_auth_title">Autentikasi Tailscale SSH</string>
+    <string name="tailscale_ssh_auth_open_browser">Buka tautan autentikasi</string>
+    <string name="tailscale_ssh_auth_waiting">Selesaikan autentikasi di browser Anda. Koneksi berlanjut setelah server mengonfirmasinya.</string>
+    <string name="tailscale_ssh_auth_cancelled">Autentikasi Tailscale SSH dibatalkan.</string>
+    <string name="tailscale_ssh_auth_timed_out">Waktu autentikasi Tailscale SSH habis. Hubungkan ulang dan selesaikan di browser dalam lima menit.</string>
+    <string name="tailscale_ssh_auth_rejected">Autentikasi Tailscale SSH gagal. Periksa nama pengguna dan kebijakan SSH tailnet.</string>
+    <string name="tailscale_ssh_auth_rejected_detail">Autentikasi Tailscale SSH gagal: %1$s</string>
+</resources>

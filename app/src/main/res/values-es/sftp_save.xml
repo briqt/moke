@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sftp_save_missing">El servidor no informó: %1$s. No es seguro guardar.</string>
+    <string name="sftp_save_separator">", "</string>
+    <string name="sftp_save_size">tamaño de archivo</string>
+    <string name="sftp_save_mtime">fecha de modificación</string>
+    <string name="sftp_save_mode">tipo y permisos del archivo</string>
+    <string name="sftp_save_invalid">No se pudo confirmar que sea un archivo normal.</string>
+    <string name="sftp_save_denied">Permiso denegado. Archivo no guardado.</string>
+    <string name="sftp_save_owner">Este archivo pertenece a otro usuario o grupo y guardarlo cambiaría quién puede acceder. Usa una cuenta con permiso de escritura.</string>
+    <string name="sftp_save_permissions">No se pudieron comprobar los permisos del archivo. Archivo no guardado.</string>
+    <string name="sftp_save_failed">Archivo no guardado. Comprueba la conexión e inténtalo de nuevo.</string>
+    <string name="sftp_save_verify">No se pudo comprobar el archivo remoto. Archivo no guardado.</string>
+    <string name="sftp_save_replace">No se pudo reemplazar el archivo remoto.</string>
+    <string name="sftp_save_residue">Puede quedar un archivo temporal en el servidor.</string>
+    <string name="sftp_save_refresh">Guardado. Actualiza antes de volver a editar.</string>
+    <string name="sftp_save_partial">El archivo remoto puede estar vacío o incompleto. Al guardar de nuevo se comprobará primero.</string>
+    <string name="sftp_save_unknown">El servidor no confirmó el guardado, por lo que el archivo puede haberse escrito o no. Al guardar de nuevo se comprobará primero.</string>
+    <string name="sftp_save_check">Comprobar archivo remoto</string>
+    <string name="sftp_save_unanswered">El servidor no confirmó el último guardado.</string>
+    <string name="sftp_save_unread">El último guardado se escribió, pero no se pudo volver a leer el archivo.</string>
+    <string name="sftp_save_matches_draft">El archivo remoto coincide con tu borrador. Escríbelo de nuevo para confirmar.</string>
+    <string name="sftp_save_matches_sent">El archivo remoto es tu último guardado. ¿Sobrescribirlo con tu borrador actual?</string>
+    <string name="sftp_save_matches_neither">El archivo remoto no coincide ni con tu último guardado ni con tu borrador. Otra persona o proceso pudo cambiarlo. ¿Sobrescribirlo con tu borrador?</string>
+    <string name="sftp_save_not_compared">No se pudo comparar el archivo remoto. ¿Sobrescribirlo con tu borrador?</string>
+    <string name="sftp_save_rewrite">Escribir de nuevo</string>
+    <string name="sftp_save_late">El último guardado aún puede escribirse después y sobrescribir este archivo. Comprueba el archivo tras guardar.</string>
+    <string name="sftp_save_missing_prompt">El archivo remoto ya no existe. ¿Crearlo de nuevo?</string>
+    <string name="sftp_save_recreate">Volver a crear</string>
+    <string name="sftp_save_link">¿Sobrescribir el archivo al que apunta ahora este enlace?</string>
+    <string name="sftp_save_elsewhere">La ruta ahora lleva a otra carpeta, así que puede que no sea el archivo que abriste. ¿Sobrescribirlo con tu borrador?</string>
+    <string name="sftp_save_elsewhere_link">La ruta ahora lleva a otra carpeta, donde este nombre es un enlace simbólico. ¿Sobrescribir el archivo al que apunta con tu borrador?</string>
+    <string name="sftp_save_elsewhere_missing">La ruta ahora lleva a otra carpeta que no tiene este archivo. ¿Crearlo allí?</string>
+    <string name="sftp_save_again">No guardado. Guarda de nuevo para comprobar el archivo remoto.</string>
+    <string name="sftp_save_ahead">Se guardó una versión anterior, pero no tus ediciones posteriores. Al guardar de nuevo se comprobará el archivo primero.</string>
+    <string name="sftp_save_stopped">No guardado. %1$s</string>
+    <string name="sftp_save_other_target">La configuración de conexión de este host cambió o se eliminó tras abrir el archivo, así que el borrador no se puede guardar en su ubicación original. Copia lo que necesites y vuelve a abrir el archivo.</string>
+    <string name="sftp_save_other_key">La clave del host del servidor difiere de la que tenía al abrir el archivo, por lo que puede ser otro servidor. Copia lo que necesites y vuelve a abrir el archivo.</string>
+    <string name="sftp_save_answer_stale">El borrador o la conexión cambiaron después de confirmar. Guarda de nuevo.</string>
+    <string name="sftp_save_unchecked">%1$s Esta vez no se pudo comprobar el archivo remoto. %2$s</string>
+    <string name="sftp_save_unwritten">%1$s Esta vez no se escribió nada. %2$s</string>
+    <string name="sftp_save_recheck">%1$s Toca Guardar de nuevo para comprobar el archivo.</string>
+    <string name="sftp_save_retry">Aún no guardado. Toca Guardar de nuevo.</string>
+    <string name="sftp_save_look">No se pudo confirmar que el último guardado se completara. Actualiza para ver el archivo remoto.</string>
+</resources>

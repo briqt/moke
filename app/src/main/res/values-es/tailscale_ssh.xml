@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tailscale_ssh_auth_title">Autenticación de Tailscale SSH</string>
+    <string name="tailscale_ssh_auth_open_browser">Abrir enlace de autenticación</string>
+    <string name="tailscale_ssh_auth_waiting">Completa la autenticación en el navegador. La conexión continuará cuando el servidor lo confirme.</string>
+    <string name="tailscale_ssh_auth_cancelled">Se canceló la autenticación de Tailscale SSH.</string>
+    <string name="tailscale_ssh_auth_timed_out">Tiempo de espera agotado para la autenticación de Tailscale SSH. Reconecta y complétala en el navegador en cinco minutos.</string>
+    <string name="tailscale_ssh_auth_rejected">Error de autenticación de Tailscale SSH. Comprueba el usuario y la política SSH de la tailnet.</string>
+    <string name="tailscale_ssh_auth_rejected_detail">Error de autenticación de Tailscale SSH: %1$s</string>
+</resources>

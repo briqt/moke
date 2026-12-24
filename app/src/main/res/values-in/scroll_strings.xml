@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="terminal_input">Input</string>
+    <string name="scroll_temporary">Hanya untuk koneksi ini. Kembali ke otomatis saat mengetik atau keluar.</string>
+    <string name="scroll_wheel_description">Mengirim peristiwa roda mouse ke program jarak jauh.</string>
+    <string name="scroll_arrows_description">Mengirim tombol panah. Dapat memindahkan kursor, mengubah pilihan, atau membuka riwayat input.</string>
+    <string name="scroll_temporary_wheel">Roda</string>
+    <string name="scroll_temporary_arrows">Panah</string>
+    <string name="scroll_reset_automatic">Kembali ke otomatis</string>
+</resources>

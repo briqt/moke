@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sftp_save_missing">Le serveur n’a pas fourni : %1$s. Enregistrer n’est pas sûr.</string>
+    <string name="sftp_save_separator">", "</string>
+    <string name="sftp_save_size">taille du fichier</string>
+    <string name="sftp_save_mtime">date de modification</string>
+    <string name="sftp_save_mode">type et permissions du fichier</string>
+    <string name="sftp_save_invalid">Impossible de confirmer qu’il s’agit d’un fichier normal.</string>
+    <string name="sftp_save_denied">Autorisation refusée. Fichier non enregistré.</string>
+    <string name="sftp_save_owner">Ce fichier appartient à un autre utilisateur ou groupe et l’enregistrer modifierait ses droits d’accès. Utilisez un compte autorisé en écriture.</string>
+    <string name="sftp_save_permissions">Impossible de vérifier les permissions du fichier. Fichier non enregistré.</string>
+    <string name="sftp_save_failed">Fichier non enregistré. Vérifiez la connexion et réessayez.</string>
+    <string name="sftp_save_verify">Impossible de vérifier le fichier distant. Fichier non enregistré.</string>
+    <string name="sftp_save_replace">Impossible de remplacer le fichier distant.</string>
+    <string name="sftp_save_residue">Un fichier temporaire peut subsister sur le serveur.</string>
+    <string name="sftp_save_refresh">Enregistré. Actualisez avant de modifier à nouveau.</string>
+    <string name="sftp_save_partial">Le fichier distant est peut-être vide ou incomplet. Un nouvel enregistrement le vérifiera d’abord.</string>
+    <string name="sftp_save_unknown">Le serveur n’a pas confirmé l’enregistrement ; le fichier a peut-être été écrit ou non. Un nouvel enregistrement le vérifiera d’abord.</string>
+    <string name="sftp_save_check">Vérifier le fichier distant</string>
+    <string name="sftp_save_unanswered">Le serveur n’a pas confirmé le dernier enregistrement.</string>
+    <string name="sftp_save_unread">Le dernier enregistrement a été écrit, mais le fichier n’a pas pu être relu.</string>
+    <string name="sftp_save_matches_draft">Le fichier distant correspond à votre brouillon. Réécrivez-le pour confirmer.</string>
+    <string name="sftp_save_matches_sent">Le fichier distant correspond à votre dernier enregistrement. L’écraser avec le brouillon actuel ?</string>
+    <string name="sftp_save_matches_neither">Le fichier distant ne correspond ni au dernier enregistrement ni au brouillon. Il a peut-être été modifié ailleurs. L’écraser avec le brouillon ?</string>
+    <string name="sftp_save_not_compared">Impossible de comparer le fichier distant. L’écraser avec votre brouillon ?</string>
+    <string name="sftp_save_rewrite">Réécrire</string>
+    <string name="sftp_save_late">Le dernier enregistrement peut encore être écrit plus tard et écraser ce fichier. Vérifiez le fichier après enregistrement.</string>
+    <string name="sftp_save_missing_prompt">Le fichier distant n’existe plus. Le recréer ?</string>
+    <string name="sftp_save_recreate">Recréer</string>
+    <string name="sftp_save_link">Écraser le fichier vers lequel pointe ce lien ?</string>
+    <string name="sftp_save_elsewhere">Le chemin mène désormais à un autre dossier ; ce n’est peut-être plus le fichier ouvert. L’écraser avec votre brouillon ?</string>
+    <string name="sftp_save_elsewhere_link">Le chemin mène désormais à un autre dossier où ce nom est un lien symbolique. Écraser le fichier ciblé avec votre brouillon ?</string>
+    <string name="sftp_save_elsewhere_missing">Le chemin mène désormais à un autre dossier qui ne contient pas ce fichier. Le créer là-bas ?</string>
+    <string name="sftp_save_again">Non enregistré. Enregistrez à nouveau pour vérifier le fichier distant.</string>
+    <string name="sftp_save_ahead">Une version antérieure a été enregistrée, mais pas vos modifications suivantes. Un nouvel enregistrement vérifiera d’abord le fichier.</string>
+    <string name="sftp_save_stopped">Non enregistré. %1$s</string>
+    <string name="sftp_save_other_target">Les paramètres de connexion de cet hôte ont changé ou été supprimés après l’ouverture du fichier ; le brouillon ne peut pas être enregistré à l’emplacement d’origine. Copiez l’essentiel puis rouvrez le fichier.</string>
+    <string name="sftp_save_other_key">La clé d’hôte du serveur diffère de celle à l’ouverture du fichier ; il s’agit peut-être d’un autre serveur. Copiez l’essentiel puis rouvrez le fichier.</string>
+    <string name="sftp_save_answer_stale">Le brouillon ou la connexion a changé après confirmation. Enregistrez à nouveau.</string>
+    <string name="sftp_save_unchecked">%1$s Le fichier distant n’a pas pu être vérifié cette fois. %2$s</string>
+    <string name="sftp_save_unwritten">%1$s Rien n’a été écrit cette fois. %2$s</string>
+    <string name="sftp_save_recheck">%1$s Réappuyez sur Enregistrer pour vérifier le fichier.</string>
+    <string name="sftp_save_retry">Non enregistré. Réappuyez sur Enregistrer.</string>
+    <string name="sftp_save_look">Impossible de confirmer le dernier enregistrement. Actualisez pour voir le fichier distant.</string>
+</resources>

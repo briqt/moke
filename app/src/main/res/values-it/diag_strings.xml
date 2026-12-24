@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="diag_title">Report di arresto</string>
+    <string name="diag_detail_title">Dettagli del report</string>
+    <string name="diag_subtitle_empty">Nessun record</string>
+    <string name="diag_subtitle_count">%1$d recenti</string>
+    <string name="diag_empty_title">Nessun report di arresto</string>
+    <string name="diag_empty_body">Se l’app si chiude in modo imprevisto, un report di arresto viene salvato su questo dispositivo. Nulla viene inviato automaticamente.</string>
+    <string name="diag_privacy_note">Host, indirizzi, credenziali e contenuti del terminale sono stati rimossi. Nulla viene inviato automaticamente.</string>
+    <string name="diag_privacy_note_offline">Host, indirizzi, credenziali e contenuti del terminale sono stati rimossi. I report restano su questo dispositivo.</string>
+    <string name="diag_crash_title">Moke Terminal si è chiuso in modo imprevisto</string>
+    <string name="diag_crash_subtitle">Host, indirizzi, chiavi e contenuti del terminale sono stati rimossi. Nulla viene inviato automaticamente. Trovi questo report in Impostazioni → Informazioni → Report di arresto.</string>
+    <string name="diag_crash_subtitle_offline">Host, indirizzi, chiavi e contenuti del terminale sono stati rimossi. Il report resta su questo dispositivo. Lo trovi in Impostazioni → Informazioni → Report di arresto.</string>
+    <string name="diag_report_missing">Nessun report da mostrare.</string>
+    <string name="diag_send_report">Invia report di arresto</string>
+    <string name="diag_sending">Invio…</string>
+    <string name="diag_sent">Inviato</string>
+    <string name="diag_send_retry">Riprova l’invio</string>
+    <string name="diag_report_id_card">ID report: %1$s · Tocca per copiare</string>
+    <string name="diag_id_copied">ID report copiato</string>
+    <string name="diag_send_rate_limited">Troppi report inviati di recente. Riprova più tardi.</string>
+    <string name="diag_send_failed">Invio non riuscito: %1$s\nCopia il report o apri una GitHub Issue.</string>
+    <string name="diag_copy">Copia</string>
+    <string name="diag_copied">Report copiato</string>
+    <string name="diag_github_issue">GitHub Issue</string>
+    <string name="diag_restart">Riavvia</string>
+    <string name="diag_clear_all">Cancella</string>
+    <string name="diag_clear_confirm_title">Cancellare tutti i report di arresto?</string>
+    <string name="diag_clear_confirm_body">Tutti i report di arresto su questo dispositivo verranno eliminati. Questa azione non può essere annullata.</string>
+    <string name="diag_exit_prompt_title">Moke Terminal si è chiuso in modo imprevisto l’ultima volta</string>
+    <string name="diag_exit_prompt_body">Un report di arresto è stato salvato su questo dispositivo. Nulla è stato inviato. Lo trovi in Impostazioni → Informazioni → Report di arresto.</string>
+    <string name="diag_exit_prompt_view">Esamina report</string>
+    <string name="diag_exit_prompt_dismiss">Chiudi</string>
+    <string name="diag_kind_uncaught">Arresto anomalo</string>
+    <string name="diag_kind_oom">Memoria esaurita</string>
+    <string name="diag_kind_native">Arresto nativo</string>
+    <string name="diag_kind_anr">Non risponde</string>
+    <string name="diag_kind_lmk">Chiusa dal sistema</string>
+</resources>

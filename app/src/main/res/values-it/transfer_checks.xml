@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="transfer_unverified">Impossibile verificare questo file. Selezionalo di nuovo.</string>
+    <string name="transfer_length_mismatch">Dimensione file non corrispondente. Attesi %1$d byte, trovati %2$d.</string>
+    <string name="transfer_length_grew">Dimensione file non corrispondente. Attesi %1$d byte, trovati almeno %2$d.</string>
+    <string name="transfer_check_failed">Impossibile riprendere il trasferimento. Deve ripartire dall’inizio.</string>
+    <string name="transfer_partial">Trasferimento non riuscito. Il file di destinazione potrebbe essere incompleto.</string>
+    <string name="transfer_unknown">Impossibile confermare la scrittura completa del file. Controlla il file di destinazione.</string>
+    <string name="transfer_other_server">La chiave dell’host del server differisce da quella registrata per questo trasferimento; potrebbe essere un altro server. Nessun file è stato letto o scritto. Aggiorna l’elenco e seleziona di nuovo il file.</string>
+    <string name="transfer_other_folder">La cartella di caricamento è stata spostata o punta altrove; caricamento interrotto. Aggiorna l’elenco e seleziona di nuovo il file.</string>
+    <string name="transfer_restart">Riavvia trasferimento</string>
+    <string name="transfer_restart_upload">Ricominciare? Il file remoto verrà sovrascritto se esiste.</string>
+    <string name="transfer_restart_download">Scaricare di nuovo in un nuovo file? Quello esistente verrà conservato.</string>
+    <string name="transfer_remove">Rimuovi trasferimento</string>
+    <string name="transfer_remove_delete">Anche il file incompleto verrà eliminato. Questa azione non può essere annullata.</string>
+    <string name="transfer_remove_keep">Il file incompleto resta nella sua cartella.</string>
+    <string name="transfer_discard_kept">Il file è stato modificato dopo l’interruzione del download ed è stato conservato in Download.</string>
+    <string name="transfer_discard_failed">Impossibile eliminare il file incompleto. Il trasferimento è stato mantenuto.</string>
+    <string name="transfer_store_read">Impossibile leggere la cronologia trasferimenti.</string>
+    <string name="transfer_store_write">Avanzamento trasferimento non salvato. Nuovo tentativo.</string>
+    <string name="transfer_source_changed">Il file sorgente è cambiato. Selezionalo di nuovo.</string>
+    <string name="transfer_store_skipped">Record di trasferimento danneggiati saltati: %1$d.</string>
+    <string name="transfer_store_reset">Cronologia trasferimenti danneggiata. È stato creato un backup ed è stata azzerata.</string>
+</resources>

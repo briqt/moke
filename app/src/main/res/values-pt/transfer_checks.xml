@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="transfer_unverified">Não foi possível verificar este arquivo. Selecione novamente.</string>
+    <string name="transfer_length_mismatch">O tamanho do arquivo não confere. Esperados %1$d bytes, encontrados %2$d.</string>
+    <string name="transfer_length_grew">O tamanho do arquivo não confere. Esperados %1$d bytes, encontrados pelo menos %2$d.</string>
+    <string name="transfer_check_failed">Não foi possível retomar a transferência. É preciso recomeçar.</string>
+    <string name="transfer_partial">Falha na transferência. O arquivo de destino pode estar incompleto.</string>
+    <string name="transfer_unknown">Não foi possível confirmar se o arquivo foi gravado por completo. Verifique o arquivo de destino.</string>
+    <string name="transfer_other_server">A chave do host do servidor difere da registrada para esta transferência, então pode ser outro servidor. Nenhum arquivo foi lido ou gravado. Atualize a lista e selecione o arquivo novamente.</string>
+    <string name="transfer_other_folder">A pasta de envio foi movida ou agora leva a outro local, então o envio parou. Atualize a lista de arquivos e selecione o arquivo novamente.</string>
+    <string name="transfer_restart">Reiniciar transferência</string>
+    <string name="transfer_restart_upload">Recomeçar? O arquivo remoto será sobrescrito se existir.</string>
+    <string name="transfer_restart_download">Baixar novamente em um novo arquivo? O existente será mantido.</string>
+    <string name="transfer_remove">Remover transferência</string>
+    <string name="transfer_remove_delete">O arquivo incompleto também será excluído. Esta ação não pode ser desfeita.</string>
+    <string name="transfer_remove_keep">O arquivo incompleto permanece na pasta.</string>
+    <string name="transfer_discard_kept">O arquivo foi alterado após a interrupção do download, então foi mantido em Downloads.</string>
+    <string name="transfer_discard_failed">Não foi possível excluir o arquivo incompleto. A transferência foi mantida.</string>
+    <string name="transfer_store_read">Não foi possível ler o histórico de transferências.</string>
+    <string name="transfer_store_write">Progresso da transferência não salvo. Tentando novamente.</string>
+    <string name="transfer_source_changed">O arquivo de origem mudou. Selecione novamente.</string>
+    <string name="transfer_store_skipped">Registros de transferência corrompidos ignorados: %1$d.</string>
+    <string name="transfer_store_reset">O histórico de transferências estava corrompido. Foi salvo como backup e redefinido.</string>
+</resources>

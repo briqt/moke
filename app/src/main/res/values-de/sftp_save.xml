@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sftp_save_missing">Der Server meldete Folgendes nicht: %1$s. Speichern ist nicht sicher.</string>
+    <string name="sftp_save_separator">", "</string>
+    <string name="sftp_save_size">Dateigröße</string>
+    <string name="sftp_save_mtime">Änderungszeit</string>
+    <string name="sftp_save_mode">Dateityp und Berechtigungen</string>
+    <string name="sftp_save_invalid">Es konnte nicht bestätigt werden, dass dies eine reguläre Datei ist.</string>
+    <string name="sftp_save_denied">Zugriff verweigert. Datei nicht gespeichert.</string>
+    <string name="sftp_save_owner">Diese Datei gehört einem anderen Benutzer oder einer anderen Gruppe; Speichern würde die Zugriffsrechte ändern. Ein schreibberechtigtes Konto verwenden.</string>
+    <string name="sftp_save_permissions">Dateiberechtigungen konnten nicht geprüft werden. Datei nicht gespeichert.</string>
+    <string name="sftp_save_failed">Datei nicht gespeichert. Verbindung prüfen und erneut versuchen.</string>
+    <string name="sftp_save_verify">Entfernte Datei konnte nicht geprüft werden. Datei nicht gespeichert.</string>
+    <string name="sftp_save_replace">Entfernte Datei konnte nicht ersetzt werden.</string>
+    <string name="sftp_save_residue">Auf dem Server könnte eine temporäre Datei zurückbleiben.</string>
+    <string name="sftp_save_refresh">Gespeichert. Vor erneutem Bearbeiten aktualisieren.</string>
+    <string name="sftp_save_partial">Die entfernte Datei ist möglicherweise leer oder unvollständig. Erneutes Speichern prüft sie zuerst.</string>
+    <string name="sftp_save_unknown">Der Server hat das Speichern nicht bestätigt; die Datei wurde möglicherweise geschrieben oder nicht. Erneutes Speichern prüft sie zuerst.</string>
+    <string name="sftp_save_check">Entfernte Datei prüfen</string>
+    <string name="sftp_save_unanswered">Der Server hat das letzte Speichern nicht bestätigt.</string>
+    <string name="sftp_save_unread">Das letzte Speichern wurde geschrieben, die Datei konnte aber nicht zurückgelesen werden.</string>
+    <string name="sftp_save_matches_draft">Die entfernte Datei entspricht dem Entwurf. Zum Bestätigen erneut schreiben.</string>
+    <string name="sftp_save_matches_sent">Die entfernte Datei entspricht dem letzten Speichern. Mit dem aktuellen Entwurf überschreiben?</string>
+    <string name="sftp_save_matches_neither">Die entfernte Datei entspricht weder dem letzten Speichern noch dem Entwurf. Sie wurde möglicherweise anderweitig geändert. Mit dem Entwurf überschreiben?</string>
+    <string name="sftp_save_not_compared">Entfernte Datei konnte nicht verglichen werden. Mit dem Entwurf überschreiben?</string>
+    <string name="sftp_save_rewrite">Erneut schreiben</string>
+    <string name="sftp_save_late">Das letzte Speichern könnte noch verzögert geschrieben werden und diese Datei überschreiben. Datei nach dem Speichern erneut prüfen.</string>
+    <string name="sftp_save_missing_prompt">Die entfernte Datei existiert nicht mehr. Neu erstellen?</string>
+    <string name="sftp_save_recreate">Neu erstellen</string>
+    <string name="sftp_save_link">Datei überschreiben, auf die dieser Link jetzt zeigt?</string>
+    <string name="sftp_save_elsewhere">Der Pfad führt nun in einen anderen Ordner; dies ist möglicherweise nicht die geöffnete Datei. Mit dem Entwurf überschreiben?</string>
+    <string name="sftp_save_elsewhere_link">Der Pfad führt nun in einen anderen Ordner, in dem dieser Name ein symbolischer Link ist. Zieldatei mit dem Entwurf überschreiben?</string>
+    <string name="sftp_save_elsewhere_missing">Der Pfad führt nun in einen anderen Ordner, in dem diese Datei fehlt. Dort erstellen?</string>
+    <string name="sftp_save_again">Nicht gespeichert. Erneut speichern, um die entfernte Datei zu prüfen.</string>
+    <string name="sftp_save_ahead">Eine frühere Version wurde gespeichert, spätere Änderungen jedoch nicht. Erneutes Speichern prüft die Datei zuerst.</string>
+    <string name="sftp_save_stopped">Nicht gespeichert. %1$s</string>
+    <string name="sftp_save_other_target">Verbindungseinstellungen dieses Hosts wurden nach dem Öffnen geändert oder entfernt; der Entwurf kann nicht am ursprünglichen Ort gespeichert werden. Benötigtes kopieren und Datei erneut öffnen.</string>
+    <string name="sftp_save_other_key">Der Host-Schlüssel weicht von dem beim Öffnen der Datei ab; dies könnte ein anderer Server sein. Benötigtes kopieren und Datei erneut öffnen.</string>
+    <string name="sftp_save_answer_stale">Entwurf oder Verbindung haben sich nach der Bestätigung geändert. Erneut speichern.</string>
+    <string name="sftp_save_unchecked">%1$s Die entfernte Datei konnte diesmal nicht geprüft werden. %2$s</string>
+    <string name="sftp_save_unwritten">%1$s Diesmal wurde nichts geschrieben. %2$s</string>
+    <string name="sftp_save_recheck">%1$s Erneut auf Speichern tippen, um die Datei zu prüfen.</string>
+    <string name="sftp_save_retry">Nicht gespeichert. Erneut auf Speichern tippen.</string>
+    <string name="sftp_save_look">Das letzte Speichern konnte nicht bestätigt werden. Aktualisieren, um die entfernte Datei zu sehen.</string>
+</resources>

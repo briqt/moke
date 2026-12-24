@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="transfer_unverified">Impossible de vérifier ce fichier. Sélectionnez-le à nouveau.</string>
+    <string name="transfer_length_mismatch">La taille du fichier ne correspond pas. Attendu %1$d octets, trouvé %2$d.</string>
+    <string name="transfer_length_grew">La taille du fichier ne correspond pas. Attendu %1$d octets, trouvé au moins %2$d.</string>
+    <string name="transfer_check_failed">Impossible de reprendre le transfert. Il doit recommencer.</string>
+    <string name="transfer_partial">Échec du transfert. Le fichier de destination est peut-être incomplet.</string>
+    <string name="transfer_unknown">Impossible de confirmer l’écriture complète du fichier. Vérifiez le fichier de destination.</string>
+    <string name="transfer_other_server">La clé d’hôte du serveur diffère de celle enregistrée pour ce transfert ; il s’agit peut-être d’un autre serveur. Aucun fichier n’a été lu ni écrit. Actualisez la liste puis resélectionnez le fichier.</string>
+    <string name="transfer_other_folder">Le dossier de téléversement a été déplacé ou mène ailleurs ; le téléversement s’est arrêté. Actualisez la liste puis resélectionnez le fichier.</string>
+    <string name="transfer_restart">Relancer le transfert</string>
+    <string name="transfer_restart_upload">Recommencer ? Le fichier distant sera écrasé s’il existe.</string>
+    <string name="transfer_restart_download">Télécharger dans un nouveau fichier ? L’existant est conservé.</string>
+    <string name="transfer_remove">Retirer le transfert</string>
+    <string name="transfer_remove_delete">Le fichier incomplet est aussi supprimé. Cette action est irréversible.</string>
+    <string name="transfer_remove_keep">Le fichier incomplet reste dans son dossier.</string>
+    <string name="transfer_discard_kept">Le fichier a été modifié après l’arrêt du téléchargement ; il a été conservé dans Téléchargements.</string>
+    <string name="transfer_discard_failed">Impossible de supprimer le fichier incomplet. Le transfert a été conservé.</string>
+    <string name="transfer_store_read">Impossible de lire l’historique des transferts.</string>
+    <string name="transfer_store_write">Progression non enregistrée. Nouvelle tentative.</string>
+    <string name="transfer_source_changed">Le fichier source a changé. Sélectionnez-le à nouveau.</string>
+    <string name="transfer_store_skipped">Enregistrements de transfert endommagés ignorés : %1$d.</string>
+    <string name="transfer_store_reset">L’historique des transferts était endommagé. Il a été sauvegardé et réinitialisé.</string>
+</resources>

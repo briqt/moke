@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="menu_keys">Kunci SSH</string>
+    <string name="menu_keys_empty">Buat atau impor kunci</string>
+    <plurals name="menu_keys_summary">
+        <item quantity="other">%1$d kunci</item>
+    </plurals>
+    <string name="keys_loading">Memuat kunci tersimpan…</string>
+    <string name="keys_unreadable">Tidak dapat membaca kunci tersimpan. Data yang tersimpan tetap dipertahankan.</string>
+    <string name="route_unreadable_keys">Tidak dapat membaca kunci tersimpan. Data yang tersimpan tetap dipertahankan. Coba lagi.</string>
+    <string name="route_missing_key">Kunci SSH host ini telah dihapus. Edit host untuk memilih yang lain.</string>
+    <string name="route_missing_jump_key">Kunci SSH host perantara telah dihapus. Edit host perantara untuk memilih yang lain.</string>
+    <string name="badge_key_deleted">Kunci dihapus</string>
+    <string name="keys_empty_title">Belum ada kunci SSH</string>
+    <string name="keys_empty_hint">Buat atau impor kunci, lalu gunakan dengan host mana pun.</string>
+    <string name="key_action_generate">Buat kunci baru</string>
+    <string name="key_action_import">Impor kunci yang ada</string>
+    <string name="key_copy_public">Salin kunci publik</string>
+    <string name="key_public_copied">Kunci publik disalin</string>
+    <plurals name="key_used_by_hosts">
+        <item quantity="other">%1$d host</item>
+    </plurals>
+    <string name="key_generate_title">Buat kunci</string>
+    <string name="key_import_title">Impor kunci</string>
+    <string name="key_edit_title">Edit kunci</string>
+    <string name="key_generating">Membuat…</string>
+    <string name="key_algorithm">Algoritme</string>
+    <string name="key_name_generate_hint">Kosongkan untuk memakai %1$s</string>
+    <string name="key_name_import_hint">Kosongkan untuk memakai komentar atau algoritme kunci</string>
+    <string name="key_name_duplicate">Kunci dengan nama ini sudah ada.</string>
+    <string name="key_passphrase_optional">Frasa sandi (opsional)</string>
+    <string name="field_key_passphrase">Frasa sandi</string>
+    <string name="key_import_file">Impor dari file</string>
+    <string name="key_private_pem_hint">OpenSSH, PEM / PKCS#8, atau PPK (.ppk)</string>
+    <string name="form_private_key_invalid">Kunci privat ini tidak dikenali atau formatnya tidak didukung.</string>
+    <string name="form_key_passphrase_required">Kunci ini terenkripsi. Masukkan frasa sandinya.</string>
+    <string name="form_key_passphrase_wrong">Frasa sandi salah atau kunci rusak.</string>
+    <string name="key_file_empty">File yang dipilih kosong.</string>
+    <string name="key_file_too_large">File yang dipilih terlalu besar.</string>
+    <string name="key_file_read_failed">Tidak dapat membaca file yang dipilih.</string>
+    <string name="key_label_fingerprint">Sidik jari</string>
+    <string name="key_label_public">Kunci publik (authorized_keys)</string>
+    <string name="key_public_unavailable">Kunci publik tidak tersedia untuk kunci ini.</string>
+    <string name="key_legacy_passphrase_hint">Kunci ini terenkripsi. Masukkan frasa sandinya lalu simpan untuk menampilkan kunci publik dan sidik jari.</string>
+    <string name="key_replace_private">Ganti kunci privat</string>
+    <string name="key_cancel_replace">Batalkan penggantian</string>
+    <string name="key_delete">Hapus kunci</string>
+    <string name="key_delete_title">Hapus “%1$s”?</string>
+    <plurals name="key_delete_hosts">
+        <item quantity="other">Koneksi ke %1$d host memakai kunci ini. Setelah dihapus, ubah kunci di host tersebut atau host perantaranya.</item>
+    </plurals>
+    <string name="key_select_placeholder">Pilih kunci</string>
+    <string name="key_new_generate_item">Buat kunci baru…</string>
+    <string name="key_new_import_item">Impor kunci yang ada…</string>
+    <string name="key_missing_error">Kunci yang dipilih telah dihapus. Pilih yang lain.</string>
+    <string name="form_key_required">Pilih kunci SSH.</string>
+</resources>

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="transfer_unverified">No se pudo comprobar este archivo. Selecciónalo de nuevo.</string>
+    <string name="transfer_length_mismatch">El tamaño del archivo no coincide. Se esperaban %1$d bytes, se encontraron %2$d.</string>
+    <string name="transfer_length_grew">El tamaño del archivo no coincide. Se esperaban %1$d bytes, se encontraron al menos %2$d.</string>
+    <string name="transfer_check_failed">No se pudo reanudar la transferencia. Debe empezar de nuevo.</string>
+    <string name="transfer_partial">Error de transferencia. El archivo de destino puede estar incompleto.</string>
+    <string name="transfer_unknown">No se pudo confirmar que el archivo se escribiera por completo. Comprueba el archivo de destino.</string>
+    <string name="transfer_other_server">La clave del host del servidor difiere de la registrada para esta transferencia, por lo que puede ser otro servidor. No se leyó ni escribió ningún archivo. Actualiza la lista de archivos y vuelve a seleccionar el archivo.</string>
+    <string name="transfer_other_folder">La carpeta de subida se movió o ahora apunta a otro lugar, así que la subida se detuvo. Actualiza la lista de archivos y vuelve a seleccionar el archivo.</string>
+    <string name="transfer_restart">Reiniciar transferencia</string>
+    <string name="transfer_restart_upload">¿Empezar de nuevo? El archivo remoto se sobrescribirá si existe.</string>
+    <string name="transfer_restart_download">¿Descargar de nuevo en un archivo nuevo? El existente se conserva.</string>
+    <string name="transfer_remove">Quitar transferencia</string>
+    <string name="transfer_remove_delete">También se eliminará el archivo incompleto. Esta acción no se puede deshacer.</string>
+    <string name="transfer_remove_keep">El archivo incompleto permanece en su carpeta.</string>
+    <string name="transfer_discard_kept">El archivo cambió tras detenerse la descarga, así que se conservó en Descargas.</string>
+    <string name="transfer_discard_failed">No se pudo eliminar el archivo incompleto. Se conservó la transferencia.</string>
+    <string name="transfer_store_read">No se pudo leer el historial de transferencias.</string>
+    <string name="transfer_store_write">Progreso de transferencia no guardado. Reintentando.</string>
+    <string name="transfer_source_changed">El archivo de origen cambió. Selecciónalo de nuevo.</string>
+    <string name="transfer_store_skipped">Registros de transferencia dañados omitidos: %1$d.</string>
+    <string name="transfer_store_reset">El historial de transferencias estaba dañado. Se respaldó y restableció.</string>
+</resources>

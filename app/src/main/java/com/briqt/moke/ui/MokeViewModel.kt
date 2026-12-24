@@ -107,6 +107,8 @@ private const val PREFLIGHT_WAIT_MS = 3_000L
 
 class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
+    /** Here so that the user stays where they are when the window is built anew, as after choosing another language. */
+    internal val navigator = Navigator()
     private val application = app as MokeApplication
     private val storeMutex = application.storeMutex
     private val writes = application.kernelStores

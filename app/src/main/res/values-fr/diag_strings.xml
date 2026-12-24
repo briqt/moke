@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="diag_title">Rapports de plantage</string>
+    <string name="diag_detail_title">Détails du rapport</string>
+    <string name="diag_subtitle_empty">Aucun rapport</string>
+    <string name="diag_subtitle_count">%1$d récents</string>
+    <string name="diag_empty_title">Aucun rapport de plantage</string>
+    <string name="diag_empty_body">Si l’app se ferme de manière inattendue, un rapport de plantage est enregistré sur cet appareil. Rien n’est envoyé automatiquement.</string>
+    <string name="diag_privacy_note">Les hôtes, adresses, identifiants et contenu du terminal ont été retirés. Rien n’est envoyé automatiquement.</string>
+    <string name="diag_privacy_note_offline">Les hôtes, adresses, identifiants et contenu du terminal ont été retirés. Les rapports restent sur cet appareil.</string>
+    <string name="diag_crash_title">Moke Terminal s’est fermé de manière inattendue</string>
+    <string name="diag_crash_subtitle">Les hôtes, adresses, clés et contenu du terminal ont été retirés. Rien n’est envoyé automatiquement. Vous retrouverez ce rapport dans Paramètres → À propos → Rapports de plantage.</string>
+    <string name="diag_crash_subtitle_offline">Les hôtes, adresses, clés et contenu du terminal ont été retirés. Le rapport reste sur cet appareil. Vous le retrouverez dans Paramètres → À propos → Rapports de plantage.</string>
+    <string name="diag_report_missing">Aucun rapport à afficher.</string>
+    <string name="diag_send_report">Envoyer le rapport</string>
+    <string name="diag_sending">Envoi…</string>
+    <string name="diag_sent">Envoyé</string>
+    <string name="diag_send_retry">Réessayer l’envoi</string>
+    <string name="diag_report_id_card">ID du rapport : %1$s · Appuyez pour copier</string>
+    <string name="diag_id_copied">ID du rapport copié</string>
+    <string name="diag_send_rate_limited">Trop de rapports ont été envoyés récemment. Réessayez plus tard.</string>
+    <string name="diag_send_failed">Échec de l’envoi : %1$s\nCopiez le rapport ou ouvrez une GitHub Issue.</string>
+    <string name="diag_copy">Copier</string>
+    <string name="diag_copied">Rapport copié</string>
+    <string name="diag_github_issue">GitHub Issue</string>
+    <string name="diag_restart">Redémarrer</string>
+    <string name="diag_clear_all">Effacer</string>
+    <string name="diag_clear_confirm_title">Effacer tous les rapports de plantage ?</string>
+    <string name="diag_clear_confirm_body">Tous les rapports de plantage sur cet appareil seront supprimés. Cette action est irréversible.</string>
+    <string name="diag_exit_prompt_title">Fermeture inattendue de Moke Terminal la dernière fois</string>
+    <string name="diag_exit_prompt_body">Un rapport de plantage a été enregistré sur cet appareil. Rien n’a été envoyé. Vous le retrouverez dans Paramètres → À propos → Rapports de plantage.</string>
+    <string name="diag_exit_prompt_view">Voir le rapport</string>
+    <string name="diag_exit_prompt_dismiss">Ignorer</string>
+    <string name="diag_kind_uncaught">Plantage</string>
+    <string name="diag_kind_oom">Mémoire insuffisante</string>
+    <string name="diag_kind_native">Plantage natif</string>
+    <string name="diag_kind_anr">Ne répond pas</string>
+    <string name="diag_kind_lmk">Fermée par le système</string>
+</resources>

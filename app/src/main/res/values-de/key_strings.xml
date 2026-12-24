@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="menu_keys">SSH-Schlüssel</string>
+    <string name="menu_keys_empty">Schlüssel erstellen oder importieren</string>
+    <plurals name="menu_keys_summary">
+        <item quantity="one">%1$d Schlüssel</item>
+        <item quantity="other">%1$d Schlüssel</item>
+    </plurals>
+    <string name="keys_loading">Gespeicherte Schlüssel werden geladen…</string>
+    <string name="keys_unreadable">Gespeicherte Schlüssel konnten nicht gelesen werden. Vorhandene Daten wurden behalten.</string>
+    <string name="route_unreadable_keys">Gespeicherte Schlüssel konnten nicht gelesen werden. Vorhandene Daten wurden behalten. Erneut versuchen.</string>
+    <string name="route_missing_key">Der SSH-Schlüssel dieses Hosts wurde gelöscht. Host bearbeiten, um einen anderen zu wählen.</string>
+    <string name="route_missing_jump_key">Der SSH-Schlüssel des Jump-Hosts wurde gelöscht. Jump-Host bearbeiten, um einen anderen zu wählen.</string>
+    <string name="badge_key_deleted">Schlüssel gelöscht</string>
+    <string name="keys_empty_title">Keine SSH-Schlüssel</string>
+    <string name="keys_empty_hint">Schlüssel erstellen oder importieren und für beliebige Hosts nutzen.</string>
+    <string name="key_action_generate">Neuen Schlüssel erstellen</string>
+    <string name="key_action_import">Schlüssel importieren</string>
+    <string name="key_copy_public">Öffentlichen Schlüssel kopieren</string>
+    <string name="key_public_copied">Öffentlicher Schlüssel kopiert</string>
+    <plurals name="key_used_by_hosts">
+        <item quantity="one">%1$d Host</item>
+        <item quantity="other">%1$d Hosts</item>
+    </plurals>
+    <string name="key_generate_title">Schlüssel erstellen</string>
+    <string name="key_import_title">Schlüssel importieren</string>
+    <string name="key_edit_title">Schlüssel bearbeiten</string>
+    <string name="key_generating">Wird erstellt…</string>
+    <string name="key_algorithm">Algorithmus</string>
+    <string name="key_name_generate_hint">Leer lassen für %1$s</string>
+    <string name="key_name_import_hint">Leer lassen für Kommentar oder Algorithmus</string>
+    <string name="key_name_duplicate">Ein Schlüssel mit diesem Namen existiert bereits.</string>
+    <string name="key_passphrase_optional">Passphrase (optional)</string>
+    <string name="field_key_passphrase">Passphrase</string>
+    <string name="key_import_file">Aus Datei importieren</string>
+    <string name="key_private_pem_hint">OpenSSH, PEM / PKCS#8 oder PPK (.ppk)</string>
+    <string name="form_private_key_invalid">Dieser private Schlüssel wird nicht erkannt oder das Format wird nicht unterstützt.</string>
+    <string name="form_key_passphrase_required">Dieser Schlüssel ist verschlüsselt. Passphrase eingeben.</string>
+    <string name="form_key_passphrase_wrong">Falsche Passphrase oder Schlüssel beschädigt.</string>
+    <string name="key_file_empty">Die gewählte Datei ist leer.</string>
+    <string name="key_file_too_large">Die gewählte Datei ist zu groß.</string>
+    <string name="key_file_read_failed">Ausgewählte Datei konnte nicht gelesen werden.</string>
+    <string name="key_label_fingerprint">Fingerabdruck</string>
+    <string name="key_label_public">Öffentlicher Schlüssel (authorized_keys)</string>
+    <string name="key_public_unavailable">Für diesen Schlüssel ist kein öffentlicher Schlüssel verfügbar.</string>
+    <string name="key_legacy_passphrase_hint">Dieser Schlüssel ist verschlüsselt. Passphrase eingeben und speichern, um öffentlichen Schlüssel und Fingerabdruck anzuzeigen.</string>
+    <string name="key_replace_private">Privaten Schlüssel ersetzen</string>
+    <string name="key_cancel_replace">Ersetzen abbrechen</string>
+    <string name="key_delete">Schlüssel löschen</string>
+    <string name="key_delete_title">„%1$s“ löschen?</string>
+    <plurals name="key_delete_hosts">
+        <item quantity="one">Verbindungen zu %1$d Host nutzen diesen Schlüssel. Nach dem Löschen den Schlüssel dieses Hosts oder seines Jump-Hosts ändern.</item>
+        <item quantity="other">Verbindungen zu %1$d Hosts nutzen diesen Schlüssel. Nach dem Löschen den Schlüssel dieser Hosts oder ihrer Jump-Hosts ändern.</item>
+    </plurals>
+    <string name="key_select_placeholder">Schlüssel wählen</string>
+    <string name="key_new_generate_item">Neuen Schlüssel erstellen…</string>
+    <string name="key_new_import_item">Schlüssel importieren…</string>
+    <string name="key_missing_error">Der gewählte Schlüssel wurde gelöscht. Einen anderen wählen.</string>
+    <string name="form_key_required">SSH-Schlüssel auswählen.</string>
+</resources>

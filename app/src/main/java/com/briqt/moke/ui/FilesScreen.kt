@@ -437,7 +437,7 @@ fun FilesScreen(
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
             if (form != FilesForm.PANEL) {
-                Crumbs(path = state.path, onNavigate = { onNavigate(it, origin) })
+                EntryItem(form) { Crumbs(path = state.path, onNavigate = { onNavigate(it, origin) }) }
                 HorizontalDivider()
             }
             if (filterOpen) {
@@ -945,37 +945,34 @@ private fun EntryItem(form: FilesForm, content: @Composable () -> Unit) {
 @Composable
 private fun Crumbs(path: String, onNavigate: (String) -> Unit) {
     if (path.isBlank()) return
-    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-        Row(
-            modifier = Modifier
-                .widthIn(max = MokeDimens.contentMaxWidth)
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(start = 18.dp, end = 12.dp, top = 4.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            RemotePath.crumbs(path).forEachIndexed { i, (label, target) ->
-                if (i > 1) {
-                    Text(
-                        "/",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 2.dp),
-                    )
-                }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(start = 18.dp, end = 12.dp, top = 4.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RemotePath.crumbs(path).forEachIndexed { i, (label, target) ->
+            if (i > 1) {
                 Text(
-                    label,
+                    "/",
                     style = MaterialTheme.typography.bodySmall,
-                    fontFamily = MokeMono,
-                    // 当前目录用正文墨色加粗，可点的上级目录用说明字色。
-                    color = if (target == path) MaterialTheme.colorScheme.onSurface
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = if (target == path) FontWeight.SemiBold else FontWeight.Normal,
-                    modifier = Modifier
-                        .clickable(enabled = target != path) { onNavigate(target) }
-                        .padding(vertical = 4.dp, horizontal = 2.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 2.dp),
                 )
             }
+            Text(
+                label,
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = MokeMono,
+                // 当前目录用正文墨色加粗，可点的上级目录用说明字色。
+                color = if (target == path) MaterialTheme.colorScheme.onSurface
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = if (target == path) FontWeight.SemiBold else FontWeight.Normal,
+                modifier = Modifier
+                    .clickable(enabled = target != path) { onNavigate(target) }
+                    .padding(vertical = 4.dp, horizontal = 2.dp),
+            )
         }
     }
 }

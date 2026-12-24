@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="terminal_input">Entrada</string>
+    <string name="scroll_temporary">Somente nesta conexão. Volta ao automático ao digitar ou sair.</string>
+    <string name="scroll_wheel_description">Envia eventos da roda do mouse ao programa remoto.</string>
+    <string name="scroll_arrows_description">Envia teclas de seta. Pode mover o cursor, alterar seleções ou acessar o histórico.</string>
+    <string name="scroll_temporary_wheel">Roda</string>
+    <string name="scroll_temporary_arrows">Setas</string>
+    <string name="scroll_reset_automatic">Voltar ao automático</string>
+</resources>

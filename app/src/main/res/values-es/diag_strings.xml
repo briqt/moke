@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="diag_title">Informes de fallos</string>
+    <string name="diag_detail_title">Detalles del informe</string>
+    <string name="diag_subtitle_empty">Sin registros</string>
+    <string name="diag_subtitle_count">%1$d recientes</string>
+    <string name="diag_empty_title">Sin informes de fallos</string>
+    <string name="diag_empty_body">Si la app se cierra de forma inesperada, se guarda un informe de fallo en este dispositivo. Nada se envía automáticamente.</string>
+    <string name="diag_privacy_note">Se han quitado hosts, direcciones, credenciales y contenido del terminal. Nada se envía automáticamente.</string>
+    <string name="diag_privacy_note_offline">Se han quitado hosts, direcciones, credenciales y contenido del terminal. Los informes permanecen en este dispositivo.</string>
+    <string name="diag_crash_title">Moke Terminal se cerró de forma inesperada</string>
+    <string name="diag_crash_subtitle">Se han quitado hosts, direcciones, claves y contenido del terminal. Nada se envía automáticamente. Puedes encontrar este informe después en Ajustes → Acerca de → Informes de fallos.</string>
+    <string name="diag_crash_subtitle_offline">Se han quitado hosts, direcciones, claves y contenido del terminal. El informe permanece en este dispositivo. Puedes encontrarlo después en Ajustes → Acerca de → Informes de fallos.</string>
+    <string name="diag_report_missing">No hay ningún informe para mostrar.</string>
+    <string name="diag_send_report">Enviar informe de fallo</string>
+    <string name="diag_sending">Enviando…</string>
+    <string name="diag_sent">Enviado</string>
+    <string name="diag_send_retry">Reintentar envío</string>
+    <string name="diag_report_id_card">ID del informe: %1$s · Toca para copiar</string>
+    <string name="diag_id_copied">ID del informe copiado</string>
+    <string name="diag_send_rate_limited">Se enviaron demasiados informes hace poco. Inténtalo más tarde.</string>
+    <string name="diag_send_failed">No se pudo enviar: %1$s\nCopia el informe o abre un GitHub Issue.</string>
+    <string name="diag_copy">Copiar</string>
+    <string name="diag_copied">Informe copiado</string>
+    <string name="diag_github_issue">GitHub Issue</string>
+    <string name="diag_restart">Reiniciar</string>
+    <string name="diag_clear_all">Borrar</string>
+    <string name="diag_clear_confirm_title">¿Borrar todos los informes de fallos?</string>
+    <string name="diag_clear_confirm_body">Se eliminarán todos los informes de fallos de este dispositivo. Esta acción no se puede deshacer.</string>
+    <string name="diag_exit_prompt_title">Moke Terminal se cerró de forma inesperada la última vez</string>
+    <string name="diag_exit_prompt_body">Se guardó un informe de fallo en este dispositivo. No se envió nada. Puedes encontrarlo después en Ajustes → Acerca de → Informes de fallos.</string>
+    <string name="diag_exit_prompt_view">Revisar informe</string>
+    <string name="diag_exit_prompt_dismiss">Descartar</string>
+    <string name="diag_kind_uncaught">Fallo</string>
+    <string name="diag_kind_oom">Sin memoria</string>
+    <string name="diag_kind_native">Fallo nativo</string>
+    <string name="diag_kind_anr">No responde</string>
+    <string name="diag_kind_lmk">Cerrada por el sistema</string>
+</resources>

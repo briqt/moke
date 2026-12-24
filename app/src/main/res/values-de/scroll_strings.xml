@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="terminal_input">Eingabe</string>
+    <string name="scroll_temporary">Nur für diese Verbindung. Wird beim Tippen oder Verlassen auf automatisch zurückgesetzt.</string>
+    <string name="scroll_wheel_description">Sendet Mausrad-Ereignisse an das entfernte Programm.</string>
+    <string name="scroll_arrows_description">Sendet Pfeiltasten. Kann den Cursor bewegen, Auswahlen ändern oder den Eingabeverlauf abrufen.</string>
+    <string name="scroll_temporary_wheel">Mausrad</string>
+    <string name="scroll_temporary_arrows">Pfeile</string>
+    <string name="scroll_reset_automatic">Auf automatisch zurücksetzen</string>
+</resources>

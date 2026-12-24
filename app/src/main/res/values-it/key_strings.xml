@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="menu_keys">Chiavi SSH</string>
+    <string name="menu_keys_empty">Genera o importa chiavi</string>
+    <plurals name="menu_keys_summary">
+        <item quantity="one">%1$d chiave</item>
+        <item quantity="many">%1$d chiavi</item>
+        <item quantity="other">%1$d chiavi</item>
+    </plurals>
+    <string name="keys_loading">Caricamento chiavi salvate…</string>
+    <string name="keys_unreadable">Impossibile leggere le chiavi salvate. I dati memorizzati sono stati conservati.</string>
+    <string name="route_unreadable_keys">Impossibile leggere le chiavi salvate. I dati memorizzati sono stati conservati. Riprova.</string>
+    <string name="route_missing_key">La chiave SSH di questo host è stata eliminata. Modifica l’host per sceglierne un’altra.</string>
+    <string name="route_missing_jump_key">La chiave SSH dell’host di salto è stata eliminata. Modifica l’host di salto per sceglierne un’altra.</string>
+    <string name="badge_key_deleted">Chiave eliminata</string>
+    <string name="keys_empty_title">Nessuna chiave SSH</string>
+    <string name="keys_empty_hint">Genera o importa una chiave e usala con qualsiasi host.</string>
+    <string name="key_action_generate">Genera nuova chiave</string>
+    <string name="key_action_import">Importa chiave esistente</string>
+    <string name="key_copy_public">Copia chiave pubblica</string>
+    <string name="key_public_copied">Chiave pubblica copiata</string>
+    <plurals name="key_used_by_hosts">
+        <item quantity="one">%1$d host</item>
+        <item quantity="many">%1$d host</item>
+        <item quantity="other">%1$d host</item>
+    </plurals>
+    <string name="key_generate_title">Genera chiave</string>
+    <string name="key_import_title">Importa chiave</string>
+    <string name="key_edit_title">Modifica chiave</string>
+    <string name="key_generating">Generazione…</string>
+    <string name="key_algorithm">Algoritmo</string>
+    <string name="key_name_generate_hint">Lascia vuoto per usare %1$s</string>
+    <string name="key_name_import_hint">Lascia vuoto per usare il commento o l’algoritmo</string>
+    <string name="key_name_duplicate">Esiste già una chiave con questo nome.</string>
+    <string name="key_passphrase_optional">Passphrase (facoltativa)</string>
+    <string name="field_key_passphrase">Passphrase</string>
+    <string name="key_import_file">Importa da file</string>
+    <string name="key_private_pem_hint">OpenSSH, PEM / PKCS#8 o PPK (.ppk)</string>
+    <string name="form_private_key_invalid">Questa chiave privata non è riconosciuta o il formato non è supportato.</string>
+    <string name="form_key_passphrase_required">Questa chiave è cifrata. Inserisci la passphrase.</string>
+    <string name="form_key_passphrase_wrong">Passphrase errata o chiave danneggiata.</string>
+    <string name="key_file_empty">Il file selezionato è vuoto.</string>
+    <string name="key_file_too_large">Il file selezionato è troppo grande.</string>
+    <string name="key_file_read_failed">Impossibile leggere il file selezionato.</string>
+    <string name="key_label_fingerprint">Impronta</string>
+    <string name="key_label_public">Chiave pubblica (authorized_keys)</string>
+    <string name="key_public_unavailable">La chiave pubblica non è disponibile per questa chiave.</string>
+    <string name="key_legacy_passphrase_hint">Questa chiave è cifrata. Inserisci la passphrase e salva per mostrare chiave pubblica e impronta.</string>
+    <string name="key_replace_private">Sostituisci chiave privata</string>
+    <string name="key_cancel_replace">Annulla sostituzione</string>
+    <string name="key_delete">Elimina chiave</string>
+    <string name="key_delete_title">Eliminare «%1$s»?</string>
+    <plurals name="key_delete_hosts">
+        <item quantity="one">Le connessioni a %1$d host usano questa chiave. Dopo l’eliminazione, cambia la chiave su quell’host o sul suo host di salto.</item>
+        <item quantity="many">Le connessioni a %1$d host usano questa chiave. Dopo l’eliminazione, cambia la chiave su quegli host o sui loro host di salto.</item>
+        <item quantity="other">Le connessioni a %1$d host usano questa chiave. Dopo l’eliminazione, cambia la chiave su quegli host o sui loro host di salto.</item>
+    </plurals>
+    <string name="key_select_placeholder">Seleziona chiave</string>
+    <string name="key_new_generate_item">Genera nuova chiave…</string>
+    <string name="key_new_import_item">Importa chiave esistente…</string>
+    <string name="key_missing_error">La chiave selezionata è stata eliminata. Scegline un’altra.</string>
+    <string name="form_key_required">Seleziona una chiave SSH.</string>
+</resources>

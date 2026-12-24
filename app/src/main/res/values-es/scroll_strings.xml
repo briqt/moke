@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="terminal_input">Entrada</string>
+    <string name="scroll_temporary">Solo en esta conexión. Vuelve a automático al escribir o salir.</string>
+    <string name="scroll_wheel_description">Envía eventos de rueda del ratón al programa remoto.</string>
+    <string name="scroll_arrows_description">Envía teclas de flecha. Puede mover el cursor, cambiar selecciones o recuperar el historial.</string>
+    <string name="scroll_temporary_wheel">Rueda</string>
+    <string name="scroll_temporary_arrows">Flechas</string>
+    <string name="scroll_reset_automatic">Restablecer a automático</string>
+</resources>

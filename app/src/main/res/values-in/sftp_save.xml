@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sftp_save_missing">Server tidak melaporkan %1$s, sehingga menyimpan tidak aman.</string>
+    <string name="sftp_save_separator">", "</string>
+    <string name="sftp_save_size">ukuran file</string>
+    <string name="sftp_save_mtime">waktu modifikasi</string>
+    <string name="sftp_save_mode">jenis dan izin file</string>
+    <string name="sftp_save_invalid">Tidak dapat memastikan ini adalah file biasa.</string>
+    <string name="sftp_save_denied">Izin ditolak. File tidak disimpan.</string>
+    <string name="sftp_save_owner">File ini milik pengguna atau grup lain, dan menyimpannya akan mengubah siapa yang dapat mengaksesnya. Gunakan akun yang memiliki izin tulis.</string>
+    <string name="sftp_save_permissions">Tidak dapat memeriksa izin file. File tidak disimpan.</string>
+    <string name="sftp_save_failed">File tidak disimpan. Periksa koneksi lalu coba lagi.</string>
+    <string name="sftp_save_verify">Tidak dapat memeriksa file jarak jauh. File tidak disimpan.</string>
+    <string name="sftp_save_replace">Tidak dapat mengganti file jarak jauh.</string>
+    <string name="sftp_save_residue">File sementara mungkin masih tersisa di server.</string>
+    <string name="sftp_save_refresh">Disimpan. Muat ulang sebelum mengedit lagi.</string>
+    <string name="sftp_save_partial">File jarak jauh mungkin kosong atau tidak lengkap. Menyimpan lagi akan memeriksanya terlebih dahulu.</string>
+    <string name="sftp_save_unknown">Server tidak mengonfirmasi penyimpanan, sehingga file mungkin sudah atau belum ditulis. Menyimpan lagi akan memeriksanya terlebih dahulu.</string>
+    <string name="sftp_save_check">Periksa file jarak jauh</string>
+    <string name="sftp_save_unanswered">Server tidak mengonfirmasi penyimpanan terakhir.</string>
+    <string name="sftp_save_unread">Penyimpanan terakhir sudah ditulis, tetapi file tidak dapat dibaca kembali.</string>
+    <string name="sftp_save_matches_draft">File jarak jauh cocok dengan draf Anda. Tulis lagi untuk mengonfirmasi.</string>
+    <string name="sftp_save_matches_sent">File jarak jauh adalah penyimpanan terakhir Anda. Timpa dengan draf saat ini?</string>
+    <string name="sftp_save_matches_neither">File jarak jauh tidak cocok dengan penyimpanan terakhir maupun draf Anda. Orang atau program lain mungkin telah mengubahnya. Timpa dengan draf Anda?</string>
+    <string name="sftp_save_not_compared">File jarak jauh tidak dapat dibandingkan. Timpa dengan draf Anda?</string>
+    <string name="sftp_save_rewrite">Tulis lagi</string>
+    <string name="sftp_save_late">Penyimpanan terakhir mungkin masih ditulis nanti dan menimpa file ini. Periksa file lagi setelah menyimpan.</string>
+    <string name="sftp_save_missing_prompt">File jarak jauh sudah tidak ada. Buat lagi?</string>
+    <string name="sftp_save_recreate">Buat ulang</string>
+    <string name="sftp_save_link">Timpa file yang saat ini dituju tautan ini?</string>
+    <string name="sftp_save_elsewhere">Jalur kini mengarah ke folder lain, sehingga ini mungkin bukan file yang Anda buka. Timpa dengan draf Anda?</string>
+    <string name="sftp_save_elsewhere_link">Jalur kini mengarah ke folder lain, di mana nama ini adalah tautan simbolik. Timpa file tujuannya dengan draf Anda?</string>
+    <string name="sftp_save_elsewhere_missing">Jalur kini mengarah ke folder lain yang tidak memiliki file ini. Buat di sana?</string>
+    <string name="sftp_save_again">Tidak disimpan. Simpan lagi untuk memeriksa file jarak jauh.</string>
+    <string name="sftp_save_ahead">Versi sebelumnya telah disimpan, tetapi edit berikutnya belum. Menyimpan lagi akan memeriksa file terlebih dahulu.</string>
+    <string name="sftp_save_stopped">Tidak disimpan. %1$s</string>
+    <string name="sftp_save_other_target">Setelan koneksi host ini diubah atau dihapus setelah Anda membuka file, sehingga draf tidak dapat disimpan ke lokasi semula. Salin yang diperlukan, lalu buka file lagi.</string>
+    <string name="sftp_save_other_key">Kunci host server berbeda dari saat Anda membuka file, jadi ini mungkin server lain. Salin yang diperlukan, lalu buka file lagi.</string>
+    <string name="sftp_save_answer_stale">Draf atau koneksi berubah setelah Anda mengonfirmasi. Simpan lagi.</string>
+    <string name="sftp_save_unchecked">%1$s File jarak jauh tidak dapat diperiksa kali ini. %2$s</string>
+    <string name="sftp_save_unwritten">%1$s Tidak ada yang ditulis kali ini. %2$s</string>
+    <string name="sftp_save_recheck">%1$s Ketuk Simpan lagi untuk memeriksa file.</string>
+    <string name="sftp_save_retry">Belum disimpan. Ketuk Simpan lagi.</string>
+    <string name="sftp_save_look">Tidak dapat memastikan penyimpanan terakhir berhasil. Muat ulang untuk melihat file jarak jauh.</string>
+</resources>

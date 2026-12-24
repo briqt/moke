@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="diag_title">Absturzberichte</string>
+    <string name="diag_detail_title">Berichtsdetails</string>
+    <string name="diag_subtitle_empty">Keine Einträge</string>
+    <string name="diag_subtitle_count">%1$d aktuell</string>
+    <string name="diag_empty_title">Keine Absturzberichte</string>
+    <string name="diag_empty_body">Wenn die App unerwartet beendet wird, wird ein Absturzbericht auf diesem Gerät gespeichert. Nichts wird automatisch gesendet.</string>
+    <string name="diag_privacy_note">Hosts, Adressen, Anmeldedaten und Terminal-Inhalt wurden entfernt. Nichts wird automatisch gesendet.</string>
+    <string name="diag_privacy_note_offline">Hosts, Adressen, Anmeldedaten und Terminal-Inhalt wurden entfernt. Berichte bleiben auf diesem Gerät.</string>
+    <string name="diag_crash_title">Moke Terminal wurde unerwartet beendet</string>
+    <string name="diag_crash_subtitle">Hosts, Adressen, Schlüssel und Terminal-Inhalt wurden entfernt. Nichts wird automatisch gesendet. Später zu finden unter Einstellungen → Über → Absturzberichte.</string>
+    <string name="diag_crash_subtitle_offline">Hosts, Adressen, Schlüssel und Terminal-Inhalt wurden entfernt. Der Bericht bleibt auf diesem Gerät. Später zu finden unter Einstellungen → Über → Absturzberichte.</string>
+    <string name="diag_report_missing">Kein Bericht zum Anzeigen vorhanden.</string>
+    <string name="diag_send_report">Absturzbericht senden</string>
+    <string name="diag_sending">Wird gesendet…</string>
+    <string name="diag_sent">Gesendet</string>
+    <string name="diag_send_retry">Erneut senden</string>
+    <string name="diag_report_id_card">Berichts-ID: %1$s · Zum Kopieren tippen</string>
+    <string name="diag_id_copied">Berichts-ID kopiert</string>
+    <string name="diag_send_rate_limited">Kürzlich wurden zu viele Berichte gesendet. Später erneut versuchen.</string>
+    <string name="diag_send_failed">Senden fehlgeschlagen: %1$s\nBericht kopieren oder ein GitHub-Issue öffnen.</string>
+    <string name="diag_copy">Kopieren</string>
+    <string name="diag_copied">Bericht kopiert</string>
+    <string name="diag_github_issue">GitHub-Issue</string>
+    <string name="diag_restart">Neu starten</string>
+    <string name="diag_clear_all">Leeren</string>
+    <string name="diag_clear_confirm_title">Alle Absturzberichte löschen?</string>
+    <string name="diag_clear_confirm_body">Alle Absturzberichte auf diesem Gerät werden gelöscht. Dies kann nicht rückgängig gemacht werden.</string>
+    <string name="diag_exit_prompt_title">Moke Terminal wurde zuletzt unerwartet beendet</string>
+    <string name="diag_exit_prompt_body">Ein Absturzbericht wurde auf diesem Gerät gespeichert. Nichts wurde gesendet. Später zu finden unter Einstellungen → Über → Absturzberichte.</string>
+    <string name="diag_exit_prompt_view">Bericht ansehen</string>
+    <string name="diag_exit_prompt_dismiss">Schließen</string>
+    <string name="diag_kind_uncaught">Absturz</string>
+    <string name="diag_kind_oom">Speicher voll</string>
+    <string name="diag_kind_native">Nativer Absturz</string>
+    <string name="diag_kind_anr">Reagiert nicht</string>
+    <string name="diag_kind_lmk">Vom System beendet</string>
+</resources>

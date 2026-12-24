@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="diag_title">Relatórios de falhas</string>
+    <string name="diag_detail_title">Detalhes do relatório</string>
+    <string name="diag_subtitle_empty">Sem registros</string>
+    <string name="diag_subtitle_count">%1$d recentes</string>
+    <string name="diag_empty_title">Nenhum relatório de falha</string>
+    <string name="diag_empty_body">Se o app encerrar inesperadamente, um relatório de falha será salvo neste dispositivo. Nada é enviado automaticamente.</string>
+    <string name="diag_privacy_note">Hosts, endereços, credenciais e conteúdo do terminal foram removidos. Nada é enviado automaticamente.</string>
+    <string name="diag_privacy_note_offline">Hosts, endereços, credenciais e conteúdo do terminal foram removidos. Os relatórios permanecem neste dispositivo.</string>
+    <string name="diag_crash_title">O Moke Terminal encerrou inesperadamente</string>
+    <string name="diag_crash_subtitle">Hosts, endereços, chaves e conteúdo do terminal foram removidos. Nada é enviado automaticamente. Você pode ver este relatório depois em Ajustes → Sobre → Relatórios de falhas.</string>
+    <string name="diag_crash_subtitle_offline">Hosts, endereços, chaves e conteúdo do terminal foram removidos. O relatório permanece neste dispositivo. Você pode vê-lo depois em Ajustes → Sobre → Relatórios de falhas.</string>
+    <string name="diag_report_missing">Não há relatório para exibir.</string>
+    <string name="diag_send_report">Enviar relatório de falha</string>
+    <string name="diag_sending">Enviando…</string>
+    <string name="diag_sent">Enviado</string>
+    <string name="diag_send_retry">Reenviar</string>
+    <string name="diag_report_id_card">ID do relatório: %1$s · Toque para copiar</string>
+    <string name="diag_id_copied">ID do relatório copiado</string>
+    <string name="diag_send_rate_limited">Muitos relatórios enviados recentemente. Tente mais tarde.</string>
+    <string name="diag_send_failed">Não foi possível enviar: %1$s\nCopie o relatório ou abra uma GitHub Issue.</string>
+    <string name="diag_copy">Copiar</string>
+    <string name="diag_copied">Relatório copiado</string>
+    <string name="diag_github_issue">GitHub Issue</string>
+    <string name="diag_restart">Reiniciar</string>
+    <string name="diag_clear_all">Limpar</string>
+    <string name="diag_clear_confirm_title">Limpar todos os relatórios de falhas?</string>
+    <string name="diag_clear_confirm_body">Todos os relatórios de falhas neste dispositivo serão excluídos. Esta ação não pode ser desfeita.</string>
+    <string name="diag_exit_prompt_title">O Moke Terminal encerrou inesperadamente da última vez</string>
+    <string name="diag_exit_prompt_body">Um relatório de falha foi salvo neste dispositivo. Nada foi enviado. Você pode vê-lo depois em Ajustes → Sobre → Relatórios de falhas.</string>
+    <string name="diag_exit_prompt_view">Ver relatório</string>
+    <string name="diag_exit_prompt_dismiss">Dispensar</string>
+    <string name="diag_kind_uncaught">Falha</string>
+    <string name="diag_kind_oom">Sem memória</string>
+    <string name="diag_kind_native">Falha nativa</string>
+    <string name="diag_kind_anr">Não responde</string>
+    <string name="diag_kind_lmk">Encerrado pelo sistema</string>
+</resources>

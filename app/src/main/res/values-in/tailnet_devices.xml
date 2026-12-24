@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tailnet_choose_device">Pilih perangkat</string>
+    <string name="tailnet_search_devices">Cari perangkat</string>
+    <string name="tailnet_devices_scope">Perangkat terlihat di jaringan ini</string>
+    <string name="tailnet_devices_loading">Memuat perangkat…</string>
+    <string name="tailnet_devices_empty">Tidak ada perangkat terlihat. Periksa akses perangkat jaringan ini atau masukkan alamat secara manual.</string>
+    <string name="tailnet_devices_no_matches">Tidak ada perangkat cocok</string>
+    <string name="tailnet_devices_error">Tidak dapat memuat perangkat. Coba lagi.</string>
+    <string name="tailnet_devices_stale">Muat ulang daftar sebelum memilih perangkat.</string>
+    <string name="tailnet_device_online">Online</string>
+    <string name="tailnet_device_offline">Offline</string>
+    <string name="tailnet_devices_clear_search">Hapus pencarian</string>
+    <string name="auth_tailscale_ssh">Tailscale SSH</string>
+    <string name="tailnet_ssh_hint">Memakai identitas Tailscale Anda. Perangkat jarak jauh harus mengizinkan nama pengguna ini.</string>
+    <string name="tailnet_ssh_route_hint">Tailscale SSH memerlukan jaringan Tailscale, port 22, dan tanpa host perantara.</string>
+    <string name="tailnet_ssh_cancel_connection">Batalkan koneksi</string>
+    <string name="tailnet_ssh_browser_unavailable">Tidak dapat membuka browser. Pasang atau aktifkan browser lalu coba lagi.</string>
+</resources>

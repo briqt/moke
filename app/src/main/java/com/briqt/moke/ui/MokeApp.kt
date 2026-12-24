@@ -45,7 +45,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun MokeApp(vm: MokeViewModel = viewModel()) {
-    val nav = remember { Navigator() }
+    val nav = vm.navigator
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     val app = remember(vm, nav, lifecycleOwner) { AppPages(vm, nav, scope, lifecycleOwner) }
@@ -232,7 +232,7 @@ private fun KeepFiles(vm: MokeViewModel, nav: Navigator, arrangement: PaneLayout
     LaunchedEffect(listed, screen) { listed?.let { vm.files(it).reconnect() } }
     // The settings lie in front of what is open, which is there when they are left.
     val host = hostFiles(nav.workspace.work)?.hostId
-    DisposableEffect(host) { onDispose { if (host != null) vm.closeFiles(FilesPlace.OfHost(host)) } }
+    DisposableEffect(host) { onDispose { if (host != null && hostFiles(nav.workspace.work)?.hostId != host) vm.closeFiles(FilesPlace.OfHost(host)) } }
 }
 
 /** A session that is not there may still be on its way, as after reconnecting. */

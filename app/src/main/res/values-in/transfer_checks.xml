@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="transfer_unverified">Tidak dapat memeriksa file ini. Pilih lagi.</string>
+    <string name="transfer_length_mismatch">Ukuran file tidak cocok. Diharapkan %1$d byte, ditemukan %2$d.</string>
+    <string name="transfer_length_grew">Ukuran file tidak cocok. Diharapkan %1$d byte, ditemukan setidaknya %2$d.</string>
+    <string name="transfer_check_failed">Tidak dapat melanjutkan transfer. Transfer harus dimulai ulang.</string>
+    <string name="transfer_partial">Transfer gagal. File tujuan mungkin tidak lengkap.</string>
+    <string name="transfer_unknown">Tidak dapat memastikan file tertulis penuh. Periksa file tujuan.</string>
+    <string name="transfer_other_server">Kunci host server berbeda dari catatan transfer ini, jadi ini mungkin server lain. Tidak ada file yang dibaca atau ditulis. Muat ulang daftar file, lalu pilih file lagi.</string>
+    <string name="transfer_other_folder">Folder unggah telah dipindahkan atau mengarah ke tempat lain, sehingga unggahan berhenti. Muat ulang daftar file, lalu pilih file lagi.</string>
+    <string name="transfer_restart">Mulai ulang transfer</string>
+    <string name="transfer_restart_upload">Mulai ulang? File jarak jauh akan ditimpa jika sudah ada.</string>
+    <string name="transfer_restart_download">Unduh lagi ke file baru? File yang ada tetap dipertahankan.</string>
+    <string name="transfer_remove">Hapus transfer</string>
+    <string name="transfer_remove_delete">File yang belum selesai ikut dihapus. Tindakan ini tidak dapat dibatalkan.</string>
+    <string name="transfer_remove_keep">File yang belum selesai tetap di foldernya.</string>
+    <string name="transfer_discard_kept">File diubah setelah unduhan berhenti, sehingga tetap disimpan di Unduhan.</string>
+    <string name="transfer_discard_failed">Tidak dapat menghapus file yang belum selesai. Transfer tetap dipertahankan.</string>
+    <string name="transfer_store_read">Tidak dapat membaca riwayat transfer.</string>
+    <string name="transfer_store_write">Progres transfer tidak disimpan. Mencoba lagi.</string>
+    <string name="transfer_source_changed">File sumber berubah. Pilih lagi.</string>
+    <string name="transfer_store_skipped">Catatan transfer rusak dilewati: %1$d.</string>
+    <string name="transfer_store_reset">Riwayat transfer rusak. Riwayat telah dicadangkan dan diatur ulang.</string>
+</resources>

@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="menu_keys">Clés SSH</string>
+    <string name="menu_keys_empty">Générer ou importer des clés</string>
+    <plurals name="menu_keys_summary">
+        <item quantity="one">%1$d clé</item>
+        <item quantity="many">%1$d clés</item>
+        <item quantity="other">%1$d clés</item>
+    </plurals>
+    <string name="keys_loading">Chargement des clés…</string>
+    <string name="keys_unreadable">Impossible de lire les clés enregistrées. Les données stockées ont été conservées.</string>
+    <string name="route_unreadable_keys">Impossible de lire les clés enregistrées. Les données stockées ont été conservées. Réessayez.</string>
+    <string name="route_missing_key">La clé SSH de cet hôte a été supprimée. Modifiez l’hôte pour en choisir une autre.</string>
+    <string name="route_missing_jump_key">La clé SSH de l’hôte de rebond a été supprimée. Modifiez l’hôte de rebond pour en choisir une autre.</string>
+    <string name="badge_key_deleted">Clé supprimée</string>
+    <string name="keys_empty_title">Aucune clé SSH</string>
+    <string name="keys_empty_hint">Générez ou importez une clé, puis utilisez-la avec n’importe quel hôte.</string>
+    <string name="key_action_generate">Générer une clé</string>
+    <string name="key_action_import">Importer une clé</string>
+    <string name="key_copy_public">Copier la clé publique</string>
+    <string name="key_public_copied">Clé publique copiée</string>
+    <plurals name="key_used_by_hosts">
+        <item quantity="one">%1$d hôte</item>
+        <item quantity="many">%1$d hôtes</item>
+        <item quantity="other">%1$d hôtes</item>
+    </plurals>
+    <string name="key_generate_title">Générer une clé</string>
+    <string name="key_import_title">Importer une clé</string>
+    <string name="key_edit_title">Modifier la clé</string>
+    <string name="key_generating">Génération…</string>
+    <string name="key_algorithm">Algorithme</string>
+    <string name="key_name_generate_hint">Laissez vide pour utiliser %1$s</string>
+    <string name="key_name_import_hint">Laissez vide pour le commentaire ou l’algorithme</string>
+    <string name="key_name_duplicate">Une clé porte déjà ce nom.</string>
+    <string name="key_passphrase_optional">Phrase secrète (facultatif)</string>
+    <string name="field_key_passphrase">Phrase secrète</string>
+    <string name="key_import_file">Importer depuis un fichier</string>
+    <string name="key_private_pem_hint">OpenSSH, PEM / PKCS#8 ou PPK (.ppk)</string>
+    <string name="form_private_key_invalid">Cette clé privée n’est pas reconnue ou son format n’est pas pris en charge.</string>
+    <string name="form_key_passphrase_required">Cette clé est chiffrée. Saisissez sa phrase secrète.</string>
+    <string name="form_key_passphrase_wrong">Phrase secrète incorrecte ou clé endommagée.</string>
+    <string name="key_file_empty">Le fichier sélectionné est vide.</string>
+    <string name="key_file_too_large">Le fichier sélectionné est trop volumineux.</string>
+    <string name="key_file_read_failed">Impossible de lire le fichier sélectionné.</string>
+    <string name="key_label_fingerprint">Empreinte</string>
+    <string name="key_label_public">Clé publique (authorized_keys)</string>
+    <string name="key_public_unavailable">La clé publique n’est pas disponible pour cette clé.</string>
+    <string name="key_legacy_passphrase_hint">Cette clé est chiffrée. Saisissez sa phrase secrète et enregistrez pour afficher la clé publique et l’empreinte.</string>
+    <string name="key_replace_private">Remplacer la clé privée</string>
+    <string name="key_cancel_replace">Annuler le remplacement</string>
+    <string name="key_delete">Supprimer la clé</string>
+    <string name="key_delete_title">Supprimer « %1$s » ?</string>
+    <plurals name="key_delete_hosts">
+        <item quantity="one">Les connexions à %1$d hôte utilisent cette clé. Après suppression, changez la clé de cet hôte ou de son hôte de rebond.</item>
+        <item quantity="many">Les connexions à %1$d hôtes utilisent cette clé. Après suppression, changez la clé de ces hôtes ou de leurs hôtes de rebond.</item>
+        <item quantity="other">Les connexions à %1$d hôtes utilisent cette clé. Après suppression, changez la clé de ces hôtes ou de leurs hôtes de rebond.</item>
+    </plurals>
+    <string name="key_select_placeholder">Sélectionner une clé</string>
+    <string name="key_new_generate_item">Générer une clé…</string>
+    <string name="key_new_import_item">Importer une clé…</string>
+    <string name="key_missing_error">La clé sélectionnée a été supprimée. Choisissez-en une autre.</string>
+    <string name="form_key_required">Sélectionnez une clé SSH.</string>
+</resources>

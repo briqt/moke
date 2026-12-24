@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sftp_save_missing">Il server non ha fornito: %1$s. Salvare non è sicuro.</string>
+    <string name="sftp_save_separator">", "</string>
+    <string name="sftp_save_size">dimensione file</string>
+    <string name="sftp_save_mtime">data di modifica</string>
+    <string name="sftp_save_mode">tipo e permessi del file</string>
+    <string name="sftp_save_invalid">Impossibile confermare che sia un file normale.</string>
+    <string name="sftp_save_denied">Autorizzazione negata. File non salvato.</string>
+    <string name="sftp_save_owner">Questo file appartiene a un altro utente o gruppo e salvarlo cambierebbe chi può accedervi. Usa un account con permessi di scrittura.</string>
+    <string name="sftp_save_permissions">Impossibile verificare i permessi del file. File non salvato.</string>
+    <string name="sftp_save_failed">File non salvato. Controlla la connessione e riprova.</string>
+    <string name="sftp_save_verify">Impossibile verificare il file remoto. File non salvato.</string>
+    <string name="sftp_save_replace">Impossibile sostituire il file remoto.</string>
+    <string name="sftp_save_residue">Un file temporaneo potrebbe rimanere sul server.</string>
+    <string name="sftp_save_refresh">Salvato. Aggiorna prima di modificare di nuovo.</string>
+    <string name="sftp_save_partial">Il file remoto potrebbe essere vuoto o incompleto. Un nuovo salvataggio lo verificherà prima.</string>
+    <string name="sftp_save_unknown">Il server non ha confermato il salvataggio; il file potrebbe essere stato scritto o no. Un nuovo salvataggio lo verificherà prima.</string>
+    <string name="sftp_save_check">Verifica file remoto</string>
+    <string name="sftp_save_unanswered">Il server non ha confermato l’ultimo salvataggio.</string>
+    <string name="sftp_save_unread">L’ultimo salvataggio è stato scritto, ma non è stato possibile rileggere il file.</string>
+    <string name="sftp_save_matches_draft">Il file remoto corrisponde alla bozza. Scrivilo di nuovo per confermare.</string>
+    <string name="sftp_save_matches_sent">Il file remoto corrisponde all’ultimo salvataggio. Sovrascriverlo con la bozza attuale?</string>
+    <string name="sftp_save_matches_neither">Il file remoto non corrisponde né all’ultimo salvataggio né alla bozza. Potrebbe essere stato modificato altrove. Sovrascriverlo con la bozza?</string>
+    <string name="sftp_save_not_compared">Impossibile confrontare il file remoto. Sovrascriverlo con la bozza?</string>
+    <string name="sftp_save_rewrite">Scrivi di nuovo</string>
+    <string name="sftp_save_late">L’ultimo salvataggio potrebbe essere ancora scritto in seguito e sovrascrivere questo file. Controlla il file dopo aver salvato.</string>
+    <string name="sftp_save_missing_prompt">Il file remoto non esiste più. Ricrearlo?</string>
+    <string name="sftp_save_recreate">Ricrea</string>
+    <string name="sftp_save_link">Sovrascrivere il file a cui punta ora questo collegamento?</string>
+    <string name="sftp_save_elsewhere">Il percorso ora porta a un’altra cartella; potrebbe non essere il file aperto. Sovrascriverlo con la bozza?</string>
+    <string name="sftp_save_elsewhere_link">Il percorso ora porta a un’altra cartella, dove questo nome è un collegamento simbolico. Sovrascrivere il file puntato con la bozza?</string>
+    <string name="sftp_save_elsewhere_missing">Il percorso ora porta a un’altra cartella che non contiene questo file. Crearlo lì?</string>
+    <string name="sftp_save_again">Non salvato. Salva di nuovo per verificare il file remoto.</string>
+    <string name="sftp_save_ahead">Una versione precedente è stata salvata, ma le modifiche successive no. Un nuovo salvataggio verificherà prima il file.</string>
+    <string name="sftp_save_stopped">Non salvato. %1$s</string>
+    <string name="sftp_save_other_target">Le impostazioni di connessione di questo host sono state modificate o rimosse dopo l’apertura, quindi la bozza non può essere salvata nella posizione originale. Copia ciò che serve e riapri il file.</string>
+    <string name="sftp_save_other_key">La chiave dell’host del server differisce da quella all’apertura del file; potrebbe essere un altro server. Copia ciò che serve e riapri il file.</string>
+    <string name="sftp_save_answer_stale">La bozza o la connessione sono cambiate dopo la conferma. Salva di nuovo.</string>
+    <string name="sftp_save_unchecked">%1$s Questa volta non è stato possibile verificare il file remoto. %2$s</string>
+    <string name="sftp_save_unwritten">%1$s Questa volta non è stato scritto nulla. %2$s</string>
+    <string name="sftp_save_recheck">%1$s Tocca Salva di nuovo per verificare il file.</string>
+    <string name="sftp_save_retry">Non ancora salvato. Tocca Salva di nuovo.</string>
+    <string name="sftp_save_look">Impossibile confermare l’esito dell’ultimo salvataggio. Aggiorna per vedere il file remoto.</string>
+</resources>

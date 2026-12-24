@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="terminal_input">Saisie</string>
+    <string name="scroll_temporary">Pour cette connexion uniquement. Revient en automatique à la saisie ou en quittant.</string>
+    <string name="scroll_wheel_description">Envoie les événements de molette au programme distant.</string>
+    <string name="scroll_arrows_description">Envoie les flèches. Peut déplacer le curseur, changer la sélection ou rappeler l’historique.</string>
+    <string name="scroll_temporary_wheel">Molette</string>
+    <string name="scroll_temporary_arrows">Flèches</string>
+    <string name="scroll_reset_automatic">Revenir en automatique</string>
+</resources>

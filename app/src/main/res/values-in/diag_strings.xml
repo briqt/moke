@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="diag_title">Laporan kerusakan</string>
+    <string name="diag_detail_title">Detail laporan</string>
+    <string name="diag_subtitle_empty">Tidak ada catatan</string>
+    <string name="diag_subtitle_count">%1$d terbaru</string>
+    <string name="diag_empty_title">Belum ada laporan kerusakan</string>
+    <string name="diag_empty_body">Jika aplikasi keluar secara tidak terduga, laporan kerusakan disimpan di perangkat ini. Tidak ada yang dikirim otomatis.</string>
+    <string name="diag_privacy_note">Host, alamat, kredensial, dan isi terminal telah dihapus. Tidak ada yang dikirim otomatis.</string>
+    <string name="diag_privacy_note_offline">Host, alamat, kredensial, dan isi terminal telah dihapus. Laporan tetap di perangkat ini.</string>
+    <string name="diag_crash_title">Moke Terminal keluar secara tidak terduga</string>
+    <string name="diag_crash_subtitle">Host, alamat, kunci, dan isi terminal telah dihapus. Tidak ada yang dikirim otomatis. Anda dapat melihat laporan ini nanti di Setelan → Tentang → Laporan kerusakan.</string>
+    <string name="diag_crash_subtitle_offline">Host, alamat, kunci, dan isi terminal telah dihapus. Laporan tetap di perangkat ini. Anda dapat melihatnya nanti di Setelan → Tentang → Laporan kerusakan.</string>
+    <string name="diag_report_missing">Tidak ada laporan untuk ditampilkan.</string>
+    <string name="diag_send_report">Kirim laporan kerusakan</string>
+    <string name="diag_sending">Mengirim…</string>
+    <string name="diag_sent">Terkirim</string>
+    <string name="diag_send_retry">Kirim ulang</string>
+    <string name="diag_report_id_card">ID laporan: %1$s · Ketuk untuk menyalin</string>
+    <string name="diag_id_copied">ID laporan disalin</string>
+    <string name="diag_send_rate_limited">Terlalu banyak laporan dikirim baru-baru ini. Coba lagi nanti.</string>
+    <string name="diag_send_failed">Tidak dapat mengirim: %1$s\nSalin laporan atau buka GitHub Issue.</string>
+    <string name="diag_copy">Salin</string>
+    <string name="diag_copied">Laporan disalin</string>
+    <string name="diag_github_issue">GitHub Issue</string>
+    <string name="diag_restart">Mulai ulang</string>
+    <string name="diag_clear_all">Kosongkan</string>
+    <string name="diag_clear_confirm_title">Hapus semua laporan kerusakan?</string>
+    <string name="diag_clear_confirm_body">Semua laporan kerusakan di perangkat ini akan dihapus. Tindakan ini tidak dapat dibatalkan.</string>
+    <string name="diag_exit_prompt_title">Moke Terminal keluar tidak terduga terakhir kali</string>
+    <string name="diag_exit_prompt_body">Laporan kerusakan disimpan di perangkat ini. Tidak ada yang dikirim. Anda dapat melihatnya nanti di Setelan → Tentang → Laporan kerusakan.</string>
+    <string name="diag_exit_prompt_view">Lihat laporan</string>
+    <string name="diag_exit_prompt_dismiss">Tutup</string>
+    <string name="diag_kind_uncaught">Kerusakan</string>
+    <string name="diag_kind_oom">Memori habis</string>
+    <string name="diag_kind_native">Kerusakan native</string>
+    <string name="diag_kind_anr">Tidak merespons</string>
+    <string name="diag_kind_lmk">Ditutup sistem</string>
+</resources>
