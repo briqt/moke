@@ -3,6 +3,7 @@
     <string name="menu_sync">Резервные копии</string>
     <string name="menu_sync_off">Резервирование и восстановление хостов и ключей</string>
     <string name="menu_sync_last_backup">%1$s · Последняя копия %2$s</string>
+    <string name="sync_last_backup">Последняя копия %1$s</string>
     <string name="sync_empty_title">Резервирование и восстановление</string>
     <string name="sync_empty_hint">Хосты, ключи, сети, отпечатки и настройки шифруются и сохраняются в WebDAV. Что восстанавливать — выбираете вы.</string>
     <string name="sync_config_unreadable">Не удалось прочитать настройки копий</string>

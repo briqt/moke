@@ -3,6 +3,7 @@
     <string name="menu_sync">Konfigurations-Backup</string>
     <string name="menu_sync_off">Hosts, Schlüssel und mehr sichern und wiederherstellen</string>
     <string name="menu_sync_last_backup">%1$s · Letztes Backup %2$s</string>
+    <string name="sync_last_backup">Letztes Backup %1$s</string>
     <string name="sync_empty_title">Konfiguration sichern und wiederherstellen</string>
     <string name="sync_empty_hint">Hosts, Schlüssel, Netzwerke, Fingerabdrücke und Voreinstellungen werden verschlüsselt auf WebDAV gesichert. Die Auswahl beim Wiederherstellen ist frei.</string>
     <string name="sync_config_unreadable">Backup-Einstellungen nicht lesbar</string>

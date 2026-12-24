@@ -3,6 +3,7 @@
     <string name="menu_sync">設定備份</string>
     <string name="menu_sync_off">備份與還原主機、金鑰等資料</string>
     <string name="menu_sync_last_backup">%1$s · 上次備份 %2$s</string>
+    <string name="sync_last_backup">上次備份 %1$s</string>
     <string name="sync_empty_title">備份與還原設定</string>
     <string name="sync_empty_hint">主機、金鑰、網路、指紋與偏好設定會加密備份至 WebDAV。還原時可自選項目。</string>
     <string name="sync_config_unreadable">無法讀取備份設定</string>

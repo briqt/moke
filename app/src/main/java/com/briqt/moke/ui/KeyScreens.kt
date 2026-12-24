@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -29,7 +30,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -45,7 +45,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -71,7 +70,6 @@ import com.briqt.moke.terminal.SshKeys
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeMono
-import com.briqt.moke.ui.theme.MokeShapes
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -144,11 +142,11 @@ fun KeysScreen(
     ) { padding ->
         when (keyState) {
             ListState.Loading -> CenteredScrollColumn(contentPadding = padding) {
-                InfoNote(stringResource(R.string.keys_loading))
+                InfoNote(stringResource(R.string.keys_loading), Modifier.padding(horizontal = RowPad))
             }
             ListState.Unreadable -> CenteredScrollColumn(contentPadding = padding) {
-                InfoNote(stringResource(R.string.keys_unreadable), error = true)
-                TextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
+                InfoNote(stringResource(R.string.keys_unreadable), Modifier.padding(horizontal = RowPad), error = true)
+                TextButton(onClick = onRetry, modifier = Modifier.padding(horizontal = RowSide)) { Text(stringResource(R.string.action_retry)) }
             }
             is ListState.Ready -> if (entries.isEmpty()) {
                 KeysEmpty(padding, onAdd)
@@ -157,7 +155,7 @@ fun KeysScreen(
                     contentPadding = padding,
                 ) {
                     deleteFailure?.let {
-                        InfoNote(stringResource(storeFailureMessage(it)), error = true)
+                        InfoNote(stringResource(storeFailureMessage(it)), Modifier.padding(horizontal = RowPad), error = true)
                     }
                     Column(
                         modifier = Modifier.fillMaxWidth(),
@@ -173,9 +171,7 @@ fun KeysScreen(
                                 }
                                 if (entry.fingerprint.isNotBlank()) {
                                     if (hasPart) append(" · ")
-                                    pushStyle(SpanStyle(fontFamily = MokeMono))
-                                    append(entry.fingerprint)
-                                    pop()
+                                    append(dataText(entry.fingerprint))
                                     hasPart = true
                                 }
                                 if (usedText != null) {
@@ -183,6 +179,7 @@ fun KeysScreen(
                                     append(usedText)
                                 }
                             }
+                            val copyPublicDesc = stringResource(R.string.action_of, entry.name, stringResource(R.string.key_copy_public))
                             CompositionLocalProvider(LocalRowPosition provides RowPosition(index, entries.size)) {
                                 Box {
                                     ListRow(
@@ -197,7 +194,7 @@ fun KeysScreen(
                                                 IconButton(onClick = { copyPublicKey(context, entry.publicKey) }) {
                                                     Icon(
                                                         MokeIcons.ContentCopy,
-                                                        contentDescription = stringResource(R.string.key_copy_public),
+                                                        contentDescription = copyPublicDesc,
                                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     )
                                                 }
@@ -798,62 +795,61 @@ private fun KeyMetadataSummary(
     showUnavailableNote: Boolean = true,
     onCopyPublic: () -> Unit,
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = MokeShapes.card,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (entry.algorithmLabel.isNotBlank()) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        if (entry.algorithmLabel.isNotBlank() || entry.fingerprint.isNotBlank()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .padding(horizontal = RowPad, vertical = 6.dp),
+                verticalArrangement = Arrangement.Center,
+            ) {
                 Text(
-                    entry.algorithmLabel,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    entry.algorithmLabel.ifBlank { stringResource(R.string.key_label_fingerprint) },
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
-            }
-            if (entry.fingerprint.isNotBlank()) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                if (entry.fingerprint.isNotBlank()) {
                     Text(
-                        stringResource(R.string.key_label_fingerprint),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        entry.fingerprint,
+                        dataText(entry.fingerprint),
                         style = MaterialTheme.typography.bodySmall,
-                        fontFamily = MokeMono,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
-            if (entry.publicKey.isNotBlank()) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        }
+        if (entry.publicKey.isNotBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .padding(start = RowPad, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 4.dp)) {
                     Text(
                         stringResource(R.string.key_label_public),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        entry.publicKey,
+                        dataText(entry.publicKey),
                         style = MaterialTheme.typography.bodySmall,
-                        fontFamily = MokeMono,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 3,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                MokeButton(tonal = true, onClick = onCopyPublic,
-                    enabled = enabled,
-                    modifier = Modifier.sizeIn(minHeight = 44.dp),
-                ) {
-                    Icon(MokeIcons.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Text(stringResource(R.string.key_copy_public), modifier = Modifier.padding(start = 8.dp))
+                IconButton(onClick = onCopyPublic, enabled = enabled) {
+                    Icon(
+                        MokeIcons.ContentCopy,
+                        contentDescription = stringResource(R.string.action_of, entry.name, stringResource(R.string.key_copy_public)),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-            } else if (showUnavailableNote) {
-                FormNote(stringResource(R.string.key_public_unavailable))
             }
+        } else if (showUnavailableNote) {
+            FormNote(stringResource(R.string.key_public_unavailable))
         }
     }
 }

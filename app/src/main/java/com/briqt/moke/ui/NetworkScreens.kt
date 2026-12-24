@@ -8,25 +8,19 @@ import androidx.core.net.toUri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -40,10 +34,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -63,7 +60,6 @@ import com.briqt.moke.core.uniffi.NetworkNode
 import com.briqt.moke.net.NetworkManager
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeIcons
-import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.extra
 import kotlinx.coroutines.CancellationException
@@ -206,12 +202,20 @@ private fun NetworkRow(e: NetworkSummary, status: String?, statusColor: Color, o
     ListRow(
         mark = { RowGlyph(MokeIcons.Hub) },
         title = e.name,
-        subtitle = androidx.compose.ui.text.buildAnnotatedString {
-            val kind = networkSubtitle(e)
-            append(if (e.kind == NetworkKind.PROXY) dataText(kind) else androidx.compose.ui.text.AnnotatedString(kind))
+        subtitle = buildAnnotatedString {
+            when (e.kind) {
+                NetworkKind.TAILSCALE -> if (e.isOfficialControl) {
+                    append(stringResource(R.string.control_official))
+                } else {
+                    append(stringResource(R.string.control_self_hosted))
+                    append(" · ")
+                    append(dataText(e.controlUrl.toUri().host ?: e.controlUrl))
+                }
+                NetworkKind.PROXY -> append(dataText(networkSubtitle(e)))
+            }
             if (status != null) {
                 append(" · ")
-                pushStyle(androidx.compose.ui.text.SpanStyle(color = statusColor))
+                pushStyle(SpanStyle(color = statusColor))
                 append(status)
                 pop()
             }
@@ -411,13 +415,51 @@ fun NetworkEditScreen(
                 enabled = !submitting, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next), modifier = Modifier.editorTarget(targets[0]))
             when (kind) {
                 NetworkKind.TAILSCALE -> {
-                    LabeledChoices(stringResource(R.string.field_control), listOf(stringResource(R.string.control_official), stringResource(R.string.control_self_hosted)),
-                        if (official) 0 else 1, { official = it == 0; controlEdited() }, enabled = !controlLocked && !submitting)
-                    if (!official) FormTextField(controlUrl, { controlUrl = it; controlEdited() }, stringResource(R.string.field_control_url), error = urlError,
-                        submitted = submitted, enabled = !controlLocked && !submitting, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next), modifier = Modifier.editorTarget(targets[1]))
-                    if (controlLocked) FormNote(stringResource(R.string.control_locked_note))
-                    FormTextField(deviceName, { deviceName = it }, stringResource(R.string.field_device_name), error = deviceError, submitted = submitted,
-                        hint = stringResource(R.string.device_name_hint), enabled = !submitting, modifier = Modifier.editorTarget(targets[2]))
+                    if (controlLocked) {
+                        FormSectionHeader(stringResource(R.string.field_control))
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = RowPad, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RowGlyph(MokeIcons.Hub)
+                            Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                                Text(
+                                    buildAnnotatedString {
+                                        if (official) {
+                                            append(stringResource(R.string.control_official))
+                                        } else {
+                                            append(stringResource(R.string.control_self_hosted))
+                                            append(" · ")
+                                            append(dataText(controlUrl.toUri().host ?: controlUrl))
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    stringResource(R.string.control_locked_note),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        FormTextField(deviceName, { deviceName = it }, stringResource(R.string.field_device_name), error = deviceError, submitted = submitted,
+                            hint = stringResource(R.string.device_name_hint), enabled = !submitting, modifier = Modifier.editorTarget(targets[2]))
+                    } else {
+                        LabeledChoices(stringResource(R.string.field_control), listOf(stringResource(R.string.control_official), stringResource(R.string.control_self_hosted)),
+                            if (official) 0 else 1, { official = it == 0; controlEdited() }, enabled = !submitting)
+                        if (!official) {
+                            FieldGroup {
+                                FormTextField(controlUrl, { controlUrl = it; controlEdited() }, stringResource(R.string.field_control_url), error = urlError,
+                                    submitted = submitted, enabled = !submitting, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next), modifier = Modifier.editorTarget(targets[1]))
+                                FormTextField(deviceName, { deviceName = it }, stringResource(R.string.field_device_name), error = deviceError, submitted = submitted,
+                                    hint = stringResource(R.string.device_name_hint), enabled = !submitting, modifier = Modifier.editorTarget(targets[2]))
+                            }
+                        } else {
+                            FormTextField(deviceName, { deviceName = it }, stringResource(R.string.field_device_name), error = deviceError, submitted = submitted,
+                                hint = stringResource(R.string.device_name_hint), enabled = !submitting, modifier = Modifier.editorTarget(targets[2]))
+                        }
+                    }
                     TailnetLoginPanel(phase!!, live.nodes[id], live.leases[id] ?: 0, flow, official, !submitting,
                         useAuthKey, authKey, { authKey = it }, { useAuthKey = it },
                         saveBeforeLogin = tailnetLoginRequiresSave(savedEntry, current()),
@@ -515,53 +557,114 @@ private fun TailnetLoginPanel(
     onCancel: () -> Unit,
     onLogout: () -> Unit,
 ) {
-    Surface(color = MaterialTheme.colorScheme.surface, shape = MokeShapes.card, modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (phase == TailnetPhase.CONNECTING || phase == TailnetPhase.CHECKING) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp,
-                        color = if (phase == TailnetPhase.CHECKING) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
+    var showAuthKey by remember { mutableStateOf(false) }
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        when (phase) {
+            TailnetPhase.CHECKING -> {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = RowPad, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(RowIcon), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(tailnetPhaseLabel(phase, leases), Modifier.padding(start = 14.dp), style = MaterialTheme.typography.bodyLarge, color = tailnetPhaseColor(phase))
                 }
-                Text(tailnetPhaseLabel(phase, leases), fontWeight = FontWeight.SemiBold, color = tailnetPhaseColor(phase))
+                flow?.error?.let { FormNote(it, error = true) }
             }
-            if (status != null && phase in listOf(TailnetPhase.ACTIVE, TailnetPhase.LOGGED_IN)) {
-                val detail = listOf(status.loginName, status.tailnet).filter { it.isNotBlank() }.distinct().joinToString(" · ")
-                if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (status.ips.isNotEmpty()) Text(status.ips.joinToString("  "), style = MaterialTheme.typography.bodySmall, fontFamily = MokeMono, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            TailnetPhase.NOT_LOGGED_IN, TailnetPhase.EXPIRED -> {
+                if (phase == TailnetPhase.EXPIRED) {
+                    FormNote(tailnetPhaseLabel(phase, leases), error = true)
+                }
+                if (!official) {
+                    LabeledChoices(stringResource(R.string.field_login_method),
+                        listOf(stringResource(R.string.login_method_browser), stringResource(R.string.field_auth_key)),
+                        if (useAuthKey) 1 else 0, { onUseAuthKey(it == 1) }, enabled = enabled)
+                }
+                val loginWithKey = !official && useAuthKey
+                if (loginWithKey) {
+                    FormTextField(
+                        authKey, onAuthKey, stringResource(R.string.field_auth_key),
+                        error = authError, submitted = authSubmitted,
+                        hint = stringResource(R.string.auth_key_hint), enabled = enabled,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        visualTransformation = if (showAuthKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = { RevealToggle(showAuthKey, enabled = enabled) { showAuthKey = !showAuthKey } },
+                        modifier = Modifier.editorTarget(authTarget),
+                    )
+                }
+                flow?.error?.let { FormNote(it, error = true) }
+                MokeButton(onClick = { onLogin(loginWithKey) }, enabled = enabled, modifier = Modifier.sizeIn(minHeight = 48.dp)) {
+                    Text(stringResource(if (saveBeforeLogin) R.string.action_save_and_login else R.string.action_login))
+                }
             }
-            flow?.error?.let { InfoNote(it, error = true) }
-            when (phase) {
-                TailnetPhase.CHECKING -> Unit
-                TailnetPhase.NOT_LOGGED_IN, TailnetPhase.EXPIRED -> {
-                    if (!official) {
-                        LabeledChoices(stringResource(R.string.field_login_method),
-                            listOf(stringResource(R.string.login_method_browser), stringResource(R.string.field_auth_key)),
-                            if (useAuthKey) 1 else 0, { onUseAuthKey(it == 1) }, enabled = enabled)
+            TailnetPhase.CONNECTING, TailnetPhase.WAITING_APPROVAL -> {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = RowPad, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (phase == TailnetPhase.CONNECTING) {
+                        CircularProgressIndicator(modifier = Modifier.size(RowIcon), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onSurface)
+                    } else {
+                        RowGlyph(MokeIcons.Hub, tailnetPhaseColor(phase))
                     }
-                    val loginWithKey = !official && useAuthKey
-                    if (loginWithKey) {
-                        FormTextField(authKey, onAuthKey, stringResource(R.string.field_auth_key), error = authError, submitted = authSubmitted,
-                            hint = stringResource(R.string.auth_key_hint), enabled = enabled, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                            visualTransformation = PasswordVisualTransformation(), modifier = Modifier.editorTarget(authTarget))
-                    }
-                    MokeButton(onClick = { onLogin(loginWithKey) }, enabled = enabled, modifier = Modifier.sizeIn(minHeight = 48.dp)) {
-                        Text(stringResource(if (saveBeforeLogin) R.string.action_save_and_login else R.string.action_login))
+                    Text(tailnetPhaseLabel(phase, leases), Modifier.padding(start = 14.dp), style = MaterialTheme.typography.bodyLarge, color = tailnetPhaseColor(phase))
+                }
+                flow?.error?.let { FormNote(it, error = true) }
+                if (phase == TailnetPhase.WAITING_APPROVAL) FormNote(stringResource(R.string.net_waiting_approval_hint))
+                TextButton(onClick = onCancel, enabled = enabled) { Text(stringResource(R.string.action_cancel_login)) }
+            }
+            TailnetPhase.WAITING_BROWSER -> {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = RowPad, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RowGlyph(MokeIcons.Hub, tailnetPhaseColor(phase))
+                    Text(tailnetPhaseLabel(phase, leases), Modifier.padding(start = 14.dp), style = MaterialTheme.typography.bodyLarge, color = tailnetPhaseColor(phase))
+                }
+                flow?.error?.let { FormNote(it, error = true) }
+                FormNote(stringResource(R.string.net_return_after_login))
+                MokeButton(tonal = true, onClick = onReopen, enabled = enabled) { Text(stringResource(R.string.action_reopen_login)) }
+                TextButton(onClick = onCancel, enabled = enabled) { Text(stringResource(R.string.action_cancel_login)) }
+            }
+            TailnetPhase.LOGGED_IN, TailnetPhase.ACTIVE -> {
+                FormSectionHeader(stringResource(R.string.action_login))
+                val detail = status?.let { listOf(it.loginName, it.tailnet).filter { s -> s.isNotBlank() }.distinct().joinToString(" · ") }.orEmpty()
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = if (detail.isNotEmpty()) 56.dp else 48.dp).padding(horizontal = RowPad, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RowGlyph(MokeIcons.Check, tailnetPhaseColor(phase))
+                    Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                        Text(tailnetPhaseLabel(phase, leases), style = MaterialTheme.typography.bodyLarge, color = tailnetPhaseColor(phase))
+                        if (detail.isNotEmpty()) {
+                            Text(dataText(detail), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
-                TailnetPhase.CONNECTING, TailnetPhase.WAITING_APPROVAL -> {
-                    if (phase == TailnetPhase.WAITING_APPROVAL) InfoNote(stringResource(R.string.net_waiting_approval_hint))
-                    TextButton(onClick = onCancel, enabled = enabled) { Text(stringResource(R.string.action_cancel_login)) }
-                }
-                TailnetPhase.WAITING_BROWSER -> {
-                    InfoNote(stringResource(R.string.net_return_after_login))
-                    MokeButton(tonal = true, onClick = onReopen, enabled = enabled) { Text(stringResource(R.string.action_reopen_login)) }
-                    TextButton(onClick = onCancel, enabled = enabled) { Text(stringResource(R.string.action_cancel_login)) }
-                }
-                TailnetPhase.LOGGED_IN, TailnetPhase.ACTIVE -> {
-                    InfoNote(stringResource(R.string.net_logged_in_hint))
-                    TextButton(onClick = onLogout, enabled = enabled) {
-                        Text(stringResource(R.string.action_logout), color = MaterialTheme.colorScheme.error)
+                if (status != null && status.ips.isNotEmpty()) {
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = RowPad, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RowGlyph(MokeIcons.Hub)
+                        Text(
+                            dataText(status.ips.joinToString("  ")),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f).padding(start = 14.dp),
+                        )
                     }
+                }
+                flow?.error?.let { FormNote(it, error = true) }
+                FormNote(stringResource(R.string.net_logged_in_hint))
+                val logoutColor = MaterialTheme.colorScheme.error.copy(alpha = if (enabled) 1f else 0.38f)
+                Row(
+                    Modifier.fillMaxWidth().clip(MokeShapes.card)
+                        .clickable(enabled, role = Role.Button, onClick = onLogout)
+                        .heightIn(min = 48.dp).padding(horizontal = RowPad),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RowGlyph(MokeIcons.Close, logoutColor)
+                    Text(stringResource(R.string.action_logout), Modifier.padding(start = 14.dp), style = MaterialTheme.typography.bodyLarge, color = logoutColor)
                 }
             }
         }

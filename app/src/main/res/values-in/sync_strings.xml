@@ -3,6 +3,7 @@
     <string name="menu_sync">Cadangan konfigurasi</string>
     <string name="menu_sync_off">Cadangkan dan pulihkan host, kunci, dan lainnya</string>
     <string name="menu_sync_last_backup">%1$s · Cadangan terakhir %2$s</string>
+    <string name="sync_last_backup">Cadangan terakhir %1$s</string>
     <string name="sync_empty_title">Cadangkan dan pulihkan konfigurasi Anda</string>
     <string name="sync_empty_hint">Host, kunci, jaringan, sidik jari, dan preferensi dienkripsi lalu dicadangkan ke WebDAV. Anda memilih apa yang dipulihkan.</string>
     <string name="sync_config_unreadable">Tidak dapat membaca setelan cadangan</string>

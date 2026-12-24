@@ -1,7 +1,5 @@
 package com.briqt.moke.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,12 +9,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
@@ -24,6 +24,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -44,15 +45,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.briqt.moke.R
 import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.core.uniffi.RestoreOverall
@@ -75,6 +79,9 @@ import com.briqt.moke.sync.WebDavConfig
 import com.briqt.moke.sync.WebDavFailure
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeIcons
+import com.briqt.moke.ui.theme.MokeMono
+import com.briqt.moke.ui.theme.MokeShapes
+import com.briqt.moke.ui.theme.fitting
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -142,18 +149,39 @@ internal fun syncSummary(settings: SyncSettings?): String {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SyncTopBar(title: String, onBack: (() -> Unit)?, actions: @Composable () -> Unit = {}) {
+private fun SyncTopBar(
+    title: String,
+    onBack: (() -> Unit)?,
+    subtitle: String? = null,
+    actions: @Composable () -> Unit = {},
+) {
     TopAppBar(
         title = {
-            Text(
-                title,
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.horizontalScroll(rememberScrollState()).semantics { heading() },
-            )
+            Column {
+                Text(
+                    title,
+                    style = if (subtitle != null) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleLarge,
+                    maxLines = 1,
+                    modifier = Modifier.horizontalScroll(rememberScrollState()).semantics { heading() },
+                )
+                if (subtitle != null) {
+                    Text(
+                        dataText(subtitle),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    )
+                }
+            }
         },
         navigationIcon = { BackButton(onBack) },
         actions = { actions() },
-        expandedHeight = MokeDimens.topBarHeight,
+        expandedHeight = if (subtitle != null) {
+            MokeDimens.topBarHeight.fitting(MaterialTheme.typography.titleSmall, MaterialTheme.typography.labelMedium, around = 4.dp)
+        } else {
+            MokeDimens.topBarHeight
+        },
         colors = mokeTopBarColors(),
     )
 }
@@ -226,9 +254,32 @@ fun SyncScreen(
             else -> CenteredScrollColumn(
                 contentPadding = padding,
             ) {
-                NavRow(MokeIcons.Cloud, "WebDAV",
-                    listOfNotNull(settings.webDav.username.takeIf { it.isNotBlank() }, settings.webDav.url.toHttpUrlOrNull()?.host).joinToString(" · "),
-                    onClick = onSetup)
+                val webdavSummary = listOfNotNull(
+                    settings.webDav.username.takeIf { it.isNotBlank() },
+                    settings.webDav.url.toHttpUrlOrNull()?.host,
+                ).joinToString(" · ")
+                ListRow(
+                    mark = { RowGlyph(MokeIcons.Cloud) },
+                    title = "WebDAV",
+                    subtitle = webdavSummary.takeIf { it.isNotEmpty() }?.let { dataText(it) },
+                    onClick = onSetup,
+                )
+                val lastBackupSubtitle = settings.lastBackupMillis?.let { millis ->
+                    val locale = LocalConfiguration.current.locales[0]
+                    val zone = ZoneId.systemDefault()
+                    val time = remember(millis, locale, zone) {
+                        DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+                            .withLocale(locale).withZone(zone).format(Instant.ofEpochMilli(millis))
+                    }
+                    val formatted = stringResource(R.string.sync_last_backup, time)
+                    buildAnnotatedString {
+                        append(formatted)
+                        val start = formatted.indexOf(time)
+                        if (start >= 0) {
+                            addStyle(SpanStyle(fontFamily = MokeMono, fontSize = 12.sp), start, start + time.length)
+                        }
+                    }
+                }
                 fun upload() {
                     if (uploading || listing is Listing.Loading) return
                     uploading = true
@@ -245,7 +296,7 @@ fun SyncScreen(
                 ListRow(
                     mark = { if (uploading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else RowGlyph(MokeIcons.Upload) },
                     title = stringResource(if (uploading) R.string.sync_uploading else R.string.sync_upload),
-                    subtitle = null,
+                    subtitle = lastBackupSubtitle,
                     onClick = ::upload,
                 )
                 uploadError?.let { InfoNote(syncErrorText(it), Modifier.padding(horizontal = RowPad, vertical = 6.dp), error = true) }
@@ -506,21 +557,17 @@ fun BackupScreen(
         }
     }
 
-    Scaffold(topBar = { SyncTopBar(current.parsed?.device ?: current.name, onBack) }) { padding ->
+    Scaffold(topBar = { SyncTopBar(current.parsed?.device ?: current.name, onBack, subtitle = backupSubtitle(current)) }) { padding ->
         CenteredScrollColumn(
             contentPadding = padding,
             extraContainerModifier = Modifier.consumeWindowInsets(padding).imePadding(),
-            innerPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            innerPadding = RowsPadding,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            backupSubtitle(current)?.let {
-                Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier)
-            }
             if (run != null) {
                 val result = run.result
                 if (result == null) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = RowPad, vertical = 4.dp)) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         Text(stringResource(R.string.sync_restoring), style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 12.dp))
@@ -532,17 +579,17 @@ fun BackupScreen(
                 return@CenteredScrollColumn
             }
             when (val d = detail) {
-                Detail.Loading -> Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(4.dp)) {
+                Detail.Loading -> Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = RowPad, vertical = 4.dp)) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                     Text(stringResource(R.string.sync_backup_loading), style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 12.dp))
                 }
                 is Detail.Failed -> {
-                    InfoNote(syncErrorText(d.error), error = true)
-                    TextButton(onClick = { attempt++ }) { Text(stringResource(R.string.action_retry)) }
+                    InfoNote(syncErrorText(d.error), Modifier.padding(horizontal = RowPad), error = true)
+                    TextButton(onClick = { attempt++ }, modifier = Modifier.padding(horizontal = 6.dp)) { Text(stringResource(R.string.action_retry)) }
                 }
-                Detail.Newer -> InfoNote(stringResource(R.string.sync_backup_newer), error = true)
-                Detail.Corrupt -> InfoNote(stringResource(R.string.sync_backup_corrupt), error = true)
+                Detail.Newer -> InfoNote(stringResource(R.string.sync_backup_newer), Modifier.padding(horizontal = RowPad), error = true)
+                Detail.Corrupt -> InfoNote(stringResource(R.string.sync_backup_corrupt), Modifier.padding(horizontal = RowPad), error = true)
                 is Detail.NeedsPassword -> PasswordPrompt(d.wrong) { entered ->
                     detail = Detail.Loading
                     scope.launch { detail = decryptToDetail(d.blob, entered, onDecrypt) }
@@ -554,13 +601,13 @@ fun BackupScreen(
                     })
             }
             kept?.let {
-                InfoNote(stringResource(it), error = true)
-                if (detail is Detail.Ready) InfoNote(stringResource(R.string.sync_delete_check))
+                InfoNote(stringResource(it), Modifier.padding(horizontal = RowPad), error = true)
+                if (detail is Detail.Ready) InfoNote(stringResource(R.string.sync_delete_check), Modifier.padding(horizontal = RowPad))
             }
             deleteError?.let {
-                InfoNote(if (it.unanswered) stringResource(R.string.sync_delete_unanswered) else syncErrorText(it.error), error = true)
+                InfoNote(if (it.unanswered) stringResource(R.string.sync_delete_unanswered) else syncErrorText(it.error), Modifier.padding(horizontal = RowPad), error = true)
             }
-            TextButton(onClick = { confirmDelete = true }, enabled = detail !is Detail.Loading && !deleting && busy == null, modifier = Modifier.padding(top = 12.dp).sizeIn(minHeight = 48.dp)) {
+            TextButton(onClick = { confirmDelete = true }, enabled = detail !is Detail.Loading && !deleting && busy == null, modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 8.dp).sizeIn(minHeight = 48.dp)) {
                 Text(stringResource(if (deleting) R.string.sync_deleting else R.string.sync_delete_backup), color = MaterialTheme.colorScheme.error)
             }
         }
@@ -612,13 +659,13 @@ private suspend fun decryptToDetail(
 @Composable
 private fun PasswordPrompt(wrong: Boolean, onUnlock: (String) -> Unit) {
     var value by remember { mutableStateOf("") }
-    Text(stringResource(R.string.sync_backup_password_title), fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 4.dp))
+    Text(stringResource(R.string.sync_backup_password_title), fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = RowPad))
     FormTextField(value, { value = it }, stringResource(R.string.sync_password),
         error = if (wrong) stringResource(R.string.sync_backup_password_wrong) else null, submitted = wrong,
         hint = stringResource(R.string.sync_backup_password_hint),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-        visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-    MokeButton(onClick = { onUnlock(value) }, enabled = value.isNotEmpty(), modifier = Modifier.sizeIn(minHeight = 48.dp)) {
+        visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp))
+    MokeButton(onClick = { onUnlock(value) }, enabled = value.isNotEmpty(), modifier = Modifier.padding(horizontal = 6.dp).sizeIn(minHeight = 48.dp)) {
         Text(stringResource(R.string.sync_backup_unlock))
     }
 }
@@ -643,12 +690,12 @@ private fun RestoreForm(
     LaunchedEffect(bundle, categories, mode, retry) { response = onPlan(bundle, categories, mode) }
     val plan = when (val result = response) {
         null -> {
-            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            CircularProgressIndicator(modifier = Modifier.padding(horizontal = RowPad).size(18.dp), strokeWidth = 2.dp)
             return
         }
         is SyncOutcome.Failed -> {
-            InfoNote(syncErrorText(result.error), error = true)
-            TextButton(onClick = { retry++ }) { Text(stringResource(R.string.action_retry)) }
+            InfoNote(syncErrorText(result.error), Modifier.padding(horizontal = RowPad), error = true)
+            TextButton(onClick = { retry++ }, modifier = Modifier.padding(horizontal = 6.dp)) { Text(stringResource(R.string.action_retry)) }
             return
         }
         is SyncOutcome.Ok -> result.value
@@ -684,23 +731,23 @@ private fun RestoreForm(
         CategoryRow(stringResource(R.string.sync_cat_settings), pluralStringResource(R.plurals.sync_items, bundle.settings, bundle.settings),
             RestoreCategory.SETTINGS in categories, !applying) { toggle(RestoreCategory.SETTINGS, it) }
     }
-    if (autoKeys) InfoNote(stringResource(R.string.sync_auto_keys))
-    if (autoNetworks) InfoNote(stringResource(R.string.sync_auto_networks))
+    if (autoKeys) InfoNote(stringResource(R.string.sync_auto_keys), Modifier.padding(horizontal = RowPad))
+    if (autoNetworks) InfoNote(stringResource(R.string.sync_auto_networks), Modifier.padding(horizontal = RowPad))
 
     SectionHeader(stringResource(R.string.sync_mode))
     MokeSegmentedChoices(
         options = listOf(stringResource(R.string.sync_mode_merge), stringResource(R.string.sync_mode_replace)),
         selectedIndex = if (mode == RestoreMode.REPLACE) 1 else 0,
         onSelect = { mode = if (it == 1) RestoreMode.REPLACE else RestoreMode.MERGE },
+        modifier = Modifier.padding(horizontal = 6.dp),
         enabled = !applying,
     )
-    Text(stringResource(if (mode == RestoreMode.MERGE) R.string.sync_mode_merge_hint else R.string.sync_mode_replace_hint),
-        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
+    RowsNote(stringResource(if (mode == RestoreMode.MERGE) R.string.sync_mode_merge_hint else R.string.sync_mode_replace_hint))
 
     SectionHeader(stringResource(R.string.sync_preview))
     PlanPreview(plan)
 
-    MokeButton(onClick = { confirm = true }, enabled = plan.hasChanges && !applying, modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 48.dp)) {
+    MokeButton(onClick = { confirm = true }, enabled = plan.hasChanges && !applying, modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp).sizeIn(minHeight = 48.dp)) {
         if (applying) {
             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
             Text(stringResource(R.string.sync_restoring), modifier = Modifier.padding(start = 8.dp))
@@ -742,14 +789,17 @@ private fun RestoreForm(
 @Composable
 private fun CategoryRow(title: String, detail: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().clip(androidx.compose.ui.graphics.RectangleShape)
-            .background(MaterialTheme.colorScheme.surface)
-            .clickable(enabled = enabled) { onChange(!checked) }
-            .sizeIn(minHeight = 56.dp).padding(start = 4.dp, end = 16.dp),
+        modifier = Modifier.fillMaxWidth().clip(MokeShapes.card)
+            .toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = onChange)
+            .heightIn(min = 48.dp).padding(horizontal = RowPad, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Checkbox(checked = checked, onCheckedChange = onChange, enabled = enabled)
-        Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f).padding(start = 4.dp))
+        Box(Modifier.size(RowIcon), contentAlignment = Alignment.Center) {
+            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+                Checkbox(checked = checked, onCheckedChange = null, enabled = enabled)
+            }
+        }
+        Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f).padding(start = 14.dp, end = 8.dp))
         Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
@@ -801,10 +851,10 @@ private fun PlanPreview(plan: BackupPreview) {
     if (!plan.hasChanges) lines.retainAll { it.first in leftOut }
     if (lines.isEmpty()) {
         Text(stringResource(R.string.sync_preview_none), style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
+            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = RowPad))
         return
     }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(horizontal = 4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(horizontal = RowPad)) {
         lines.forEach { (text, warn) ->
             Text(text, style = MaterialTheme.typography.bodyMedium,
                 color = if (warn) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
@@ -828,7 +878,7 @@ private fun RestoreResultView(
         RestoreOverall.PARTLY_RESTORED -> R.string.sync_result_partial
         RestoreOverall.FAILED -> R.string.sync_result_none
     }), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(horizontal = 4.dp).semantics { heading() })
+        modifier = Modifier.padding(horizontal = RowPad).semantics { heading() })
     result.outcomes.forEach { (c, outcome) ->
         val name = stringResource(when (c) {
             RestoreCategory.HOSTS -> R.string.sync_cat_hosts
@@ -848,21 +898,21 @@ private fun RestoreResultView(
         when (outcome) {
             StepOutcome.Committed, StepOutcome.Unchanged -> Unit
             StepOutcome.NotStarted -> InfoNote(stringResource(R.string.sync_result_line_skipped, name,
-                stringResource(R.string.sync_reason_busy)), error = true)
+                stringResource(R.string.sync_reason_busy)), Modifier.padding(horizontal = RowPad), error = true)
             is StepOutcome.Partial -> {
                 val detail = if (c == RestoreCategory.NETWORKS && result.networkListCommitConfirmed == false) {
                     result.clearedNames.filter(String::isNotBlank).takeIf { it.isNotEmpty() }
                         ?.let { stringResource(R.string.sync_reason_network_list, it.joinToString(stringResource(R.string.sync_list_separator))) }
                         ?: stringResource(R.string.sync_reason_busy)
                 } else reason(outcome.reason)
-                InfoNote(stringResource(R.string.sync_result_line_partial, name, detail), error = true)
+                InfoNote(stringResource(R.string.sync_result_line_partial, name, detail), Modifier.padding(horizontal = RowPad), error = true)
             }
-            is StepOutcome.Skipped -> InfoNote(stringResource(R.string.sync_result_line_skipped, name, reason(outcome.reason)), error = true)
-            StepOutcome.Failed -> InfoNote(stringResource(R.string.sync_result_line_failed, name), error = true)
+            is StepOutcome.Skipped -> InfoNote(stringResource(R.string.sync_result_line_skipped, name, reason(outcome.reason)), Modifier.padding(horizontal = RowPad), error = true)
+            StepOutcome.Failed -> InfoNote(stringResource(R.string.sync_result_line_failed, name), Modifier.padding(horizontal = RowPad), error = true)
         }
     }
     if (result.stale || result.abortedAt != null || result.networkListCommitConfirmed == false || StepOutcome.NotStarted in result.outcomes.values) {
-        MokeButton(tonal = true, onClick = onRepreview, modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 48.dp)) {
+        MokeButton(tonal = true, onClick = onRepreview, modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp).sizeIn(minHeight = 48.dp)) {
             Text(stringResource(R.string.sync_result_repreview))
         }
     }
@@ -872,13 +922,14 @@ private fun RestoreResultView(
             result.needsLogin.forEach { e ->
                 val phase = live.phase(e.id)
                 Row(
-                    modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
-                        .sizeIn(minHeight = 56.dp).padding(start = 16.dp, end = 8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                        .heightIn(min = 56.dp).padding(start = RowPad, end = 6.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    RowGlyph(MokeIcons.Hub)
+                    Column(modifier = Modifier.weight(1f).padding(start = 14.dp, end = 8.dp)) {
                         Text(e.name, style = MaterialTheme.typography.bodyLarge)
-                        Text(tailnetPhaseLabel(phase), style = MaterialTheme.typography.bodyMedium, color = tailnetPhaseColor(phase))
+                        Text(tailnetPhaseLabel(phase), style = MaterialTheme.typography.bodySmall, color = tailnetPhaseColor(phase))
                     }
                     if (phase != TailnetPhase.ACTIVE && phase != TailnetPhase.LOGGED_IN) {
                         MokeButton(tonal = true, onClick = { onLogin(e) }, modifier = Modifier.sizeIn(minHeight = 40.dp)) { Text(stringResource(R.string.action_login)) }
@@ -886,7 +937,7 @@ private fun RestoreResultView(
                 }
             }
         }
-        InfoNote(stringResource(R.string.sync_result_login_hint))
+        InfoNote(stringResource(R.string.sync_result_login_hint), Modifier.padding(horizontal = RowPad))
     }
-    MokeButton(onClick = onDone, modifier = Modifier.fillMaxWidth().padding(top = 8.dp).sizeIn(minHeight = 48.dp)) { Text(stringResource(R.string.sync_done)) }
+    MokeButton(onClick = onDone, modifier = Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 8.dp).sizeIn(minHeight = 48.dp)) { Text(stringResource(R.string.sync_done)) }
 }

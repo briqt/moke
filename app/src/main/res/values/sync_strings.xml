@@ -2,6 +2,7 @@
     <string name="menu_sync">Config backup</string>
     <string name="menu_sync_off">Back up and restore hosts, keys, and more</string>
     <string name="menu_sync_last_backup">%1$s · Last backup %2$s</string>
+    <string name="sync_last_backup">Last backup %1$s</string>
     <string name="sync_empty_title">Back up and restore your configuration</string>
     <string name="sync_empty_hint">Hosts, keys, networks, fingerprints and preferences are encrypted and backed up to WebDAV. You choose what to restore.</string>
     <string name="sync_config_unreadable">Couldn\'t read the backup settings</string>

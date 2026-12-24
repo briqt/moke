@@ -3,6 +3,7 @@
     <string name="menu_sync">Backup configurazione</string>
     <string name="menu_sync_off">Esegui backup e ripristino di host, chiavi e altro</string>
     <string name="menu_sync_last_backup">%1$s · Ultimo backup %2$s</string>
+    <string name="sync_last_backup">Ultimo backup %1$s</string>
     <string name="sync_empty_title">Backup e ripristino della configurazione</string>
     <string name="sync_empty_hint">Host, chiavi, reti, impronte e preferenze vengono cifrati e salvati su WebDAV. Scegli tu cosa ripristinare.</string>
     <string name="sync_config_unreadable">Impossibile leggere le impostazioni di backup</string>

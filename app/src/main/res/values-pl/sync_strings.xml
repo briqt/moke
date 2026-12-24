@@ -3,6 +3,7 @@
     <string name="menu_sync">Kopia konfiguracji</string>
     <string name="menu_sync_off">Kopia i przywracanie hostów, kluczy i innych</string>
     <string name="menu_sync_last_backup">%1$s · Ostatnia kopia %2$s</string>
+    <string name="sync_last_backup">Ostatnia kopia %1$s</string>
     <string name="sync_empty_title">Kopia i przywracanie konfiguracji</string>
     <string name="sync_empty_hint">Hosty, klucze, sieci, odciski i preferencje są szyfrowane i zapisywane na WebDAV. Wybierasz, co przywrócić.</string>
     <string name="sync_config_unreadable">Nie udało się odczytać ustawień kopii</string>

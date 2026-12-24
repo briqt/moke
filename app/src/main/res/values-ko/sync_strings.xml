@@ -3,6 +3,7 @@
     <string name="menu_sync">설정 백업</string>
     <string name="menu_sync_off">호스트, 키 등을 백업 및 복원</string>
     <string name="menu_sync_last_backup">%1$s · 마지막 백업 %2$s</string>
+    <string name="sync_last_backup">마지막 백업 %1$s</string>
     <string name="sync_empty_title">설정 백업 및 복원</string>
     <string name="sync_empty_hint">호스트, 키, 네트워크, 지문 및 환경설정이 암호화되어 WebDAV에 백업됩니다. 복원할 항목은 직접 선택할 수 있습니다.</string>
     <string name="sync_config_unreadable">백업 설정을 읽을 수 없음</string>

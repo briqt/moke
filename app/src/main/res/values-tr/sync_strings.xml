@@ -3,6 +3,7 @@
     <string name="menu_sync">Yapılandırma yedeği</string>
     <string name="menu_sync_off">Sunucu, anahtar ve ayarları yedekleyin ve geri yükleyin</string>
     <string name="menu_sync_last_backup">%1$s · Son yedek %2$s</string>
+    <string name="sync_last_backup">Son yedek %1$s</string>
     <string name="sync_empty_title">Yapılandırmanızı yedekleyin ve geri yükleyin</string>
     <string name="sync_empty_hint">Sunucular, anahtarlar, ağlar, parmak izleri ve tercihler şifrelenerek WebDAV\'a yedeklenir. Neyin geri yükleneceğini siz seçersiniz.</string>
     <string name="sync_config_unreadable">Yedekleme ayarları okunamadı</string>

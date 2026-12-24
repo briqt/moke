@@ -2,6 +2,7 @@
     <string name="menu_sync">配置备份</string>
     <string name="menu_sync_off">备份和恢复主机、密钥等</string>
     <string name="menu_sync_last_backup">%1$s · 上次备份 %2$s</string>
+    <string name="sync_last_backup">上次备份 %1$s</string>
     <string name="sync_empty_title">备份与恢复配置</string>
     <string name="sync_empty_hint">主机、密钥、网络、指纹和偏好设置会加密后备份到 WebDAV，恢复时可选择内容。</string>
     <string name="sync_config_unreadable">无法读取备份设置</string>
