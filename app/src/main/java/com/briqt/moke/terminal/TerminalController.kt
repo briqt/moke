@@ -844,6 +844,11 @@ open class TerminalController(
         if (view?.mokeSubmitComposition() == true) restartInput()
     }
 
+    /** 输入法还在组合的文字作废：它是答上一问的，不能补交给下一问或远端程序。 */
+    internal fun dropComposition() {
+        if (view?.mokeDropComposition() == true) restartInput()
+    }
+
     override fun shouldBackButtonBeMappedToEscape(): Boolean = false
     /** 仅「字符模式」上报密码变体 inputType（逐字符、不学习不纠错）。 */
     override fun shouldEnforceCharBasedInput(): Boolean = keyboardMode == KeyboardMode.SECURE

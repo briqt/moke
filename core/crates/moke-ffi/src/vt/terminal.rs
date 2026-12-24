@@ -119,6 +119,9 @@ pub struct TerminalProjection {
     pub capability: Option<TmuxCapability>,
     pub failure_key: String,
     pub mosh: Option<MoshHealth>,
+    /// The number of the question the server asks, or 0 without one.
+    #[uniffi(default = 0)]
+    pub question: u64,
 }
 
 #[derive(uniffi::Object)]
@@ -232,6 +235,7 @@ impl TerminalHandle {
             capability: s.capability,
             failure_key: s.failure_key,
             mosh: s.mosh,
+            question: s.question,
         })
     }
     pub async fn cancel_approval(&self) -> Result<(), KernelError> {
@@ -292,6 +296,7 @@ impl TerminalHandle {
         scroll: Option<u64>,
         mode: i64,
         attachment: Option<TerminalContext>,
+        question: u64,
     ) -> InputResult {
         let source = if let Some(expected) = attachment {
             let (send, received) = tokio::sync::oneshot::channel();
@@ -310,11 +315,11 @@ impl TerminalHandle {
             Source::User
         };
         self.0
-            .turn(move |d| d.input(Input::Encode(intent, count as usize), source))
+            .turn(move |d| d.typed(question, Input::Encode(intent, count as usize), source))
             .await
             .unwrap_or(InputResult::Closed)
     }
-    pub async fn literal(&self, mut bytes: Vec<u8>, enter: bool) -> InputResult {
+    pub async fn literal(&self, mut bytes: Vec<u8>, enter: bool, question: u64) -> InputResult {
         if enter {
             bytes.push(b'\r');
         }
@@ -323,7 +328,8 @@ impl TerminalHandle {
         }
         self.0
             .turn(move |d| {
-                d.input(
+                d.typed(
+                    question,
                     Input::Bytes(bytes),
                     if enter { Source::Submit } else { Source::User },
                 )

@@ -142,6 +142,8 @@ enum Verdict {
     },
     /// Refused without a method to go on with, which ends the connection.
     End,
+    /// The connection is lost instead.
+    Lost,
 }
 const REFUSED: Verdict = Verdict::Refuse {
     password: true,
@@ -161,11 +163,18 @@ const ACCEPTED_FIRST: Verdict = Verdict::Refuse {
     partial: true,
 };
 
+/// The server took the answers and wants the password as well.
+const PASSWORD_NEXT: Verdict = Verdict::Refuse {
+    password: true,
+    interactive: false,
+    partial: true,
+};
+
 impl Verdict {
     fn auth(self) -> server::Auth {
         let (password, interactive, partial) = match self {
             Self::Accept => return server::Auth::Accept,
-            Self::End => {
+            Self::End | Self::Lost => {
                 return server::Auth::Reject {
                     proceed_with_methods: Some(MethodSet::empty()),
                     partial_success: false,
@@ -297,6 +306,9 @@ impl server::Handler for Server {
             .eq(answers.iter().map(Vec::as_slice))
         {
             self.round += 1;
+            if self.script.end == Verdict::Lost {
+                return Err(russh::Error::Disconnect);
+            }
             return Ok(self.ask());
         }
         self.wrong += 1;
@@ -801,6 +813,42 @@ fn a_key_may_be_the_first_step() {
 }
 
 #[test]
+fn the_password_may_be_the_step_after_a_conversation() {
+    let both = Script {
+        password: Verdict::Accept,
+        end: PASSWORD_NEXT,
+        ..script(vec![vec![CODE]])
+    };
+    let none = Sent::None("u".into());
+    let start = || Sent::Start("u".into(), String::new());
+    let code = || sent_answers(&["246810"]);
+    let password = |text: &str| Sent::Password("u".into(), text.into());
+    let sent = vec![none, start(), code(), password(SAVED)];
+    assert_eq!(
+        from_terminal(both.clone(), &["246810"]),
+        (Ok(()), sent, vec!["Code: ".into()])
+    );
+    // It is not saved with a key.
+    let person = Arc::new(User {
+        key: true,
+        ..user(Some(&["246810", "typed"]))
+    });
+    let (result, sent) = block_on(play(both, Some(&person)));
+    assert_eq!(result, Ok(()));
+    let key = Sent::Key("u".into());
+    assert_eq!(sent, [key, start(), code(), password("typed")]);
+}
+
+#[test]
+fn answers_are_passed_on_without_a_copy() {
+    let answers = ["one", "two"].map(|a| Zeroizing::new(a.to_owned()));
+    let at: Vec<_> = answers.iter().map(|a| a.as_ptr()).collect();
+    let passed = hand_over(answers.into());
+    assert_eq!(passed, ["one", "two"]);
+    assert_eq!(passed.iter().map(|a| a.as_ptr()).collect::<Vec<_>>(), at);
+}
+
+#[test]
 fn an_answered_server_has_time_for_an_approval_elsewhere() {
     let seconds = Duration::from_secs;
     let sign_in = |round: &[Prompt], terminal, user_takes, server_takes| {
@@ -822,8 +870,19 @@ fn an_answered_server_has_time_for_an_approval_elsewhere() {
     assert_eq!(sign_in(&[ASK], true, 0, 121), late);
     // The user may take longer than that.
     assert_eq!(sign_in(&[CODE], true, 200, 45), Ok(()));
-    // Nothing was asked, or there is nobody to ask.
+    // Without an answer it is only a slow network, which may be tried again.
     assert_eq!(sign_in(&[], true, 0, 45), late);
+    assert_eq!(sign_in(&[], false, 0, 45), late);
+    // With one, but without a terminal, each attempt would ask for another
+    // approval.
     assert_eq!(sign_in(&[ASK], false, 0, 29), Ok(()));
-    assert_eq!(sign_in(&[ASK], false, 0, 45), late);
+    assert_eq!(sign_in(&[ASK], false, 0, 45), Err(SshError::AuthInput));
+    // A lost connection is still only that.
+    let lost = Script {
+        end: Verdict::Lost,
+        ..script(vec![vec![ASK]])
+    };
+    let kind = IoKind::Reset;
+    let (result, _) = block_on(play(lost, Some(&Arc::new(user(None)))));
+    assert_eq!(result, Err(SshError::Io { kind }));
 }

@@ -1531,6 +1531,8 @@ async fn an_attempt_begins_again_once_if_the_network_fails_before_its_first_answ
                     0,
                     Failed,
                 ),
+                // Nor is a user asked for another approval.
+                (vec![SshError::AuthInput], vec![], Change::None, 1, 0, Failed),
                 // The task leads elsewhere by now.
                 (vec![unreachable()], vec![], Change::Moved, 1, 0, Failed),
                 (vec![], vec![reset()], Change::Moved, 1, 1, Failed),

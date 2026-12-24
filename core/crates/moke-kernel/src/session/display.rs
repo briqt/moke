@@ -54,6 +54,8 @@ pub struct Snapshot {
     /// Where the text is now that the host reads.
     pub reading: Option<moke_vt::engine::Reading>,
     pub stage: Stage,
+    /// Counts the questions of the server while one is asked, and is 0 else.
+    pub question: u64,
     pub exit: Option<u32>,
     pub display_code: i32,
     pub nonce: Option<String>,
@@ -205,6 +207,7 @@ pub struct Display {
     /// It was on show at least once.
     pub(super) seen: Arc<std::sync::atomic::AtomicBool>,
     pub(super) asking: Option<ask::Asking>,
+    pub(super) questions: u64,
     pub(crate) ready: Option<moke_domain::tmux_machine::TmuxReady>,
     pub(crate) exit: Option<u32>,
     pub(crate) display_code: i32,
@@ -273,6 +276,7 @@ impl Display {
             failure_key: String::new(),
             seen: Arc::default(),
             asking: None,
+            questions: 0,
             ready: None,
             display_code: 0,
             exit: None,
@@ -322,6 +326,7 @@ impl Display {
             update,
             reading: self.terminal.reading(),
             stage: self.stage,
+            question: self.question(),
             exit: self.exit,
             display_code: self.display_code,
             nonce: self.nonce.clone(),
@@ -710,7 +715,7 @@ impl Display {
                 if bytes.len().saturating_mul(count) > crate::rules::INPUT {
                     return InputResult::TooLarge;
                 }
-                bytes.repeat(count)
+                times(bytes, count)
             }
         };
         match source {
@@ -823,6 +828,14 @@ fn origin(input: &VtInput) -> Source {
         VtInput::Mouse { .. } => Source::Mouse,
     }
 }
+/// A single key moves on as it is, since it may be a secret.
+fn times(bytes: Vec<u8>, count: usize) -> Vec<u8> {
+    if count == 1 {
+        return bytes;
+    }
+    bytes.repeat(count)
+}
+
 pub enum Input {
     Bytes(Vec<u8>),
     Encode(VtInput, usize),
@@ -832,6 +845,14 @@ pub enum Input {
 mod tests {
     use super::*;
     use moke_vt::engine::ShadowCell;
+    #[test]
+    fn a_single_key_is_not_copied() {
+        let key = b"x".to_vec();
+        let at = key.as_ptr();
+        let moved = times(key, 1);
+        assert_eq!(moved.as_ptr(), at);
+        assert_eq!(times(b"x".to_vec(), 3), b"xxx");
+    }
     #[test]
     fn frame_pressure_is_temporary_only_when_other_owners_can_release_enough() {
         use moke_vt::Error;

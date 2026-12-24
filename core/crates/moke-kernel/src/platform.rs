@@ -403,7 +403,8 @@ pub enum Progress {
 
 /// A question of a server and where its answer goes. Never log either.
 pub struct Asked {
-    /// The account and the server that wants to know, as `user@host`.
+    /// The account and the server that wants to know, as `user@host` with the
+    /// port if it is not the usual one.
     pub from: String,
     pub lead: String,
     pub prompt: String,
@@ -869,7 +870,13 @@ impl AsyncHooks for Platform {
             Hop::Jump => self.target.jump.as_ref(),
             Hop::Target => Some(&self.target.host),
         };
-        let from = host.map(|h| format!("{}@{}", h.endpoint.username, h.endpoint.address));
+        let from = host.map(|h| {
+            let at = format!("{}@{}", h.endpoint.username, h.endpoint.address);
+            match h.endpoint.port {
+                22 => at,
+                port => format!("{at}:{port}"),
+            }
+        });
         let (answer, entered) = oneshot::channel();
         let asked = Progress::Ask(Asked {
             from: from.unwrap_or_default(),

@@ -54,8 +54,8 @@ internal abstract class KernelTerminal(context: Context) {
     @Volatile private var admittedRoot: OperationId? = null
     private val admission = CompletableDeferred<OperationId?>()
     @Volatile private var ready = false
-    /** The server asks something to sign in, and what is typed answers it. */
-    @Volatile private var asked = false
+    /** The number of the question the server asks to sign in, which what is typed answers, or 0 without one. */
+    @Volatile private var question = 0uL
     var registration: Job? = null
     @Volatile var admitted = false
         private set
@@ -111,7 +111,7 @@ internal abstract class KernelTerminal(context: Context) {
     /** The live handle while the session accepts work. */
     protected fun usableHandle(): TerminalHandle? = handle?.takeIf { usable }
     /** Whether input reaches the session now; anything sent before or after that is dropped. */
-    internal open val usable: Boolean get() = (ready || asked) && !closed.get()
+    internal open val usable: Boolean get() = (ready || question != 0uL) && !closed.get()
 
     /** Creates the screen [session] shows, before [start]. */
     open fun create(session: HostTerminalSession, controller: TerminalController, size: VtSize): KernelScreen =
@@ -162,7 +162,10 @@ internal abstract class KernelTerminal(context: Context) {
                             ready = true
                             onEstablished?.invoke()
                         }
-                        asked = snapshot.stage == Stage.ASKING
+                        if (question != snapshot.question) {
+                            question = snapshot.question
+                            session.onOtherQuestion()
+                        }
                         engine.project(terminal, snapshot)
                         if (!over && (snapshot.update.eof || snapshot.stage == Stage.ENGINE_FAULT)) {
                             over = true
@@ -299,12 +302,14 @@ internal abstract class KernelTerminal(context: Context) {
         }
     }
 
-    private fun enqueue(cost: Int, action: suspend (TerminalHandle) -> InputResult) {
+    /** [action] also gets the question that is on show now. The kernel drops input for one that is over by then. */
+    private fun enqueue(cost: Int, action: suspend (TerminalHandle, ULong) -> InputResult) {
+        val asked = question
         if (!usable) return
         if (cost > LIMIT) return rejected()
         if (pendingBytes.addAndGet(cost) > LIMIT || !dispatch {
                 try {
-                    when (action(it)) {
+                    when (action(it, asked)) {
                         InputResult.BUSY, InputResult.TOO_LARGE -> rejected()
                         else -> Unit
                     }
@@ -317,16 +322,16 @@ internal abstract class KernelTerminal(context: Context) {
 
     internal open fun send(input: VtInput, count: Int = 1, token: ULong? = null, mode: Long = 0) {
         val cost = if (input is VtInput.Paste) input.text.toByteArray().size else 1
-        enqueue(cost) { it.send(input, count.toUInt(), token, mode, null) }
+        enqueue(cost) { terminal, asked -> terminal.send(input, count.toUInt(), token, mode, null, asked) }
     }
     /** Sends [text] as it is, without waiting. */
     internal open fun write(text: String) {
         val bytes = text.encodeToByteArray()
-        enqueue(bytes.size) { it.literal(bytes, false) }
+        enqueue(bytes.size) { terminal, asked -> terminal.literal(bytes, false, asked) }
     }
     internal open fun submit(text: String, enter: Boolean) {
         val bytes = text.encodeToByteArray()
-        enqueue(bytes.size + if (enter) 1 else 0) { it.literal(bytes, enter) }
+        enqueue(bytes.size + if (enter) 1 else 0) { terminal, asked -> terminal.literal(bytes, enter, asked) }
     }
 
     internal open suspend fun insert(text: String, expected: TerminalContext?): Boolean = coroutineScope {
@@ -337,7 +342,7 @@ internal abstract class KernelTerminal(context: Context) {
                 // receiver so the writer can reject an insertion still in its FIFO.
                 if (isActive && result.isActive) launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
                     val accepted = runCatching {
-                        terminal.send(VtInput.Paste(text), 1u, null, 0, expected) == InputResult.ACCEPTED
+                        terminal.send(VtInput.Paste(text), 1u, null, 0, expected, 0uL) == InputResult.ACCEPTED
                     }.getOrDefault(false)
                     result.complete(accepted)
                 }

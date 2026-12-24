@@ -61,8 +61,8 @@ pub enum SshError {
     Callback,
     /// Any other protocol or implementation failure.
     Protocol { reason: String },
-    /// The server asks for something only the user knows, such as a code, and
-    /// this connection has no terminal to ask in.
+    /// The server asks for something only the user knows, such as a code, or
+    /// waits for an approval elsewhere, and this connection has no terminal.
     AuthInput,
 }
 

@@ -345,7 +345,7 @@
     <string name="files_recovery_pending">上一个文件连接尚未关闭，请重试。</string>
     <string name="sftp_operation_failed">远端文件操作失败。</string>
     <string name="ssh_auth_failed">SSH 认证失败，请检查登录凭据。</string>
-    <string name="ssh_auth_input">这台服务器登录时需要输入验证码等信息，只能在终端中登录。</string>
+    <string name="ssh_auth_input">这台服务器登录时需要验证码或另行确认，只能在终端中登录。</string>
     <string name="ssh_unknown_host">无法解析主机名。</string>
     <string name="ssh_connection_reset">SSH 连接已断开。</string>
     <string name="ssh_protocol_error">SSH 协议错误。</string>

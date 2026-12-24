@@ -1839,6 +1839,15 @@ mod tests {
         });
         assert!(page.home().await.is_err());
         assert_eq!(fs.calls("connect"), 2);
+        // ...nor a server that waits for the user, who would get one more
+        // request to approve...
+        fs.fail_dial(Dialed {
+            error: SshError::AuthInput,
+            host: false,
+            dial: None,
+        });
+        assert!(page.home().await.is_err());
+        assert_eq!(fs.calls("connect"), 3);
         // ...but redials a failed network once.
         fs.fail_dial(Dialed {
             error: timeout(),
@@ -1846,7 +1855,7 @@ mod tests {
             dial: None,
         });
         assert_eq!(page.home().await.unwrap(), HOME);
-        assert_eq!((fs.calls("connect"), fs.connections()), (4, 1));
+        assert_eq!((fs.calls("connect"), fs.connections()), (5, 1));
         // A dropped connection is replaced once; a live server status is final.
         fs.fail("canonicalize", reset());
         assert_eq!(page.canonicalize("/home".into()).await.unwrap(), "/home");

@@ -1061,9 +1061,19 @@ public final class TerminalView extends View {
      * Returns whether there was any: the input method keeps its own copy and then has to be restarted.
      */
     public boolean mokeSubmitComposition() {
+        return mokeComposing() && mCurrentInputConnection.finishComposingText();
+    }
+
+    /** Forgets that text instead. Restarting alone would submit it, as the old connection does when it closes. */
+    public boolean mokeDropComposition() {
+        if (!mokeComposing()) return false;
+        mCurrentInputConnection.getEditable().clear();
+        return true;
+    }
+
+    private boolean mokeComposing() {
         TerminalInputConnection connection = mCurrentInputConnection;
-        if (connection == null || BaseInputConnection.getComposingSpanStart(connection.getEditable()) < 0) return false;
-        return connection.finishComposingText();
+        return connection != null && BaseInputConnection.getComposingSpanStart(connection.getEditable()) >= 0;
     }
 
     public void mokeScrollToBottom() {

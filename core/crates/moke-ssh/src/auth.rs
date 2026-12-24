@@ -198,15 +198,7 @@ impl Authentication {
                         } => remaining_methods,
                     };
                     if listed.contains(&MethodKind::KeyboardInteractive) {
-                        return match converse(handle, peer, Some(&password), &mut left).await? {
-                            Talk::Refused { methods, asked }
-                                if !asked && methods.contains(&MethodKind::Password) =>
-                            {
-                                let reply = handle.authenticate_password(user, password.as_str());
-                                done(within(&mut left, reply).await?)
-                            }
-                            talk => talk.done(),
-                        };
+                        return talk(handle, peer, Some(&password), true, &mut left).await;
                     }
                 }
                 let reply = handle.authenticate_password(user, password.as_str());
@@ -214,8 +206,7 @@ impl Authentication {
                     AuthResult::Failure {
                         remaining_methods, ..
                     } if remaining_methods.contains(&MethodKind::KeyboardInteractive) => {
-                        let talk = converse(handle, peer, Some(&password), &mut left).await?;
-                        talk.done()
+                        talk(handle, peer, Some(&password), false, &mut left).await
                     }
                     reply => done(reply),
                 }
@@ -239,21 +230,13 @@ impl Authentication {
                         remaining_methods: more,
                         partial_success: true,
                     } if more.contains(&MethodKind::KeyboardInteractive) => {
-                        converse(handle, peer, None, &mut left).await?.done()
+                        talk(handle, peer, None, false, &mut left).await
                     }
                     AuthResult::Failure {
                         remaining_methods: more,
                         partial_success: true,
                     } if more.contains(&MethodKind::Password) => {
-                        let question = Question {
-                            lead: String::new(),
-                            prompt: "Password: ".into(),
-                            echo: false,
-                        };
-                        let password = ask(peer, question).await?;
-                        left = ANSWERED_TIMEOUT;
-                        let reply = handle.authenticate_password(user, password.as_str());
-                        done(within(&mut left, reply).await?)
+                        give_password(handle, peer, None, &mut left).await
                     }
                     reply => done(reply),
                 }
@@ -286,17 +269,11 @@ enum Talk {
     Accepted,
     Refused {
         methods: MethodSet,
+        /// The answers were right, and the server wants more.
+        partial: bool,
         /// The user answered something in it.
         asked: bool,
     },
-}
-impl Talk {
-    fn done(self) -> Result<(), SshError> {
-        match self {
-            Self::Accepted => Ok(()),
-            Self::Refused { .. } => Err(SshError::AuthFailed),
-        }
-    }
 }
 
 /// Waits for the server's reply. The time for that adds up in `left`, and
@@ -315,6 +292,61 @@ async fn ask(peer: &Peer<'_>, question: Question) -> Result<Zeroizing<String>, S
     timeout(ANSWER_TIMEOUT, peer.hooks.ask_user(peer.hop, question)).await?
 }
 
+/// Signs in with the password method: with `saved`, or else with what the user
+/// enters for it.
+async fn give_password<H: Handler>(
+    handle: &mut Handle<H>,
+    peer: &Peer<'_>,
+    saved: Option<&Zeroizing<String>>,
+    left: &mut Duration,
+) -> Result<(), SshError> {
+    let typed;
+    let password = if let Some(password) = saved {
+        password
+    } else {
+        let question = Question {
+            lead: String::new(),
+            prompt: "Password: ".into(),
+            echo: false,
+        };
+        typed = ask(peer, question).await?;
+        *left = ANSWERED_TIMEOUT;
+        &typed
+    };
+    let reply = handle.authenticate_password(peer.user, password.as_str());
+    done(within(left, reply).await?)
+}
+
+/// Signs in with a conversation. The password method follows where the server
+/// wants it as well, or if it is `untried` and the user was asked nothing.
+async fn talk<H: Handler>(
+    handle: &mut Handle<H>,
+    peer: &Peer<'_>,
+    password: Option<&Zeroizing<String>>,
+    untried: bool,
+    left: &mut Duration,
+) -> Result<(), SshError> {
+    match converse(handle, peer, password, left).await? {
+        Talk::Accepted => Ok(()),
+        Talk::Refused {
+            methods,
+            partial,
+            asked,
+        } if methods.contains(&MethodKind::Password) && (partial || untried && !asked) => {
+            give_password(handle, peer, password, left).await
+        }
+        Talk::Refused { .. } => Err(SshError::AuthFailed),
+    }
+}
+
+/// Lets go of the answers without another copy of them.
+fn hand_over(mut answers: Vec<Zeroizing<String>>) -> Vec<String> {
+    let taken = answers
+        .iter_mut()
+        .map(|answer| std::mem::take(&mut **answer));
+    taken.collect()
+}
+
 /// Answers a server's questions one by one: those for `password` with it, and
 /// whatever else it wants to know by asking the user.
 async fn converse<H: Handler>(
@@ -326,13 +358,20 @@ async fn converse<H: Handler>(
     let start = handle.authenticate_keyboard_interactive_start(peer.user, None);
     let mut request = within(left, start).await?;
     let (mut password_rounds, mut question_rounds, mut asked) = (0, 0, false);
+    let mut answered = false;
     loop {
         let (name, instructions, prompts) = match request {
             Challenge::Success => return Ok(Talk::Accepted),
             Challenge::Failure {
                 remaining_methods: methods,
-                ..
-            } => return Ok(Talk::Refused { methods, asked }),
+                partial_success: partial,
+            } => {
+                return Ok(Talk::Refused {
+                    methods,
+                    partial,
+                    asked,
+                });
+            }
             Challenge::InfoRequest {
                 name,
                 instructions,
@@ -349,7 +388,7 @@ async fn converse<H: Handler>(
         let mut answers = Vec::with_capacity(prompts.len());
         for prompt in prompts {
             if let Some(password) = saved(&prompt) {
-                answers.push(password.to_string());
+                answers.push(password.clone());
                 continue;
             }
             let question = Question {
@@ -357,14 +396,22 @@ async fn converse<H: Handler>(
                 prompt: prompt.prompt,
                 echo: prompt.echo,
             };
-            answers.push(ask(peer, question).await?.to_string());
+            answers.push(ask(peer, question).await?);
             asked = true;
         }
+        answered |= !answers.is_empty();
         if !answers.is_empty() && peer.hooks.asks() {
             *left = ANSWERED_TIMEOUT;
         }
-        let respond = handle.authenticate_keyboard_interactive_respond(answers);
-        request = within(left, respond).await?;
+        let respond = handle.authenticate_keyboard_interactive_respond(hand_over(answers));
+        request = match within(left, respond).await {
+            // It may wait for an approval elsewhere. Nobody expects that here,
+            // and signing in again would ask for another one.
+            Err(SshError::Io {
+                kind: IoKind::Timeout,
+            }) if answered && !peer.hooks.asks() => return Err(SshError::AuthInput),
+            reply => reply?,
+        };
     }
 }
 
