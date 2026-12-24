@@ -1394,12 +1394,8 @@ async fn a_save_that_is_stopped_tells_whether_it_was_stored() {
 
 #[tokio::test(start_paused = true)]
 async fn backups_of_the_earlier_directory_stay_in_reach() {
-    let listed = |rows: &[(&str, i32)]| SyncReply::Listed {
-        files: bytes(
-            rows.iter()
-                .map(|(n, size)| json!({"name":n,"size":size}))
-                .collect(),
-        ),
+    let listed = |names: &[&str]| SyncReply::Listed {
+        files: bytes(names.iter().map(|n| json!({"name":n})).collect()),
     };
     let failed = |failure: &str| SyncReply::DavFailed {
         failure: failure.into(),
@@ -1420,6 +1416,7 @@ async fn backups_of_the_earlier_directory_stay_in_reach() {
     };
     let (new, old) = (BACKUP_DIRECTORY, EARLIER_BACKUP_DIRECTORY);
     let names = |names: &[&str]| Ok(json!(names));
+    let changed = || failed("CHANGED");
     // The directory in the settings, the command, each request with its answer, and what comes of it.
     let cases = [
         // Settings from before name the earlier directory, or none.
@@ -1427,23 +1424,24 @@ async fn backups_of_the_earlier_directory_stay_in_reach() {
             Some(old),
             BackupCommand::List,
             vec![
-                ("list", new, listed(&[("b", 1)])),
-                ("list", old, listed(&[("a", 1), ("b", 2)])),
+                ("list", new, listed(&["b"])),
+                ("list", old, listed(&["a", "b"])),
             ],
-            names(&["b", "a"]),
+            names(&["b", "/moke/a", "/moke/b"]),
         ),
         (
             None,
             BackupCommand::List,
-            vec![("list", new, absent()), ("list", old, listed(&[("a", 1)]))],
-            names(&["a"]),
+            vec![("list", new, absent()), ("list", old, listed(&["a"]))],
+            names(&["/moke/a"]),
         ),
         (
             Some(new),
             BackupCommand::List,
-            vec![("list", new, listed(&[("b", 1)])), ("list", old, absent())],
+            vec![("list", new, listed(&["b"])), ("list", old, absent())],
             names(&["b"]),
         ),
+        // Who may not read it never stored anything there: that took reading it.
         (
             Some(new),
             BackupCommand::List,
@@ -1464,7 +1462,7 @@ async fn backups_of_the_earlier_directory_stay_in_reach() {
             Some(new),
             BackupCommand::List,
             vec![
-                ("list", new, listed(&[("b", 1)])),
+                ("list", new, listed(&["b"])),
                 ("list", old, failed("NETWORK")),
             ],
             Err("NETWORK"),
@@ -1478,48 +1476,39 @@ async fn backups_of_the_earlier_directory_stay_in_reach() {
         (
             Some("/own/"),
             BackupCommand::List,
-            vec![("list", "/own/", listed(&[("c", 1)]))],
+            vec![("list", "/own/", listed(&["c"]))],
             names(&["c"]),
         ),
-        // A file is used and deleted where it is.
+        // A file is used and deleted where it was listed, and nowhere else.
         (
             Some(new),
-            get("moke_a"),
-            vec![("list", new, listed(&[])), ("get", old, body())],
+            get("/moke/a"),
+            vec![("get a", old, body())],
             Ok(json!("text")),
         ),
         (
             Some(new),
-            get("moke_a"),
-            vec![
-                ("list", new, listed(&[("moke_a", 1)])),
-                ("get", new, body()),
-            ],
-            Ok(json!("text")),
+            get("a"),
+            vec![("get a", new, absent())],
+            Err("NOT_FOUND"),
         ),
         (
             Some(new),
-            get("moke-terminal_a"),
-            vec![("get", new, body())],
-            Ok(json!("text")),
-        ),
-        (
-            Some(new),
-            delete("moke_a"),
-            vec![("list", new, absent()), ("delete", old, SyncReply::Done)],
+            delete("/moke/a"),
+            vec![("delete a", old, SyncReply::Done)],
             Ok(Value::Null),
         ),
         (
             Some(new),
-            delete("moke_a"),
-            vec![("list", new, failed("NETWORK"))],
-            Err("NETWORK"),
+            delete("a"),
+            vec![("delete a", new, SyncReply::Done)],
+            Ok(Value::Null),
         ),
         (
-            Some("/own/"),
-            delete("moke_a"),
-            vec![("delete", "/own/", SyncReply::Done)],
-            Ok(Value::Null),
+            Some(new),
+            delete("/moke/a"),
+            vec![("delete a", old, changed()), ("list", old, listed(&["a"]))],
+            Ok(json!({"current":{"name":"/moke/a","etag":null}})),
         ),
     ];
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -1539,10 +1528,10 @@ async fn backups_of_the_earlier_directory_stay_in_reach() {
                             panic!("{at}")
                         };
                         let asked = match op {
-                            DavOp::List => "list",
-                            DavOp::Get { .. } => "get",
-                            DavOp::Delete { .. } => "delete",
-                            _ => "other",
+                            DavOp::List => "list".to_owned(),
+                            DavOp::Get { name } => format!("get {name}"),
+                            DavOp::Delete { name, .. } => format!("delete {name}"),
+                            _ => "other".to_owned(),
                         };
                         assert_eq!(asked, kind, "{at}");
                         assert_eq!(json_value(&config).unwrap()["directory"], dir, "{at}");

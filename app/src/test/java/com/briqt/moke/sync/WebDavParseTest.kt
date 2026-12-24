@@ -100,6 +100,6 @@ class WebDavParseTest {
             assertEquals(WebDavFailure.INVALID_URL, e.failure)
         }
         assertEquals("https://dav.example.com/dav/a/b/", WebDavClient(WebDavConfig("https://dav.example.com/dav/", "u", "p", "a/b")).directoryUrl.toString())
-        assertEquals("https://dav.example.com/dav/moke/", WebDavClient(WebDavConfig("https://dav.example.com/dav", "u", "p")).directoryUrl.toString())
+        assertEquals("https://dav.example.com/dav/moke-terminal/", WebDavClient(WebDavConfig("https://dav.example.com/dav", "u", "p")).directoryUrl.toString())
     }
 }

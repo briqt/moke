@@ -76,7 +76,8 @@ private fun JSONObject.strings(field: String): List<String> {
 private fun JSONObject.backup(): RemoteBackup {
     val file = RemoteFile(getString("name"), getLong("size"),
         if (isNull("modifiedMillis")) null else getLong("modifiedMillis"), if (isNull("etag")) null else getString("etag"))
-    return RemoteBackup(file, BackupName.parse(file.name))
+    // One in the earlier directory is named with it.
+    return RemoteBackup(file, BackupName.parse(file.name.substringAfterLast('/')))
 }
 
 private fun ByteArray.json() = JSONObject(decodeToString(throwOnInvalidSequence = true))

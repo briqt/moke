@@ -11,7 +11,7 @@ use super::{
 use moke_domain::store::*;
 use moke_ssh::keys::{storage_id, with_comment_if_blank};
 use moke_sync::{
-    backup_name::{PREFIX, build_backup_name},
+    backup_name::build_backup_name,
     crypto::{self, SyncCryptoError},
     restore_apply::*,
 };
@@ -402,10 +402,7 @@ impl<B: Blobs> Flow<B> {
                 dav_result(self.list_backups(&cfg).await?)
             }
             Download { name, etag } => {
-                let cfg = match self.locate(self.settings().await?, &name).await? {
-                    Ok(cfg) => cfg,
-                    Err(failed) => return dav_result(failed),
-                };
+                let (cfg, name) = located(self.settings().await?, &name);
                 let reply = self.dav(&cfg, DavOp::Get { name }).await?;
                 let named = matches!(&reply, SyncReply::Body { etag: given, .. } if *given == etag);
                 let mut result = dav_result(reply)?;
@@ -416,10 +413,8 @@ impl<B: Blobs> Flow<B> {
                 Ok(result)
             }
             Delete { name, etag } => {
-                let cfg = match self.locate(self.settings().await?, &name).await? {
-                    Ok(cfg) => cfg,
-                    Err(failed) => return dav_result(failed),
-                };
+                let listed = name;
+                let (cfg, name) = located(self.settings().await?, &listed);
                 let op = DavOp::Delete {
                     name: name.clone(),
                     etag: etag.clone(),
@@ -441,6 +436,7 @@ impl<B: Blobs> Flow<B> {
                 let Some(mut row) = rows.find(|row| row["name"] == name).cloned() else {
                     return dav_result(reply);
                 };
+                row["name"] = listed.into();
                 // Refused although it is the same version: this server cannot be asked for one.
                 // Without the tag the next attempt goes by name, or the file could never go.
                 if row["etag"].as_str() == etag.as_deref() {
@@ -483,7 +479,7 @@ impl<B: Blobs> Flow<B> {
         }
     }
     /// What the directory holds, and with it what the default one held up to
-    /// 0.3.0-rc.1. Of two files with one name only the first is listed.
+    /// 0.3.0-rc.1. The names of those say where they are, see [located].
     async fn list_backups(&self, cfg: &Object) -> Result<SyncReply> {
         let reply = self.dav(cfg, DavOp::List).await?;
         let Some(earlier) = earlier_directory(cfg) else {
@@ -496,10 +492,10 @@ impl<B: Blobs> Flow<B> {
         };
         match self.dav(&earlier, DavOp::List).await? {
             SyncReply::Listed { files: more } => {
-                for row in rows(&more)? {
-                    if files.iter().all(|known| known["name"] != row["name"]) {
-                        files.push(row);
-                    }
+                for mut row in rows(&more)? {
+                    let name = row["name"].as_str().unwrap_or_default();
+                    row["name"] = format!("{EARLIER_BACKUP_DIRECTORY}{name}").into();
+                    files.push(row);
                 }
                 Ok(SyncReply::Listed {
                     files: bytes(Value::Array(files)),
@@ -509,32 +505,6 @@ impl<B: Blobs> Flow<B> {
             failed if !failed_with(&failed, &["NOT_FOUND", "FORBIDDEN"]) => Ok(failed),
             _ => Ok(reply),
         }
-    }
-    /// `cfg` with the directory that holds `name`, or why that is not known.
-    async fn locate(
-        &self,
-        cfg: Object,
-        name: &str,
-    ) -> Result<std::result::Result<Object, SyncReply>> {
-        let Some(earlier) = earlier_directory(&cfg).filter(|_| !name.starts_with(PREFIX)) else {
-            return Ok(Ok(cfg));
-        };
-        // No longer than a deletion may take, which waits for it.
-        let list = self.dav(&cfg, DavOp::List);
-        let Ok(list) = tokio::time::timeout(crate::platform::DELETION, list).await else {
-            return Ok(Err(SyncReply::DavFailed {
-                failure: "NETWORK".into(),
-                status: 0,
-            }));
-        };
-        Ok(match list? {
-            SyncReply::Listed { files } if rows(&files)?.iter().any(|row| row["name"] == name) => {
-                Ok(cfg)
-            }
-            SyncReply::Listed { .. } => Ok(earlier),
-            reply if failed_with(&reply, &["NOT_FOUND"]) => Ok(earlier),
-            reply => Err(reply),
-        })
     }
     async fn upload(&self) -> Result<StoreResult> {
         let cfg = self.settings().await?;
@@ -631,11 +601,19 @@ impl<B: Blobs> Flow<B> {
 }
 /// Where the default directory was up to 0.3.0-rc.1, if `cfg` uses the default.
 fn earlier_directory(cfg: &Object) -> Option<Object> {
-    (cfg["directory"] == BACKUP_DIRECTORY).then(|| {
-        let mut earlier = cfg.clone();
-        earlier.insert("directory".into(), EARLIER_BACKUP_DIRECTORY.into());
-        earlier
-    })
+    (cfg["directory"] == BACKUP_DIRECTORY).then(|| in_earlier_directory(cfg.clone()))
+}
+fn in_earlier_directory(mut cfg: Object) -> Object {
+    cfg.insert("directory".into(), EARLIER_BACKUP_DIRECTORY.into());
+    cfg
+}
+/// The directory and the name there of a file as [Flow::list_backups] names it.
+/// Two files with one name are told apart, also when one of them goes.
+fn located(cfg: Object, listed: &str) -> (Object, String) {
+    match listed.strip_prefix(EARLIER_BACKUP_DIRECTORY) {
+        Some(name) => (in_earlier_directory(cfg), name.to_owned()),
+        None => (cfg, listed.to_owned()),
+    }
 }
 fn rows(files: &StoreBytes) -> Result<Vec<Value>> {
     let Value::Array(rows) = json_value(files)? else {

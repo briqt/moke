@@ -5,7 +5,7 @@
 
 pub const EXTENSION: &str = ".mokesync";
 pub const PLATFORM_ANDROID: &str = "android";
-pub const PREFIX: &str = "moke-terminal";
+const PREFIX: &str = "moke-terminal";
 /// What names began with up to 0.3.0-rc.1.
 const EARLIER_PREFIX: &str = "moke";
 const MAX_SEGMENT_CHARS: usize = 32;

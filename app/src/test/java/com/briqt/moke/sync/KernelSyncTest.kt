@@ -213,9 +213,9 @@ class KernelSyncTest {
             try {
                 val settings = SyncConfigStore(saved) { it }.settings
                 assertEquals(WebDavConfig.DEFAULT_DIRECTORY, settings.first()?.webDav?.directory)
-                assertEquals(listOf("x" to "moke"), names())
+                assertEquals(listOf("x" to "/moke/moke"), names())
                 assertTrue(sync.upload() is SyncOutcome.Ok)
-                assertEquals(setOf("moke-terminal", "moke"), names().map { it.second }.toSet())
+                assertEquals(setOf("moke-terminal", "/moke/moke"), names().map { it.second }.toSet())
                 assertTrue((settings.first()?.lastBackupMillis ?: 0) > 0)
             } finally {
                 try {
