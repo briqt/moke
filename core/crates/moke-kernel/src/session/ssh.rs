@@ -176,29 +176,32 @@ async fn connect_shell(
     platform.ask(platform.authenticated()).await?;
     let override_command = options.startup.as_ref().filter(|s| !s.trim().is_empty());
     let original = override_command.cloned().or(startup);
-    let mut launch = original.clone();
     let mut nonce = None;
     let mut capability = None;
-    if let Some(token) = options
+    let window = || pty(*size.borrow());
+    let observer = options
         .observer
         .as_ref()
-        .filter(|_| options.observe_default || override_command.is_some())
-    {
-        let probe = command(&route, &tmux_plan::capability()).await;
-        let result = probe
-            .as_deref()
-            .map(tmux_capability)
-            .unwrap_or(TmuxCapability::Failure);
-        capability = Some(result);
-        if result == TmuxCapability::Supported
-            && let Some(wrapper) = tmux_plan::launch(token, original.as_deref())
-        {
-            launch = Some(wrapper);
-            nonce = Some(token.clone());
-        }
-    }
-    let window = pty(*size.borrow());
-    let channel = route.open_shell(window, launch.as_deref()).await?;
+        .filter(|_| options.observe_default || override_command.is_some());
+    let channel = if let Some(token) = observer {
+        let choose = |answer: Option<String>| {
+            let result = answer
+                .as_deref()
+                .map(tmux_capability)
+                .unwrap_or(TmuxCapability::Failure);
+            capability = Some(result);
+            let wrapper = (result == TmuxCapability::Supported)
+                .then(|| tmux_plan::launch(token, original.as_deref()))
+                .flatten();
+            nonce = wrapper.is_some().then(|| token.clone());
+            (window(), wrapper.or_else(|| original.clone()))
+        };
+        route
+            .open_probed_shell(&tmux_plan::capability(), choose)
+            .await?
+    } else {
+        route.open_shell(window(), original.as_deref()).await?
+    };
     Ok(Live {
         link: Arc::new(Shell {
             route: route.clone(),

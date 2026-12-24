@@ -13,11 +13,12 @@ use std::time::Duration;
 
 use crate::hooks::AsyncHooks;
 use crate::runtime::SshExecutor;
+use russh::Channel;
 use russh::client::{self, Handle};
 use russh::keys::PublicKeyOrCertificate;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::watch;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::dial::{self, CONNECT_TIMEOUT};
 use crate::{ExecChannel, Hop, HostKeyInfo, HostKeyVerdict, HostKeys, IoKind, SshError, auth};
@@ -25,6 +26,13 @@ use crate::{ExecChannel, Hop, HostKeyInfo, HostKeyVerdict, HostKeys, IoKind, Ssh
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 const TRUST_TIMEOUT: Duration = Duration::from_secs(150);
 const KEEPALIVE: Duration = Duration::from_secs(30);
+
+/// How long a terminal waits for the probe beside it. That takes about three
+/// round trips and the time its script runs; opening the first channel shows
+/// how long a round trip is on this route.
+fn probe_limit(trip: Duration) -> Duration {
+    (trip * 5).clamp(Duration::from_secs(3), Duration::from_secs(10))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
@@ -559,16 +567,72 @@ impl SshSession {
         pty: crate::Pty,
         command: Option<&str>,
     ) -> Result<crate::ShellChannel, SshError> {
-        let stop = &self.route.target;
-        let open = async {
-            let channel = self.target.handle.channel_open_session().await?;
-            crate::ShellChannel::start(self.executor.clone(), channel, stop.clone(), pty, command)
-                .await
-        };
+        let end = Instant::now() + HANDSHAKE_TIMEOUT;
+        let channel = self.terminal_channel(end).await?;
+        self.start_shell(end, channel, pty, command).await
+    }
+
+    /// Opens a terminal that starts with what `choose` makes of the output of
+    /// `probe`, a command that runs beside it. The terminal's own channel
+    /// comes first: a menu or a gateway may grant no second one, may never
+    /// answer for it, or may never end the command. The terminal then starts
+    /// without an answer.
+    pub async fn open_probed_shell(
+        &self,
+        probe: &str,
+        choose: impl FnOnce(Option<String>) -> (crate::Pty, Option<String>),
+    ) -> Result<crate::ShellChannel, SshError> {
+        let asked = Instant::now();
+        let end = asked + HANDSHAKE_TIMEOUT;
+        let channel = self.terminal_channel(end).await?;
+        let probing = Instant::now();
+        let answer = self.answer(probe, probe_limit(probing - asked)).await;
+        let (pty, command) = choose(answer);
+        // The probe takes none of the time that a terminal has.
+        let end = end + probing.elapsed();
+        self.start_shell(end, channel, pty, command.as_deref())
+            .await
+    }
+
+    /// The output of a command that succeeds within `limit`, counted from
+    /// asking for its channel on.
+    async fn answer(&self, command: &str, limit: Duration) -> Option<String> {
+        let end = Instant::now() + limit;
+        // Either closes its channel once nobody waits for it any more.
+        let channel = timeout_at(end, self.open_exec()).await.ok()?.ok()?;
+        let left = end.saturating_duration_since(Instant::now());
+        match channel.run(command, left, false).await {
+            Ok(crate::ExecOutcome::Closed {
+                exit_status: Some(0),
+                stdout,
+                ..
+            }) => stdout,
+            _ => None,
+        }
+    }
+
+    async fn terminal_channel(&self, end: Instant) -> Result<Channel<client::Msg>, SshError> {
+        tokio::select! {
+            biased;
+            _ = self.route.target.cancelled() => Err(SshError::Cancelled),
+            opened = timeout_at(end, self.target.handle.channel_open_session()) => Ok(opened??),
+        }
+    }
+
+    async fn start_shell(
+        &self,
+        end: Instant,
+        channel: Channel<client::Msg>,
+        pty: crate::Pty,
+        command: Option<&str>,
+    ) -> Result<crate::ShellChannel, SshError> {
+        let stop = self.route.target.clone();
+        let start =
+            crate::ShellChannel::start(self.executor.clone(), channel, stop.clone(), pty, command);
         tokio::select! {
             biased;
             _ = stop.cancelled() => Err(SshError::Cancelled),
-            result = timeout(HANDSHAKE_TIMEOUT, open) => result?,
+            result = timeout_at(end, start) => result?,
         }
     }
 
@@ -645,6 +709,16 @@ impl SshSession {
 mod tests {
     use super::*;
     use crate::hooks::{GatewayLease, Hook};
+
+    #[test]
+    fn a_probe_has_time_on_a_long_route_but_never_more_than_ten_seconds() {
+        // Measured at 80, 240, 600 and 1000 ms: the first channel and the probe.
+        for (trip, takes) in [(209, 282), (544, 763), (1253, 1834), (2068, 3042)] {
+            assert!(probe_limit(Duration::from_millis(trip)) > Duration::from_millis(takes) * 5 / 4);
+        }
+        assert_eq!(probe_limit(Duration::ZERO), Duration::from_secs(3));
+        assert_eq!(probe_limit(Duration::from_secs(5)), Duration::from_secs(10));
+    }
     use crate::{DialTicket, runtime::block_on};
     use std::sync::mpsc;
 

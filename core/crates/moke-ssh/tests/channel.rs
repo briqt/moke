@@ -86,6 +86,9 @@ struct Server {
     controls: Option<Arc<Credits>>,
     /// Whether the opens for commands never get a reply.
     silent: bool,
+    /// How many channels it grants for a terminal or a command, if not any
+    /// number. It refuses further ones, or leaves them unanswered if `silent`.
+    grants: Option<usize>,
     /// Forwarding opens to `unanswered` and silent ones, without a reply.
     unanswered: Vec<server::ChannelOpenHandle>,
     /// How each request for a subsystem ends, the last one first.
@@ -123,10 +126,18 @@ impl server::Handler for Server {
         reply: server::ChannelOpenHandle,
         _: &mut server::Session,
     ) -> Result<(), Self::Error> {
-        if self.silent {
-            self.unanswered.push(reply);
-        } else {
+        let granted = match &mut self.grants {
+            Some(left) => {
+                let granted = *left > 0;
+                *left = left.saturating_sub(1);
+                granted
+            }
+            None => !self.silent,
+        };
+        if granted {
             reply.accept().await;
+        } else if self.silent {
+            self.unanswered.push(reply);
         }
         Ok(())
     }
@@ -196,6 +207,12 @@ impl server::Handler for Server {
                 }
             }
             b"pending" => session.channel_success(id),
+            b"probe" => {
+                session.channel_success(id)?;
+                session.data(id, b"yes".as_slice())?;
+                session.exit_status_request(id, 0)?;
+                session.close(id)
+            }
             _ => session.channel_failure(id),
         }
     }
@@ -450,6 +467,42 @@ fn a_server_without_sftp_is_not_a_lost_connection() {
                 kind: IoKind::Reset,
             };
             assert_eq!(session.open_sftp().await.err(), Some(reset), "{lost:?}");
+        });
+    }
+}
+
+/// A gateway may grant one channel in all, whatever is done with it, and a menu
+/// may never end a command.
+#[test]
+fn a_terminal_starts_whatever_the_server_does_with_the_probe() {
+    let one = |silent| Server {
+        silent,
+        grants: Some(1),
+        ..Default::default()
+    };
+    for (case, server, probe, answered, waits) in [
+        ("answers", Server::default(), "probe", true, false),
+        ("refuses the command", Server::default(), "none", false, false),
+        ("never ends it", Server::default(), "pending", false, true),
+        ("refuses a second channel", one(false), "probe", false, false),
+        ("says nothing to it", one(true), "probe", false, true),
+    ] {
+        with_server(server, async |session| {
+            let from = std::time::Instant::now();
+            let mut answer = None;
+            let shell = session.open_probed_shell(probe, |text| {
+                answer = text;
+                (PTY, Some("exit".into()))
+            });
+            let shell = timeout(Duration::from_secs(5), shell)
+                .await
+                .unwrap_or_else(|_| panic!("{case}: it waits for the probe"))
+                .unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert_eq!(answer.as_deref(), answered.then_some("yes"), "{case}");
+            assert_eq!(from.elapsed() >= Duration::from_secs(3), waits, "{case}");
+            let first = shell.read(1024).await.unwrap();
+            assert!(matches!(first, ChannelRead::Data(_)), "{case}: {first:?}");
+            session.close();
         });
     }
 }
