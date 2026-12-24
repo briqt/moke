@@ -762,6 +762,7 @@
     <string name="panel_telnet">Telnet에는 파일, tmux 세션 및 포트 포워딩이 없습니다.</string>
     <string name="session_switch">세션 전환</string>
     <string name="action_more_of">%1$s 추가 작업</string>
+    <string name="action_of">%1$s: %2$s</string>
     <string name="menu_tone">색조</string>
     <string name="tone_ink">수묵</string>
     <string name="tone_paper">종이</string>

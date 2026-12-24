@@ -762,6 +762,7 @@
     <string name="panel_telnet">Telnet 沒有檔案、tmux 工作階段或連接埠轉送。</string>
     <string name="session_switch">切換工作階段</string>
     <string name="action_more_of">%1$s 的更多操作</string>
+    <string name="action_of">%1$s：%2$s</string>
     <string name="menu_tone">色調</string>
     <string name="tone_ink">水墨</string>
     <string name="tone_paper">宣紙</string>

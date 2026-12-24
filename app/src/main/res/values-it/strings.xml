@@ -802,6 +802,7 @@
     <string name="panel_telnet">Telnet non dispone di file, sessioni tmux o inoltri di porte.</string>
     <string name="session_switch">Cambia sessione</string>
     <string name="action_more_of">Altro per %1$s</string>
+    <string name="action_of">%1$s: %2$s</string>
     <string name="menu_tone">Tonalità</string>
     <string name="tone_ink">Inchiostro</string>
     <string name="tone_paper">Carta</string>

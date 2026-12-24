@@ -1,11 +1,7 @@
 package com.briqt.moke.ui
 
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,11 +13,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -33,17 +31,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
 import com.briqt.moke.data.NetworkSummary
@@ -108,27 +103,20 @@ internal fun TailnetDevicePicker(
         // All of it scrolls: with large text or a keyboard there may be no room for anything fixed above the devices.
         LazyColumn(
             modifier = Modifier.fillMaxWidth().imePadding().heightIn(max = (LocalConfiguration.current.screenHeightDp * .82f).dp)
-                .padding(horizontal = 16.dp).padding(bottom = 16.dp),
+                .padding(bottom = 16.dp),
             state = list,
         ) {
             item("title") {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.tailnet_choose_device), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.semantics { heading() })
-                        Text(network.name, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+                SheetTitle(stringResource(R.string.tailnet_choose_device), network.name) {
                     val refresh = stringResource(R.string.action_refresh)
                     IconButton(onClick = { revision++ }, enabled = !loading, modifier = Modifier.semantics { contentDescription = refresh }) {
                         if (loading) CircularProgressIndicator(Modifier.size(20.dp).clearAndSetSemantics {}, strokeWidth = 2.dp)
                         else Icon(MokeIcons.Refresh, contentDescription = null)
                     }
-                    IconButton(onClick = onDismiss) { Icon(MokeIcons.Close, contentDescription = stringResource(R.string.action_close)) }
                 }
             }
             if (networks.size > 1) item("networks") {
-                Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     networks.forEach { entry ->
                         FilterChip(selected = entry.id == network.id, onClick = { onNetwork(entry) }, label = { Text(entry.name, maxLines = 1) }, border = null,
                             colors = FilterChipDefaults.filterChipColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest))
@@ -137,7 +125,7 @@ internal fun TailnetDevicePicker(
             }
             item("search") {
                 MokeTextField(
-                    value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp), singleLine = true,
+                    value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), singleLine = true,
                     label = { Text(stringResource(R.string.tailnet_search_devices)) },
                     leadingIcon = { Icon(MokeIcons.Search, contentDescription = null) },
                     trailingIcon = if (query.isNotEmpty()) { {
@@ -146,7 +134,7 @@ internal fun TailnetDevicePicker(
                 )
             }
             item("state") {
-                Box(Modifier.padding(bottom = 12.dp)) {
+                Box(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 10.dp)) {
                     when {
                         failure != null -> Column {
                             InfoNote((failure as? NetworkException)?.describe(context) ?: stringResource(R.string.tailnet_devices_error), error = true)
@@ -163,25 +151,36 @@ internal fun TailnetDevicePicker(
                 }
             }
             if (!loading && failure == null && filtered.isEmpty()) item("empty") {
-                Box(Modifier.fillMaxWidth().padding(vertical = 20.dp)) {
+                Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 20.dp)) {
                     Text(stringResource(if (devices.isNullOrEmpty()) R.string.tailnet_devices_empty else R.string.tailnet_devices_no_matches),
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             items(filtered, key = { "device:" + it.id }) { device ->
-                ListItem(
-                    headlineContent = { Text(device.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    supportingContent = {
-                        Column {
-                            Text(device.address, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            val details = listOf(device.os, if (device.tailscaleSsh) stringResource(R.string.auth_tailscale_ssh) else "").filter { it.isNotBlank() }
-                            if (details.isNotEmpty()) Text(details.joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+                val sshLabel = stringResource(R.string.auth_tailscale_ssh)
+                val details = listOf(device.os, if (device.tailscaleSsh) sshLabel else "").filter { it.isNotBlank() }
+                val subtitle = buildAnnotatedString {
+                    append(dataText(device.address))
+                    if (details.isNotEmpty()) {
+                        append(" · ")
+                        append(details.joinToString(" · "))
+                    }
+                }
+                ListRow(
+                    mark = { RowGlyph(MokeIcons.Devices) },
+                    title = device.name,
+                    subtitle = subtitle,
+                    onClick = { if (available) onSelect(device) },
+                    maxLines = 2,
+                    modifier = Modifier.padding(horizontal = RowSide),
+                    trailing = {
+                        Text(
+                            stringResource(if (device.online) R.string.tailnet_device_online else R.string.tailnet_device_offline),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (device.online) MaterialTheme.extra.ok else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(end = 12.dp),
+                        )
                     },
-                    trailingContent = { Text(stringResource(if (device.online) R.string.tailnet_device_online else R.string.tailnet_device_offline),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (device.online) MaterialTheme.extra.ok else MaterialTheme.colorScheme.onSurfaceVariant) },
-                    modifier = Modifier.clickable(enabled = available) { onSelect(device) },
                 )
             }
         }

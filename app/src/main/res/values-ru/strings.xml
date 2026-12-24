@@ -822,6 +822,7 @@
     <string name="panel_telnet">В Telnet нет файлов, сессий tmux и проброса портов.</string>
     <string name="session_switch">Сменить сессию</string>
     <string name="action_more_of">Ещё для %1$s</string>
+    <string name="action_of">%1$s: %2$s</string>
     <string name="menu_tone">Оттенок</string>
     <string name="tone_ink">Тушь</string>
     <string name="tone_paper">Бумага</string>

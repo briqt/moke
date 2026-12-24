@@ -762,6 +762,7 @@
     <string name="panel_telnet">Telnet にはファイル、tmux セッション、ポート転送はありません。</string>
     <string name="session_switch">セッションを切り替え</string>
     <string name="action_more_of">%1$s のその他の操作</string>
+    <string name="action_of">%1$s: %2$s</string>
     <string name="menu_tone">色調</string>
     <string name="tone_ink">墨</string>
     <string name="tone_paper">紙</string>

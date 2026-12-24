@@ -782,6 +782,7 @@
     <string name="panel_telnet">Telnet bietet keine Dateien, tmux-Sitzungen oder Portweiterleitungen.</string>
     <string name="session_switch">Sitzung wechseln</string>
     <string name="action_more_of">Mehr für %1$s</string>
+    <string name="action_of">%1$s: %2$s</string>
     <string name="menu_tone">Farbton</string>
     <string name="tone_ink">Tusche</string>
     <string name="tone_paper">Papier</string>

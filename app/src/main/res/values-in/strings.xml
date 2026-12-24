@@ -762,6 +762,7 @@
     <string name="panel_telnet">Telnet tidak memiliki file, sesi tmux, atau penerusan port.</string>
     <string name="session_switch">Ganti sesi</string>
     <string name="action_more_of">Lainnya untuk %1$s</string>
+    <string name="action_of">%1$s: %2$s</string>
     <string name="menu_tone">Nuansa</string>
     <string name="tone_ink">Tinta</string>
     <string name="tone_paper">Kertas</string>

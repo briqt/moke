@@ -822,6 +822,7 @@
     <string name="panel_telnet">Telnet nie ma plików, sesji tmux ani przekierowania portów.</string>
     <string name="session_switch">Przełącz sesję</string>
     <string name="action_more_of">Więcej dla %1$s</string>
+    <string name="action_of">%1$s: %2$s</string>
     <string name="menu_tone">Odcień</string>
     <string name="tone_ink">Tusz</string>
     <string name="tone_paper">Papier</string>

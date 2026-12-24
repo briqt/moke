@@ -857,6 +857,7 @@
     <string name="panel_telnet">Telnet has no files, tmux sessions or port forwards.</string>
     <string name="session_switch">Switch session</string>
     <string name="action_more_of">More for %1$s</string>
+    <string name="action_of">%1$s: %2$s</string>
     <string name="menu_tone">Tone</string>
     <string name="tone_ink">Ink</string>
     <string name="tone_paper">Paper</string>
