@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -43,6 +44,7 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -97,7 +99,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -302,6 +303,8 @@ fun TerminalScreen(
 
     var showComposer by remember(ts.id) { mutableStateOf(false) }
     var keyboardBefore by remember(ts.id) { mutableStateOf(false) }
+    /** Another value gives the line of text the keyboard again. */
+    var composerFocus by remember(ts.id) { mutableIntStateOf(0) }
     // 终端本地滚屏文本查找（浮在画布顶部，零 SIGWINCH）。
     var searchOpen by remember(ts.id) { mutableStateOf(false) }
     var searchQuery by remember(ts.id) { mutableStateOf("") }
@@ -380,7 +383,7 @@ fun TerminalScreen(
     LaunchedEffect(ts.id, alone, keyboardAway) {
         if (alone && keyboardAway) {
             onKeyboardAway(false)
-            controller.showKeyboard()
+            if (showComposer) composerFocus++ else controller.showKeyboard()
         }
     }
     val ownsInputWindow = !dialogOpen && view.isAttachedToWindow
@@ -1044,15 +1047,18 @@ fun TerminalScreen(
                     ground = ground,
                     low = low,
                     onKeyboardRequest = requestKeyboard,
+                    focus = composerFocus,
                     value = composerText,
                     onValueChange = { composerText = it },
                     onDismiss = { closeComposer() },
                     onSend = { text, appendEnter ->
-                        composerText = ""      // 发送后清空草稿
-                        // What was only filled in is most often followed by a key.
-                        closeComposer(typing = !appendEnter)
                         if (text.isNotEmpty() || appendEnter) view.mokePrepareForUserInput()
-                        ts.transport.submit(text, appendEnter)
+                        // What did not get through stays to be sent again.
+                        if (ts.transport.submit(text, appendEnter)) {
+                            composerText = ""
+                            // What was only filled in is most often followed by a key.
+                            closeComposer(typing = !appendEnter)
+                        }
                     },
                 )
                 extraKeysVisible -> ExtraKeys(
@@ -1076,7 +1082,7 @@ fun TerminalScreen(
                 )
             }
             // From the lowest part of the screen a swipe leads home, and the keys are swiped up too.
-            if (extraKeysVisible || showComposer) Spacer(Modifier.fillMaxWidth().height(if (imeVisible) 0.dp else homeGesture()))
+            if (extraKeysVisible || showComposer) Spacer(Modifier.windowInsetsBottomHeight(homeGesture()))
         }
     }
 
@@ -1783,10 +1789,10 @@ private fun ZoomHint(sp: Float, onResetDefault: () -> Unit, modifier: Modifier =
     }
 }
 
-/** How much of the zone for the way home is left above what the system bars keep clear. */
+/**
+ * How much of the zone for the way home is left above the system bars and the space under the keys themselves. The keyboard
+ * takes its place as it rises, so that the terminal is measured no further time.
+ */
 @Composable
-private fun homeGesture(): Dp {
-    val density = LocalDensity.current
-    val gesture = WindowInsets.mandatorySystemGestures.getBottom(density) - WindowInsets.navigationBars.getBottom(density)
-    return with(density) { gesture.toDp() - 5.dp }.coerceAtLeast(0.dp)
-}
+private fun homeGesture(): WindowInsets = WindowInsets.mandatorySystemGestures
+    .exclude(WindowInsets.navigationBars.union(WindowInsets.ime)).exclude(WindowInsets(bottom = 5.dp))

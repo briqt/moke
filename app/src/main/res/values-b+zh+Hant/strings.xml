@@ -261,7 +261,6 @@
     <string name="files_sort_size">依大小排序</string>
     <string name="files_refresh">重新整理</string>
     <string name="files_goto">前往路徑</string>
-    <string name="files_goto_hint">/var/log</string>
     <string name="files_from_terminal">終端機目前資料夾</string>
     <string name="files_upload_here">上傳至此資料夾</string>
     <plurals name="files_overwrite_title">

@@ -364,7 +364,7 @@ class RecoveryUiTest {
             val doc = app.getString(R.string.files_file_description, "doc")
             for ((menu, prompt) in listOf(
                 R.string.files_new_file to R.string.files_file_name, R.string.files_new_folder to R.string.files_folder_name,
-                R.string.files_goto to R.string.files_goto_hint, null to R.string.action_rename,
+                R.string.files_goto to R.string.webdav_directory, null to R.string.action_rename,
             )) {
                 // Another place by its settings, or another machine at the same one.
                 for (next in listOf(listing("new"), listing("old", key = "SHA256:second"))) {

@@ -293,7 +293,7 @@ private fun ListPage(app: AppPages, arrangement: PaneLayout, sessions: List<com.
         onEditHost = { host -> nav.leave { go(Screen.Edit(host.id, landing(work))) } },
         onOpenHostFiles = { host ->
             nav.ask {
-                nav.change { go(Screen.Files(host.id, landing(work))) }
+                nav.change { go(Screen.Files(host.id, behindFiles(work))) }
                 vm.files(FilesPlace.OfHost(host.id)).openRecent(host)
             }
         },
@@ -345,7 +345,11 @@ private fun ListPage(app: AppPages, arrangement: PaneLayout, sessions: List<com.
 }
 
 /** Where a form that is opened from the list leads back to: what was in the middle, but not another form. */
-internal fun landing(page: Screen): Screen = generateSequence(page, ::openedFrom).firstOrNull { it is Screen.Terminal || it is Screen.FileViewer || it is Screen.Home } ?: Screen.Home
+internal fun landing(page: Screen): Screen =
+    generateSequence(page, ::openedFrom).firstOrNull { it is Screen.Terminal || it is Screen.FileViewer || it is Screen.Files || it is Screen.Home } ?: Screen.Home
+
+/** Where the files of a host lead back to. Those of one host take the place of another's, which are let go. */
+internal fun behindFiles(page: Screen): Screen = generateSequence(page, ::openedFrom).map(::landing).firstOrNull { hostFiles(it) == null } ?: Screen.Home
 
 /** Things that happen by themselves, whatever is shown. */
 @Composable

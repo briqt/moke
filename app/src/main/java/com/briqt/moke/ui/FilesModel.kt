@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 import kotlinx.coroutines.withContext
 
 /** Whose files are looked at. Each place has its own directory, open document and connection. */
@@ -76,11 +77,24 @@ class FilesModel internal constructor(
         val ok = route as? Route.Ok
         val session = if (place is FilesPlace.OfSession) sessions.get(place.sessionId) else null
         val here = ok == null || place !is FilesPlace.OfSession || session != null && leadsTo(session, saved)
+        val ready = session?.dataReady?.value == true
+        if (here && session != null && !ready) holdWhenReady(session)
         return FilesConfig(
             ok?.host ?: host, ok?.jump, ok?.network, if (here) route.refusalText(application) else str(R.string.route_changed),
-            route.recovery, saved.epoch, saved.root, if (here && session?.dataReady?.value == true) session.transport.server() else null,
+            route.recovery, saved.epoch, saved.root, if (here && ready) session?.transport?.server() else null,
         )
     }
+
+    /** Files that were opened first are held to the server [session] gets to. */
+    private fun holdWhenReady(session: TermSession) {
+        holding?.cancel()
+        holding = scope.launch {
+            yield()
+            session.dataReady.first { it }
+            session.transport.server()?.let(controller::holdTo)
+        }
+    }
+    private var holding: Job? = null
 
     private fun leadsTo(ts: TermSession, saved: FileRoute): Boolean =
         sessions.previewRoute(ts, saved.route, saved.epoch)?.let { it.network == null || ts.fileBinding == saved.root } == true
@@ -198,6 +212,7 @@ class FilesModel internal constructor(
         leaving?.cancel()
         opening?.cancel()
         opening = null
+        holding?.cancel()
         asked = null
         invalidateUploadSelection()
         controller.close()

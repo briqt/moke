@@ -279,7 +279,6 @@
     <string name="files_sort_size">По размеру</string>
     <string name="files_refresh">Обновить</string>
     <string name="files_goto">Перейти к пути</string>
-    <string name="files_goto_hint">/var/log</string>
     <string name="files_from_terminal">Текущая папка терминала</string>
     <string name="files_upload_here">Загрузить сюда</string>
     <plurals name="files_overwrite_title">

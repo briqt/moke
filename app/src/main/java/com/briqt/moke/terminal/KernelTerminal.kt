@@ -302,11 +302,11 @@ internal abstract class KernelTerminal(context: Context) {
         }
     }
 
-    /** [action] also gets the question that is on show now. The kernel drops input for one that is over by then. */
-    private fun enqueue(cost: Int, action: suspend (TerminalHandle, ULong) -> InputResult) {
+    /** Whether the input was taken. [action] also gets the question that is on show now. The kernel drops input for one that is over by then. */
+    private fun enqueue(cost: Int, action: suspend (TerminalHandle, ULong) -> InputResult): Boolean {
         val asked = question
-        if (!usable) return
-        if (cost > LIMIT) return rejected()
+        if (!usable) return false
+        if (cost > LIMIT) { rejected(); return false }
         if (pendingBytes.addAndGet(cost) > LIMIT || !dispatch {
                 try {
                     when (action(it, asked)) {
@@ -317,7 +317,9 @@ internal abstract class KernelTerminal(context: Context) {
             }) {
             pendingBytes.addAndGet(-cost)
             rejected()
+            return false
         }
+        return true
     }
 
     internal open fun send(input: VtInput, count: Int = 1, token: ULong? = null, mode: Long = 0) {
@@ -329,9 +331,10 @@ internal abstract class KernelTerminal(context: Context) {
         val bytes = text.encodeToByteArray()
         enqueue(bytes.size) { terminal, asked -> terminal.literal(bytes, false, asked) }
     }
-    internal open fun submit(text: String, enter: Boolean) {
+    /** Whether [text] was taken, to be sent. It is not where nothing is connected, or when it is too long. */
+    internal open fun submit(text: String, enter: Boolean): Boolean {
         val bytes = text.encodeToByteArray()
-        enqueue(bytes.size + if (enter) 1 else 0) { terminal, asked -> terminal.literal(bytes, enter, asked) }
+        return enqueue(bytes.size + if (enter) 1 else 0) { terminal, asked -> terminal.literal(bytes, enter, asked) }
     }
 
     internal open suspend fun insert(text: String, expected: TerminalContext?): Boolean = coroutineScope {

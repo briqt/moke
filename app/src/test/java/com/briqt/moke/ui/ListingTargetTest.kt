@@ -21,7 +21,6 @@ import com.briqt.moke.data.StoreResult.Saved
 import com.briqt.moke.data.summary
 import com.briqt.moke.localized
 import com.briqt.moke.terminal.KnownHosts
-import com.briqt.moke.terminal.store
 import com.briqt.moke.terminal.sftp.DecodedText
 import com.briqt.moke.terminal.sftp.FileEvidence
 import com.briqt.moke.terminal.sftp.FileOrigin
@@ -39,13 +38,18 @@ import com.briqt.moke.terminal.sftp.TextCharset
 import com.briqt.moke.terminal.sftp.TransferCommands
 import com.briqt.moke.terminal.sftp.ViewerFormat
 import com.briqt.moke.terminal.sftp.fileRoute
+import com.briqt.moke.terminal.store
 import java.io.File
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -504,6 +508,52 @@ class ListingTargetTest {
         files.reconnect()
         until { !files.viewer.value.loading && files.viewer.value.error.isNotEmpty() }
         assertEquals(null, files.viewer.value.content)
+    }
+
+    /** So is one that could not be read the first time. */
+    @Test(timeout = 60_000)
+    fun aDocumentIsReadAgainOnlyFromWhereItWasListed() = listing {
+        NotedFiles.failing = IOException("unreachable")
+        files.openDocument(entry("doc"))
+        until { files.viewer.value.error.isNotEmpty() && !files.viewer.value.loading }
+        NotedFiles.failing = null
+        NotedFiles.key = "SHA256:second"
+        files.keyCleared(checkNotNull(state.host).let { KnownHosts.idOf(it.host, it.port, it.fingerprintNamespace) })
+        files.retryDocument(host.id)
+        until { !files.viewer.value.loading && files.viewer.value.error.isNotEmpty() }
+        assertEquals(null, files.viewer.value.content)
+        NotedFiles.key = "SHA256:first"
+        files.retryDocument(host.id)
+        until { files.viewer.value.content != null }
+    }
+
+    /** The files of a session may be listed before it got to its server. They stay if that is the same one. */
+    @Test(timeout = 60_000)
+    fun aListingIsHeldToTheServerOfItsSession() = listing {
+        val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+        val files = FilesController(app, scope)
+        val config = app.fileRoute(host.id).let { FilesConfig(host.summary(), network = proxy.summary(), networkEpoch = it.epoch, binding = it.root) }
+        try {
+            for (key in listOf("SHA256:first", "SHA256:second")) {
+                files.open(config)
+                until { files.state.value.path == "/" && !files.state.value.loading }
+                files.holdTo(HostKeys(key, null))
+                assertEquals(key == "SHA256:first", files.state.value.entries.isNotEmpty())
+            }
+            // One that is on its way is not shown either.
+            val gate = CompletableDeferred<Unit>().also { NotedFiles.gate = it }
+            NotedFiles.asked.clear()
+            files.open(config)
+            until { NotedFiles.asked.isNotEmpty() }
+            files.holdTo(HostKeys("SHA256:second", null))
+            gate.complete(Unit)
+            until { !files.state.value.loading }
+            assertEquals(emptyList<RemoteEntry>(), files.state.value.entries)
+            assertEquals(app.localized(R.string.session_other_server), files.state.value.error)
+        } finally {
+            files.close()
+            scope.cancel()
+        }
     }
 
     /** Leaving ends a refresh whose settings are still being read, which would connect with nobody to end it. */

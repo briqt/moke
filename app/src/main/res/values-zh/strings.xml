@@ -300,7 +300,6 @@
     <string name="files_sort_size">按大小排序</string>
     <string name="files_refresh">刷新</string>
     <string name="files_goto">跳转到路径</string>
-    <string name="files_goto_hint">/var/log</string>
     <string name="files_from_terminal">回到终端当前目录</string>
     <string name="files_upload_here">上传到此目录</string>
     <plurals name="files_overwrite_title">

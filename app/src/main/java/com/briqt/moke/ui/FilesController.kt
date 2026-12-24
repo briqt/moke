@@ -132,9 +132,6 @@ data class FilesUiState(
     val browsingActive: Boolean = false,
 ) {
     val canUpload: Boolean get() = browsingActive && !loading && path.isNotBlank() && error.isBlank()
-
-    /** The entries never come without who gave them. */
-    internal fun listed(path: String, listing: RemoteListing) = copy(path = path, entries = listing.entries, origin = listing.origin)
 }
 
 typealias DocViewMode = PreviewMode
@@ -233,6 +230,20 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
     /** The network the attached page goes through, connected or not. */
     internal val activeNetwork: StateFlow<String?> = _activeNetwork.asStateFlow()
 
+    /** The entries never come without who gave them, and only from the server these files belong to, once that is known. */
+    private fun FilesUiState.listed(path: String, listing: RemoteListing): FilesUiState {
+        configuration?.server?.let { if (listing.origin.server != it) throw OtherServerException(appContext.localized(R.string.session_other_server)) }
+        return copy(path = path, entries = listing.entries, origin = listing.origin)
+    }
+
+    /** The session these files belong to got to its [server] since. What another one listed is let go. */
+    internal fun holdTo(server: HostKeys) {
+        val config = configuration?.takeIf { it.server == null && it.refusal == null } ?: return
+        configuration = config.copy(server = server)
+        val origin = _state.value.origin
+        if (origin.hasServer() && origin?.server != server) forgetListing(R.string.session_other_server)
+    }
+
     /** Something of [host] is about to be opened, once it is known where that leads. */
     internal fun expect(host: HostSummary) { _state.value = FilesUiState(host = host, loading = true) }
 
@@ -279,13 +290,7 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
     internal fun revisit(config: FilesConfig, from: TermSession?) {
         if (_viewerState.value.active) {
             resume(config, forDocument = true)
-            if (unread) {
-                _viewerState.update {
-                    if (it.origin == null || it.origin.hasServer() || it.listedBy == null) it
-                    else it.copy(origin = FileOrigin(it.origin.target, it.listedBy))
-                }
-                retryViewer()
-            }
+            if (unread) retryViewer()
             return
         }
         disconnect()
@@ -331,7 +336,7 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
     /** To read a document of [origin]: from its server only, once that is known. */
     private fun reading(origin: FileOrigin?): Reading? =
         if (origin != null && origin.hasServer()) begin(origin)
-        else begin(origin?.target, forDocument = true)?.let { Reading(it, null) }
+        else begin(origin?.target, forDocument = true)?.let { Reading(it, configuration?.server) }
 
     /** Reads one file. It hands out neither the page nor its ticket: with a [server] nothing else may be done with them. */
     private open inner class Reading(private val ticket: FilesWork.Ticket<KernelFiles>, private val server: HostKeys?) {
@@ -387,7 +392,7 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
             loginNetwork = config.recovery?.takeIf { config.refusal != null && it.kind == RecoveryKind.LOGIN_NETWORK }?.network,
         )
         if (config.refusal != null) return null
-        val ticket = work.attach(KernelFiles(config.host, config.jump, appContext, config.network, config.networkEpoch, config.binding, only = config.server))
+        val ticket = work.attach(KernelFiles(config.host, config.jump, appContext, config.network, config.networkEpoch, config.binding))
         work.commit(ticket) { _state.update { it.copy(browsingActive = true) } }
         _activeNetwork.value = config.network?.id
         // The caller read the route before; its network may have been revoked since.
@@ -573,7 +578,9 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
         viewerJob?.cancel()
         cleanupViewerContent(cur.content)
         _viewerState.update {
-            it.copy(loading = true, refreshing = false, error = "", pendingSave = null, recovery = null, content = null,
+            // Read at last, it comes from the server that listed it, whoever is at the address by now.
+            val origin = if (it.origin == null || it.origin.hasServer() || it.listedBy == null) it.origin else FileOrigin(it.origin.target, it.listedBy)
+            it.copy(origin = origin, loading = true, refreshing = false, error = "", pendingSave = null, recovery = null, content = null,
                 loadedBytes = -1L, totalBytes = -1L)
         }
         loadViewerCurrentPath()

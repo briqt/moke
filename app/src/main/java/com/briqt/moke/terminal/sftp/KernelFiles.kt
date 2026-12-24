@@ -68,8 +68,6 @@ internal class KernelFiles(
     expectedEpoch: Long? = null,
     storageRoot: com.briqt.moke.core.uniffi.OperationId? = null,
     private val dialsDrained: suspend (String) -> Boolean = { network == null || fileDialsDrained(it) },
-    /** The only server anything is listed or read from, if it matters which one. */
-    private val only: HostKeys? = null,
 ) : Closeable {
     private val app = context.applicationContext as MokeApplication
     private val access = app.connectionAccess
@@ -156,7 +154,6 @@ internal class KernelFiles(
 
     suspend fun list(path: String): RemoteListing {
         val listing = call { it.list(path) }
-        if (only != null && listing.server != only) throw OtherServerException(app.localized(R.string.session_other_server))
         val origin = FileOrigin(target, listing.server, listing.directory)
         return RemoteListing(listing.entries.map {
             RemoteEntry(it.name, it.path, it.isDir, it.isLink, it.size, it.mtime, it.permissions, origin, it.mode)
@@ -249,7 +246,7 @@ internal class KernelFiles(
         val read = reads.incrementAndGet().toULong()
         val viewer = app.viewerFiles
         try {
-            return when (val preview = withProgress(read, onProgress) { call { it.preview(path, confirmed, read, server ?: only) } }) {
+            return when (val preview = withProgress(read, onProgress) { call { it.preview(path, confirmed, read, server) } }) {
                 is PagePreview.Confirm ->
                     RemoteFileContent.ConfirmLargePreview(preview.snapshot.remote(target), preview.format, preview.soft, preview.text)
                 is PagePreview.OversizedText -> RemoteFileContent.OversizedText(preview.snapshot.remote(target), preview.hard)
@@ -303,7 +300,7 @@ internal class KernelFiles(
 
     /** The end of a file as text, from a whole line on. With [server] the file is read from it and nobody else. */
     suspend fun readTail(path: String, server: HostKeys?): RemoteFileContent.TailText {
-        val tail = call { it.tail(path, server ?: only) }
+        val tail = call { it.tail(path, server) }
         return RemoteFileContent.TailText(
             tail.snapshot.remote(target), TextCodec.sliceTailText(tail.bytes, tail.offset > 0), tail.offset,
         )

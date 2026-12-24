@@ -43,7 +43,7 @@ internal open class RecordingTerminal(context: Context) : KernelTerminal(context
         repeat(count) { sent += input }
         if (input is VtInput.Character) synchronized(typing) { repeat(count) { typing.appendCodePoint(input.scalar.toInt()) } }
     }
-    override fun submit(text: String, enter: Boolean) { submitted += text to enter }
+    override fun submit(text: String, enter: Boolean) = usable.also { if (it) submitted += text to enter }
     override suspend fun insert(text: String, expected: TerminalContext?): Boolean {
         inserted += text to expected
         return accepts

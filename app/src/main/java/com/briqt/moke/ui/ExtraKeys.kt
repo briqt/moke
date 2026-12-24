@@ -1045,6 +1045,8 @@ fun TextBlockComposer(
     ground: Color = MaterialTheme.colorScheme.surface,
     /** On a phone on its side the text and its buttons share one line. */
     low: Boolean = false,
+    /** Another value asks for the keyboard again. */
+    focus: Any = Unit,
 ) {
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -1106,7 +1108,7 @@ fun TextBlockComposer(
             }
         }
     }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(focus) {
         if (requestKeyboard()) {
             focusRequester.requestFocus()
             keyboard?.show()

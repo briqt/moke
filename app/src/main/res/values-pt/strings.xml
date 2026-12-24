@@ -273,7 +273,6 @@
     <string name="files_sort_size">Ordenar por tamanho</string>
     <string name="files_refresh">Atualizar</string>
     <string name="files_goto">Ir para caminho</string>
-    <string name="files_goto_hint">/var/log</string>
     <string name="files_from_terminal">Pasta atual do terminal</string>
     <string name="files_upload_here">Enviar aqui</string>
     <plurals name="files_overwrite_title">

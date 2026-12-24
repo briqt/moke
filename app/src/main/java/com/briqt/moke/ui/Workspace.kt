@@ -314,6 +314,7 @@ data class Workspace(
 internal fun hostFiles(screen: Screen): Screen.Files? = generateSequence(screen, ::openedFrom).filterIsInstance<Screen.Files>().firstOrNull()
 
 internal fun openedFrom(page: Screen): Screen? = when (page) {
+    is Screen.Files -> page.back
     is Screen.FileViewer -> page.back
     is Screen.Edit -> page.back
     is Screen.NetworkEdit -> page.back

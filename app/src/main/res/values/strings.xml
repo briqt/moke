@@ -306,7 +306,6 @@
     <string name="files_sort_size">Sort by size</string>
     <string name="files_refresh">Refresh</string>
     <string name="files_goto">Go to path</string>
-    <string name="files_goto_hint">/var/log</string>
     <string name="files_from_terminal">Terminal\'s current folder</string>
     <string name="files_upload_here">Upload here</string>
     <plurals name="files_overwrite_title">

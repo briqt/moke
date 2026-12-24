@@ -90,7 +90,7 @@ class PreviewTestSftp {
     @Implementation suspend fun list(path: String): RemoteListing {
         connect()
         operations.add("list $path")
-        return RemoteListing(emptyList(), FileOrigin(ReflectionHelpers.getField(page, "target"), HostKeys("SHA256:any", null)))
+        return RemoteListing(emptyList(), FileOrigin(ReflectionHelpers.getField(page, "target"), HostKeys("SHA256:terminal", null)))
     }
     @Implementation suspend fun inspectAndRead(
         path: String, confirmed: Boolean, onProgress: (Long, Long) -> Unit, server: HostKeys?,

@@ -273,7 +273,6 @@
     <string name="files_sort_size">Ordenar por tamaño</string>
     <string name="files_refresh">Actualizar</string>
     <string name="files_goto">Ir a ruta</string>
-    <string name="files_goto_hint">/var/log</string>
     <string name="files_from_terminal">Carpeta actual del terminal</string>
     <string name="files_upload_here">Subir aquí</string>
     <plurals name="files_overwrite_title">

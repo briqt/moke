@@ -180,4 +180,17 @@ class WorkspaceTest {
         assertEquals(HomeTab.Connections, Workspace(tab = HomeTab.Sessions).back(phone)!!.tab)
         assertEquals("a sheet over the terminal", Triple(Place.NONE, true, Place.OVER), open(phone).open(SidePanel.TMUX, phone).places(phone))
     }
+
+    /** The files of a host take the place of another's, and a form leads back to whatever it was opened over. */
+    @Test
+    fun whatIsOpenedFromTheListLeadsBackToWhatIsStillThere() {
+        val terminal = Screen.Terminal("s")
+        val files = Screen.Files("a", terminal)
+        val document = Screen.FileViewer.FromFiles(files)
+        assertEquals(document, landing(document))
+        assertEquals(files, landing(files))
+        assertEquals(files, landing(Screen.Edit("b", files)))
+        for (page in listOf(terminal, files, document, Screen.Edit("b", document))) assertEquals(terminal, behindFiles(page))
+        assertEquals(Screen.Home, behindFiles(Screen.Files("a")))
+    }
 }

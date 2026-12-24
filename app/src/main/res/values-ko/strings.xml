@@ -261,7 +261,6 @@
     <string name="files_sort_size">크기순</string>
     <string name="files_refresh">새로고침</string>
     <string name="files_goto">경로로 이동</string>
-    <string name="files_goto_hint">/var/log</string>
     <string name="files_from_terminal">터미널의 현재 폴더</string>
     <string name="files_upload_here">여기에 업로드</string>
     <plurals name="files_overwrite_title">
