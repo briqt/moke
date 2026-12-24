@@ -119,7 +119,7 @@ class TerminalEntityMenuTest {
         assertEquals(wholeSpans, crossLineSession.activeSpans)
         val crossLineState = entityMenuPresentation(crossLineHit, alive = true)
         assertNull(crossLineState.hintRes)
-        assertEquals(listOf(TextAction.COPY_LINK, TextAction.OPEN), crossLineState.visibleActions)
+        assertEquals(listOf(TextAction.OPEN, TextAction.COPY_LINK), crossLineState.visibleActions)
 
         val singleLineHit = link("https://docs.example.org")
         assertEquals(0, EntityMenuSession(singleLineHit).choice)
@@ -132,7 +132,7 @@ class TerminalEntityMenuTest {
             listOf(TextAction.FORWARD_OPEN, TextAction.COPY_LINK),
         )
         assertEquals(
-            listOf(TextAction.COPY_LINK, TextAction.FORWARD_OPEN),
+            listOf(TextAction.FORWARD_OPEN, TextAction.COPY_LINK),
             entityMenuPresentation(local, alive = true).visibleActions,
         )
         assertEquals(listOf(TextAction.COPY_LINK), entityMenuPresentation(local, alive = false).visibleActions)
@@ -145,7 +145,7 @@ class TerminalEntityMenuTest {
         val cutPath = link("https://example.org/a/very/lo", mayBeCut = true)
         val cutPathState = entityMenuPresentation(cutPath, alive = true)
         assertEquals(R.string.link_cut_hint, cutPathState.hintRes)
-        assertEquals(listOf(TextAction.COPY_LINK, TextAction.OPEN), cutPathState.visibleActions)
+        assertEquals(listOf(TextAction.OPEN, TextAction.COPY_LINK), cutPathState.visibleActions)
 
         // 2. Incomplete bare host or cut loopback port: incomplete host/port hint + copy-only.
         val cutHost = link("https://docs.example.org", actions = copyOnly, mayBeCut = true)
@@ -218,7 +218,7 @@ class TerminalEntityMenuTest {
         assertEquals(listOf(TextAction.PREVIEW, TextAction.COPY), entityMenuActions(relative, alive = true))
         val state = entityMenuPresentation(relative, alive = true)
         assertNull(state.hintRes)
-        assertEquals(listOf(TextAction.COPY, TextAction.PREVIEW), state.visibleActions)
+        assertEquals(listOf(TextAction.PREVIEW, TextAction.COPY), state.visibleActions)
 
         val unknown = relative.copy(path = relative.path!!.copy(resolved = null), actions = listOf(TextAction.COPY))
         assertEquals("src/main.rs:12", entityMenuTitle(unknown))
@@ -555,9 +555,7 @@ class TerminalEntityMenuTest {
 
                 val root = composeView.getChildAt(0) as RootForTest
                 val initial = root.taggedNodes()
-                val closeRect = initial.getValue("entity_menu_close").boundsInRoot
                 val titleRect = initial.getValue("entity_menu_title").boundsInRoot
-                assertTrue("anchorTop=$anchorTop closeRect=$closeRect", closeRect.height > 10f && closeRect.bottom <= heightPx + 1f)
                 assertTrue("anchorTop=$anchorTop titleRect=$titleRect", titleRect.height > 10f && titleRect.bottom <= heightPx + 1f)
 
                 val rootView = root as View
@@ -611,6 +609,8 @@ class TerminalEntityMenuTest {
                 }
 
                 val scrolled = root.taggedNodes()
+                val closeRect = scrolled.getValue("entity_menu_close").boundsInRoot
+                assertTrue("anchorTop=$anchorTop closeRect=$closeRect", closeRect.height > 10f && closeRect.bottom <= heightPx + 1f)
                 val openNode = scrolled.getValue("entity_menu_action_OPEN")
                 val openRect = openNode.boundsInRoot
                 assertTrue(

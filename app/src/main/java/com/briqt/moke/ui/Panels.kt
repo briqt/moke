@@ -3,6 +3,7 @@ package com.briqt.moke.ui
 import android.content.Context
 import android.os.Build
 import android.view.WindowManager
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -65,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import com.briqt.moke.ui.theme.LocalRaised
+import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.extra
@@ -113,6 +115,16 @@ internal fun PanelLine(label: String, modifier: Modifier = Modifier, actions: @C
         )
         CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant) { actions() }
     }
+}
+
+/** Floats over the terminal, which keeps its size underneath. */
+@Composable
+internal fun FloatingCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Surface(
+        modifier.widthIn(max = MokeDimens.terminalControlsMaxWidth).fillMaxWidth(), shape = MokeShapes.card,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), content = content,
+    )
 }
 
 /** What a sheet is about, the machine or file in [detail] it is for, and what can be done with all of it. */

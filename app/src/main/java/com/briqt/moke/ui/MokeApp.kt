@@ -132,7 +132,8 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                     entries = navEntries(vm, sessions.size),
                     selected = workspace.tab,
                     onSelect = { tab -> nav.leave { select(tab, nav.room) } },
-                    listOpen = if (arrangement.listButton) arrangement.list != Place.NONE else null,
+                    listOpen = if (arrangement.listButton) workspace.toggleList(nav.room).list.let { !it.docked && !it.over } else null,
+                    corner = nav.room.panes,
                     onToggleList = {
                         nav.change { toggleList(nav.room) }
                         vm.setListKept(nav.workspace.list.kept)
@@ -182,16 +183,6 @@ private fun terminalColumnsDp(fontSize: Float, letterSpacing: Float): Float =
 
 private fun ownsBack(screen: Screen) = screen is Screen.Edit || screen is Screen.NetworkEdit || screen is Screen.KeyEdit ||
     screen is Screen.SyncSetup || screen is Screen.FileViewer
-
-private fun hostFiles(screen: Screen): Screen.Files? = generateSequence(screen, ::openedFrom).filterIsInstance<Screen.Files>().firstOrNull()
-
-private fun openedFrom(page: Screen): Screen? = when (page) {
-    is Screen.FileViewer -> page.back
-    is Screen.Edit -> page.back
-    is Screen.NetworkEdit -> page.back
-    is Screen.KeyEdit -> page.back
-    else -> null
-}
 
 @Composable
 private fun openPath(vm: MokeViewModel, screen: Screen): String? =

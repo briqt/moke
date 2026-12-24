@@ -59,8 +59,22 @@ class WorkspaceTest {
         assertEquals(Triple(Place.OVER, true, Place.NONE), list.places(fold))
         assertEquals("picking puts it away", Place.NONE, list.show("a").places(fold).first)
         assertEquals("so does the same entry again", Place.NONE, list.select(HomeTab.Connections, fold).places(fold).first)
-        assertEquals("the button keeps it", Place.BESIDE, list.toggleList(fold).places(fold).first)
+        assertEquals("there is no room to keep it", Place.NONE, list.toggleList(fold).places(fold).first)
+        val beside = open(small).open(SidePanel.FILES, small).toggleList(small)
+        assertEquals(Triple(Place.OVER, true, Place.BESIDE), beside.places(small))
+        assertEquals(Triple(Place.NONE, true, Place.BESIDE), beside.toggleList(small).places(small))
+        assertEquals("with room, the button keeps it", Place.BESIDE, open(large).toggleList(large).select(HomeTab.Connections, large).toggleList(large).places(large).first)
         assertEquals(Triple(Place.NONE, true, Place.OVER), list.open(SidePanel.FILES, fold).places(fold))
+    }
+
+    @Test
+    fun theListComesOverTheFilesOfAHost() {
+        val files = open(large).go(Screen.Files("host"))
+        assertEquals(Place.NONE, files.places(large).first)
+        val list = files.select(HomeTab.Sessions, large)
+        assertEquals(Triple(Place.OVER, true, Place.NONE), list.places(large))
+        assertEquals("one step back closes it", files.screen, list.back(large)!!.screen)
+        assertEquals(Place.NONE, list.back(large)!!.places(large).first)
     }
 
     @Test

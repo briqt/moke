@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -67,6 +68,7 @@ import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.extra
 
 private val SideMin = 260.dp
+private const val FilesWidth = 320
 
 /**
  * Puts the pages of an [PaneLayout] next to each other. [middle] is always composed from the same place, so opening and
@@ -92,7 +94,7 @@ internal fun WorkspaceLayout(
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(Modifier.fillMaxSize()) {
             if (byRail) rail()
-            if (byList) Box(Modifier.width(WorkspaceRoom.LIST.dp).fillMaxHeight().consumeWindowInsets(start).consumeWindowInsets(end).endHairline()) {
+            if (byList) Box(Modifier.width((if (arrangement.filesList) FilesWidth else WorkspaceRoom.LIST).dp).fillMaxHeight().consumeWindowInsets(start).consumeWindowInsets(end).endHairline()) {
                 if (arrangement.filesList) filesList() else list()
             }
             if (arrangement.list == Place.WHOLE) Box(Modifier.weight(1f).then(if (byRail) Modifier.consumeWindowInsets(start) else Modifier)) { list() }
@@ -103,37 +105,38 @@ internal fun WorkspaceLayout(
             ) { middle() }
             if (arrangement.side == Place.BESIDE) Box(Modifier.width(width.dp).fillMaxHeight().consumeWindowInsets(start)) {
                 Box(Modifier.fillMaxSize().startHairline()) { side() }
-                Divider(onDrag = { width = (width - it).coerceIn(SideMin.value, 2 * WorkspaceRoom.SIDE.toFloat()) }, onLetGo = {
-                    if (width <= SideMin.value) { width = WorkspaceRoom.SIDE.toFloat(); onDismissOver() }
-                })
             }
             if (arrangement.side == Place.WHOLE) Box(Modifier.weight(1f).fillMaxHeight()) { side() }
         }
-        val from = if (byRail) WorkspaceRoom.RAIL.dp else 0.dp
-        Over(arrangement.list == Place.OVER, onDismissOver, from, atEnd = false) { list() }
-        Over(sideOver && arrangement.side == Place.OVER, onDismissOver, 0.dp, atEnd = true) { side() }
+        // Over both of what it parts, or half of it could not be touched.
+        if (arrangement.side == Place.BESIDE) Divider(width.dp, onDrag = { width = (width - it).coerceIn(SideMin.value, 2 * WorkspaceRoom.SIDE.toFloat()) }, onLetGo = {
+            if (width <= SideMin.value) { width = WorkspaceRoom.SIDE.toFloat(); onDismissOver() }
+        })
+        val beside = if (byRail) Modifier.windowInsetsPadding(railInsets()).padding(start = WorkspaceRoom.RAIL.dp) else Modifier
+        Over(arrangement.list == Place.OVER, onDismissOver, beside, FilesWidth.dp, atEnd = false) { list() }
+        Over(sideOver && arrangement.side == Place.OVER, onDismissOver, Modifier, if (byRail) WorkspaceRoom.SIDE.dp else 340.dp, atEnd = true) { side() }
     }
 }
 
 /** Dragged to widen the side, or all the way to close it. */
 @Composable
-private fun BoxScope.Divider(onDrag: (Float) -> Unit, onLetGo: () -> Unit) {
+private fun BoxScope.Divider(fromEnd: Dp, onDrag: (Float) -> Unit, onLetGo: () -> Unit) {
     val density = LocalDensity.current
     val sign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
     Box(
-        Modifier.align(Alignment.CenterStart).offset(x = (-12).dp).size(24.dp, 72.dp)
+        Modifier.align(Alignment.CenterEnd).offset(x = 24.dp - fromEnd).size(48.dp, 72.dp)
             .draggable(rememberDraggableState { onDrag(sign * it / density.density) }, Orientation.Horizontal, onDragStopped = { onLetGo() }),
         contentAlignment = Alignment.Center,
     ) { Box(Modifier.size(4.dp, 40.dp).background(MaterialTheme.colorScheme.outline, RoundedCornerShape(2.dp))) }
 }
 
 @Composable
-private fun BoxScope.Over(visible: Boolean, onDismiss: () -> Unit, from: Dp, atEnd: Boolean, content: @Composable () -> Unit) {
+private fun BoxScope.Over(visible: Boolean, onDismiss: () -> Unit, beside: Modifier, width: Dp, atEnd: Boolean, content: @Composable () -> Unit) {
     val insets = WindowInsets.safeDrawing.only(if (atEnd) WindowInsetsSides.Start else WindowInsetsSides.Start + WindowInsetsSides.End)
     val dismiss = stringResource(R.string.action_close)
     // Taken before what the page below does with it.
     if (visible) androidx.activity.compose.BackHandler(onBack = onDismiss)
-    AnimatedVisibility(visible, Modifier.padding(start = from), enter = fadeIn(tween(160)), exit = fadeOut(tween(120))) {
+    AnimatedVisibility(visible, beside, enter = fadeIn(tween(160)), exit = fadeOut(tween(120))) {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim)
             .semantics { contentDescription = dismiss }
             .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onDismiss))
@@ -141,11 +144,11 @@ private fun BoxScope.Over(visible: Boolean, onDismiss: () -> Unit, from: Dp, atE
     val sign = if (atEnd == (LocalLayoutDirection.current == LayoutDirection.Ltr)) 1 else -1
     AnimatedVisibility(
         visible,
-        Modifier.align(if (atEnd) Alignment.CenterEnd else Alignment.CenterStart).padding(start = from),
+        Modifier.align(if (atEnd) Alignment.CenterEnd else Alignment.CenterStart).then(beside),
         enter = slideInHorizontally(tween(200, easing = LinearOutSlowInEasing)) { sign * it / 3 } + fadeIn(tween(120)),
         exit = slideOutHorizontally(tween(140)) { sign * it / 3 } + fadeOut(tween(120)),
     ) {
-        Box(Modifier.width(if (atEnd) 340.dp else 320.dp).fillMaxHeight().background(MaterialTheme.colorScheme.background).consumeWindowInsets(insets)) { content() }
+        Box(Modifier.width(width).fillMaxHeight().background(MaterialTheme.colorScheme.background).consumeWindowInsets(insets)) { content() }
     }
 }
 
@@ -161,17 +164,19 @@ internal data class NavEntry(
 
 /** Hosts and sessions at the top, the settings at the bottom, and above them the button that keeps the list open. */
 @Composable
-internal fun WorkspaceRail(entries: List<NavEntry>, selected: HomeTab, onSelect: (HomeTab) -> Unit, listOpen: Boolean?, onToggleList: () -> Unit) {
-    NavigationRail(
-        modifier = Modifier.endHairline()
-            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Start)).width(WorkspaceRoom.RAIL.dp),
+internal fun WorkspaceRail(
+    entries: List<NavEntry>, selected: HomeTab, onSelect: (HomeTab) -> Unit, listOpen: Boolean?, onToggleList: () -> Unit,
+    /** Whether there is a place for the button, also while there is nothing to open. */
+    corner: Boolean,
+) {
+    Box(Modifier.background(MaterialTheme.extra.ground).endHairline().windowInsetsPadding(railInsets()).width(WorkspaceRoom.RAIL.dp)) { NavigationRail(
         containerColor = MaterialTheme.extra.ground,
-        windowInsets = WindowInsets.systemBars.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start),
-        header = {
+        windowInsets = WindowInsets.systemBars.only(WindowInsetsSides.Vertical),
+        header = if (!corner) null else ({
             Box(Modifier.height(48.dp)) {
                 if (listOpen != null) CornerButton(listOpen, atEnd = false, onToggleList)
             }
-        },
+        }),
     ) {
         Column(Modifier.weight(1f).padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             entries.forEach { entry ->
@@ -192,8 +197,12 @@ internal fun WorkspaceRail(entries: List<NavEntry>, selected: HomeTab, onSelect:
                 )
             }
         }
-    }
+    } }
 }
+
+/** What the rail keeps clear of, over its own ground. */
+@Composable
+private fun railInsets() = WindowInsets.displayCutout.union(WindowInsets.systemBars).only(WindowInsetsSides.Start)
 
 internal fun Modifier.describeNews(entry: NavEntry): Modifier =
     if (entry.news == null) this else semantics { stateDescription = entry.news }

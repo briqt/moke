@@ -19,7 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -106,6 +106,7 @@ internal fun attachmentAtTop(
     else -> bottomOccupied || topRow < 0 || cursorAtBottom || (status is AttachmentStatus.Uploaded && status.inserted)
 }
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun AttachmentOverlay(
     ts: TermSession,
@@ -125,14 +126,7 @@ internal fun AttachmentOverlay(
         }
     }
     val colors = MaterialTheme.colorScheme
-    Surface(
-        color = colors.surfaceContainerHigh,
-        contentColor = colors.onSurface,
-        border = BorderStroke(1.dp, colors.outlineVariant),
-        shape = MokeShapes.card,
-        shadowElevation = 4.dp,
-        modifier = modifier.widthIn(max = MokeDimens.terminalControlsMaxWidth).fillMaxWidth(),
-    ) {
+    FloatingCard(modifier) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 14.dp, end = 4.dp)) {
             val manual = status is AttachmentStatus.Uploaded && !status.inserted
             val separateActions = manual || status is AttachmentStatus.Confirm
@@ -179,10 +173,10 @@ internal fun AttachmentOverlay(
                 }
             }
             if (status is AttachmentStatus.Uploading) {
-                val bar = Modifier.fillMaxWidth().padding(end = 10.dp, bottom = 5.dp).height(2.dp)
+                val bar = Modifier.fillMaxWidth().padding(end = 10.dp, bottom = 10.dp)
                 val total = status.totalBytes
-                if (total == null || total <= 0) LinearProgressIndicator(modifier = bar)
-                else LinearProgressIndicator(progress = { (status.bytes.toFloat() / total).coerceIn(0f, 1f) }, modifier = bar)
+                if (total == null || total <= 0) LinearWavyProgressIndicator(modifier = bar)
+                else LinearWavyProgressIndicator(progress = { (status.bytes.toFloat() / total).coerceIn(0f, 1f) }, modifier = bar)
             }
         }
     }

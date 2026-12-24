@@ -1,14 +1,13 @@
 package com.briqt.moke.ui
 
-import androidx.compose.ui.graphics.Color
-import androidx.compose.foundation.background
-import androidx.compose.ui.unit.Dp
 import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
@@ -56,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -76,6 +76,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -92,6 +93,7 @@ import com.briqt.moke.terminal.KeySeq
 import com.briqt.moke.terminal.ModKind
 import com.briqt.moke.terminal.ModState
 import com.briqt.moke.terminal.Modifiers
+import com.briqt.moke.ui.theme.LocalRaised
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeMono
@@ -325,10 +327,12 @@ internal fun panelSections(config: ExtraKeyConfig): List<KeySection> {
 private const val SPLIT_FROM = 720
 private const val SPLIT_KEY = 76
 
-/** One row takes the place of all, the first keys of each row side by side, if they stay wide enough to hit. */
-internal fun oneRow(rows: List<List<ExtraKey>>, widthDp: Float): List<List<ExtraKey>> {
+/** The least a key can be to be hit. */
+private const val KEY_MIN = 44
+
+/** One row takes the place of all, the first keys of each row side by side. */
+internal fun oneRow(rows: List<List<ExtraKey>>): List<List<ExtraKey>> {
     val columns = rows.maxOfOrNull { it.size } ?: return rows
-    if (rows.sumOf { it.size } * 44 > widthDp) return rows
     return listOf((0 until columns).flatMap { column -> rows.mapNotNull { it.getOrNull(column) } })
 }
 
@@ -351,11 +355,13 @@ fun ExtraKeys(
     Surface(color = ground, contentColor = MaterialTheme.colorScheme.onSurface, modifier = Modifier.fillMaxWidth()) {
         androidx.compose.foundation.layout.BoxWithConstraints(Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))) {
             val width = maxWidth.value
-            val shown = if (low) oneRow(rows, width - 16) else rows
+            val shown = if (low) oneRow(rows) else rows
+            val least = if (low) (shown.firstOrNull().orEmpty().size * (KEY_MIN + 5) + 5).dp else 0.dp
             val split = !low && width >= SPLIT_FROM && (rows.maxOfOrNull { it.size } ?: 0) * (SPLIT_KEY + 8) + 24 <= width
             val gap = if (split) 8.dp else 5.dp
             Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = if (split) 12.dp else 5.dp, vertical = if (split) 8.dp else 5.dp),
+                modifier = Modifier.then(if (least > maxWidth) Modifier.horizontalScroll(rememberScrollState()).width(least) else Modifier.fillMaxWidth())
+                    .padding(horizontal = if (split) 12.dp else 5.dp, vertical = if (split) 8.dp else 5.dp),
                 verticalArrangement = Arrangement.spacedBy(gap),
             ) {
                 shown.forEach { row ->
@@ -467,8 +473,9 @@ private fun KeyRow(
             KeyCap(
                 label = label,
                 icon = primaryIcon,
-                active = state.active || (isPanel && panelOpen),
+                active = state.active,
                 locked = state == ModState.Locked,
+                filled = state == ModState.Locked || isPanel && panelOpen,
                 keyHeight = keyHeight,
                 denseColumns = denseColumns,
                 isRepeatable = repeatable,
@@ -531,7 +538,7 @@ fun KeyboardPanel(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(18.dp)
+                    .height(28.dp)
                     .clickable(onClick = onDismiss)
                     .semantics { contentDescription = collapseLabel },
                 contentAlignment = Alignment.Center,
@@ -542,7 +549,7 @@ fun KeyboardPanel(
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
                 ) {}
             }
-            sections.forEachIndexed { index, section ->
+            CompositionLocalProvider(LocalRaised provides true) { sections.forEachIndexed { index, section ->
                 Text(
                     stringResource(section.titleRes),
                     style = MaterialTheme.typography.labelSmall,
@@ -565,7 +572,7 @@ fun KeyboardPanel(
                         )
                     }
                 }
-            }
+            } }
         }
     }
 }
@@ -701,6 +708,7 @@ internal fun KeyCap(
     label: String,
     active: Boolean,
     locked: Boolean = false,
+    filled: Boolean = locked,
     icon: ImageVector? = null,
     keyHeight: ExtraKeyHeight = ExtraKeyHeight.STANDARD,
     denseColumns: Boolean = false,
@@ -899,8 +907,12 @@ internal fun KeyCap(
                 }
             },
         shape = MokeShapes.keycap,
-        color = if (locked) MaterialTheme.colorScheme.inverseSurface else MaterialTheme.extra.key,
-        contentColor = if (locked) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.onSurface,
+        color = when {
+            filled -> MaterialTheme.colorScheme.inverseSurface
+            LocalRaised.current -> MaterialTheme.colorScheme.surfaceContainerHighest
+            else -> MaterialTheme.extra.key
+        },
+        contentColor = if (filled) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.onSurface,
         border = if (active && !locked) BorderStroke(1.5.dp, MaterialTheme.colorScheme.onSurface) else null,
     ) {
         CompositionLocalProvider(LocalDensity provides clampedDensity) {
@@ -947,7 +959,7 @@ internal fun KeyCap(
                 }
 
                 if (hasSecondary) {
-                    val hintColor = if (locked) {
+                    val hintColor = if (filled) {
                         MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.68f)
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f)

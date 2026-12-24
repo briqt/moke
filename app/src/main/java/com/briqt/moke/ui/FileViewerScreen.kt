@@ -428,30 +428,25 @@ fun FileViewerScreen(
             }
 
             if (searchOpen && supportsSearch) {
-                ViewerSearchBar(
-                    query = searchQuery,
-                    current = searchCurrent,
-                    total = searchTotal,
-                    onQueryChange = {
-                        searchQuery = it
-                        if (it.isEmpty()) {
-                            searchCurrent = 0
-                            searchTotal = 0
-                        }
-                    },
-                    onPrev = {
-                        if (isUntrustedHtmlPreview) untrustedSearchHandle.findPrev() else trustedHandle.findPrev()
-                    },
-                    onNext = {
-                        if (isUntrustedHtmlPreview) untrustedSearchHandle.findNext() else trustedHandle.findNext()
-                    },
-                    onClose = {
-                        searchOpen = false
-                        searchQuery = ""
-                        searchCurrent = 0
-                        searchTotal = 0
-                    },
-                )
+                CenteredItem {
+                    FindBar(
+                        query = searchQuery,
+                        hint = stringResource(R.string.viewer_search_hint),
+                        onQuery = {
+                            searchQuery = it
+                            if (it.isEmpty()) {
+                                searchCurrent = 0
+                                searchTotal = 0
+                            }
+                        },
+                        onClose = ::closeSearch,
+                        found = Found(
+                            searchCurrent, searchTotal,
+                            onPrev = { if (isUntrustedHtmlPreview) untrustedSearchHandle.findPrev() else trustedHandle.findPrev() },
+                            onNext = { if (isUntrustedHtmlPreview) untrustedSearchHandle.findNext() else trustedHandle.findNext() },
+                        ),
+                    )
+                }
                 HorizontalDivider()
             }
 
@@ -825,66 +820,6 @@ private fun ViewerNoticeBanner(
         }
     }
     HorizontalDivider()
-}
-
-@Composable
-private fun ViewerSearchBar(
-    query: String,
-    current: Int,
-    total: Int,
-    onQueryChange: (String) -> Unit,
-    onPrev: () -> Unit,
-    onNext: () -> Unit,
-    onClose: () -> Unit,
-) {
-    val focusRequester = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        runCatching { focusRequester.requestFocus() }
-    }
-    Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
-        CenteredItem {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                MokeTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    placeholder = { Text(stringResource(R.string.viewer_search_hint), style = MaterialTheme.typography.bodyMedium) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { onNext() }),
-                    textStyle = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 44.dp)
-                        .focusRequester(focusRequester),
-                )
-                if (query.isNotEmpty()) {
-                    Text(
-                        text = "$current/$total",
-                        fontFamily = MokeMono,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.End,
-                        modifier = Modifier.widthIn(min = 40.dp).padding(horizontal = 4.dp),
-                    )
-                }
-                IconButton(onClick = onPrev, enabled = total > 0, modifier = Modifier.size(36.dp)) {
-                    Icon(MokeIcons.KeyboardArrowUp, contentDescription = stringResource(R.string.viewer_search_prev))
-                }
-                IconButton(onClick = onNext, enabled = total > 0, modifier = Modifier.size(36.dp)) {
-                    Icon(MokeIcons.KeyboardArrowDown, contentDescription = stringResource(R.string.viewer_search_next))
-                }
-                IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
-                    Icon(MokeIcons.Close, contentDescription = stringResource(R.string.action_close))
-                }
-            }
-        }
-    }
 }
 
 @Composable

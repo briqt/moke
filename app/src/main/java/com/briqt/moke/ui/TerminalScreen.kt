@@ -1,30 +1,11 @@
 package com.briqt.moke.ui
 
-import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.draw.clip
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.clickable
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.view.ViewTreeObserver
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.ui.text.style.TextOverflow
-import com.briqt.moke.core.uniffi.MoshHealth
-import com.briqt.moke.core.uniffi.MoshSendFailure
-import com.briqt.moke.core.uniffi.MoshStatus
-import com.briqt.moke.core.uniffi.TextAction
-import com.briqt.moke.core.uniffi.TextEntity
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.layoutId
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.testTag
-import com.briqt.moke.terminal.ContentSelection
-import com.briqt.moke.terminal.attach.AttachmentUploads
-import com.briqt.moke.terminal.PortForwards
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
@@ -33,37 +14,43 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.mandatorySystemGestures
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -86,53 +73,71 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.briqt.moke.R
-import com.briqt.moke.terminal.TerminalGlyphs
+import com.briqt.moke.core.uniffi.MoshHealth
+import com.briqt.moke.core.uniffi.MoshSendFailure
+import com.briqt.moke.core.uniffi.MoshStatus
+import com.briqt.moke.core.uniffi.TextAction
+import com.briqt.moke.core.uniffi.TextEntity
 import com.briqt.moke.data.KeyboardMode
 import com.briqt.moke.data.ScrollMode
 import com.briqt.moke.data.SessionPersistence
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.terminal.BackgroundKeepalive
+import com.briqt.moke.terminal.ContentSelection
+import com.briqt.moke.terminal.ExtraInput
 import com.briqt.moke.terminal.KernelTerminal
 import com.briqt.moke.terminal.KeyId
-import com.briqt.moke.terminal.ExtraInput
 import com.briqt.moke.terminal.ModKind
 import com.briqt.moke.terminal.ModState
 import com.briqt.moke.terminal.Modifiers
+import com.briqt.moke.terminal.PortForwards
 import com.briqt.moke.terminal.TermSession
 import com.briqt.moke.terminal.TerminalController
 import com.briqt.moke.terminal.TerminalDirectory
+import com.briqt.moke.terminal.TerminalGlyphs
 import com.briqt.moke.terminal.TerminalThemes
 import com.briqt.moke.terminal.TmuxSelection
+import com.briqt.moke.terminal.attach.AttachmentUploads
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeMono
-import com.briqt.moke.ui.theme.extra
 import com.briqt.moke.ui.theme.MokeShapes
+import com.briqt.moke.ui.theme.extra
 import com.termux.view.TerminalView
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -296,6 +301,7 @@ fun TerminalScreen(
     var keysOpen by remember(ts.id) { mutableStateOf(false) }
 
     var showComposer by remember(ts.id) { mutableStateOf(false) }
+    var keyboardBefore by remember(ts.id) { mutableStateOf(false) }
     // 终端本地滚屏文本查找（浮在画布顶部，零 SIGWINCH）。
     var searchOpen by remember(ts.id) { mutableStateOf(false) }
     var searchQuery by remember(ts.id) { mutableStateOf("") }
@@ -360,6 +366,16 @@ fun TerminalScreen(
         keyboard?.hide()
     }
     LaunchedEffect(covered) { if (covered) putKeyboardAway() }
+    fun openComposer() {
+        keyboardBefore = imeVisible
+        keysOpen = false
+        showComposer = true
+    }
+    /** The keyboard is as it was before, unless there is more to type. */
+    fun closeComposer(typing: Boolean = false) {
+        showComposer = false
+        if (typing || keyboardBefore) controller.showKeyboard() else keyboard?.hide()
+    }
     val alone = !dialogOpen && !showAttachmentSources && windowFocused
     LaunchedEffect(ts.id, alone, keyboardAway) {
         if (alone && keyboardAway) {
@@ -710,7 +726,7 @@ fun TerminalScreen(
             entityMenu != null -> dropCard()
             keysOpen -> keysOpen = false
             searchOpen -> closeSearch()
-            showComposer -> showComposer = false
+            showComposer -> closeComposer()
         }
     }
 
@@ -854,21 +870,21 @@ fun TerminalScreen(
                     },
                     search = {
                         if (searchOpen) {
-                            TerminalSearchBar(
-                                query = searchQuery,
-                                current = searchCurrent,
-                                total = searchTotal,
-                                focusToken = searchFocusToken,
-                                onQueryChange = { searchQuery = it },
-                                onPrev = { view.findMokeSearchPrev() },
-                                onNext = { view.findMokeSearchNext() },
-                                onClose = ::closeSearch,
-                                onRequestKeyboard = requestKeyboard,
-                                modifier = Modifier
-                                    .align(Alignment.TopCenter)
+                            FloatingCard(
+                                Modifier.align(Alignment.TopCenter)
                                     .padding(horizontal = 12.dp, vertical = 8.dp)
                                     .onSizeChanged { searchBarHeightPx = it.height },
-                            )
+                            ) {
+                                FindBar(
+                                    query = searchQuery,
+                                    hint = stringResource(R.string.terminal_search_hint),
+                                    onQuery = { searchQuery = it },
+                                    onClose = ::closeSearch,
+                                    found = Found(searchCurrent, searchTotal, onPrev = { view.findMokeSearchPrev() }, onNext = { view.findMokeSearchNext() }),
+                                    focus = searchFocusToken,
+                                    onFocus = { if (requestKeyboard()) keyboard?.show() },
+                                )
+                            }
                         }
                     },
                     attachment = {
@@ -960,8 +976,7 @@ fun TerminalScreen(
                         onHoldMod = { kind -> mods = applyMod(controller, mods, kind, hold = true) },
                         onAction = { id ->
                             if (id == ACTION_COMPOSER) {
-                                keysOpen = false
-                                showComposer = true
+                                openComposer()
                             }
                         },
                         onDismiss = { keysOpen = false },
@@ -971,61 +986,54 @@ fun TerminalScreen(
             }
 
             if (endNotice != null) {
-                Surface(color = MaterialTheme.colorScheme.surfaceContainerHighest, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().background(ground)) {
+                    HorizontalDivider()
                     CenteredItem(
                         maxWidth = MokeDimens.terminalControlsMaxWidth,
                         modifier = Modifier.windowInsetsPadding(horizontalCutout),
                     ) {
-                        Column(modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp)) {
-                        Text(
-                            stringResource(when (endNotice) {
-                                TerminalEndNotice.REMOTE_ENDED -> R.string.tmux_remote_ended
-                                TerminalEndNotice.TARGET_CHANGED -> R.string.tmux_target_changed
-                                TerminalEndNotice.LEFT_TMUX -> R.string.tmux_left
-                                TerminalEndNotice.CONNECTION_FAILED -> R.string.session_connect_failed
-                                TerminalEndNotice.CONNECTION_ENDED -> R.string.session_ended
-                            }),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (endedByRestraint && !ignoringBatteryOptimizations && canReconnectFromNotice(endNotice)) {
-                            RestraintNote()
-                        }
-                        androidx.compose.foundation.layout.FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
                         ) {
+                            Column(Modifier.weight(1f).widthIn(min = 120.dp).padding(vertical = 6.dp)) {
+                                Text(
+                                    stringResource(when (endNotice) {
+                                        TerminalEndNotice.REMOTE_ENDED -> R.string.tmux_remote_ended
+                                        TerminalEndNotice.TARGET_CHANGED -> R.string.tmux_target_changed
+                                        TerminalEndNotice.LEFT_TMUX -> R.string.tmux_left
+                                        TerminalEndNotice.CONNECTION_FAILED -> R.string.session_connect_failed
+                                        TerminalEndNotice.CONNECTION_ENDED -> R.string.session_ended
+                                    }),
+                                    style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
+                                )
+                                if (endedByRestraint && !ignoringBatteryOptimizations && canReconnectFromNotice(endNotice)) RestraintNote()
+                            }
                             val action = recovery ?: loginNetwork?.let { NetworkRecovery(RecoveryKind.LOGIN_NETWORK, it) }
                                 ?: if (connectFailed) NetworkRecovery(RecoveryKind.EDIT_HOST) else null
-                            if (endNotice == TerminalEndNotice.TARGET_CHANGED) {
-                                TextButton(onClick = onEditHost) { Text(stringResource(R.string.action_edit_host)) }
-                                TextButton(onClick = { openPanel(SidePanel.TMUX) }) {
-                                    Text(stringResource(R.string.tmux_select_session))
-                                }
-                            } else if (endNotice == TerminalEndNotice.REMOTE_ENDED) {
-                                TextButton(onClick = { showNewTmux = true }, enabled = canCreateTmuxFromEndNotice(tmuxShown.value)) {
-                                    Text(stringResource(R.string.tmux_new))
-                                }
-                            } else if (canReconnectFromNotice(endNotice)) {
-                                // Unknown connection loss is reconnectable, but is not proof of recovered work.
-                                if (connectFailed && action != null && action.kind != RecoveryKind.RETRY) {
-                                    TextButton(onClick = { onRecover(action) }) { Text(stringResource(recoveryActionLabel(action, ts.host.id))) }
-                                }
-                                if (endedInBackground && !ignoringBatteryOptimizations) {
-                                    TextButton(onClick = { BackgroundKeepalive.requestIgnoreBatteryOptimizations(context) }) {
-                                        Text(stringResource(R.string.action_allow_background))
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = { requestClose() }) { Text(stringResource(R.string.action_close)) }
+                                if (endNotice == TerminalEndNotice.TARGET_CHANGED) {
+                                    TextButton(onClick = onEditHost) { Text(stringResource(R.string.action_edit_host)) }
+                                    MokeButton(onClick = { openPanel(SidePanel.TMUX) }) { Text(stringResource(R.string.tmux_select_session)) }
+                                } else if (endNotice == TerminalEndNotice.REMOTE_ENDED) {
+                                    MokeButton(onClick = { showNewTmux = true }, enabled = canCreateTmuxFromEndNotice(tmuxShown.value)) {
+                                        Text(stringResource(R.string.tmux_new))
                                     }
+                                } else if (canReconnectFromNotice(endNotice)) {
+                                    // Unknown connection loss is reconnectable, but is not proof of recovered work.
+                                    if (connectFailed && action != null && action.kind != RecoveryKind.RETRY) {
+                                        TextButton(onClick = { onRecover(action) }) { Text(stringResource(recoveryActionLabel(action, ts.host.id))) }
+                                    } else if (endedInBackground && !ignoringBatteryOptimizations) {
+                                        TextButton(onClick = { BackgroundKeepalive.requestIgnoreBatteryOptimizations(context) }) {
+                                            Text(stringResource(R.string.action_allow_background))
+                                        }
+                                    }
+                                    MokeButton(onClick = onReconnect) { Text(stringResource(R.string.reconnect)) }
                                 }
-                                TextButton(onClick = onReconnect) {
-                                    Icon(MokeIcons.Refresh, contentDescription = null)
-                                    Text(stringResource(R.string.reconnect), modifier = Modifier.padding(start = 8.dp))
-                                }
-                            }
-                            TextButton(onClick = { requestClose() }) {
-                                Icon(MokeIcons.Close, contentDescription = null)
-                                Text(stringResource(R.string.action_close), modifier = Modifier.padding(start = 8.dp))
                             }
                         }
-                    }
                     }
                 }
             }
@@ -1038,11 +1046,11 @@ fun TerminalScreen(
                     onKeyboardRequest = requestKeyboard,
                     value = composerText,
                     onValueChange = { composerText = it },
-                    onDismiss = { showComposer = false; controller.showKeyboard() },
+                    onDismiss = { closeComposer() },
                     onSend = { text, appendEnter ->
                         composerText = ""      // 发送后清空草稿
-                        showComposer = false
-                        controller.showKeyboard()
+                        // What was only filled in is most often followed by a key.
+                        closeComposer(typing = !appendEnter)
                         if (text.isNotEmpty() || appendEnter) view.mokePrepareForUserInput()
                         ts.transport.submit(text, appendEnter)
                     },
@@ -1060,14 +1068,15 @@ fun TerminalScreen(
                     onAction = { id ->
                         when (id) {
                             ACTION_COMPOSER -> {
-                                keysOpen = false
-                                showComposer = true
+                                openComposer()
                             }
                             ACTION_PANEL -> keysOpen = !keysOpen
                         }
                     },
                 )
             }
+            // From the lowest part of the screen a swipe leads home, and the keys are swiped up too.
+            if (extraKeysVisible || showComposer) Spacer(Modifier.fillMaxWidth().height(if (imeVisible) 0.dp else homeGesture()))
         }
     }
 
@@ -1565,11 +1574,11 @@ internal fun TerminalTopBarOverflowMenu(
                     modifier = Modifier.padding(start = 12.dp).weight(1f),
                 )
                 IconButton(onClick = { onFontSize(fontSizeSp - 0.5f) }, modifier = Modifier.size(36.dp)) {
-                    Icon(MokeIcons.Remove, contentDescription = stringResource(R.string.decrease), tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
+                    Icon(MokeIcons.Remove, contentDescription = stringResource(R.string.font_size) + " " + stringResource(R.string.decrease), tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
                 }
                 Text(fmtFontSize(fontSizeSp), fontFamily = MokeMono, style = MaterialTheme.typography.bodyMedium, maxLines = 1, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.widthIn(min = 44.dp))
                 IconButton(onClick = { onFontSize(fontSizeSp + 0.5f) }, modifier = Modifier.size(36.dp)) {
-                    Icon(MokeIcons.Add, contentDescription = stringResource(R.string.increase), tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
+                    Icon(MokeIcons.Add, contentDescription = stringResource(R.string.font_size) + " " + stringResource(R.string.increase), tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
                 }
                 IconButton(
                     onClick = { onFontSize(TerminalController.DEFAULT_FONT_SIZE_SP) },
@@ -1767,93 +1776,17 @@ private fun ZoomHint(sp: Float, onResetDefault: () -> Unit, modifier: Modifier =
             Text(stringResource(R.string.zoom_hint, fmtFontSize(sp), pct), fontFamily = MokeMono, fontWeight = FontWeight.Medium)
             if (sp != TerminalController.DEFAULT_FONT_SIZE_SP) {
                 TextButton(onClick = onResetDefault) {
-                    Text(stringResource(R.string.reset_default), color = MaterialTheme.colorScheme.inversePrimary)
+                    Text(stringResource(R.string.reset_default), color = MaterialTheme.colorScheme.inverseOnSurface)
                 }
             }
         }
     }
 }
 
-/**
- * 终端顶部悬浮查找条：浮在 TerminalView 之上，绝不改变终端画布高度或触发远端 SIGWINCH。
- */
+/** How much of the zone for the way home is left above what the system bars keep clear. */
 @Composable
-private fun TerminalSearchBar(
-    query: String,
-    current: Int,
-    total: Int,
-    focusToken: Int,
-    onQueryChange: (String) -> Unit,
-    onPrev: () -> Unit,
-    onNext: () -> Unit,
-    onClose: () -> Unit,
-    onRequestKeyboard: () -> Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val focusRequester = remember { FocusRequester() }
-    val keyboard = LocalSoftwareKeyboardController.current
-    LaunchedEffect(focusToken) {
-        runCatching {
-            focusRequester.requestFocus()
-            if (onRequestKeyboard()) keyboard?.show()
-        }
-    }
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = MokeShapes.card,
-        shadowElevation = 4.dp,
-        modifier = modifier
-            .widthIn(max = MokeDimens.terminalControlsMaxWidth)
-            .fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            MokeTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                placeholder = {
-                    Text(
-                        stringResource(R.string.terminal_search_hint),
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onNext() }),
-                textStyle = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 44.dp)
-                    .focusRequester(focusRequester),
-            )
-            if (query.isNotEmpty()) {
-                Text(
-                    text = "$current/$total",
-                    fontFamily = MokeMono,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.End,
-                    modifier = Modifier.widthIn(min = 42.dp).padding(horizontal = 4.dp),
-                )
-            }
-            IconButton(onClick = onPrev, enabled = total > 0, modifier = Modifier.size(36.dp)) {
-                Icon(MokeIcons.KeyboardArrowUp, contentDescription = stringResource(R.string.terminal_search_prev))
-            }
-            IconButton(onClick = onNext, enabled = total > 0, modifier = Modifier.size(36.dp)) {
-                Icon(MokeIcons.KeyboardArrowDown, contentDescription = stringResource(R.string.terminal_search_next))
-            }
-            IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
-                Icon(MokeIcons.Close, contentDescription = stringResource(R.string.action_close))
-            }
-        }
-    }
+private fun homeGesture(): Dp {
+    val density = LocalDensity.current
+    val gesture = WindowInsets.mandatorySystemGestures.getBottom(density) - WindowInsets.navigationBars.getBottom(density)
+    return with(density) { gesture.toDp() - 5.dp }.coerceAtLeast(0.dp)
 }

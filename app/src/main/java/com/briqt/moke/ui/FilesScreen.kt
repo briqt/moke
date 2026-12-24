@@ -443,18 +443,22 @@ fun FilesScreen(
                 HorizontalDivider()
             }
             if (filterOpen) {
-                FilesFilterBar(
-                    query = filterQuery,
-                    onQueryChange = { filterQuery = it },
-                    onClearOrClose = {
-                        if (filterQuery.isNotEmpty()) {
-                            filterQuery = ""
-                        } else {
-                            keyboard?.hide()
-                            filterOpen = false
-                        }
-                    },
-                )
+                EntryItem(form) {
+                    FindBar(
+                        query = filterQuery,
+                        hint = stringResource(R.string.files_filter_hint),
+                        onQuery = { filterQuery = it },
+                        onClose = {
+                            if (filterQuery.isNotEmpty()) {
+                                filterQuery = ""
+                            } else {
+                                keyboard?.hide()
+                                filterOpen = false
+                            }
+                        },
+                        closeLabel = stringResource(if (filterQuery.isNotEmpty()) R.string.composer_clear else R.string.action_close),
+                    )
+                }
                 HorizontalDivider()
             }
 
@@ -876,56 +880,6 @@ internal fun selectTransferBarTask(
     }
 }
 
-@Composable
-private fun FilesFilterBar(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    onClearOrClose: () -> Unit,
-) {
-    val focusRequester = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        runCatching { focusRequester.requestFocus() }
-    }
-    Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
-        CenteredItem {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                MokeTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    placeholder = {
-                        Text(
-                            stringResource(R.string.files_filter_hint),
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    textStyle = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 44.dp)
-                        .focusRequester(focusRequester),
-                )
-                IconButton(onClick = onClearOrClose, modifier = Modifier.size(36.dp)) {
-                    Icon(
-                        MokeIcons.Close,
-                        contentDescription = stringResource(
-                            if (query.isNotEmpty()) R.string.composer_clear else R.string.action_close
-                        ),
-                    )
-                }
-            }
-        }
-    }
-}
 
 @Composable
 private fun timeOf(e: RemoteEntry): String =

@@ -97,7 +97,7 @@ internal class EntityMenuSession(initialHit: TextHit) {
     }
 }
 
-/** Orders visible entity buttons with secondary actions first and the primary open/preview action rightmost. */
+/** What is wanted most comes first. */
 private fun orderedEntityButtons(actions: List<TextAction>): List<TextAction> {
     val secondary = actions.filter {
         it == TextAction.COPY_LINK || it == TextAction.COPY
@@ -105,7 +105,7 @@ private fun orderedEntityButtons(actions: List<TextAction>): List<TextAction> {
     val primary = actions.filter {
         it == TextAction.OPEN || it == TextAction.FORWARD_OPEN || it == TextAction.PREVIEW
     }
-    return secondary + primary
+    return primary + secondary
 }
 
 internal data class EntityMenuPresentation(
@@ -200,7 +200,6 @@ internal fun EntityActionMenu(
 ) {
     val hit = session.hit
     val state = entityMenuPresentation(hit, alive, canPreview)
-    val showBottomRow = state.visibleActions.isNotEmpty()
     val titleScroll = rememberScrollState()
     val cardFallbackScroll = rememberScrollState()
 
@@ -227,14 +226,8 @@ internal fun EntityActionMenu(
         } else {
             136.dp
         }
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            shape = MokeShapes.card,
-            shadowElevation = 4.dp,
-            modifier = Modifier
-                .fillMaxWidth()
+        FloatingCard(
+            Modifier
                 .onFocusChanged { if (it.hasFocus) onInteract() }
                 .pointerInput(Unit) {
                     awaitEachGesture {
@@ -246,53 +239,26 @@ internal fun EntityActionMenu(
             Column(
                 modifier = Modifier
                     .verticalScroll(cardFallbackScroll)
-                    .padding(
-                        start = 12.dp,
-                        end = 6.dp,
-                        top = 6.dp,
-                        bottom = if (showBottomRow) 4.dp else 10.dp,
-                    ),
+                    .padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 4.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.Top,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp),
-                ) {
-                    Icon(
-                        if (hit.entity == TextEntity.URL) MokeIcons.Link else MokeIcons.InsertDriveFile,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 7.dp).size(18.dp),
-                    )
-                    Text(
-                        entityMenuTitle(hit),
-                        fontFamily = MokeMono,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(start = 8.dp, top = 5.dp, end = 4.dp)
-                            .heightIn(min = 24.dp, max = urlMaxHeight)
-                            .verticalScroll(titleScroll)
-                            .testTag("entity_menu_title"),
-                    )
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.size(32.dp).testTag("entity_menu_close"),
-                    ) {
-                        Icon(
-                            MokeIcons.Close,
-                            contentDescription = stringResource(R.string.action_close),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
+                Text(
+                    entityMenuTitle(hit),
+                    fontFamily = MokeMono,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 10.dp)
+                        .heightIn(min = 24.dp, max = urlMaxHeight)
+                        .verticalScroll(titleScroll)
+                        .testTag("entity_menu_title"),
+                )
                 if (!previewTarget.isNullOrEmpty() && TextAction.PREVIEW in state.visibleActions) {
                     Text(
                         previewTarget,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 26.dp, end = 6.dp, top = 2.dp),
+                        modifier = Modifier.padding(end = 10.dp, top = 2.dp),
                     )
                 }
                 if (state.hintRes != null) {
@@ -300,14 +266,14 @@ internal fun EntityActionMenu(
                         stringResource(state.hintRes),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 26.dp, end = 6.dp, top = 2.dp),
+                        modifier = Modifier.padding(end = 10.dp, top = 2.dp),
                     )
                 }
-                if (showBottomRow) {
+                Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         itemVerticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().padding(end = 4.dp, top = 2.dp),
+                        modifier = Modifier.weight(1f),
                     ) {
                         for (action in state.visibleActions) {
                             val label = when (action) {
@@ -318,15 +284,17 @@ internal fun EntityActionMenu(
                                 TextAction.COPY -> if (hit.entity == TextEntity.URL) R.string.terminal_copy_label else R.string.copy_text
                                 else -> R.string.copy_text
                             }
-                            val isPrimary = action == TextAction.OPEN ||
-                                action == TextAction.FORWARD_OPEN ||
-                                action == TextAction.PREVIEW
-                            if (isPrimary) {
+                            val icon = when (action) {
+                                TextAction.OPEN -> MokeIcons.OpenInNew
+                                TextAction.FORWARD_OPEN -> MokeIcons.SwapHoriz
+                                TextAction.PREVIEW -> MokeIcons.Visibility
+                                else -> null
+                            }
+                            if (icon != null) {
                                 MokeButton(tonal = true, onClick = { onAction(action, 0) },
-                                    modifier = Modifier
-                                        .padding(start = 2.dp)
-                                        .testTag("entity_menu_action_${action.name}"),
+                                    modifier = Modifier.testTag("entity_menu_action_${action.name}"),
                                 ) {
+                                    Icon(icon, contentDescription = null, Modifier.padding(end = 6.dp).size(18.dp))
                                     Text(stringResource(label))
                                 }
                             } else {
@@ -338,6 +306,14 @@ internal fun EntityActionMenu(
                                 }
                             }
                         }
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.testTag("entity_menu_close")) {
+                        Icon(
+                            MokeIcons.Close,
+                            contentDescription = stringResource(R.string.action_close),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
                 }
             }

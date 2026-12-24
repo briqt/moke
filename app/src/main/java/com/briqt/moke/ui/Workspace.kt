@@ -186,7 +186,8 @@ data class Workspace(
         ).fill(room)
         // Back from the settings everything is as it was.
         if (tab == HomeTab.Settings) return copy(tab = next, settings = Screen.Home).fill(room)
-        val covers = room.panes && work != Screen.Home && !list.docked
+        // The files of a host take the place of the list.
+        val covers = room.panes && work != Screen.Home && !(list.docked && hostFiles(work) == null)
         return copy(
             tab = next,
             list = list.copy(over = covers && !(list.over && tab == next)),
@@ -194,11 +195,11 @@ data class Workspace(
         )
     }
 
-    /** The button that keeps the list open or closes it. */
+    /** The button that keeps the list open or closes it. Without room for it, it is only laid over. */
     fun toggleList(room: WorkspaceRoom): Workspace = copy(list = when {
         list.docked -> Edge(kept = false)
-        list.over || (if (side.docked) room.both else room.list) -> Edge(kept = true)
-        else -> list.copy(over = true)
+        if (side.docked) room.both else room.list -> Edge(kept = true)
+        else -> list.copy(over = !list.over)
     })
 
     /** The choice that was remembered. */
@@ -289,8 +290,10 @@ data class Workspace(
         }
         if (page == Screen.Home) return PaneLayout(Nav.RAIL, Place.WHOLE, middle = false, side = Place.NONE)
         if (tab == HomeTab.Settings) return PaneLayout(Nav.RAIL, if (room.menu) Place.BESIDE else Place.NONE, middle = true, side = Place.NONE)
-        if (page is Screen.Files) return PaneLayout(Nav.RAIL, Place.NONE, middle = true, side = Place.NONE)
-        if (page is Screen.FileViewer.FromFiles) return PaneLayout(Nav.RAIL, Place.NONE, middle = true, side = Place.NONE, filesList = room.menu)
+        if (page is Screen.Files || page is Screen.FileViewer.FromFiles) return PaneLayout(
+            Nav.RAIL, if (list.over) Place.OVER else Place.NONE, middle = true, side = Place.NONE,
+            filesList = page is Screen.FileViewer.FromFiles && room.menu,
+        )
         return PaneLayout(
             Nav.RAIL,
             list = if (list.docked) Place.BESIDE else if (list.over) Place.OVER else Place.NONE,
@@ -305,6 +308,17 @@ data class Workspace(
             listButton = session,
         )
     }
+}
+
+/** The files of a host that [screen] is, or was opened from. */
+internal fun hostFiles(screen: Screen): Screen.Files? = generateSequence(screen, ::openedFrom).filterIsInstance<Screen.Files>().firstOrNull()
+
+internal fun openedFrom(page: Screen): Screen? = when (page) {
+    is Screen.FileViewer -> page.back
+    is Screen.Edit -> page.back
+    is Screen.NetworkEdit -> page.back
+    is Screen.KeyEdit -> page.back
+    else -> null
 }
 
 /** The settings page [page] belongs under, or null for one that is opened from the menu itself. */
