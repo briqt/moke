@@ -437,7 +437,6 @@
     <string name="link_copied">Bağlantı kopyalandı</string>
     <string name="link_open_failed">Bu bağlantıyı açabilecek uygulama yok.</string>
     <string name="fwd_title">Port yönlendirme</string>
-    <string name="fwd_add">Ekle</string>
     <string name="fwd_add_title">Port yönlendirme ekle</string>
     <string name="fwd_empty">Port yönlendirme yok</string>
     <string name="fwd_connecting">Uzak %1$s · bağlanıyor…</string>

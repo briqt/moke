@@ -455,7 +455,6 @@
     <string name="link_copied">Skopiowano link</string>
     <string name="link_open_failed">Brak aplikacji do otwarcia tego linku.</string>
     <string name="fwd_title">Przekierowanie portów</string>
-    <string name="fwd_add">Dodaj</string>
     <string name="fwd_add_title">Dodaj przekierowanie portu</string>
     <string name="fwd_empty">Brak przekierowań portów</string>
     <string name="fwd_connecting">Zdalny %1$s · łączenie…</string>

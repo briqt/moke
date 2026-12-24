@@ -428,7 +428,6 @@
     <string name="link_copied">Tautan disalin</string>
     <string name="link_open_failed">Tidak ada aplikasi untuk membuka tautan ini.</string>
     <string name="fwd_title">Penerusan port</string>
-    <string name="fwd_add">Tambah</string>
     <string name="fwd_add_title">Tambah penerusan port</string>
     <string name="fwd_empty">Belum ada penerusan port</string>
     <string name="fwd_connecting">Jarak jauh %1$s · menghubungkan…</string>

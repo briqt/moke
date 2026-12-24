@@ -455,7 +455,6 @@
     <string name="link_copied">Ссылка скопирована</string>
     <string name="link_open_failed">Нет приложения для открытия ссылки.</string>
     <string name="fwd_title">Проброс портов</string>
-    <string name="fwd_add">Добавить</string>
     <string name="fwd_add_title">Добавить проброс порта</string>
     <string name="fwd_empty">Нет пробросов портов</string>
     <string name="fwd_connecting">Удалённый %1$s · подключение…</string>

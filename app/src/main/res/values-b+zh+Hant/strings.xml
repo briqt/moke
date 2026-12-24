@@ -428,7 +428,6 @@
     <string name="link_copied">已複製連結</string>
     <string name="link_open_failed">沒有可開啟此連結的應用程式。</string>
     <string name="fwd_title">連接埠轉送</string>
-    <string name="fwd_add">新增</string>
     <string name="fwd_add_title">新增連接埠轉送</string>
     <string name="fwd_empty">尚無連接埠轉送</string>
     <string name="fwd_connecting">遠端 %1$s · 連線中…</string>

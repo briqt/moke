@@ -437,7 +437,6 @@
     <string name="link_copied">Link kopiert</string>
     <string name="link_open_failed">Keine App kann diesen Link öffnen.</string>
     <string name="fwd_title">Portweiterleitung</string>
-    <string name="fwd_add">Hinzufügen</string>
     <string name="fwd_add_title">Portweiterleitung hinzufügen</string>
     <string name="fwd_empty">Keine Portweiterleitungen</string>
     <string name="fwd_connecting">Entfernt %1$s · Verbinden…</string>

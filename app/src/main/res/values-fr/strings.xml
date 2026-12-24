@@ -446,7 +446,6 @@
     <string name="link_copied">Lien copié</string>
     <string name="link_open_failed">Aucune app ne peut ouvrir ce lien.</string>
     <string name="fwd_title">Redirection de ports</string>
-    <string name="fwd_add">Ajouter</string>
     <string name="fwd_add_title">Ajouter une redirection</string>
     <string name="fwd_empty">Aucune redirection de port</string>
     <string name="fwd_connecting">Distant %1$s · connexion…</string>

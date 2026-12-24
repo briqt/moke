@@ -446,7 +446,6 @@
     <string name="link_copied">Link copiado</string>
     <string name="link_open_failed">Nenhum app pode abrir este link.</string>
     <string name="fwd_title">Encaminhamento de portas</string>
-    <string name="fwd_add">Adicionar</string>
     <string name="fwd_add_title">Adicionar encaminhamento</string>
     <string name="fwd_empty">Nenhum encaminhamento de porta</string>
     <string name="fwd_connecting">Remoto %1$s · conectando…</string>

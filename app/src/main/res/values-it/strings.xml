@@ -446,7 +446,6 @@
     <string name="link_copied">Link copiato</string>
     <string name="link_open_failed">Nessuna app può aprire questo link.</string>
     <string name="fwd_title">Inoltro porte</string>
-    <string name="fwd_add">Aggiungi</string>
     <string name="fwd_add_title">Aggiungi inoltro porta</string>
     <string name="fwd_empty">Nessun inoltro porta</string>
     <string name="fwd_connecting">Remoto %1$s · connessione…</string>

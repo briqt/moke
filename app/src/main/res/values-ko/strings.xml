@@ -428,7 +428,6 @@
     <string name="link_copied">링크 복사됨</string>
     <string name="link_open_failed">이 링크를 열 수 있는 앱이 없습니다.</string>
     <string name="fwd_title">포트 포워딩</string>
-    <string name="fwd_add">추가</string>
     <string name="fwd_add_title">포트 포워딩 추가</string>
     <string name="fwd_empty">포트 포워딩 없음</string>
     <string name="fwd_connecting">원격 %1$s · 연결 중…</string>

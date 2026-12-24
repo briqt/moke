@@ -491,7 +491,6 @@
     <string name="link_open_failed">没有可打开此链接的应用。</string>
     <!-- 端口转发 -->
     <string name="fwd_title">端口转发</string>
-    <string name="fwd_add">添加</string>
     <string name="fwd_add_title">添加端口转发</string>
     <string name="fwd_empty">暂无端口转发</string>
     <string name="fwd_connecting">远端 %1$s · 正在建立…</string>

@@ -446,7 +446,6 @@
     <string name="link_copied">Enlace copiado</string>
     <string name="link_open_failed">Ninguna app puede abrir este enlace.</string>
     <string name="fwd_title">Reenvío de puertos</string>
-    <string name="fwd_add">Añadir</string>
     <string name="fwd_add_title">Añadir reenvío de puerto</string>
     <string name="fwd_empty">Sin reenvíos de puertos</string>
     <string name="fwd_connecting">Remoto %1$s · conectando…</string>

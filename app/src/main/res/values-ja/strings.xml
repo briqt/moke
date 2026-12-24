@@ -428,7 +428,6 @@
     <string name="link_copied">リンクをコピーしました</string>
     <string name="link_open_failed">このリンクを開けるアプリがありません。</string>
     <string name="fwd_title">ポート転送</string>
-    <string name="fwd_add">追加</string>
     <string name="fwd_add_title">ポート転送を追加</string>
     <string name="fwd_empty">ポート転送はありません</string>
     <string name="fwd_connecting">リモート %1$s · 接続中…</string>

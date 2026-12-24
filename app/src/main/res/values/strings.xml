@@ -500,7 +500,6 @@
     <string name="link_open_failed">No app can open this link.</string>
     <!-- 端口转发 -->
     <string name="fwd_title">Port forwarding</string>
-    <string name="fwd_add">Add</string>
     <string name="fwd_add_title">Add port forward</string>
     <string name="fwd_empty">No port forwards</string>
     <string name="fwd_connecting">Remote %1$s · connecting…</string>
