@@ -162,7 +162,9 @@ class ListingTargetTest {
     private val proxy = NetworkEntry(name = "n-" + UUID.randomUUID(), proxyHost = "127.0.0.1", proxyPort = 1)
     private val host = Host(host = "old", username = "u", networkId = proxy.id)
     private lateinit var vm: MokeViewModel
-    private val state get() = vm.filesState.value
+    private val place get() = FilesPlace.OfHost(host.id)
+    private val files get() = vm.files(place)
+    private val state get() = files.state.value
 
     @Before fun reset() {
         NotedFiles.asked.clear()
@@ -189,19 +191,19 @@ class ListingTargetTest {
         assertTrue(app.kernelStores.putHost(host, false) is Saved)
         vm = MokeViewModel(app)
         try {
-            vm.openFiles(host.summary())
+            files.open(host.summary())
             until { state.path == "/" && !state.loading }
-            vm.filesNavigate("/sub", state.origin)
+            files.navigate("/sub", state.origin)
             until { state.path == "/sub" && !state.loading }
             NotedFiles.asked.clear()
             test()
         } finally {
-            vm.closeFiles()
+            vm.closeFiles(place)
         }
     }
     private suspend fun refreshed() {
         val before = state
-        vm.filesRefresh()
+        files.refresh()
         until { state !== before && !state.loading }
         assertEquals("", state.error)
     }
@@ -213,11 +215,11 @@ class ListingTargetTest {
 
     /** Every way to use a path on the files page, with what a dialog or an old tap still holds. */
     private fun uses(held: RemoteEntry): List<suspend () -> Any?> = listOf(
-        { vm.filesDelete(held) }, { vm.filesRename(held, "other") },
-        { vm.filesCreateFile("made.txt", held.origin) }, { vm.filesMkdir("made", held.origin) },
-        { vm.filesNavigate("/sub", held.origin) }, { vm.filesGoto("/sub", held.origin) },
-        { vm.downloadFileForExternalApp(held.path, held.name, held.origin) }, { vm.download(held, null) },
-        { vm.prepareUpload("/sub", held.origin) },
+        { files.delete(held) }, { files.rename(held, "other") },
+        { files.createFile("made.txt", held.origin) }, { files.mkdir("made", held.origin) },
+        { files.navigate("/sub", held.origin) }, { files.goto("/sub", held.origin) },
+        { files.downloadForExternalApp(held.path, held.name, held.origin) }, { files.download(held, null) },
+        { files.prepareUpload("/sub", held.origin) },
     )
 
     @Test(timeout = 60_000)
@@ -225,11 +227,11 @@ class ListingTargetTest {
         val held = entry("doc")
         store(host.copy(host = "new"))
         val gate = CompletableDeferred<Unit>().also { NotedFiles.gate = it }
-        ended { vm.filesResumeForRecovery(host.id) }
+        ended { files.resumeForRecovery(host.id) }
         until { NotedFiles.asked.isNotEmpty() }
         // Refused while the new listing is on its way, which is not disturbed.
         for (use in uses(held)) ended(use)
-        assertFalse(vm.prepareUpload(state.path, state.origin))
+        assertFalse(files.prepareUpload(state.path, state.origin))
         assertTrue(state.loading)
         gate.complete(Unit)
         until { !state.loading }
@@ -240,29 +242,29 @@ class ListingTargetTest {
             assertEquals(app.localized(R.string.files_listing_elsewhere), vm.networkNotice.value)
         }
         until { !state.loading }
-        vm.openFileViewer(held)
-        until { !vm.fileViewerState.value.loading && !state.loading }
+        files.openDocument(held)
+        until { !files.viewer.value.loading && !state.loading }
         assertEquals(listOf("new list /"), NotedFiles.asked.toList())
-        assertEquals(app.localized(R.string.viewer_other_target), vm.fileViewerState.value.error)
+        assertEquals(app.localized(R.string.viewer_other_target), files.viewer.value.error)
         assertTrue(vm.transfers.tasks.value.isEmpty())
-        vm.closeFileViewer()
+        files.closeDocument()
 
         // What the new machine lists is its own.
-        assertFalse("another folder than the one shown with the button", vm.prepareUpload("/sub", state.origin))
-        assertTrue(vm.prepareUpload("/", state.origin))
+        assertFalse("another folder than the one shown with the button", files.prepareUpload("/sub", state.origin))
+        assertTrue(files.prepareUpload("/", state.origin))
         // Nor does an old entry bring back a page of its own under what is listed now.
-        ended { vm.filesPauseForRecovery() }
+        ended { files.pauseForRecovery() }
         store(host)
-        assertNull(ended { vm.downloadFileForExternalApp(held.path, held.name, held.origin) })
-        assertTrue(vm.filesPaused)
+        assertNull(ended { files.downloadForExternalApp(held.path, held.name, held.origin) })
+        assertTrue(files.paused)
         store(host.copy(host = "new"))
-        ended { vm.filesResumeForRecovery(host.id) }
-        assertTrue(ended { vm.filesDelete(entry("doc")) })
+        ended { files.resumeForRecovery(host.id) }
+        assertTrue(ended { files.delete(entry("doc")) })
         assertEquals(listOf("new list /", "new delete /doc", "new list /"), NotedFiles.asked.toList())
-        assertTrue(ended { vm.filesCreateFile("made.txt", state.origin) })
+        assertTrue(ended { files.createFile("made.txt", state.origin) })
         NotedFiles.asked.clear()
-        ended { vm.retryFileViewer(host.id) }
-        until { !vm.fileViewerState.value.loading }
+        ended { files.retryDocument(host.id) }
+        until { !files.viewer.value.loading }
         assertEquals(listOf("new read /made.txt"), NotedFiles.asked.toList())
     }
 
@@ -271,10 +273,10 @@ class ListingTargetTest {
     fun whatOneServerListedIsNotChangedOnTheNext() = listing {
         val uri = android.net.Uri.parse("content://picked/doc")
         for (use in listOf<suspend (RemoteEntry) -> Any?>(
-            { ended { vm.filesDelete(it) } }, { ended { vm.filesRename(it, "other") } },
-            { ended { vm.filesCreateFile("made.txt", it.origin) } }, { ended { vm.filesMkdir("made", it.origin) } },
-            { ended { vm.downloadFileForExternalApp(it.path, it.name, it.origin) } },
-            { vm.prepareUpload(state.path, it.origin).also { _ -> vm.uploadHere(listOf(uri)) } },
+            { ended { files.delete(it) } }, { ended { files.rename(it, "other") } },
+            { ended { files.createFile("made.txt", it.origin) } }, { ended { files.mkdir("made", it.origin) } },
+            { ended { files.downloadForExternalApp(it.path, it.name, it.origin) } },
+            { files.prepareUpload(state.path, it.origin).also { _ -> files.uploadHere(listOf(uri)) } },
         )) {
             NotedFiles.key = "SHA256:first"
             refreshed()
@@ -294,13 +296,13 @@ class ListingTargetTest {
                 // What is open about the listing goes with it.
                 assertNotEquals(held.origin, state.origin)
                 assertEquals(emptyList<String>(), NotedFiles.asked.toList())
-                assertNull(vm.uploadConflict.value)
+                assertNull(files.uploadConflict.value)
             }
         }
         assertTrue(vm.transfers.tasks.value.isEmpty())
         // What it lists itself can be changed.
         refreshed()
-        assertTrue(ended { vm.filesDelete(entry("doc")) })
+        assertTrue(ended { files.delete(entry("doc")) })
         assertEquals("", state.error)
         assertTrue("old delete /doc" in NotedFiles.asked)
     }
@@ -322,13 +324,13 @@ class ListingTargetTest {
         for (of in listOf(host, other)) app.knownHosts.store(KnownHosts.idOf(of.host, of.port, proxy.id), "SHA256:first")
         listing {
             val origin = state.origin
-            assertTrue(vm.prepareUpload(state.path, origin))
-            vm.uploadHere(listOf(android.net.Uri.parse("content://picked/doc")))
-            until { vm.uploadConflict.value != null }
+            assertTrue(files.prepareUpload(state.path, origin))
+            files.uploadHere(listOf(android.net.Uri.parse("content://picked/doc")))
+            until { files.uploadConflict.value != null }
             assertFalse(cleared(other))
-            assertNotNull(vm.uploadConflict.value)
+            assertNotNull(files.uploadConflict.value)
             assertTrue(cleared(host))
-            assertNull(vm.uploadConflict.value)
+            assertNull(files.uploadConflict.value)
             assertNotEquals(origin, state.origin)
         }
     }
@@ -338,20 +340,20 @@ class ListingTargetTest {
     fun aLateListingDoesNotComeBackAfterItsHostKeyWasCleared() = listing {
         fun jobs() = vm.viewModelScope.coroutineContext.job.children.toSet()
         for (ask in listOf<suspend () -> Unit>(
-            { vm.filesNavigate("/sub", state.origin) }, { vm.filesDelete(entry("doc")) }, { vm.filesMkdir("made", state.origin) },
-            { vm.filesCreateFile("made.txt", state.origin) }, { vm.filesGoto("/sub", state.origin) },
-            { vm.openFiles(host.summary()) }, { vm.filesRefresh() },
+            { files.navigate("/sub", state.origin) }, { files.delete(entry("doc")) }, { files.mkdir("made", state.origin) },
+            { files.createFile("made.txt", state.origin) }, { files.goto("/sub", state.origin) },
+            { files.open(host.summary()) }, { files.refresh() },
             {
-                vm.openFileViewer(entry("doc"))
-                until { vm.fileViewerState.value.content != null }
-                vm.setFileViewerDocMode(DocViewMode.EDIT)
-                vm.updateFileViewerEditorState(0, true, true, false)
-                vm.saveFileViewerText("B\n")
+                files.openDocument(entry("doc"))
+                until { files.viewer.value.content != null }
+                files.setDocMode(DocViewMode.EDIT)
+                files.updateEditorState(0, true, true, false)
+                files.saveText("B\n")
             },
         )) {
             NotedFiles.gate = null
-            vm.closeFiles()
-            vm.openFiles(host.summary())
+            vm.closeFiles(place)
+            files.open(host.summary())
             until { state.path == "/" && !state.loading }
             NotedFiles.asked.clear()
             val before = jobs()
@@ -375,35 +377,35 @@ class ListingTargetTest {
         for ((key, seen) in listOf("SHA256:second" to 2L, "SHA256:first" to 7L)) {
             NotedFiles.key = key
             NotedFiles.size = 7
-            vm.openFileViewer(entry("doc"))
-            until { vm.fileViewerState.value.content != null }
-            vm.refreshFileViewer()
-            until { !vm.fileViewerState.value.refreshing }
+            files.openDocument(entry("doc"))
+            until { files.viewer.value.content != null }
+            files.refreshDocument()
+            until { !files.viewer.value.refreshing }
             assertEquals(seen, entry("doc").size)
-            vm.setFileViewerDocMode(DocViewMode.EDIT)
-            vm.updateFileViewerEditorState(0, true, true, false)
+            files.setDocMode(DocViewMode.EDIT)
+            files.updateEditorState(0, true, true, false)
             // The listing that follows a save has not come yet.
             val gate = CompletableDeferred<Unit>().also { NotedFiles.gate = it }
             NotedFiles.size = 9
             NotedFiles.asked.clear()
-            vm.saveFileViewerText("B\n")
+            files.saveText("B\n")
             until { NotedFiles.asked.any { "list" in it } }
-            assertEquals(1, vm.fileViewerState.value.savedCount)
+            assertEquals(1, files.viewer.value.savedCount)
             assertEquals(if (seen == 7L) 9L else 2L, entry("doc").size)
             assertEquals(listed, state.origin)
-            vm.closeFileViewer()
+            files.closeDocument()
             // Who sent the end of a file is not known.
             NotedFiles.gate = null
             gate.complete(Unit)
             until { entry("doc").size == 9L }
             assertEquals(key, state.origin?.server?.target)
             NotedFiles.size = 11
-            vm.openFileViewer(entry("doc"))
-            until { vm.fileViewerState.value.content != null }
-            vm.loadFileViewerTail()
-            until { vm.fileViewerState.value.content is RemoteFileContent.TailText }
+            files.openDocument(entry("doc"))
+            until { files.viewer.value.content != null }
+            files.loadTail()
+            until { files.viewer.value.content is RemoteFileContent.TailText }
             assertEquals(9L, entry("doc").size)
-            vm.closeFileViewer()
+            files.closeDocument()
             NotedFiles.key = "SHA256:first"
             NotedFiles.size = 2
             refreshed()
@@ -414,26 +416,26 @@ class ListingTargetTest {
     fun aLateRefreshDoesNotReplaceThePageOfAnOpenFile() = listing {
         store(host.copy(host = "new"))
         app.withRoutesHeld {
-            vm.filesRefresh()
+            files.refresh()
             assertFalse("its settings are still being read", state.loading)
-            vm.openFileViewer(entry("doc"))
-            until { vm.fileViewerState.value.content != null }
-            vm.setFileViewerDocMode(DocViewMode.EDIT)
-            vm.updateFileViewerEditorState(0, true, true, false)
+            files.openDocument(entry("doc"))
+            until { files.viewer.value.content != null }
+            files.setDocMode(DocViewMode.EDIT)
+            files.updateEditorState(0, true, true, false)
         }
-        val draft = vm.fileViewerState.value
+        val draft = files.viewer.value
         // Read after the refresh read them.
         ended { app.fileRoute(host.id) }
         shadowOf(Looper.getMainLooper()).idle()
-        assertEquals(draft, vm.fileViewerState.value)
+        assertEquals(draft, files.viewer.value)
         assertTrue(draft.unsaved)
-        vm.setFileViewerDocMode(DocViewMode.SOURCE)
-        vm.refreshFileViewer()
-        until { !vm.fileViewerState.value.refreshing }
+        files.setDocMode(DocViewMode.SOURCE)
+        files.refreshDocument()
+        until { !files.viewer.value.refreshing }
         assertEquals(listOf("old read /doc", "old read /doc"), NotedFiles.asked.toList())
 
-        vm.closeFileViewer()
-        vm.filesRefresh()
+        files.closeDocument()
+        files.refresh()
         until { !state.loading && state.path == "/" }
         assertEquals("new list /", NotedFiles.asked.last())
     }
@@ -442,7 +444,7 @@ class ListingTargetTest {
     fun aFailedRefreshElsewhereDoesNotBringTheOldListingBack() = listing {
         store(host.copy(host = "new"))
         NotedFiles.failing = IOException("unreachable")
-        vm.filesRefresh()
+        files.refresh()
         until { state.error.isNotEmpty() && !state.loading }
         assertEquals(emptyList<RemoteEntry>(), state.entries)
         assertEquals(app.localized(R.string.files_listing_elsewhere), vm.networkNotice.value)
@@ -450,7 +452,7 @@ class ListingTargetTest {
         // With nothing listed there is nothing to load again: coming back connects to nothing by itself.
         NotedFiles.asked.clear()
         store(host.copy(host = "newer"))
-        ended { vm.filesResumeForRecovery(host.id) }
+        ended { files.resumeForRecovery(host.id) }
         shadowOf(Looper.getMainLooper()).idle()
         assertFalse(state.loading)
         assertEquals(emptyList<String>(), NotedFiles.asked.toList())
@@ -459,15 +461,15 @@ class ListingTargetTest {
     @Test(timeout = 60_000)
     fun aFileThatFailedToOpenIsNotTriedElsewhere() = listing {
         NotedFiles.failing = IOException("unread")
-        vm.openFileViewer(entry("doc"))
-        until { vm.fileViewerState.value.error.isNotEmpty() }
+        files.openDocument(entry("doc"))
+        until { files.viewer.value.error.isNotEmpty() }
         NotedFiles.failing = null
         store(host.copy(host = "new"))
         NotedFiles.asked.clear()
         repeat(2) {
-            ended { vm.retryFileViewer(host.id) }
-            until { !vm.fileViewerState.value.loading && !state.loading }
-            assertEquals(app.localized(R.string.viewer_other_target), vm.fileViewerState.value.error)
+            ended { files.retryDocument(host.id) }
+            until { !files.viewer.value.loading && !state.loading }
+            assertEquals(app.localized(R.string.viewer_other_target), files.viewer.value.error)
         }
         assertEquals(listOf("new list /"), NotedFiles.asked.toList())
     }
@@ -478,11 +480,11 @@ class ListingTargetTest {
         NotedFiles.leads = { "/real$it" }
         refreshed()
         NotedFiles.asked.clear()
-        assertTrue(ended { vm.filesDelete(entry("doc")) })
-        assertTrue(ended { vm.filesRename(entry("doc"), "other") })
-        assertTrue(ended { vm.filesMkdir("made", state.origin) })
-        assertTrue(ended { vm.filesCreateFile("made.txt", state.origin) })
-        vm.closeFileViewer()
+        assertTrue(ended { files.delete(entry("doc")) })
+        assertTrue(ended { files.rename(entry("doc"), "other") })
+        assertTrue(ended { files.mkdir("made", state.origin) })
+        assertTrue(ended { files.createFile("made.txt", state.origin) })
+        files.closeDocument()
         assertEquals("/sub", state.path)
         assertEquals(
             listOf("delete /real/sub/doc", "rename /real/sub/doc other", "mkdir /real/sub/made", "create /real/sub/made.txt")
@@ -495,13 +497,13 @@ class ListingTargetTest {
             packageName = "picked"
             name = "picked.Provider"
         })
-        assertTrue(vm.prepareUpload(state.path, state.origin))
-        vm.uploadHere(listOf(android.net.Uri.parse("content://picked/doc")))
-        until { vm.uploadConflict.value != null }
+        assertTrue(files.prepareUpload(state.path, state.origin))
+        files.uploadHere(listOf(android.net.Uri.parse("content://picked/doc")))
+        until { files.uploadConflict.value != null }
         assertEquals(listOf("old inspect /real/sub/doc"), NotedFiles.asked.toList())
         // Wherever the link is pointed while the files wait to be sent.
         NotedFiles.leads = { "/other$it" }
-        vm.confirmUploadOverwrite(checkNotNull(vm.uploadConflict.value))
+        files.confirmUploadOverwrite(checkNotNull(files.uploadConflict.value))
         until { vm.transfers.tasks.value.isNotEmpty() }
         assertEquals("/real/sub/doc", vm.transfers.tasks.value.single().remotePath)
         val commands = ReflectionHelpers.getField<TransferCommands>(vm.transfers, "commands")
@@ -520,25 +522,25 @@ class ListingTargetTest {
     fun aListingStaysWhenItsHostLeadsToTheSamePlace() = listing {
         val shown = state.entries
         store(host.copy(label = "renamed"))
-        ended { vm.filesResumeForRecovery(host.id) }
+        ended { files.resumeForRecovery(host.id) }
         // The place in the list is kept by host and path.
         assertSame(shown, state.entries)
         assertEquals("/sub", state.path)
         assertFalse(state.loading)
         assertNull(vm.networkNotice.value)
         assertEquals(emptyList<String>(), NotedFiles.asked.toList())
-        assertTrue(ended { vm.filesDelete(entry("doc")) })
+        assertTrue(ended { files.delete(entry("doc")) })
         assertEquals(listOf("old delete /sub/doc", "old list /sub"), NotedFiles.asked.toList())
 
         // Nor is it taken away while the host leads nowhere, where nothing can be done to it either.
         store(host.copy(networkId = "gone"))
-        ended { vm.filesResumeForRecovery(host.id) }
+        ended { files.resumeForRecovery(host.id) }
         assertEquals(app.localized(R.string.route_missing_network), state.error)
         assertEquals(shown, state.entries)
         assertNull(vm.networkNotice.value)
         // Leading there again, it is still the same listing.
         store(host)
-        ended { vm.filesResumeForRecovery(host.id) }
+        ended { files.resumeForRecovery(host.id) }
         assertEquals("", state.error)
         assertEquals(shown, state.entries)
         assertEquals(listOf("old delete /sub/doc", "old list /sub"), NotedFiles.asked.toList())

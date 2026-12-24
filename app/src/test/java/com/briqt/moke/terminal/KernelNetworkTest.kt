@@ -45,6 +45,7 @@ import com.briqt.moke.terminal.sftp.listed
 import com.briqt.moke.ui.DocViewMode
 import com.briqt.moke.ui.FileViewerUiState
 import com.briqt.moke.ui.FilesController
+import com.briqt.moke.ui.FilesPlace
 import com.briqt.moke.ui.FilesWork
 import com.briqt.moke.ui.MokeViewModel
 import com.briqt.moke.ui.PreviewTestStorage
@@ -107,7 +108,7 @@ class KernelNetworkTest {
         for (each in networks) File(markers, each.id).writeText("1")
     }
 
-    private fun MokeViewModel.usedNetworks() = transfers.networks.value + setOfNotNull(filePageNetwork.value)
+    private fun MokeViewModel.usedNetworks() = transfers.networks.value + filePageNetworks.value
 
     @Test(timeout = 40_000)
     fun failedDialKeepsTheLocalizedRecoveryAndLogoutStopsTheNode(): Unit = runBlocking {
@@ -329,14 +330,16 @@ class KernelNetworkTest {
         val (kernel, binding) = host.storeBinding()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         val vm = MokeViewModel(app)
-        val old: FilesController = vm.hidden("filesController")
+        val place = FilesPlace.OfHost(target.id)
+        val files = vm.files(place)
+        val old: FilesController = files.hidden("controller")
         val (other, newer, late) = List(3) { FilesController(app, scope) }
         fun FilesController.page(): KernelFiles? = hidden<FilesWork<KernelFiles>>("work").snapshot()?.page?.connection
         suspend fun FilesController.phase(): Phase? = checkNotNull(page()?.authentication?.fileRoot).split(':')
             .let { (instance, serial) -> kernel.filesLookup(OperationId(instance.toULong(), serial.toULong())) }
         val releases = CompletableDeferred<Unit>()
         try {
-            vm.openFiles(target.summary())
+            files.open(target.summary())
             other.open(neighbor.summary(), null, sibling.summary(), null, binding = binding)
             // Named by the page itself until its first operation reaches the kernel.
             assertEquals(sibling.id, other.activeNetwork.value)
@@ -380,7 +383,7 @@ class KernelNetworkTest {
             until { !task(target).active }
             assertEquals(TransferState.FAILED to app.localized(R.string.transfer_interrupted), task(target).run { state to error })
             assertFalse(old.state.value.browsingActive)
-            assertEquals(draft, vm.fileViewerState.value)
+            assertEquals(draft, files.viewer.value)
             // Every page may hear the same cut again. Only one that is older ends.
             val cuts = checkNotNull(host.networkCuts.value)
             for (page in listOf(other, newer)) {
@@ -403,7 +406,7 @@ class KernelNetworkTest {
             assertEquals(setOf(opened), dials.filter { it.first == network.id }.mapNotNull { it.second }.toSet() - newer.page()?.authentication?.fileRoot)
         } finally {
             releases.complete(Unit)
-            vm.closeFiles()
+            vm.closeFiles(place)
             listOf(other, newer, late).forEach { it.close() }
             scope.cancel()
         }
@@ -440,14 +443,16 @@ class KernelNetworkTest {
             val front = Host(host = "127.0.0.1", port = silent.localPort, username = "user")
             val uploader = Host(host = target.host, username = target.username, networkId = network.id)
             for (each in listOf(front, uploader)) assertTrue(app.kernelStores.putHost(each, false) is Saved)
+            val place = FilesPlace.OfHost(target.id)
+            val files = vm.files(place)
             try {
                 until { transfers.storage.value is TransferStorage.Ready }
-                vm.openFiles(target.summary())
-                until { vm.filesState.value.error.isNotEmpty() }
+                files.open(target.summary())
+                until { files.state.value.error.isNotEmpty() }
                 assertEquals(setOf(network.id), vm.usedNetworks())
                 download(target, network)
                 until { !task(target).active }
-                vm.closeFiles()
+                vm.closeFiles(place)
                 until { vm.usedNetworks().isEmpty() }
 
                 // The failed download goes on after its host moved to the other network. It still names the
@@ -476,7 +481,7 @@ class KernelNetworkTest {
             } finally {
                 release.countDown()
                 transfers.interruptActive()
-                vm.closeFiles()
+                vm.closeFiles(place)
             }
         }
     }

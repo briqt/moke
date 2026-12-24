@@ -28,6 +28,7 @@ import com.briqt.moke.terminal.sftp.RemoteFileContent
 import com.briqt.moke.terminal.sftp.TransferDiscardTest
 import com.briqt.moke.terminal.sftp.deleteListed
 import com.briqt.moke.ui.FileViewerUiState
+import com.briqt.moke.ui.FilesPlace
 import com.briqt.moke.ui.MokeViewModel
 import com.briqt.moke.ui.PreviewTestStorage
 import com.briqt.moke.ui.finishTerminalApplication
@@ -189,11 +190,13 @@ class KernelAttachmentTest {
                 val there = checkNotNull(page { it.probe("echo second > $name; echo \$PWD/$name") }).trim()
                 assertEquals(there, atFirst("echo first > $name; echo \$PWD/$name").trim())
                 val vm = MokeViewModel(app)
+                val place = FilesPlace.FromTerminal(ts.id)
+                val previewFiles = vm.files(place)
                 suspend fun preview(): FileViewerUiState {
-                    val opened = async(Dispatchers.Main.immediate) { vm.openTerminalPreview(ts, there) { true } }
-                    until("preview") { opened.isCompleted && !vm.fileViewerState.value.loading }
+                    val opened = async(Dispatchers.Main.immediate) { previewFiles.preview(ts, there) { true } }
+                    until("preview") { opened.isCompleted && !previewFiles.viewer.value.loading }
                     assertTrue(opened.await())
-                    return vm.fileViewerState.value
+                    return previewFiles.viewer.value
                 }
                 try {
                     preview().let {
@@ -208,7 +211,7 @@ class KernelAttachmentTest {
                     assertEquals("first\n", (preview().content as RemoteFileContent.Text).decoded.text)
                     atFirst("rm $name; echo gone")
                 } finally {
-                    vm.closeFiles()
+                    vm.closeFiles(place)
                 }
             } finally {
                 file.delete()

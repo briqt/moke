@@ -119,8 +119,10 @@ class LoginSaveTest {
     private val home: File = Files.createTempDirectory("moke-login").toFile()
     private val relay = Relay()
     private lateinit var vm: MokeViewModel
-    private val state get() = vm.fileViewerState.value
-    private val list get() = vm.filesState.value
+    private var place: FilesPlace = FilesPlace.OfHost(host.id)
+    private val files get() = vm.files(place)
+    private val state get() = files.viewer.value
+    private val list get() = files.state.value
 
     @Before fun bridge() {
         HeldSave.reset()
@@ -143,7 +145,7 @@ class LoginSaveTest {
     }
 
     @After fun finish() {
-        vm.closeFiles()
+        vm.closeFiles(place)
         relay.close()
         finishTerminalApplication(timeoutMs = 20_000L)
         home.deleteRecursively()
@@ -179,21 +181,22 @@ class LoginSaveTest {
 
     private suspend fun open(on: Host) {
         assertTrue(app.kernelStores.putHost(on, false) is Saved)
-        vm.openFiles(on.summary())
-        until { vm.filesState.value.let { it.path.isNotEmpty() && !it.loading } }
+        place = FilesPlace.OfHost(on.id)
+        files.open(on.summary())
+        until { files.state.value.let { it.path.isNotEmpty() && !it.loading } }
     }
     private suspend fun document(on: Host) {
         open(on)
-        vm.openFileViewer(vm.filesState.value.entries.single { it.name == "doc" })
+        files.openDocument(files.state.value.entries.single { it.name == "doc" })
         until { state.content != null }
-        vm.setFileViewerDocMode(DocViewMode.EDIT)
+        files.setDocMode(DocViewMode.EDIT)
     }
-    private fun type() = vm.updateFileViewerEditorState(state.savedCount, true, true, false)
+    private fun type() = files.updateEditorState(state.savedCount, true, true, false)
     private fun save(body: String) {
         // A save that was shown ends the edit.
-        vm.setFileViewerDocMode(DocViewMode.EDIT)
+        files.setDocMode(DocViewMode.EDIT)
         type()
-        vm.saveFileViewerText(body)
+        files.saveText(body)
     }
     private suspend fun asked(): HeldSave.Asked {
         var asked: HeldSave.Asked? = null
@@ -209,7 +212,7 @@ class LoginSaveTest {
         document(host)
         val opened = HeldSave.reader
         loginAgain()
-        until { vm.filesPaused }
+        until { files.paused }
         save("B\n")
         val asked = asked()
         assertNotSame(opened, asked.page)
@@ -217,32 +220,32 @@ class LoginSaveTest {
         until { !state.saving }
         assertEquals("" to "", state.saveError to state.error)
         assertEquals(1, state.savedCount)
-        vm.fileViewerSavedShown(1)
+        files.savedShown(1)
 
         // The login may be to another account, so what is handed on is taken from its server only as well.
         val shown = checkNotNull(state.content?.origin)
-        assertNotNull(ended { vm.downloadFileForExternalApp("/doc", "doc", shown) })
+        assertNotNull(ended { files.downloadForExternalApp("/doc", "doc", shown) })
         assertEquals(shown.server, HeldSave.server)
-        assertNull(ended { vm.downloadFileForExternalApp("/doc", "doc", FileOrigin(shown.target)) })
+        assertNull(ended { files.downloadForExternalApp("/doc", "doc", FileOrigin(shown.target)) })
         assertEquals(app.localized(R.string.viewer_other_target), state.error)
-        vm.clearFileViewerSaveError()
+        files.clearSaveError()
         // The text is read again from its server only. What is read is from where the page leads now.
-        vm.setFileViewerDocMode(DocViewMode.SOURCE)
-        vm.refreshFileViewer()
+        files.setDocMode(DocViewMode.SOURCE)
+        files.refreshDocument()
         until { !state.refreshing }
         assertEquals("" to "", state.saveError to state.error)
         assertEquals(HostKeys("SHA256:first", null), HeldSave.server)
         assertTrue(sameConnectionTarget(checkNotNull(state.origin).target, target()))
 
         // The listing is of the login before. Coming back to it loads it again.
-        vm.closeFileViewer()
-        assertTrue(vm.filesPaused)
-        val before = vm.filesState.value.entries
-        assertTrue(ended { vm.filesResumeForRecovery(host.id) })
-        until { vm.filesState.value.let { it.path.isNotEmpty() && !it.loading } }
+        files.closeDocument()
+        assertTrue(files.paused)
+        val before = files.state.value.entries
+        assertTrue(ended { files.resumeForRecovery(host.id) })
+        until { files.state.value.let { it.path.isNotEmpty() && !it.loading } }
         assertEquals(app.localized(R.string.files_listing_elsewhere), vm.networkNotice.value)
-        assertFalse(vm.filesPaused)
-        assertNotEquals(before, vm.filesState.value.entries)
+        assertFalse(files.paused)
+        assertNotEquals(before, files.state.value.entries)
     }
 
     @Test(timeout = 90_000)
@@ -250,12 +253,12 @@ class LoginSaveTest {
     fun anOpenDocumentIsReadAgainAfterALogin(): Unit = runBlocking {
         login(first = true)
         document(host)
-        vm.setFileViewerDocMode(DocViewMode.SOURCE)
+        files.setDocMode(DocViewMode.SOURCE)
         // As a text, and as the end of one.
-        for (read in listOf({ vm.refreshFileViewer() }, { vm.loadFileViewerTail() }, { vm.refreshFileViewer() })) {
+        for (read in listOf({ files.refreshDocument() }, { files.loadTail() }, { files.refreshDocument() })) {
             val shown = state.content
             loginAgain()
-            until { vm.filesPaused }
+            until { files.paused }
             HeldSave.server = null
             read()
             until { !state.loading && !state.refreshing }
@@ -264,7 +267,7 @@ class LoginSaveTest {
             assertEquals(HostKeys("SHA256:first", null), HeldSave.server)
             assertTrue(sameConnectionTarget(checkNotNull(state.origin).target, target()))
         }
-        assertNotNull(ended { vm.downloadFileForExternalApp("/doc", "doc", state.content?.origin) })
+        assertNotNull(ended { files.downloadForExternalApp("/doc", "doc", state.content?.origin) })
     }
 
     /** The page of a large file ended with the login before, while the user was asked whether to read it. */
@@ -276,20 +279,20 @@ class LoginSaveTest {
         suspend fun answered(expected: String) {
             HeldSave.large = true
             HeldSave.key = "SHA256:first"
-            vm.closeFiles()
-            vm.openFiles(host.summary())
-            until { vm.filesState.value.let { it.path.isNotEmpty() && !it.loading } }
-            vm.openFileViewer(vm.filesState.value.entries.single { it.name == "doc" })
+            vm.closeFiles(place)
+            files.open(host.summary())
+            until { files.state.value.let { it.path.isNotEmpty() && !it.loading } }
+            files.openDocument(files.state.value.entries.single { it.name == "doc" })
             until { state.content != null }
             assertTrue(state.content is RemoteFileContent.ConfirmLargePreview)
             loginAgain()
-            until { vm.filesPaused }
+            until { files.paused }
             when (expected) {
                 "another server" -> HeldSave.key = "SHA256:second"
                 elsewhere -> assertTrue(app.kernelStores.putHost(host.copy(port = 2222), true) is Saved)
             }
             HeldSave.server = null
-            vm.continueFileViewerPreview()
+            files.continuePreview()
             until { !state.loading }
         }
         answered("")
@@ -307,8 +310,8 @@ class LoginSaveTest {
         assertEquals("" to app.localized(R.string.viewer_other_target), state.saveError to state.error)
         assertNull(HeldSave.server)
         assertTrue(app.kernelStores.putHost(host, true) is Saved)
-        vm.clearFileViewerSaveError()
-        vm.continueFileViewerPreview()
+        files.clearSaveError()
+        files.continuePreview()
         until { !state.loading }
         assertEquals("" to "", state.saveError to state.error)
         assertTrue(state.content is RemoteFileContent.Text)
@@ -320,26 +323,26 @@ class LoginSaveTest {
     fun tryingADocumentAgainAfterALoginLeavesTheListingToItsReturn(): Unit = runBlocking {
         login(first = true)
         document(host)
-        vm.setFileViewerDocMode(DocViewMode.SOURCE)
-        val before = vm.filesState.value
+        files.setDocMode(DocViewMode.SOURCE)
+        val before = files.state.value
         for (retries in 1..2) {
             loginAgain()
-            until { vm.filesPaused }
-            ended { vm.retryFileViewer(host.id) }
+            until { files.paused }
+            ended { files.retryDocument(host.id) }
             until { !state.loading }
             assertEquals("" to "", state.saveError to state.error)
             assertTrue(state.content is RemoteFileContent.Text)
-            val under = vm.filesState.value
+            val under = files.state.value
             assertEquals(before.path to before.entries, under.path to under.entries)
             assertFalse(under.loading)
         }
-        vm.closeFileViewer()
-        assertTrue("the listing is not taken for one of now", vm.filesPaused)
-        assertTrue(ended { vm.filesResumeForRecovery(host.id) })
-        until { vm.filesState.value.let { it.path.isNotEmpty() && !it.loading } }
-        assertEquals("", vm.filesState.value.error)
-        assertTrue(sameConnectionTarget(checkNotNull(vm.filesState.value.origin).target, target()))
-        assertFalse(vm.filesPaused)
+        files.closeDocument()
+        assertTrue("the listing is not taken for one of now", files.paused)
+        assertTrue(ended { files.resumeForRecovery(host.id) })
+        until { files.state.value.let { it.path.isNotEmpty() && !it.loading } }
+        assertEquals("", files.state.value.error)
+        assertTrue(sameConnectionTarget(checkNotNull(files.state.value.origin).target, target()))
+        assertFalse(files.paused)
     }
 
     @Test(timeout = 90_000)
@@ -355,7 +358,7 @@ class LoginSaveTest {
             until { !state.saving }
             assertEquals(elsewhere, state.saveError)
             assertTrue(state.dirty && HeldSave.saves.tryReceive().isFailure)
-            vm.closeFiles()
+            vm.closeFiles(place)
         }
         refused(host) {
             loginAgain()
@@ -388,14 +391,14 @@ class LoginSaveTest {
         withTrustedHostKey(KnownHosts.idOf(host.host, host.port, network.id)) {
             relay.server = servers[0]
             open(host)
-            assertEquals("", vm.filesState.value.error)
-            assertTrue(ended { vm.filesCreateFile(name, vm.filesState.value.origin) })
+            assertEquals("", files.state.value.error)
+            assertTrue(ended { files.createFile(name, files.state.value.origin) })
             suspend fun saved(body: String, count: Int) {
                 save(body)
                 until { !state.saving }
                 assertEquals("" to "", state.saveError to state.error)
                 assertEquals(count, state.savedCount)
-                vm.fileViewerSavedShown(count)
+                files.savedShown(count)
             }
             saved("first\n", 1)
             loginAgain()
@@ -431,21 +434,21 @@ class LoginSaveTest {
                     }
                 }
             }
-            vm.setFileViewerDocMode(DocViewMode.SOURCE)
+            files.setDocMode(DocViewMode.SOURCE)
             loginAgain()
             relay.server = servers[1]
-            vm.refreshFileViewer()
+            files.refreshDocument()
             until { !state.refreshing }
             assertEquals(app.localized(R.string.sftp_save_other_key), state.saveError)
             relay.server = servers[0]
-            vm.refreshFileViewer()
+            files.refreshDocument()
             until { !state.refreshing }
             assertEquals("", state.saveError)
             assertEquals("third\n", (state.content as RemoteFileContent.Text).decoded.text)
-            vm.closeFileViewer()
-            ended { vm.filesResumeForRecovery(host.id) }
-            until { vm.filesState.value.let { it.path.isNotEmpty() && !it.loading } }
-            assertTrue(ended { vm.filesDelete(vm.filesState.value.entries.single { it.name == name }) })
+            files.closeDocument()
+            ended { files.resumeForRecovery(host.id) }
+            until { files.state.value.let { it.path.isNotEmpty() && !it.loading } }
+            assertTrue(ended { files.delete(files.state.value.entries.single { it.name == name }) })
         }
     }
 
@@ -477,14 +480,14 @@ class LoginSaveTest {
         if (!recorded) ReflectionHelpers.setField(app.knownHosts, "persist", { edit: SharedPreferences.Editor -> edit.commit() && writes.incrementAndGet() % 2 == 0 })
         suspend fun refresh() {
             val before = list
-            vm.filesRefresh()
+            files.refresh()
             until { list !== before && !list.loading }
         }
         try {
             val homes = pages.map { page -> ended { page.homePath() } }
             assertEquals(homes[0], homes[1])
             var opened = false
-            for (use in listOf<suspend (RemoteEntry) -> Boolean>({ vm.filesRename(it, it.name + "-renamed") }, { vm.filesDelete(it) })) {
+            for (use in listOf<suspend (RemoteEntry) -> Boolean>({ files.rename(it, it.name + "-renamed") }, { files.delete(it) })) {
                 // Refused before the user cleared the key of the first machine, or after.
                 for (cleared in if (recorded) listOf(false, true) else listOf(true)) {
                     val name = "next-${UUID.randomUUID()}.txt"
@@ -492,7 +495,7 @@ class LoginSaveTest {
                     app.knownHosts.stored(id)?.let { assertTrue(vm.clearFingerprint(host.summary(), it)) }
                     for ((page, home) in pages.zip(homes)) ended { page.createEmptyFile(page.list(home).origin, name) }
                     suspend fun held(by: Int) = ended { pages[by].list(homes[by]) }.entries.map { it.name }.filter { it.startsWith(name) }
-                    if (!opened) { open(host); opened = true } else { vm.openFiles(host.summary()) }
+                    if (!opened) { open(host); opened = true } else { files.open(host.summary()) }
                     until { list.path.isNotEmpty() && !list.loading }
                     assertEquals("", list.error)
                     val entry = list.entries.single { it.name == name }
@@ -567,7 +570,7 @@ class LoginSaveTest {
             app.knownHosts.stored(id)?.let { assertTrue(vm.clearFingerprint(host.summary(), it)) }
         }
         suspend fun opened() {
-            vm.openFiles(host.summary())
+            files.open(host.summary())
             until { list.path.isNotEmpty() && !list.loading }
         }
         suspend fun read(work: () -> Unit) {
@@ -580,8 +583,8 @@ class LoginSaveTest {
             until { app.transfers.tasks.value.let { it.size > before && !it.last().active } }
             return app.transfers.tasks.value.last().error
         }
-        suspend fun download(content: RemoteFileContent = shown()) = added { vm.downloadViewed(content, null) }
-        suspend fun handed(path: String, origin: FileOrigin?) = ended { vm.downloadFileForExternalApp(path, "copy", origin) }
+        suspend fun download(content: RemoteFileContent = shown()) = added { files.downloadViewed(content, null) }
+        suspend fun handed(path: String, origin: FileOrigin?) = ended { files.downloadForExternalApp(path, "copy", origin) }
         suspend fun handed(content: RemoteFileContent = shown()) = handed(content.snapshot.path, content.origin)
         val made = mutableListOf<Pair<Int, String>>()
         val requests = app.kernelHost.fileRequests
@@ -598,7 +601,7 @@ class LoginSaveTest {
                 }
                 lead(0)
                 opened()
-                read { vm.openFileViewer(list.entries.single { it.name == name }) }
+                read { files.openDocument(list.entries.single { it.name == name }) }
                 assertEquals(body == "text", shown() is RemoteFileContent.Text)
                 assertEquals(keys[0], shown().origin?.server)
                 val copy = checkNotNull(handed())
@@ -608,25 +611,25 @@ class LoginSaveTest {
                 assertEquals(elsewhere, download())
                 assertNull(handed())
                 assertEquals(app.localized(R.string.sftp_save_other_key), state.saveError)
-                vm.clearFileViewerSaveError()
+                files.clearSaveError()
                 assertSame(first, shown())
                 assertEquals("the other application has a file of its own", "$body 0", copy.readText())
                 // It is not read again from there either, not even its end.
-                for (again in listOf(vm::refreshFileViewer, vm::loadFileViewerTail)) {
+                for (again in listOf(files::refreshDocument, files::loadTail)) {
                     read { again() }
                     assertEquals(app.localized(R.string.sftp_save_other_key), state.saveError + state.error)
                     assertSame(first, shown())
-                    vm.clearFileViewerSaveError()
+                    files.clearSaveError()
                 }
                 // Once it is opened again it is of the next machine.
                 opened()
-                read { vm.openFileViewer(list.entries.single { it.name == name }) }
+                read { files.openDocument(list.entries.single { it.name == name }) }
                 assertEquals(keys[1], shown().origin?.server)
                 assertNotEquals(elsewhere, download())
                 // A button that was drawn before is still about what was there then.
                 assertEquals(elsewhere, download(first))
                 assertNull(handed(first))
-                vm.clearFileViewerSaveError()
+                files.clearSaveError()
                 assertEquals("$body 1", handed()?.readText())
                 lead(0)
                 assertEquals(elsewhere, download())
@@ -634,11 +637,11 @@ class LoginSaveTest {
                 assertNull(handed(first))
                 assertEquals("$body 0", handed(first)?.readText())
                 // What is on show is of the other one, and stays.
-                read { vm.refreshFileViewer() }
+                read { files.refreshDocument() }
                 assertTrue(state.saveError, state.saveError.endsWith(app.localized(R.string.sftp_save_other_key)))
                 assertEquals(keys[1], shown().origin?.server)
                 // The same goes for what a list shows, and what is open about a list of the other machine goes with it.
-                vm.closeFileViewer()
+                files.closeDocument()
                 assertEquals("$body 0", handed(entry.path, entry.origin)?.readText())
                 opened()
                 relay.lead(servers[1])
@@ -646,7 +649,7 @@ class LoginSaveTest {
                 assertNull(handed(entry.path, entry.origin))
                 assertEquals(app.localized(R.string.files_listing_other_key), list.error)
                 assertEquals("", list.path)
-                vm.closeFiles()
+                vm.closeFiles(place)
             }
             // There are no documents on this side. Whatever gets as far as that was let on to its server.
             // That one is back, and is still the same after a login to the tailnet.
@@ -664,12 +667,12 @@ class LoginSaveTest {
             })
             opened()
             assertEquals(app.localized(R.string.transfer_local_unreadable), added {
-                assertTrue(vm.prepareUpload(list.path, list.origin))
-                vm.uploadHere(listOf(Uri.parse("content://documents/upload")))
+                assertTrue(files.prepareUpload(list.path, list.origin))
+                files.uploadHere(listOf(Uri.parse("content://documents/upload")))
             }.lines().last())
             // Nothing says where this would be from.
             opened()
-            vm.downloadViewed(RemoteFileContent.Binary(RemoteFileSnapshot("/a", "a", 1, 1, false, false, 0, "")), null)
+            files.downloadViewed(RemoteFileContent.Binary(RemoteFileSnapshot("/a", "a", 1, 1, false, false, 0, "")), null)
             assertEquals(app.localized(R.string.files_listing_elsewhere), vm.networkNotice.value)
         } finally {
             app.kernelHost.fileRequests = requests

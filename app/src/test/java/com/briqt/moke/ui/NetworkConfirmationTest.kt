@@ -182,42 +182,44 @@ class NetworkConfirmationTest {
         assertTrue(app.kernelStores.putNetwork(network, false) is Saved)
         assertTrue(app.kernelStores.putHost(host, false) is Saved)
         val vm = MokeViewModel(app)
+        val place = FilesPlace.OfHost(host.id)
+        fun files() = vm.files(place)
         page({ MokeApp(vm) }) {
             suspend fun save(): HeldSave.Asked {
-                vm.saveFileViewerText("B\n")
+                files().saveText("B\n")
                 var asked: HeldSave.Asked? = null
                 until { asked = HeldSave.saves.tryReceive().getOrNull(); asked != null }
                 return checkNotNull(asked)
             }
-            fun type(dirty: Boolean = true) = vm.updateFileViewerEditorState(vm.fileViewerState.value.savedCount, dirty, dirty, !dirty)
+            fun type(dirty: Boolean = true) = files().updateEditorState(files().viewer.value.savedCount, dirty, dirty, !dirty)
             suspend fun HeldSave.Asked.ends(result: SaveResult) {
                 end.complete(result)
-                until { !vm.fileViewerState.value.saving }
+                until { !files().viewer.value.saving }
             }
             val lost = app.localized(R.string.sftp_save_unanswered)
             val unread = app.localized(R.string.sftp_save_unread)
             val reason = app.localized(R.string.net_err_needs_login, network.name)
-            tap(app.localized(R.string.action_more), beside = host.summary().displayName)
-            tap(app.localized(R.string.files_title))
+            tap(app.localized(R.string.action_more_of, host.summary().displayName))
+            tap(app.localized(R.string.files_open))
             for (doubt in listOf(null, lost, unread)) {
                 tap(app.localized(R.string.files_file_description, "doc"))
                 if (doubt == null) {
                     // A document that is only read leads to the login as well, and is read again after it.
-                    until { vm.fileViewerState.value.content != null }
+                    until { files().viewer.value.content != null }
                     HeldSave.unreadable = NetworkException("NEEDS_LOGIN", network.summary(), "")
                     tap(app.localized(R.string.action_more))
                     tap(app.localized(R.string.action_refresh))
                     until { all -> all.show(reason) }
-                    val shown = vm.fileViewerState.value.content
+                    val shown = files().viewer.value.content
                     tap(app.localized(R.string.action_login))
                     until { all -> covered && all.show(app.localized(R.string.network_edit_tailnet)) }
                     HeldSave.unreadable = null
                     tap(app.localized(R.string.action_back))
                     until { all -> !covered && !all.show(reason) }
-                    assertSame(shown, vm.fileViewerState.value.content)
+                    assertSame(shown, files().viewer.value.content)
                     tap(app.localized(R.string.action_more))
                     tap(app.localized(R.string.action_refresh))
-                    until { vm.fileViewerState.value.let { it.content !== shown && it.content != null && it.saveError.isEmpty() } }
+                    until { files().viewer.value.let { it.content !== shown && it.content != null && it.saveError.isEmpty() } }
                 }
                 tap(app.localized(R.string.viewer_mode_edit))
                 type()
@@ -237,10 +239,10 @@ class NetworkConfirmationTest {
                 val said = if (doubt == null) app.localized(R.string.sftp_save_stopped, reason)
                     else app.localized(R.string.sftp_save_unchecked, doubt, reason)
                 until { all -> all.show(said) }
-                val draft = vm.fileViewerState.value
+                val draft = files().viewer.value
                 tap(app.localized(R.string.action_login))
                 until { all -> covered && all.show(app.localized(R.string.network_edit_tailnet)) }
-                assertFalse("a login may have to replace what the old page still used", vm.filesState.value.browsingActive)
+                assertFalse("a login may have to replace what the old page still used", files().state.value.browsingActive)
                 if (doubt == null) {
                     // With no draft to protect, a notification still does not take the network page away.
                     type(dirty = false)
@@ -254,7 +256,7 @@ class NetworkConfirmationTest {
                 val again = if (doubt == null) app.localized(R.string.sftp_save_retry) else app.localized(R.string.sftp_save_recheck, doubt)
                 until { all -> !covered && all.show(again) }
                 assertSame(editor, this.editor)
-                val left = vm.fileViewerState.value
+                val left = files().viewer.value
                 assertSame(draft.content, left.content)
                 assertTrue(left.unsaved && left.docMode == DocViewMode.EDIT)
                 assertSame(draft.unsettled, left.unsettled)
@@ -264,18 +266,18 @@ class NetworkConfirmationTest {
                     val second = save()
                     assertNotSame(first.page, second.page)
                     second.ends(SaveResult.Committed(HeldSave.opened))
-                    vm.fileViewerSavedShown(1)
+                    files().savedShown(1)
                 } else {
                     tap(app.localized(R.string.action_back))
                     tap(app.localized(R.string.action_discard_changes))
                 }
                 // Back in the listing, whose page ended with the login if nothing was saved after it.
-                until { !vm.fileViewerState.value.unsaved }
+                until { !files().viewer.value.unsaved }
                 tap(app.localized(R.string.action_back))
                 tap(app.localized(R.string.files_folder_description, "sub"))
-                until { vm.filesState.value.path == "/sub" }
+                until { files().state.value.path == "/sub" }
             }
-            vm.closeFiles()
+            vm.closeFiles(place)
         }
     }
 

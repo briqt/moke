@@ -97,14 +97,17 @@ class TransferServiceTest {
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
     private suspend fun until(ready: () -> Boolean) = withTimeout(20_000) { while (!ready()) { idle(); yield() } }
 
+    private val place get() = FilesPlace.OfHost(host.id)
+    private fun MokeViewModel.files() = files(place)
+
     /** Opens the application at the files of the host. */
     private suspend fun visit(): MokeViewModel {
         val opened = Robolectric.buildActivity(MainActivity::class.java).create().also { page = it }
         // The default factory keeps the application of the first test that used it.
         val vm = ViewModelProvider(opened.get(), ViewModelProvider.AndroidViewModelFactory(app))[MokeViewModel::class.java]
         opened.start().postCreate(null).resume().visible()
-        vm.openFiles(host.summary())
-        until { vm.filesState.value.path == "/" && !vm.filesState.value.loading }
+        vm.files().open(host.summary())
+        until { vm.files().state.value.path == "/" && !vm.files().state.value.loading }
         return vm
     }
     /** Removes the application from the recent ones. The process goes on. */
@@ -136,7 +139,7 @@ class TransferServiceTest {
     }
 
     private val task get() = app.transfers.tasks.value.single()
-    private fun MokeViewModel.downloadDoc() = download(filesState.value.entries.single { it.name == "doc" }, null)
+    private fun MokeViewModel.downloadDoc() = files().run { download(state.value.entries.single { it.name == "doc" }, null) }
     private fun test(body: suspend () -> Unit) = runBlocking {
         app.maintenance?.join()
         assertTrue(app.kernelStores.putHost(host, false) is Saved)

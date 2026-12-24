@@ -132,23 +132,25 @@ class TerminalPreviewTest {
         suspend fun awaitState(check: () -> Boolean) = withTimeout(5_000) {
             while (!check()) { shadowOf(Looper.getMainLooper()).idle(); delay(10) }
         }
+        val place = FilesPlace.OfHost(host.id)
+        val files = vm.files(place)
         try {
             awaitState { resolveRouteSummaries(host.id, vm.hostsState.value, vm.networksState.value, vm.keysState.value) is Route.Ok }
-            vm.openFiles(host.summary())
-            awaitState { vm.filesState.value.path == "/" }
+            files.open(host.summary())
+            awaitState { files.state.value.path == "/" }
             ops.clear()
-            vm.openFileViewer(RemoteEntry("retry", "/retry", false, false, 1, 0, "", FileOrigin(checkNotNull(app.fileRoute(host.id).target))))
-            awaitState { vm.fileViewerState.value.error.isNotEmpty() }
-            assertEquals(RecoveryKind.RETRY, vm.fileViewerState.value.recovery?.kind)
-            vm.retryFileViewer(host.id)
-            awaitState { vm.fileViewerState.value.content != null }
+            files.openDocument(RemoteEntry("retry", "/retry", false, false, 1, 0, "", FileOrigin(checkNotNull(app.fileRoute(host.id).target))))
+            awaitState { files.viewer.value.error.isNotEmpty() }
+            assertEquals(RecoveryKind.RETRY, files.viewer.value.recovery?.kind)
+            files.retryDocument(host.id)
+            awaitState { files.viewer.value.content != null }
             assertEquals(listOf("/retry", "/retry"), ops.toList())
             assertTrue(app.kernelStores.removeHost(host.id) is Saved)
-            vm.retryFileViewer(host.id)
-            assertEquals(app.localized(R.string.route_missing_host), vm.fileViewerState.value.error)
+            files.retryDocument(host.id)
+            assertEquals(app.localized(R.string.route_missing_host), files.viewer.value.error)
             assertEquals(listOf("/retry", "/retry"), ops.toList())
         } finally {
-            vm.closeFiles()
+            vm.closeFiles(place)
         }
     }
 
@@ -168,6 +170,8 @@ class TerminalPreviewTest {
         suspend fun awaitState(check: () -> Boolean) = withTimeout(5_000) {
             while (!check()) { shadowOf(Looper.getMainLooper()).idle(); delay(10) }
         }
+        val place = FilesPlace.FromTerminal(ts.id)
+        val preview = vm.files(place)
         try {
             val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
             val view = TerminalView(activity, null)
@@ -186,23 +190,23 @@ class TerminalPreviewTest {
             awaitState { !ts.alive.value && vm.canPreviewPath(ts) }
             assertTrue(ts.sshInsteadOfMosh)
             assertTrue(ops.isEmpty())
-            assertFalse(vm.openTerminalPreview(ts, "/work/a") { false })
+            assertFalse(preview.preview(ts, "/work/a") { false })
             assertTrue(ops.isEmpty())
             assertEquals(0, PreviewTestSftp.connections.get())
             // The terminal preview action opens the path the selection resolved.
-            assertTrue(vm.openTerminalPreview(ts, "/work/a") { true })
-            awaitState { vm.fileViewerState.value.content != null }
+            assertTrue(preview.preview(ts, "/work/a") { true })
+            awaitState { preview.viewer.value.content != null }
             assertEquals(listOf("/work/a"), ops.toList())
             assertEquals(PreviewTestShell.server, PreviewTestSftp.server)
             assertEquals(1, PreviewTestSftp.connections.get())
-            assertEquals("", vm.filesState.value.path)
+            assertEquals("", preview.state.value.path)
             // One that never got to a server showed no path of any.
             val known = PreviewTestShell.server
             PreviewTestShell.server = null
-            try { assertFalse(vm.openTerminalPreview(ts, "/work/a") { true }) } finally { PreviewTestShell.server = known }
+            try { assertFalse(preview.preview(ts, "/work/a") { true }) } finally { PreviewTestShell.server = known }
             // The renderer can also request retry while its old content is still present.
-            assertTrue(vm.openTerminalPreview(ts, "/work/a", retry = true) { true })
-            awaitState { vm.fileViewerState.value.content != null && !vm.fileViewerState.value.loading }
+            assertTrue(preview.preview(ts, "/work/a", retry = true) { true })
+            awaitState { preview.viewer.value.content != null && !preview.viewer.value.loading }
             assertEquals(listOf("/work/a", "/work/a"), ops.toList())
             assertEquals(1, PreviewTestSftp.connections.get())
             val refused = vm.sessions.open(route.host, network = route.network, refusal = "unavailable", networkEpoch = saved.epoch, ephemeral = true)
@@ -215,36 +219,36 @@ class TerminalPreviewTest {
                 vm.sessions.close(refused.id)
                 vm.sessions.close(plain.id)
             }
-            assertTrue(vm.openTerminalPreview(ts, "/missing") { true })
-            awaitState { vm.fileViewerState.value.error.isNotEmpty() }
-            assertEquals(app.localized(R.string.viewer_file_missing, "/missing"), vm.fileViewerState.value.error)
-            vm.filesPauseForRecovery()
+            assertTrue(preview.preview(ts, "/missing") { true })
+            awaitState { preview.viewer.value.error.isNotEmpty() }
+            assertEquals(app.localized(R.string.viewer_file_missing, "/missing"), preview.viewer.value.error)
+            preview.pauseForRecovery()
             assertEquals(listOf("/work/a", "/work/a", "/missing"), ops.toList())
-            assertTrue(vm.openTerminalPreview(ts, "/missing", retry = true) { true })
-            awaitState { vm.fileViewerState.value.error.isNotEmpty() }
-            assertEquals(app.localized(R.string.viewer_file_missing, "/missing"), vm.fileViewerState.value.error)
+            assertTrue(preview.preview(ts, "/missing", retry = true) { true })
+            awaitState { preview.viewer.value.error.isNotEmpty() }
+            assertEquals(app.localized(R.string.viewer_file_missing, "/missing"), preview.viewer.value.error)
             assertEquals(listOf("/work/a", "/work/a", "/missing", "/missing"), ops.toList())
             for (path in listOf("/directory", "/private", "/restricted")) {
-                assertTrue(vm.openTerminalPreview(ts, path) { true })
-                awaitState { vm.fileViewerState.value.error.isNotEmpty() }
-                assertNull(vm.fileViewerState.value.content)
-                assertEquals(path, vm.fileViewerState.value.path)
-                if (path == "/directory") assertEquals(app.localized(R.string.viewer_is_directory), vm.fileViewerState.value.error)
+                assertTrue(preview.preview(ts, path) { true })
+                awaitState { preview.viewer.value.error.isNotEmpty() }
+                assertNull(preview.viewer.value.content)
+                assertEquals(path, preview.viewer.value.path)
+                if (path == "/directory") assertEquals(app.localized(R.string.viewer_is_directory), preview.viewer.value.error)
             }
             val before = ops.toList()
             assertEquals(listOf("/directory", "/private", "/restricted"), before.takeLast(3))
 
             assertTrue(app.kernelStores.putHost(host.copy(port = 2222), true) is Saved)
-            assertFalse(vm.openTerminalPreview(ts, "/restricted", retry = true) { true })
-            assertFalse(vm.openTerminalPreview(ts, "/work/a") { true })
+            assertFalse(preview.preview(ts, "/restricted", retry = true) { true })
+            assertFalse(preview.preview(ts, "/work/a") { true })
             assertTrue(app.kernelStores.putHost(host, true) is Saved)
             vm.sessions.invalidateTmuxNetwork(network.id)
             assertSame(ts, vm.sessions.get(ts.id))
-            assertFalse(vm.openTerminalPreview(ts, "/work/a") { true })
-            assertFalse(vm.openTerminalPreview(ts, "/restricted", retry = true) { true })
+            assertFalse(preview.preview(ts, "/work/a") { true })
+            assertFalse(preview.preview(ts, "/restricted", retry = true) { true })
             assertEquals(before, ops.toList())
         } finally {
-            vm.closeFiles()
+            vm.closeFiles(place)
             vm.sessions.close(ts.id)
         }
     }
@@ -263,6 +267,10 @@ class TerminalPreviewTest {
         suspend fun awaitState(check: () -> Boolean) = withTimeout(5_000) {
             while (!check()) { shadowOf(Looper.getMainLooper()).idle(); delay(10) }
         }
+        val previewPlace = FilesPlace.FromTerminal(ts.id)
+        val sessionPlace = FilesPlace.OfSession(ts.id)
+        val preview = vm.files(previewPlace)
+        val sessionFiles = vm.files(sessionPlace)
         try {
             val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
             val view = TerminalView(activity, null)
@@ -283,8 +291,8 @@ class TerminalPreviewTest {
             report("/work", 0)
             report("/work", 1)
             awaitState { vm.terminalDirectory(ts)?.key != null }
-            assertTrue(vm.openTerminalPreview(ts, "/work/src/main.rs") { true })
-            awaitState { vm.fileViewerState.value.content != null }
+            assertTrue(preview.preview(ts, "/work/src/main.rs") { true })
+            awaitState { preview.viewer.value.content != null }
             assertEquals(listOf("/work/src/main.rs"), ops.toList())
 
             val capturedEvidence = checkNotNull(vm.terminalDirectory(ts))
@@ -293,9 +301,9 @@ class TerminalPreviewTest {
             awaitState { vm.terminalDirectory(ts)?.path == "/other" }
 
             // The files page of the session starts in its directory.
-            vm.openFiles(host.summary(), ts)
-            awaitState { vm.filesState.value.path.isNotEmpty() }
-            assertEquals("/other", vm.filesState.value.path)
+            sessionFiles.open(host.summary(), ts)
+            awaitState { sessionFiles.state.value.path.isNotEmpty() }
+            assertEquals("/other", sessionFiles.state.value.path)
 
             // Another login may have other files under the same path, so it is given none of the session's.
             ops.clear()
@@ -303,11 +311,11 @@ class TerminalPreviewTest {
             assertTrue(app.kernelStores.putKey(key, false, null) is Saved)
             assertTrue(app.kernelStores.putHost(host.copy(authType = AuthType.KEY, keyId = key.id), true) is Saved)
             awaitState { (resolveRouteSummaries(host.id, vm.hostsState.value, vm.networksState.value, vm.keysState.value) as? Route.Ok)?.host?.keyId == key.id }
-            assertFalse(vm.openTerminalPreview(ts, "/work/src/main.rs") { true })
+            assertFalse(preview.preview(ts, "/work/src/main.rs") { true })
             assertFalse(vm.canPreviewPath(ts))
-            vm.openFiles(host.summary(), ts)
-            awaitState { vm.filesState.value.path.isNotEmpty() }
-            assertEquals("/", vm.filesState.value.path)
+            sessionFiles.open(host.summary(), ts)
+            awaitState { sessionFiles.state.value.path.isNotEmpty() }
+            assertEquals("/", sessionFiles.state.value.path)
             assertEquals(listOf("directory connection", "list /"), ops.toList())
 
             // Once the session route changes, confirmTerminalDirectory rejects the captured evidence.
@@ -315,7 +323,8 @@ class TerminalPreviewTest {
             awaitState { !vm.canPreviewPath(ts) }
             assertFalse(vm.confirmTerminalDirectory(ts, capturedEvidence))
         } finally {
-            vm.closeFiles()
+            vm.closeFiles(previewPlace)
+            vm.closeFiles(sessionPlace)
             vm.sessions.close(ts.id)
         }
     }

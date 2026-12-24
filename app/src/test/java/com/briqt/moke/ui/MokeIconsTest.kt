@@ -60,8 +60,8 @@ class MokeIconsTest {
             val vector = getter.invoke(MokeIcons) as ImageVector
             assertEquals("$name defaultWidth", 24.dp, vector.defaultWidth)
             assertEquals("$name defaultHeight", 24.dp, vector.defaultHeight)
-            assertEquals("$name viewportWidth", 960f, vector.viewportWidth)
-            assertEquals("$name viewportHeight", 960f, vector.viewportHeight)
+            assertEquals("$name viewportWidth", 872f, vector.viewportWidth)
+            assertEquals("$name viewportHeight", 872f, vector.viewportHeight)
             assertEquals("$name autoMirror", name in expectedAutoMirrored, vector.autoMirror)
 
             val paths = collectPaths(vector.root)

@@ -36,9 +36,9 @@ class ViewerAppearanceTest {
     }
 
     @Test
-    fun `all 18 curated terminal color schemes produce distinct legible syntax and gutter colors`() {
+    fun `all 19 curated terminal color schemes produce distinct legible syntax and gutter colors`() {
         val curated = TerminalThemes.all.filter { it.id != TerminalThemes.DEFAULT_ID && it.id != "owl" }
-        assertEquals(18, curated.size)
+        assertEquals(19, curated.size)
 
         for (scheme in curated) {
             val palette = resolveViewerCodePalette(scheme.id)
