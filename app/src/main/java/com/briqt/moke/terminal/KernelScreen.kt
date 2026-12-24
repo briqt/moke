@@ -144,7 +144,8 @@ internal class KernelScreen(
             is VtEngineEffect.Color -> controller.onColorsChanged()
             is VtEngineEffect.Mode -> {
                 if (effect.id.toInt() == 2004) bracketed = effect.enabled
-                controller.onControl(Control.MODE)
+                val off = !effect.enabled && effect.id.toInt() in MOUSE_MODES
+                controller.onControl(if (off) Control.MOUSE_OFF else Control.MODE)
             }
             is VtEngineEffect.Screen -> controller.onControl(Control.SCREEN)
             is VtEngineEffect.Reset -> {
@@ -597,6 +598,7 @@ internal class KernelScreen(
         private const val MAX_CELLS = 1_048_576
         /** Longer than a finger that goes on scrolling rests between two moves. */
         private const val GESTURE_MILLIS = 500L
+        private val MOUSE_MODES = setOf(9, 1000, 1002, 1003)
         /** More than the height of a view changes by from one refresh to the next while it is animated. */
         private const val STEP_ROWS = 8
         private const val REST_MILLIS = 100L

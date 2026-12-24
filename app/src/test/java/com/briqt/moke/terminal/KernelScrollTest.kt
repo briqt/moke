@@ -1724,6 +1724,19 @@ class KernelScrollTest {
                 val cell = if (rows > 0) "64;2;7M" else "65;2;7M"
                 assertEquals("$heights $down", List(5) { cell }, heard(finger) { finger.through(heights, start, rows, down) })
             }
+            // A program may turn the mouse off and on for each of them.
+            height(20)
+            settled()
+            assertEquals(List(5) { "65;2;7M" }, heard(finger) {
+                finger.at(MotionEvent.ACTION_DOWN, 7.0)
+                for (step in 1..5) {
+                    if (step == 3) all("\u001b[?1006l\u001b[?1000l\u001b[H\u001b[?1000h\u001b[?1006h")
+                    finger.at(MotionEvent.ACTION_MOVE, 7.0 - step)
+                    finger.refresh()
+                }
+                finger.at(MotionEvent.ACTION_UP, 2.0)
+                finger.stop()
+            })
             // One that is over before the keyboard is counts as well.
             height(20)
             settled()
@@ -1926,6 +1939,14 @@ class KernelScrollTest {
             })
             assertEquals(3, keyboards)
             assertEquals(listOf("0;2;4M", "0;2;4m"), heard(finger) { tap() })
+            // Nor of one that aimed at what was there before the mouse went off, though it is on again.
+            val replaced = "\u001b[?1006l\u001b[?1002l\u001b[4;1Hother\u001b[?1002h\u001b[?1006h"
+            assertEquals(emptyList<String>(), heard(finger) {
+                finger.at(MotionEvent.ACTION_DOWN, 4.0)
+                all(replaced)
+                finger.at(MotionEvent.ACTION_UP, 4.0)
+            })
+            assertEquals(listOf("0;2;4M", "0;2;4m"), heard(finger) { tap() })
             height(16)
             settled()
             // The press was before, and has an end where it was last.
@@ -2074,18 +2095,26 @@ class KernelScrollTest {
 
             suspend fun slide(by: Float, moves: Int) {
                 touch(MotionEvent.ACTION_DOWN, if (by > 0) 50f else 350f)
+                var prompt = 0
                 repeat(moves) {
-                    // The rows for it are here before it comes, however busy the machine is.
+                    // The rows for it are here before it comes, however busy the machine is. A frame without any around
+                    // the screen may come last, though, and then it takes this move to ask for more.
+                    var around = false
                     until("rows around the screen for move $it") {
-                        drawn().run {
+                        around = drawn().run {
                             stamp.firstRow <= maxOf(firstRow() - 2, -historyDepth()) &&
                                 stamp.firstRow + stamp.rowCount >= minOf(firstRow() + rowCount() + 2, terminalRows())
                         }
+                        around || !(FETCHING.get(screen) as Boolean)
                     }
                     touch(MotionEvent.ACTION_MOVE, by)
-                    assertTrue("move $it", exact())
+                    if (around) {
+                        prompt++
+                        assertTrue("move $it", exact())
+                    } else until("move $it") { exact() }
                     settle()
                 }
+                assertTrue("$prompt of $moves", prompt > moves * 3 / 4)
                 // It rests before it lifts, so nothing goes on by itself.
                 shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
                 touch(MotionEvent.ACTION_MOVE)

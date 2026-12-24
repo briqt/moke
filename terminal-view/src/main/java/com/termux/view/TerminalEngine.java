@@ -34,7 +34,7 @@ public interface TerminalEngine {
     int MOUSE_LEFT_BUTTON = 0, MOUSE_LEFT_BUTTON_MOVED = 32;
     int KEYMOD_ALT = 0x80000000, KEYMOD_CTRL = 0x40000000, KEYMOD_SHIFT = 0x20000000, KEYMOD_NUM_LOCK = 0x10000000;
 
-    enum Control { MODE, SAVE_MODE, RESTORE_MODE, SAVE_CURSOR, RESTORE_CURSOR, SCREEN, RESET }
+    enum Control { MODE, MOUSE_OFF, SAVE_MODE, RESTORE_MODE, SAVE_CURSOR, RESTORE_CURSOR, SCREEN, RESET }
 
     /** Whether the engine handles the key; if not, the view goes on to look for a character. */
     boolean sendKeyIntent(int keyCode, int modifiers);
