@@ -200,7 +200,7 @@ data class CrashReport(
         const val SCHEMA_VERSION = 1
         const val MAX_STACK_CHARS = 32 * 1024
         const val MAX_WIRE_BYTES = 48 * 1024
-        private const val DEFAULT_REPO_URL = "https://github.com/briqt/moke"
+        private const val DEFAULT_REPO_URL = "https://github.com/briqt/moke-terminal"
 
         fun newReportId(): String = UUID.randomUUID().toString().replace("-", "").take(20)
 

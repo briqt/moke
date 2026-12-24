@@ -4,8 +4,8 @@
 
 **Android 原生终端，用手机或平板通过 SSH、mosh 和 Telnet 连接服务器、照看远端会话。**
 
-[![CI](https://github.com/briqt/moke/actions/workflows/ci.yml/badge.svg)](https://github.com/briqt/moke/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/briqt/moke?sort=semver)](https://github.com/briqt/moke/releases)
+[![CI](https://github.com/briqt/moke-terminal/actions/workflows/ci.yml/badge.svg)](https://github.com/briqt/moke-terminal/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/briqt/moke-terminal?sort=semver)](https://github.com/briqt/moke-terminal/releases)
 [![Android](https://img.shields.io/badge/Android-11%2B-blue)](#安装)
 
 </div>
@@ -38,12 +38,12 @@
 
 ## 安装
 
-需要 **Android 11 及以上**、**arm64-v8a** 设备。从 [Releases](https://github.com/briqt/moke/releases) 下载 APK，按系统提示允许安装。发布包使用固定签名，可覆盖升级。应用内默认检查正式版，可在「设置 → 关于」中开启包含预览版。本页按当前源码编写，部分功能可能只在预览版中提供。
+需要 **Android 11 及以上**、**arm64-v8a** 设备。从 [Releases](https://github.com/briqt/moke-terminal/releases) 下载 APK，按系统提示允许安装。发布包使用固定签名，可覆盖升级。应用内默认检查正式版，可在「设置 → 关于」中开启包含预览版。本页按当前源码编写，部分功能可能只在预览版中提供。
 
 发布的 APK 附有构建来源证明，可用 GitHub CLI 核对：
 
 ```bash
-gh attestation verify moke-<tag>.apk --repo briqt/moke
+gh attestation verify moke-terminal-<tag>.apk --repo briqt/moke-terminal
 ```
 
 ## 使用内置 Tailscale
@@ -73,7 +73,7 @@ gh attestation verify moke-<tag>.apk --repo briqt/moke
 
 ## 构建与反馈
 
-构建条件、命令与贡献指南见 [CONTRIBUTING](CONTRIBUTING.zh-CN.md)。欢迎通过 [issue](https://github.com/briqt/moke/issues) 反馈问题、提出建议，或提交 Pull Request 参与贡献。
+构建条件、命令与贡献指南见 [CONTRIBUTING](CONTRIBUTING.zh-CN.md)。欢迎通过 [issue](https://github.com/briqt/moke-terminal/issues) 反馈问题、提出建议，或提交 Pull Request 参与贡献。
 
 ## 社区
 

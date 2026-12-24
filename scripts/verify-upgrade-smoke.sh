@@ -210,7 +210,7 @@ now_ms = int(time.time() * 1000)
 data = b"".join([
     long_entry("last_update_check_at", now_ms),
     string_entry("latest_seen_tag", seed_tag),
-    string_entry("latest_seen_url", f"https://github.com/briqt/moke/releases/tag/{seed_tag}"),
+    string_entry("latest_seen_url", f"https://github.com/briqt/moke-terminal/releases/tag/{seed_tag}"),
     string_entry("color_scheme_id", "tokyo_night"),
 ])
 with open(out_path, "wb") as f:

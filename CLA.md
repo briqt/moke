@@ -1,19 +1,19 @@
-# Moke Individual Contributor License Agreement
+# Moke Terminal Individual Contributor License Agreement
 
 Version 1.0
 
 **English** · [简体中文](CLA.zh-CN.md)
 
-This Agreement is for your protection as a Contributor as well as the protection of the Maintainer and users of Moke. It does not transfer your copyright, and it does not change your rights to use your own Contributions for any other purpose.
+This Agreement is for your protection as a Contributor as well as the protection of the Maintainer and users of Moke Terminal. It does not transfer your copyright, and it does not change your rights to use your own Contributions for any other purpose.
 
-**What this allows.** Moke is released under GPL-3.0-or-later. Under this Agreement, the Maintainer may also release Moke, including your Contributions, under other license terms, whether or not those terms are open source. Please do not accept this Agreement if you do not want that.
+**What this allows.** Moke Terminal is released under GPL-3.0-or-later. Under this Agreement, the Maintainer may also release Moke Terminal, including your Contributions, under other license terms, whether or not those terms are open source. Please do not accept this Agreement if you do not want that.
 
 ## How to accept
 
 Read this Agreement, then post this comment from your own GitHub account on your pull request:
 
 ```
-I have read and agree to the Moke Individual Contributor License Agreement, version 1.0.
+I have read and agree to the Moke Terminal Individual Contributor License Agreement, version 1.0.
 ```
 
 Your comment is the record of your acceptance. You need to accept each version only once.
@@ -24,9 +24,9 @@ You accept and agree to the following terms and conditions for Your Contribution
 
 1. **Definitions.** "You" (or "Your") shall mean the copyright owner or legal entity authorized by the copyright owner that is making this Agreement with the Maintainer. For legal entities, the entity making a Contribution and all other entities that control, are controlled by, or are under common control with that entity are considered to be a single Contributor. For the purposes of this definition, "control" means (i) the power, direct or indirect, to cause the direction or management of such entity, whether by contract or otherwise, or (ii) ownership of fifty percent (50%) or more of the outstanding shares, or (iii) beneficial ownership of such entity.
 
-   "Maintainer" shall mean the owner of the GitHub account [briqt](https://github.com/briqt), who maintains Moke.
+   "Maintainer" shall mean the owner of the GitHub account [briqt](https://github.com/briqt), who maintains Moke Terminal.
 
-   "Contribution" shall mean any original work of authorship, including any modifications or additions to an existing work, that is intentionally submitted by You to the Maintainer for inclusion in, or documentation of, Moke, the project maintained at <https://github.com/briqt/moke> (the "Work"). For the purposes of this definition, "submitted" means any form of electronic, verbal, or written communication sent to the Maintainer or the Maintainer's representatives, including but not limited to communication on electronic mailing lists, source code control systems, and issue tracking systems that are managed by, or on behalf of, the Maintainer for the purpose of discussing and improving the Work, but excluding communication that is conspicuously marked or otherwise designated in writing by You as "Not a Contribution."
+   "Contribution" shall mean any original work of authorship, including any modifications or additions to an existing work, that is intentionally submitted by You to the Maintainer for inclusion in, or documentation of, Moke Terminal, the project maintained at <https://github.com/briqt/moke-terminal> (the "Work"). For the purposes of this definition, "submitted" means any form of electronic, verbal, or written communication sent to the Maintainer or the Maintainer's representatives, including but not limited to communication on electronic mailing lists, source code control systems, and issue tracking systems that are managed by, or on behalf of, the Maintainer for the purpose of discussing and improving the Work, but excluding communication that is conspicuously marked or otherwise designated in writing by You as "Not a Contribution."
 
 2. **Grant of Copyright License.** Subject to the terms and conditions of this Agreement, You hereby grant to the Maintainer and to recipients of software distributed by the Maintainer a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable copyright license to reproduce, prepare derivative works of, publicly display, publicly perform, sublicense, and distribute Your Contributions and such derivative works.
 

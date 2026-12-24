@@ -33,7 +33,7 @@ class MokeViewModelInitOrderTest {
             settings.recordUpdateCheck(
                 1_700_000_000_000L,
                 "v0.2.6-rc.4",
-                "https://github.com/briqt/moke/releases/tag/v0.2.6-rc.4",
+                "https://github.com/briqt/moke-terminal/releases/tag/v0.2.6-rc.4",
             )
             // Pre-warm DataStore cache just like MokeApplication.mirrorHostKeyPolicy() does before MokeViewModel.<init>().
             assertEquals("v0.2.6-rc.4", settings.latestSeenTag.first())
@@ -45,7 +45,7 @@ class MokeViewModelInitOrderTest {
                 computeDispatcher = Dispatchers.Unconfined,
             )
             assertEquals(
-                UpdateInfo("v0.2.6-rc.4", "https://github.com/briqt/moke/releases/tag/v0.2.6-rc.4"),
+                UpdateInfo("v0.2.6-rc.4", "https://github.com/briqt/moke-terminal/releases/tag/v0.2.6-rc.4"),
                 flowOlder.value,
             )
 

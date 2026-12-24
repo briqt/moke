@@ -161,10 +161,10 @@ Android 仪器测试工作流每周在模拟器上运行一次，也可手动启
 
 贡献采用 **GPL-3.0-or-later**，见 [LICENSE](LICENSE)。对 `terminal-view/` 的改动按该模块的 **Apache-2.0** 许可提交，见 [LICENSE-APACHE-2.0.txt](LICENSE-APACHE-2.0.txt)。第三方组件保留各自许可。
 
-对代码的实质性贡献，合入前还须接受[贡献者许可协议](CLA.zh-CN.md)。你保留版权，并授予维护者使用和再许可该贡献的永久许可。这意味着 Moke（包括你的贡献）也可能以 GPL-3.0-or-later 之外的许可条款发布。修正错字和小幅文档改动无需接受协议。协议不适用于你接受之前提交的贡献。
+对代码的实质性贡献，合入前还须接受[贡献者许可协议](CLA.zh-CN.md)。你保留版权，并授予维护者使用和再许可该贡献的永久许可。这意味着 Moke Terminal（包括你的贡献）也可能以 GPL-3.0-or-later 之外的许可条款发布。修正错字和小幅文档改动无需接受协议。协议不适用于你接受之前提交的贡献。
 
 接受方式是在拉取请求中回复以下英文原文，每个协议版本只需一次。
 
 ```
-I have read and agree to the Moke Individual Contributor License Agreement, version 1.0.
+I have read and agree to the Moke Terminal Individual Contributor License Agreement, version 1.0.
 ```

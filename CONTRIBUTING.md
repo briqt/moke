@@ -161,10 +161,10 @@ The release workflow runs the Rust tests again, signs the APK, verifies the pack
 
 Contributions are licensed under **GPL-3.0-or-later**; see [LICENSE](LICENSE). Changes to `terminal-view/` are contributed under **Apache-2.0**, the license of that module; see [LICENSE-APACHE-2.0.txt](LICENSE-APACHE-2.0.txt). Third-party components retain their own licenses.
 
-Substantial code contributions also need the [Contributor License Agreement](CLA.md) before they are merged. You keep your copyright and grant the maintainer a permanent license to use and sublicense your contribution. This means that Moke, including your contribution, may also be released under license terms other than GPL-3.0-or-later. Typo fixes and small documentation changes do not need it, and it does not apply to contributions made before you accept it.
+Substantial code contributions also need the [Contributor License Agreement](CLA.md) before they are merged. You keep your copyright and grant the maintainer a permanent license to use and sublicense your contribution. This means that Moke Terminal, including your contribution, may also be released under license terms other than GPL-3.0-or-later. Typo fixes and small documentation changes do not need it, and it does not apply to contributions made before you accept it.
 
 To accept, post this comment on your pull request. Once is enough for each version of the agreement.
 
 ```
-I have read and agree to the Moke Individual Contributor License Agreement, version 1.0.
+I have read and agree to the Moke Terminal Individual Contributor License Agreement, version 1.0.
 ```

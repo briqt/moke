@@ -4,8 +4,8 @@
 
 **A native Android terminal for reaching servers and looking after remote sessions from a phone or tablet, over SSH, mosh and Telnet.**
 
-[![CI](https://github.com/briqt/moke/actions/workflows/ci.yml/badge.svg)](https://github.com/briqt/moke/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/briqt/moke?sort=semver)](https://github.com/briqt/moke/releases)
+[![CI](https://github.com/briqt/moke-terminal/actions/workflows/ci.yml/badge.svg)](https://github.com/briqt/moke-terminal/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/briqt/moke-terminal?sort=semver)](https://github.com/briqt/moke-terminal/releases)
 [![Android](https://img.shields.io/badge/Android-11%2B-blue)](#install)
 
 </div>
@@ -38,12 +38,12 @@ Saved passwords, SSH private keys, network credentials and the Tailscale login s
 
 ## Install
 
-Requires **Android 11 or newer** and an **arm64-v8a** device. Download the APK from [Releases](https://github.com/briqt/moke/releases) and allow installation from that source. Published APKs use a stable signing key and support in-place upgrades. In-app update checks offer stable releases by default; pre-releases can be enabled under **Settings → About**. This page describes the current source, so some features may only be in a pre-release.
+Requires **Android 11 or newer** and an **arm64-v8a** device. Download the APK from [Releases](https://github.com/briqt/moke-terminal/releases) and allow installation from that source. Published APKs use a stable signing key and support in-place upgrades. In-app update checks offer stable releases by default; pre-releases can be enabled under **Settings → About**. This page describes the current source, so some features may only be in a pre-release.
 
 Release APKs are published with a build provenance attestation, which you can check with the GitHub CLI:
 
 ```bash
-gh attestation verify moke-<tag>.apk --repo briqt/moke
+gh attestation verify moke-terminal-<tag>.apk --repo briqt/moke-terminal
 ```
 
 ## Use built-in Tailscale
@@ -73,7 +73,7 @@ The interface is written in Kotlin with Jetpack Compose. The terminal, the SSH, 
 
 ## Build & feedback
 
-See [CONTRIBUTING](CONTRIBUTING.md) for build instructions and contribution guidelines. Report bugs and suggest changes in an [issue](https://github.com/briqt/moke/issues). Pull requests are welcome too.
+See [CONTRIBUTING](CONTRIBUTING.md) for build instructions and contribution guidelines. Report bugs and suggest changes in an [issue](https://github.com/briqt/moke-terminal/issues). Pull requests are welcome too.
 
 ## Community
 

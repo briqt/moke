@@ -318,7 +318,7 @@ class CrashActivity : Activity() {
         val githubBtn = makeButton(getString(R.string.diag_github_issue), secondaryBtnBg, textColor).apply {
             layoutParams = share()
             setOnClickListener {
-                val url = currentReport?.toGitHubIssueUrl() ?: "https://github.com/briqt/moke/issues/new/choose"
+                val url = currentReport?.toGitHubIssueUrl() ?: "https://github.com/briqt/moke-terminal/issues/new/choose"
                 try {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                 } catch (_: Throwable) {

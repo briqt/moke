@@ -38,10 +38,10 @@ data class UpdateInfo(val tag: String, val url: String)
 
 /** 从 GitHub Releases 查最新版并与当前版本比对（SemVer 比较与筛选由 Rust `moke-sync` 实现）。 */
 object UpdateChecker {
-    const val REPO_URL = "https://github.com/briqt/moke"
-    private const val LATEST_API = "https://api.github.com/repos/briqt/moke/releases/latest"
+    const val REPO_URL = "https://github.com/briqt/moke-terminal"
+    private const val LATEST_API = "https://api.github.com/repos/briqt/moke-terminal/releases/latest"
     // 含预发布时必须用列表接口：/releases/latest 按 GitHub 定义只返回正式版。
-    private const val LIST_API = "https://api.github.com/repos/briqt/moke/releases?per_page=20"
+    private const val LIST_API = "https://api.github.com/repos/briqt/moke-terminal/releases?per_page=20"
 
     suspend fun check(
         current: String,

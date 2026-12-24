@@ -113,7 +113,7 @@ jobs:
       - name: Archive unstripped Rust symbols (workflow artifact only)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: moke-${{ github.ref_name }}-symbols
+          name: moke-terminal-${{ github.ref_name }}-symbols
           path: build/rust-target/aarch64-linux-android/release/libmoke_core.so
           if-no-files-found: error
           retention-days: 90
@@ -136,7 +136,7 @@ jobs:
       - name: Archive release digests and signing certificate metadata
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: moke-${{ github.ref_name }}-checksums
+          name: moke-terminal-${{ github.ref_name }}-checksums
           path: build/release-checksums.txt
           if-no-files-found: error
 
@@ -146,21 +146,21 @@ jobs:
       - name: Stage APKs
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk "dist/moke-${{ github.ref_name }}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "dist/moke-terminal-${{ github.ref_name }}.apk"
           ls -lh dist/
 
       - name: Attest APK build provenance (SLSA)
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         with:
-          subject-path: dist/moke-*.apk
+          subject-path: dist/moke-terminal-*.apk
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
-          name: moke ${{ github.ref_name }}
+          name: Moke Terminal ${{ github.ref_name }}
           # SemVer 后缀（如 -rc.1）只发布为 GitHub Pre-release，且绝不占用 Latest。
           prerelease: ${{ contains(github.ref_name, '-') }}
           make_latest: ${{ contains(github.ref_name, '-') && 'false' || 'true' }}
           generate_release_notes: false
-          files: dist/moke-*.apk
+          files: dist/moke-terminal-*.apk
           body_path: ${{ runner.temp }}/release-notes.md

@@ -2,7 +2,7 @@
 
 **English** · [简体中文](THIRD_PARTY_NOTICES.zh-CN.md)
 
-Moke includes the components below. Each keeps its own copyright and license. This page names the main ones. The APK carries the license texts of all of them, which you can read under **Settings → About → Open source & licenses**.
+Moke Terminal includes the components below. Each keeps its own copyright and license. This page names the main ones. The APK carries the license texts of all of them, which you can read under **Settings → About → Open source & licenses**.
 
 | Part | License texts in the APK | Versions |
 |---|---|---|
@@ -16,7 +16,7 @@ Moke includes the components below. Each keeps its own copyright and license. Th
 
 ### Terminal view
 
-`terminal-view/` comes from [termux/termux-app](https://github.com/termux/termux-app), which is based on [Android Terminal Emulator](https://github.com/jackpal/Android-Terminal-Emulator) by Jack Palevich and others. It is under the Apache License 2.0; see [LICENSE-APACHE-2.0.txt](LICENSE-APACHE-2.0.txt). Moke changes its input, layout, drawing and scrolling, as described in [terminal-view/README.md](terminal-view/README.md).
+`terminal-view/` comes from [termux/termux-app](https://github.com/termux/termux-app), which is based on [Android Terminal Emulator](https://github.com/jackpal/Android-Terminal-Emulator) by Jack Palevich and others. It is under the Apache License 2.0; see [LICENSE-APACHE-2.0.txt](LICENSE-APACHE-2.0.txt). Moke Terminal changes its input, layout, drawing and scrolling, as described in [terminal-view/README.md](terminal-view/README.md).
 
 ### Terminal engine
 
@@ -102,10 +102,10 @@ Fonts that users import stay on their device. Users are responsible for the lice
 
 ## Build tools
 
-These tools are used to build Moke and are not part of the APK: the Zig compiler (MIT), aro (MIT and Unicode-3.0), Minisign 2.0.1 (ISC), the Rust crate cc 1.13.0 (MIT / Apache-2.0), and the [Gradle Wrapper](https://github.com/gradle/gradle) in this repository (Apache-2.0). The libghostty-vt dependency archive also contains wuffs, which the build removes and does not link. [CONTRIBUTING](CONTRIBUTING.md) describes how the inputs are fetched, verified and rebuilt.
+These tools are used to build Moke Terminal and are not part of the APK: the Zig compiler (MIT), aro (MIT and Unicode-3.0), Minisign 2.0.1 (ISC), the Rust crate cc 1.13.0 (MIT / Apache-2.0), and the [Gradle Wrapper](https://github.com/gradle/gradle) in this repository (Apache-2.0). The libghostty-vt dependency archive also contains wuffs, which the build removes and does not link. [CONTRIBUTING](CONTRIBUTING.md) describes how the inputs are fetched, verified and rebuilt.
 
 ## Distribution
 
-Anyone who distributes an APK or another binary of Moke must provide the complete corresponding source under the terms of the GPL, including changes, the required build scripts, and the source of linked dependencies where the GPL covers it, and must keep the copyright and license notices. A link to an upstream repository or to a prebuilt library does not replace this obligation. Linked dependencies remain under their own licenses. The license of Moke itself is in [LICENSE](LICENSE) and [COPYRIGHT.md](COPYRIGHT.md).
+Anyone who distributes an APK or another binary of Moke Terminal must provide the complete corresponding source under the terms of the GPL, including changes, the required build scripts, and the source of linked dependencies where the GPL covers it, and must keep the copyright and license notices. A link to an upstream repository or to a prebuilt library does not replace this obligation. Linked dependencies remain under their own licenses. The license of Moke Terminal itself is in [LICENSE](LICENSE) and [COPYRIGHT.md](COPYRIGHT.md).
 
 APKs built from the current source do not contain `libmosh-client.so`; the mosh client is part of `core/`. Some earlier APKs do. That file was built from the [mobile-shell/mosh](https://github.com/mobile-shell/mosh) 1.4.0 front end and prebuilt static libraries from [rjyo/mosh-android](https://github.com/rjyo/mosh-android), is under GPLv3, and ran as a separate program through a PTY without being linked with the app. The build script and the inputs of that time are described in `scripts/build-mosh-native.sh` at the corresponding version tag. Removing the file later does not change the license and source obligations for those APKs.

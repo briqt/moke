@@ -2,7 +2,7 @@
 
 [English](THIRD_PARTY_NOTICES.md) · **简体中文**
 
-Moke 包含以下组件，各自保留版权与许可。本页只列主要组件。全部组件的许可文本随 APK 提供，可在「设置 → 关于 → 开源与许可」中查看。
+Moke Terminal 包含以下组件，各自保留版权与许可。本页只列主要组件。全部组件的许可文本随 APK 提供，可在「设置 → 关于 → 开源与许可」中查看。
 
 | 部分 | APK 中的许可文本 | 版本 |
 |---|---|---|
@@ -16,7 +16,7 @@ Moke 包含以下组件，各自保留版权与许可。本页只列主要组件
 
 ### 终端视图
 
-`terminal-view/` 来自 [termux/termux-app](https://github.com/termux/termux-app)，源自 Jack Palevich 等人的 [Android Terminal Emulator](https://github.com/jackpal/Android-Terminal-Emulator)，采用 Apache License 2.0，见 [LICENSE-APACHE-2.0.txt](LICENSE-APACHE-2.0.txt)。Moke 修改了输入、排版、绘制与滚动处理，说明见 [terminal-view/README.md](terminal-view/README.md)。
+`terminal-view/` 来自 [termux/termux-app](https://github.com/termux/termux-app)，源自 Jack Palevich 等人的 [Android Terminal Emulator](https://github.com/jackpal/Android-Terminal-Emulator)，采用 Apache License 2.0，见 [LICENSE-APACHE-2.0.txt](LICENSE-APACHE-2.0.txt)。Moke Terminal 修改了输入、排版、绘制与滚动处理，说明见 [terminal-view/README.md](terminal-view/README.md)。
 
 ### 终端引擎
 
@@ -106,6 +106,6 @@ Moke 包含以下组件，各自保留版权与许可。本页只列主要组件
 
 ## 分发义务
 
-分发 Moke 的 APK 或其他二进制时，须按 GPL 条款提供完整的对应源码，包括修改、必要的构建脚本，以及 GPL 要求涵盖的链接依赖源码，并保留版权与许可声明。指向上游仓库或预编译库的链接不能代替这项义务。链接的依赖仍遵守各自许可。Moke 自身的许可见 [LICENSE](LICENSE) 与 [COPYRIGHT.md](COPYRIGHT.md)。
+分发 Moke Terminal 的 APK 或其他二进制时，须按 GPL 条款提供完整的对应源码，包括修改、必要的构建脚本，以及 GPL 要求涵盖的链接依赖源码，并保留版权与许可声明。指向上游仓库或预编译库的链接不能代替这项义务。链接的依赖仍遵守各自许可。Moke Terminal 自身的许可见 [LICENSE](LICENSE) 与 [COPYRIGHT.md](COPYRIGHT.md)。
 
 用当前源码构建的 APK 不含 `libmosh-client.so`，mosh 客户端由 `core/` 实现。此前发布的部分 APK 含有该文件。它由 [mobile-shell/mosh](https://github.com/mobile-shell/mosh) 1.4.0 前端与 [rjyo/mosh-android](https://github.com/rjyo/mosh-android) 的预编译静态库构建，采用 GPLv3，作为独立程序通过 PTY 运行，不与应用链接。构建脚本与当时使用的输入见对应版本标签中的 `scripts/build-mosh-native.sh`。后来移除该文件，不改变这些 APK 的许可与对应源码义务。

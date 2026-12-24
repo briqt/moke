@@ -87,7 +87,7 @@ class AppLaunchSmokeTest {
         settings.recordUpdateCheck(
             at = System.currentTimeMillis(),
             tag = "v9.9.9",
-            url = "https://github.com/briqt/moke/releases/tag/v9.9.9",
+            url = "https://github.com/briqt/moke-terminal/releases/tag/v9.9.9",
         )
         settings.setColorScheme("tokyo_night")
         settings.setFontSize(13.0f)
