@@ -624,12 +624,12 @@ private fun SessionListMenu(
         MokeDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             MenuSectionLabel(stringResource(R.string.group_menu_hint))
             listOf(GroupBy.PROJECT, GroupBy.HOST, GroupBy.CONNECTION, GroupBy.NONE).forEach { option ->
-                CheckedMenuItem(stringResource(option.labelRes), option == groupBy) { open = false; onGroupBy(option) }
+                MenuChoice(option == groupBy, onClick = { open = false; onGroupBy(option) }) { Text(stringResource(option.labelRes)) }
             }
             MenuGap()
             MenuSectionLabel(stringResource(R.string.sort_menu_hint))
             listOf(SortBy.CREATED, SortBy.UPDATED, SortBy.MANUAL).forEach { option ->
-                CheckedMenuItem(stringResource(option.labelRes), option == sortBy) { open = false; onSortBy(option) }
+                MenuChoice(option == sortBy, onClick = { open = false; onSortBy(option) }) { Text(stringResource(option.labelRes)) }
             }
         }
     }
@@ -639,27 +639,9 @@ private fun SessionListMenu(
 private fun MenuSectionLabel(text: String) {
     Text(
         text,
-        style = MaterialTheme.typography.labelSmall,
+        style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 4.dp),
-    )
-}
-
-@Composable
-private fun CheckedMenuItem(text: String, checked: Boolean, onClick: () -> Unit) {
-    DropdownMenuItem(
-        text = { Text(text, fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal) },
-        onClick = onClick,
-        trailingIcon = if (checked) {
-            { Icon(MokeIcons.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
-        } else null,
-        modifier = Modifier
-            .padding(horizontal = 4.dp)
-            .clip(MokeShapes.control)
-            .background(
-                if (checked) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
-                else Color.Transparent,
-            ),
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
     )
 }
 

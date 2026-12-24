@@ -1,19 +1,16 @@
 package com.briqt.moke.ui
 
-import androidx.compose.ui.Alignment
-import com.briqt.moke.ui.theme.MokeShapes
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,9 +31,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.collapse
+import androidx.compose.ui.semantics.expand
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
@@ -56,19 +59,19 @@ import com.briqt.moke.core.uniffi.LoadState
 import com.briqt.moke.core.uniffi.checkHostDraft
 import com.briqt.moke.data.AuthType
 import com.briqt.moke.data.Host
-import com.briqt.moke.data.HostSummary
-import com.briqt.moke.data.summary
 import com.briqt.moke.data.HostProtocol
+import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.KeySummary
 import com.briqt.moke.data.ListState
 import com.briqt.moke.data.MAX_TAILNET_ENTRIES
-import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.NetworkKind
+import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.SessionPersistence
 import com.briqt.moke.data.StoreFailure
 import com.briqt.moke.data.StoreResult
 import com.briqt.moke.data.TelnetBackspace
 import com.briqt.moke.data.TelnetCharset
+import com.briqt.moke.data.summary
 import com.briqt.moke.data.usesKeyStore
 import com.briqt.moke.net.TailnetDevice
 import com.briqt.moke.net.selectTailnetDevice
@@ -76,6 +79,7 @@ import com.briqt.moke.terminal.KnownHosts
 import com.briqt.moke.terminal.PortForwards
 import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeMono
+import com.briqt.moke.ui.theme.MokeShapes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -301,7 +305,7 @@ fun HostEditScreen(
             maxWidth = 960.dp,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(modifier = Modifier.editorTarget(targets[7])) {
+            if (failure != null || hostStoreState == ListState.Unreadable) Column(modifier = Modifier.editorTarget(targets[7])) {
                 failure?.takeUnless { it == StoreFailure.UNREADABLE && hostStoreState == ListState.Unreadable }
                     ?.let { FormNote(stringResource(storeFailureMessage(it)), error = true) }
                 if (hostStoreState == ListState.Unreadable) FormNote(stringResource(R.string.hosts_unreadable_title), error = true)
@@ -362,7 +366,7 @@ fun HostEditScreen(
                         trailingIcon = { RevealToggle(showPassword, !submitting) { showPassword = !showPassword } })
                 } else if (authType == AuthType.KEY) {
                     Column(modifier = Modifier.editorTarget(targets[3])) {
-                        RichDropdown(
+                        Row(verticalAlignment = Alignment.CenterVertically) { Box(Modifier.weight(1f)) { RichDropdown(
                             label = stringResource(R.string.field_private_key),
                             options = keyOptions,
                             selectedId = keyId,
@@ -375,31 +379,21 @@ fun HostEditScreen(
                             },
                             supportingText = keyError.takeIf { showKeyDropdownError },
                             footer = { dismiss ->
-                                if (keyOptions.isNotEmpty()) androidx.compose.material3.HorizontalDivider()
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.key_new_generate_item)) },
-                                    onClick = { dismiss(); creatingKeyMode = KeyCreateMode.GENERATE },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.key_new_import_item)) },
-                                    onClick = { dismiss(); creatingKeyMode = KeyCreateMode.IMPORT },
-                                )
+                                if (keyOptions.isNotEmpty()) MenuGap()
+                                AddItem(R.string.key_new_generate_item) { dismiss(); creatingKeyMode = KeyCreateMode.GENERATE }
+                                AddItem(R.string.key_new_import_item) { dismiss(); creatingKeyMode = KeyCreateMode.IMPORT }
                             },
-                        )
+                        ) }
+                            if (selectedKey != null && selectedKey.publicKey.isNotBlank()) {
+                                IconButton(onClick = { copyPublicKey(context, selectedKey.publicKey) }, enabled = !submitting) {
+                                    Icon(MokeIcons.ContentCopy, contentDescription = stringResource(R.string.key_copy_public), Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
                         if (keyState == ListState.Loading) FormNote(stringResource(R.string.keys_loading))
                         if (keyState == ListState.Unreadable) {
                             FormNote(stringResource(R.string.keys_unreadable), error = true)
                             TextButton(onClick = onRetryNetworks) { Text(stringResource(R.string.action_retry)) }
-                        }
-                        if (selectedKey != null && selectedKey.publicKey.isNotBlank()) {
-                            TextButton(
-                                onClick = { copyPublicKey(context, selectedKey.publicKey) },
-                                enabled = !submitting,
-                                contentPadding = PaddingValues(horizontal = 0.dp),
-                            ) {
-                                Icon(MokeIcons.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Text(stringResource(R.string.key_copy_public), modifier = Modifier.padding(start = 6.dp))
-                            }
                         }
                     }
                 } else {
@@ -431,8 +425,8 @@ fun HostEditScreen(
                 }
             }
             FormSectionHeader(stringResource(R.string.host_section_route))
-            FieldGroup {
-                Column(modifier = Modifier.editorTarget(targets[5])) {
+            val network: @Composable (Modifier) -> Unit = { modifier ->
+                Column(modifier.editorTarget(targets[5])) {
                     RichDropdown(
                         label = stringResource(R.string.field_network), options = networkOptions, selectedId = networkId,
                         onSelect = { networkId = it; choosingDevice = false }, enabled = !submitting && jumpHostId.isEmpty() && networkState is ListState.Ready,
@@ -440,10 +434,10 @@ fun HostEditScreen(
                         supportingText = networkError.takeIf { networkState is ListState.Ready },
                         footer = { dismiss ->
                             val limit = loadedNetworks.count { it.kind == NetworkKind.TAILSCALE } >= MAX_TAILNET_ENTRIES
-                            DropdownMenuItem(text = { Text(stringResource(R.string.network_new_tailnet_item)) }, enabled = !limit,
-                                onClick = { dismiss(); editingNetwork = null; creatingNetwork = NetworkKind.TAILSCALE })
+                            MenuGap()
+                            AddItem(R.string.network_new_tailnet_item, enabled = !limit) { dismiss(); editingNetwork = null; creatingNetwork = NetworkKind.TAILSCALE }
                             if (limit) Text(stringResource(R.string.tailnet_limit, MAX_TAILNET_ENTRIES), modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
-                            DropdownMenuItem(text = { Text(stringResource(R.string.network_new_proxy_item)) }, onClick = { dismiss(); editingNetwork = null; creatingNetwork = NetworkKind.PROXY })
+                            AddItem(R.string.network_new_proxy_item) { dismiss(); editingNetwork = null; creatingNetwork = NetworkKind.PROXY }
                         },
                     )
                     if (networkState == ListState.Loading) FormNote(stringResource(R.string.networks_loading))
@@ -452,18 +446,20 @@ fun HostEditScreen(
                         TextButton(onClick = onRetryNetworks) { Text(stringResource(R.string.action_retry)) }
                     }
                 }
-                if (jumpOptions.size > 1 || jumpHostId.isNotEmpty()) {
-                    Column(modifier = Modifier.editorTarget(targets[4])) {
+            }
+            FieldGroup {
+                if (jumpOptions.size > 1 || jumpHostId.isNotEmpty()) FieldPair(network) { modifier ->
+                    Column(modifier.editorTarget(targets[4])) {
                         RichDropdown(label = stringResource(R.string.field_jump_host), options = jumpOptions, selectedId = jumpHostId,
                             onSelect = { jumpHostId = it; choosingDevice = false }, enabled = !submitting && hostStoreState is ListState.Ready,
                             isError = jumpError != null, missingTitle = if (hostStoreState is ListState.Ready) stringResource(R.string.badge_jump_deleted) else stringResource(R.string.field_jump_host), supportingText = jumpSupport)
                         if (jumpKeyError && !keyFieldVisible && keyState == ListState.Unreadable) {
                             TextButton(onClick = onRetryNetworks) { Text(stringResource(R.string.action_retry)) }
                         }
-                        if (!isTelnet && useMosh && jumpHostId.isNotEmpty()) FormNote(stringResource(R.string.mosh_jump_hint))
                     }
-                }
+                } else network(Modifier)
             }
+            if (!isTelnet && useMosh && jumpHostId.isNotEmpty()) FormNote(stringResource(R.string.mosh_jump_hint))
             if (jumpHost != null && !jumpHost.isTelnet && (jumpHost.networkId.isEmpty() || networkState is ListState.Ready)) {
                 val via = when {
                     jumpHost.networkId.isEmpty() -> stringResource(R.string.network_direct)
@@ -514,16 +510,19 @@ fun HostEditScreen(
                         error = errors[6], submitted = submitted, hint = stringResource(R.string.field_forward_ports_hint), modifier = Modifier.editorTarget(targets[6]))
                 }
                 if (!isTelnet && host.isNotBlank()) {
-                    TextButton(onClick = { if (fingerprintTarget != null && fingerprint != null) confirmFingerprint = fingerprintTarget to fingerprint }, enabled = fingerprintTarget != null && fingerprint != null && !fingerprintCleared && !submitting, contentPadding = PaddingValues(0.dp)) {
-                        Text(stringResource(R.string.hostkey_clear))
-                    }
-                    Text(when {
-                        validPort == null -> stringResource(R.string.form_port_invalid)
-                        fingerprintCleared -> stringResource(R.string.hostkey_cleared)
-                        fingerprintClearFailed && fingerprint != null -> stringResource(R.string.hostkey_clear_failed) + "\n" + stringResource(R.string.hostkey_clear_hint, fingerprint)
-                        fingerprint != null -> stringResource(R.string.hostkey_clear_hint, fingerprint)
-                        else -> stringResource(R.string.hostkey_none)
-                    }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val can = fingerprintTarget != null && fingerprint != null && !fingerprintCleared && !submitting
+                    NavRow(
+                        MokeIcons.Shield, stringResource(R.string.hostkey_clear),
+                        subtitle = when {
+                            validPort == null -> stringResource(R.string.form_port_invalid)
+                            fingerprintCleared -> stringResource(R.string.hostkey_cleared)
+                            fingerprintClearFailed && fingerprint != null -> stringResource(R.string.hostkey_clear_failed) + "\n" + stringResource(R.string.hostkey_clear_hint, fingerprint)
+                            fingerprint != null -> stringResource(R.string.hostkey_clear_hint, fingerprint)
+                            else -> stringResource(R.string.hostkey_none)
+                        },
+                        onClick = { if (fingerprintTarget != null && fingerprint != null) confirmFingerprint = fingerprintTarget to fingerprint },
+                        enabled = can,
+                    )
                 }
             }
             }
@@ -605,9 +604,16 @@ fun HostEditScreen(
 }
 
 @Composable
+private fun AddItem(text: Int, enabled: Boolean = true, onClick: () -> Unit) = DropdownMenuItem(
+    text = { Text(stringResource(text)) }, enabled = enabled, onClick = onClick,
+    leadingIcon = { Icon(MokeIcons.Add, contentDescription = null, Modifier.size(20.dp)) },
+)
+
+@Composable
 private fun ExpandRow(text: String, open: Boolean, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clip(MokeShapes.card).clickable(role = Role.Button, onClick = onClick).heightIn(min = 48.dp).padding(horizontal = RowPad),
+        Modifier.fillMaxWidth().clip(MokeShapes.card).clickable(role = Role.Button, onClick = onClick)
+            .semantics { if (open) collapse { onClick(); true } else expand { onClick(); true } }.heightIn(min = 48.dp).padding(horizontal = RowPad),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))

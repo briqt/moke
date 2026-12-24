@@ -2,66 +2,66 @@ package com.briqt.moke.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.TopAppBarColors
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.draw.shadow
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.ui.text.style.TextOverflow
-import com.briqt.moke.ui.theme.MokeIcons
-import com.briqt.moke.ui.theme.MokeMono
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.Dp
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.material3.Badge
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.Switch
-import com.briqt.moke.data.ThemeMode
-import com.briqt.moke.net.NetworkRecovery
-import com.briqt.moke.net.RecoveryKind
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.IconButton
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.material3.MenuDefaults
-import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.unit.DpOffset
-import com.briqt.moke.ui.theme.mokeMenuBorder
-import com.briqt.moke.ui.theme.mokeSwitchColors
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Badge
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuDefaults
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBarColors
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -72,31 +72,33 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.briqt.moke.R
-import com.briqt.moke.data.KeyboardMode
-import com.briqt.moke.data.ScrollMode
-import com.briqt.moke.terminal.FontSpec
-import com.briqt.moke.ui.theme.MokeDimens
-import com.briqt.moke.ui.theme.LocalRaised
-import com.briqt.moke.ui.theme.MokeShapes
-import com.briqt.moke.ui.theme.extra
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.material3.LocalMinimumInteractiveComponentSize
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.briqt.moke.R
+import com.briqt.moke.data.KeyboardMode
+import com.briqt.moke.data.ScrollMode
+import com.briqt.moke.data.ThemeMode
+import com.briqt.moke.net.NetworkRecovery
+import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.terminal.BackgroundKeepalive
+import com.briqt.moke.terminal.FontSpec
+import com.briqt.moke.ui.theme.LocalRaised
+import com.briqt.moke.ui.theme.MokeDimens
+import com.briqt.moke.ui.theme.MokeIcons
+import com.briqt.moke.ui.theme.MokeMono
+import com.briqt.moke.ui.theme.MokeShapes
+import com.briqt.moke.ui.theme.extra
+import com.briqt.moke.ui.theme.mokeMenuBorder
+import com.briqt.moke.ui.theme.mokeSwitchColors
 import kotlinx.coroutines.delay
 
 /** 徽标 / 能力标签规格：文案 + 强调色（背景取该色的淡版）。 */
@@ -243,8 +245,9 @@ fun NavRow(
     showDot: Boolean = false,
     /** Its page is shown beside the menu. */
     current: Boolean = false,
+    enabled: Boolean = true,
 ) {
-    SettingsRowShell(onClick = onClick, modifier = modifier, current = current, lines = if (subtitle.isEmpty()) 1 else 2) {
+    SettingsRowShell(onClick = onClick.takeIf { enabled }, modifier = modifier, current = current, lines = if (subtitle.isEmpty()) 1 else 2) {
         RowGlyph(icon)
         SettingsRowText(title, subtitle)
         if (showDot) Dot()
@@ -400,7 +403,7 @@ fun themeModeLabel(m: ThemeMode): Int = when (m) {
     ThemeMode.DARK -> R.string.theme_dark
 }
 
-/** 统一弹出菜单：继承主题浮层底色与 12dp 圆角，并附 1dp 细护边，消除深浅色下菜单与卡片同色粘连。 */
+/** 统一弹出菜单：浮层底色、12dp 圆角、1dp 细边。[MenuGap] 把它切成一组一块。 */
 @Composable
 fun MokeDropdownMenu(
     expanded: Boolean,
@@ -412,12 +415,29 @@ fun MokeDropdownMenu(
     androidx.compose.material3.DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
-        modifier = modifier,
+        modifier = modifier.menuGround(),
         offset = offset,
         shape = MenuDefaults.shape,
-        containerColor = MenuDefaults.containerColor,
-        border = mokeMenuBorder(),
+        containerColor = Color.Transparent,
+        shadowElevation = 0.dp,
         content = content,
+    )
+}
+
+/** The ground of a menu, drawn by its content and not by the menu itself, so that a [MenuGap] can be cut out of it. */
+@Composable
+internal fun Modifier.menuGround(): Modifier = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+    .background(MenuDefaults.containerColor, MenuDefaults.shape).border(mokeMenuBorder(), MenuDefaults.shape)
+
+/** One of several to choose from. The chosen one is filled and ticked at its start, where the others keep the space. */
+@Composable
+internal fun MenuChoice(chosen: Boolean, onClick: () -> Unit, text: @Composable () -> Unit) {
+    androidx.compose.material3.DropdownMenuItem(
+        text = text,
+        leadingIcon = { if (chosen) Icon(MokeIcons.Check, contentDescription = null, Modifier.size(20.dp)) else Box(Modifier.size(20.dp)) },
+        onClick = onClick,
+        modifier = Modifier.padding(horizontal = 4.dp).clip(MokeShapes.control)
+            .background(if (chosen) MaterialTheme.colorScheme.surfaceContainerHighest else Color.Transparent).semantics { selected = chosen },
     )
 }
 
@@ -731,21 +751,7 @@ fun DropdownSettingRow(
             }
             MokeDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 options.forEach { opt ->
-                    val isSelected = opt.id == selectedId
-                    androidx.compose.material3.DropdownMenuItem(
-                        text = { OptionRow(opt, selected = isSelected) },
-                        trailingIcon = if (isSelected && opt.status == null) {
-                            { Icon(MokeIcons.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                        } else null,
-                        onClick = { onSelect(opt.id); open = false },
-                        modifier = Modifier
-                            .padding(horizontal = 4.dp)
-                            .clip(MokeShapes.control)
-                            .background(
-                                if (isSelected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
-                                else Color.Transparent,
-                            ),
-                    )
+                    MenuChoice(opt.id == selectedId, onClick = { onSelect(opt.id); open = false }) { OptionRow(opt, selected = opt.id == selectedId) }
                 }
             }
         }

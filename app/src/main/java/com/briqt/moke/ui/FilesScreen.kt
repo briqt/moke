@@ -312,33 +312,12 @@ fun FilesScreen(
                             )
                         }
                         MenuGap()
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.files_show_hidden)) },
-                            leadingIcon = { Icon(MokeIcons.Visibility, null, Modifier.size(20.dp)) },
-                            trailingIcon = if (showHidden) {
-                                { Icon(MokeIcons.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                            } else null,
-                            onClick = { menuOpen = false; onShowHidden(!showHidden) },
-                        )
+                        MenuChoice(showHidden, onClick = { menuOpen = false; onShowHidden(!showHidden) }) { Text(stringResource(R.string.files_show_hidden)) }
                         MenuGap()
                         listOf(
-                            Triple(FilesSort.NAME, R.string.files_sort_name, MokeIcons.SortByAlpha),
-                            Triple(FilesSort.TIME, R.string.files_sort_time, MokeIcons.Schedule),
-                            Triple(FilesSort.SIZE, R.string.files_sort_size, MokeIcons.Sort),
-                        ).forEach { (s, label, icon) ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        stringResource(label),
-                                        fontWeight = if (s == sort) FontWeight.SemiBold else FontWeight.Normal,
-                                    )
-                                },
-                                leadingIcon = { Icon(icon, null, Modifier.size(20.dp)) },
-                                trailingIcon = if (s == sort) {
-                                    { Icon(MokeIcons.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                                } else null,
-                                onClick = { menuOpen = false; onSort(s) },
-                            )
+                            FilesSort.NAME to R.string.files_sort_name, FilesSort.TIME to R.string.files_sort_time, FilesSort.SIZE to R.string.files_sort_size,
+                        ).forEach { (by, label) ->
+                            MenuChoice(by == sort, onClick = { menuOpen = false; onSort(by) }) { Text(stringResource(label)) }
                         }
                         MenuGap()
                         if (tasks.isNotEmpty()) {

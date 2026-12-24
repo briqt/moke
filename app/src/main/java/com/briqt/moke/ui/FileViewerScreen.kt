@@ -280,15 +280,10 @@ fun FileViewerScreen(
                                     leadingIcon = { Icon(MokeIcons.Search, null, Modifier.size(20.dp)) },
                                     onClick = { menuOpen = false; searchOpen = true },
                                 )
+                                MenuGap()
                                 JumpMenuItems(onJump = { toEnd -> menuOpen = false; jumpTo(toEnd) })
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.viewer_wrap_lines)) },
-                                    leadingIcon = { Icon(MokeIcons.WrapText, null, Modifier.size(20.dp)) },
-                                    trailingIcon = if (state.wrapLines) {
-                                        { Icon(MokeIcons.Check, null, Modifier.size(18.dp)) }
-                                    } else null,
-                                    onClick = { menuOpen = false; onToggleWrap() },
-                                )
+                                MenuGap()
+                                MenuChoice(state.wrapLines, onClick = { menuOpen = false; onToggleWrap() }) { Text(stringResource(R.string.viewer_wrap_lines)) }
                             }
                         }
                         TextButton(
@@ -356,14 +351,7 @@ fun FileViewerScreen(
                                         MenuGap()
                                     }
                                     if (supportsWrap) {
-                                        DropdownMenuItem(
-                                            text = { Text(stringResource(R.string.viewer_wrap_lines)) },
-                                            leadingIcon = { Icon(MokeIcons.WrapText, null, Modifier.size(20.dp)) },
-                                            trailingIcon = if (state.wrapLines) {
-                                                { Icon(MokeIcons.Check, null, Modifier.size(18.dp)) }
-                                            } else null,
-                                            onClick = { menuOpen = false; onToggleWrap() },
-                                        )
+                                        MenuChoice(state.wrapLines, onClick = { menuOpen = false; onToggleWrap() }) { Text(stringResource(R.string.viewer_wrap_lines)) }
                                         MenuGap()
                                     }
                                     DropdownMenuItem(

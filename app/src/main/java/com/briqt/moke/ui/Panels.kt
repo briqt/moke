@@ -51,6 +51,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
@@ -265,8 +271,18 @@ internal fun BlurBehind(dim: Boolean = true) {
     }
 }
 
-/** Sets the groups of a menu apart. */
+/** Cuts a menu in two, each with small corners where it was cut. */
 @Composable
 internal fun MenuGap() {
-    Box(Modifier.padding(vertical = 4.dp).fillMaxWidth().height(2.dp).background(MaterialTheme.colorScheme.background))
+    Box(Modifier.padding(vertical = 4.dp).fillMaxWidth().height(2.dp).drawBehind {
+        val r = 4.dp.toPx()
+        val cut = Path().apply {
+            addRect(Rect(Offset.Zero, size))
+            for ((x, inward) in listOf(0f to 1, size.width to -1)) for ((y, away) in listOf(0f to -1, size.height to 1)) {
+                moveTo(x, y); lineTo(x + inward * r, y)
+                quadraticTo(x, y, x, y + away * r); close()
+            }
+        }
+        drawPath(cut, Color.Black, blendMode = BlendMode.Clear)
+    })
 }

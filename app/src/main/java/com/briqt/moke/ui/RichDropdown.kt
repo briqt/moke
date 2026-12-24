@@ -91,29 +91,16 @@ fun RichDropdown(
         ExposedDropdownMenu(
             expanded = expanded && enabled,
             onDismissRequest = { expanded = false },
+            modifier = Modifier.menuGround(),
             shape = MenuDefaults.shape,
-            containerColor = MenuDefaults.containerColor,
-            border = mokeMenuBorder(),
+            containerColor = androidx.compose.ui.graphics.Color.Transparent,
+            shadowElevation = 0.dp,
         ) {
             options.forEach { opt ->
-                val isSelected = opt.id == selectedId
-                DropdownMenuItem(
-                    text = { OptionRow(opt, selected = isSelected) },
-                    trailingIcon = if (isSelected && opt.status == null) {
-                        { Icon(MokeIcons.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                    } else null,
-                    onClick = {
-                        onSelect(opt.id)
-                        expanded = false
-                    },
-                    modifier = Modifier
-                        .padding(horizontal = 4.dp)
-                        .clip(MokeShapes.control)
-                        .background(
-                            if (isSelected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
-                            else Color.Transparent,
-                        ),
-                )
+                MenuChoice(opt.id == selectedId, onClick = {
+                    onSelect(opt.id)
+                    expanded = false
+                }) { OptionRow(opt, selected = opt.id == selectedId) }
             }
             footer?.invoke { expanded = false }
         }

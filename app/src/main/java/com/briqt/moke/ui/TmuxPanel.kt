@@ -411,8 +411,7 @@ private fun TmuxSessionRow(
                         }
                     }
                     Text(frozen.selection.session.name, style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-                    MenuGap()
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.tmux_rename)) },
                         leadingIcon = { Icon(MokeIcons.Edit, contentDescription = null) },
@@ -431,6 +430,7 @@ private fun TmuxSessionRow(
                         enabled = menu.canDetach,
                         onClick = { choose { onConfirm(TmuxConfirmAction.DETACH, it) } },
                     )
+                    MenuGap()
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.tmux_kill), color = MaterialTheme.colorScheme.error) },
                         leadingIcon = { Icon(MokeIcons.Close, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
