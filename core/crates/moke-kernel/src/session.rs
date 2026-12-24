@@ -701,10 +701,8 @@ fn absorb(
         Ok(false)
     };
     // Replies keep their order; the size the peer asked for follows them.
-    if d.queue.wire(d.stage, chunk.wire) != InputResult::Accepted {
-        return unanswerable(d, "link");
-    }
-    if chunk.size_due {
+    let answered = d.queue.wire(d.stage, chunk.wire) == InputResult::Accepted;
+    if answered && chunk.size_due {
         d.queue.resize(pty(d.size), true);
     }
     // Negotiation alone neither reaches the screen nor starts the login timer.
@@ -715,9 +713,13 @@ fn absorb(
         // Output writes nothing but its replies.
         let refused = d.rejected_writes;
         d.feed(chunk.display)?;
-        if d.rejected_writes != refused {
+        if answered && d.rejected_writes != refused {
             return unanswerable(d, "terminal");
         }
+    }
+    // What came along with the question is shown before the session ends.
+    if !answered {
+        return unanswerable(d, "link");
     }
     Ok(true)
 }

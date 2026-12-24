@@ -708,7 +708,7 @@ async fn link_replies_go_out_verbatim_and_an_unanswerable_peer_ends_the_session(
         fake.chunk(b"", &[1; 40 << 10], false);
         fake.wait_writes(4).await;
         fake.chunk(b"", &[2; 40 << 10], false);
-        fake.chunk(b"", &[3; 40 << 10], false);
+        fake.chunk(b"last words\r\n", &[3; 40 << 10], true);
         seen.extend(until(&port, op(1), terminal(op(1))).await);
         settled_once(&seen, Outcome::Succeeded, Outcome::Succeeded);
         let state = session
@@ -720,7 +720,10 @@ async fn link_replies_go_out_verbatim_and_an_unanswerable_peer_ends_the_session(
             (Stage::Ended, 1, Some(SshError::Protocol { .. }))
         ));
         assert_eq!(fake.writes().len(), 4);
-        ordered(&text(&session).await, &["shown", "lost", "interrupted"]);
+        ordered(
+            &text(&session).await,
+            &["shown", "last words", "lost", "interrupted"],
+        );
         assert_eq!(fake.closes(), 1);
         finish(&port, op(1), &session).await;
     })
