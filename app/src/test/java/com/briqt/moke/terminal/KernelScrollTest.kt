@@ -414,14 +414,27 @@ class KernelScrollTest {
         }
     }
 
+    /** The state that the screen has as well. One that is still on its way would put the terminal's own handle back. */
+    private suspend fun Hand.last(handle: TerminalHandle): TerminalProjection {
+        val limit = System.nanoTime() + 20_000_000_000L
+        while (true) {
+            // Another one may come after this, and then the screen never has this one.
+            val now = handle.next(0uL)
+            val wait = minOf(limit, System.nanoTime() + 500_000_000L)
+            while (System.nanoTime() < wait) {
+                if (STATE.get(screen) == now.update.copy(events = emptyList())) return now
+                settle()
+            }
+            check(System.nanoTime() < limit) { "the last state" }
+        }
+    }
+
     /** Puts a gate before the terminal. It stays as long as nothing comes from the far end. */
     private suspend fun Hand.gated(test: suspend (Gate, TerminalProjection) -> Unit) {
         val handle = checkNotNull(app.kernelHost.start().terminal(checkNotNull(session.transport.root)))
         try {
             val gate = Gate(handle)
-            val now = handle.next(0uL)
-            // A state that is still on its way would put the terminal's own handle back.
-            until("the last state") { STATE.get(screen) == now.update.copy(events = emptyList()) }
+            val now = last(handle)
             screen.project(gate, now)
             until("the frame of the gate") { draw(); settled() }
             gate.asked.clear()
@@ -1462,8 +1475,7 @@ class KernelScrollTest {
             try {
                 val gate = Gate(handle)
                 gate.refuse = { true }
-                val now = handle.next(0uL)
-                until("the last state") { STATE.get(screen) == now.update.copy(events = emptyList()) }
+                val now = hand.last(handle)
                 screen.project(gate, now)
                 assertEquals((0 until 17).toList(), draw())
                 release()
