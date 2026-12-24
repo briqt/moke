@@ -19,7 +19,8 @@ pub(super) struct Connection {
     pub generation: i64,
     pub socket: Option<String>,
     pub peer: Option<String>,
-    pub scroll_target: Option<TmuxSessionRef>,
+    /// The client and session last set up for scrolling.
+    pub scroll_target: Option<TmuxBinding>,
     pub tracking: Option<u64>,
     pub polling: bool,
     pub next_poll: Option<u64>,

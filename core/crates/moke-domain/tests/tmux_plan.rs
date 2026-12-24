@@ -80,7 +80,7 @@ fn command_bytes_match_reference() {
         case("rename", rename(&t, NAME));
         case("detach", detach(&t));
         case("kill", kill(&t));
-        case("scroll", scroll_setup(&t));
+        case("scroll", scroll_setup(&t, &client));
         case("pane", pane_cwd(&t, &client));
         case("open", open(&t, false, Some("bad term"), false));
         case("take", open(&t, true, Some("custom"), true));
@@ -138,6 +138,7 @@ fn reject_invalid_inputs_before_execution() {
     };
     assert!(pane_cwd(&t, &bad_tty).is_none());
     assert!(pane_cwd(&t, &bad_pid).is_none());
+    assert!(scroll_setup(&t, &bad_pid).is_none());
 
     let weak_servers: &[fn(&mut TmuxWireServer)] = &[
         |s| s.pid = 1,
@@ -158,7 +159,7 @@ fn reject_invalid_inputs_before_execution() {
             "{bad:?}"
         );
         assert!(open(&bad, false, None, false).is_none(), "{bad:?}");
-        assert!(scroll_setup(&bad).is_none(), "{bad:?}");
+        assert!(scroll_setup(&bad, &client).is_none(), "{bad:?}");
         assert!(pane_cwd(&bad, &client).is_none(), "{bad:?}");
     }
     let bad_id = TmuxSessionRef {

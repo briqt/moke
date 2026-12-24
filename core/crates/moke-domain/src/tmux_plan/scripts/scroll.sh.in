@@ -61,3 +61,5 @@ __MOKE_TMUX_V1__|SCROLL_EXIT|1!' ]; then
             case "$moke_scroll_version" in ''|*[!A-Za-z0-9._+-]*) @@uncertain@@;; esac
             moke_scroll_call @@set_mouse@@
             [ -z "$moke_scroll_out" ] || { @@uncertain@@; }
+            moke_scroll_call @@register@@
+            [ -z "$moke_scroll_out" ] || { @@uncertain@@; }

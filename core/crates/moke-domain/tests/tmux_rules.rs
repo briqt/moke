@@ -252,6 +252,25 @@ fn only_a_verified_owner_without_a_pending_attachment_proves_a_shell() {
 }
 
 #[test]
+fn scrolling_is_set_up_once_for_each_client_of_a_session() {
+    let mut h = TmuxHub::new();
+    let s = register(&mut h, "a", TmuxIntent::None, true);
+    let mut writes = 0;
+    // The terminal's client is seen twice, then leaves, and another one comes.
+    for (client, expected) in [(CLIENT, 1), (CLIENT, 1), ("CLIENT|81|901|$0|/dev/pts/2", 2)] {
+        let rows = observation("READY", client);
+        assert!(refresh(&mut h, &s, &rows).current().is_some());
+        let b = request(&mut h, &s, A::Track { enabled: true });
+        if matches!(b.effects.last(), Some(E::Observe { .. })) {
+            let b = read(&mut h, b, &s, &rows);
+            write(&mut h, b, Some(&ack("OK")));
+            writes += 1;
+        }
+        assert_eq!(writes, expected, "{client}");
+    }
+}
+
+#[test]
 fn creation_requires_an_exact_receipt_and_never_retries_a_write() {
     let ok = format!(
         "{PREFIX}OP_BEGIN\n{PREFIX}SERVER|90|100|200|7|800|{BOOT}|/tmp/s\n{PREFIX}CREATED|$2|1100|1|0|new\n{PREFIX}RESULT|OK\n{PREFIX}OP_END|0\n"

@@ -29,14 +29,14 @@ impl TmuxHub {
                 return self.fail(j);
             };
             if !enabled
-                || c.scroll_target
-                    .as_ref()
-                    .is_some_and(|s| tmux_same_object(s, &binding.session))
+                || c.scroll_target.as_ref().is_some_and(|b| {
+                    b.client == binding.client && tmux_same_object(&b.session, &binding.session)
+                })
             {
                 return self.tracked(j, binding);
             }
             // Record the attempt before validation, even if its reply is lost.
-            c.scroll_target = Some(binding.session.clone());
+            c.scroll_target = Some(binding.clone());
             c.tracking = Some(j.step.op_id);
             j.phase = Phase::Track(Box::new(binding));
         }

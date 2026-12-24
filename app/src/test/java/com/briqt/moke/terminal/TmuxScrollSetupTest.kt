@@ -13,6 +13,11 @@ class TmuxScrollSetupTest {
     private val server = TmuxServerId(123, 1700000000, "/tmp/scroll/socket",
         "01234567-89ab-cdef-0123-456789abcdef", 45678, 2049, 555)
     private val target = TmuxSessionRef(server, "\$7", 1700000001, "not a target name")
+    private val client = TmuxClientId(456, 1700000002, "/dev/pts/3")
+    // Names this terminal's client among those the bindings answer with one line for a step.
+    private val names = "#{@moke_clients}"
+    private val register = "set-option -sF @moke_clients " +
+        "'#{?#{m:* 456.1700000002 *,$names},$names,#{=-1000:@moke_clients} 456.1700000002 }'"
     private fun q(value: String) = "'" + value.replace("'", "'\\''") + "'"
 
     // Golden list-keys -T root <one key> output from the historical N3 and N1 generators.
@@ -28,16 +33,18 @@ class TmuxScrollSetupTest {
     private val safeDown = "bind-key -T root WheelDownPane send-keys -M\n"
     // tmux 3.4/3.5a canonical default root WheelUpPane (root WheelDownPane is unbound by default).
     private val defaultUp = "bind-key -T root WheelUpPane if-shell -F \"$forward\" { send-keys -M } { copy-mode -e }\n"
-    // The desktop-like binding written now: full-screen panes get five arrows, like tmux's five-line step.
-    private val newUp = old("WheelUpPane", 5)
-    private val newDown = old("WheelDownPane", 5)
+    // The binding written now: full-screen panes get five arrows, like tmux's five-line step, and one from a client here.
     private fun writeOf(key: String): String {
         val arrow = if (key == "WheelUpPane") "Up" else "Down"
         val fallback = if (key == "WheelUpPane") "copy-mode -e; send -M" else "send -M"
-        return "bind-key -T root $key if-shell -F \"$forward\" \"send -M\" \"if -F '#{alternate_on}' 'send -N5 $arrow' '$fallback'\""
+        val ours = "#{m:* #{client_pid}.#{client_created} *,$names}"
+        return "bind-key -T root $key if-shell -F \"$forward\" \"send -M\" " +
+            "\"if -F '#{alternate_on}' { if -F '$ours' { send -N1 $arrow } { send -N5 $arrow } } { $fallback }\""
     }
     private val writeUp = writeOf("WheelUpPane")
     private val writeDown = writeOf("WheelDownPane")
+    private val newUp = writeUp + "\n"
+    private val newDown = writeDown + "\n"
     private fun copyLine(table: String, key: String, n: Int) =
         "bind-key -T $table $key select-pane \\; send-keys -X -N $n ${if (key == "WheelUpPane") "scroll-up" else "scroll-down"}\n"
     private val copyKeys = listOf("copy-mode", "copy-mode-vi").flatMap { t -> listOf("WheelUpPane", "WheelDownPane").map { t to it } }
@@ -140,7 +147,7 @@ class TmuxScrollSetupTest {
                     fi
                     case "${'$'}command" in
                         "display-message -p '#{version}'") cat ${q(File(dir, "version").path)};;
-                        ${q("set-option -t '\$7' mouse on")}) :;;
+                        ${q("set-option -t '\$7' mouse on")}|${q(register)}) :;;
                         ${q("show-options -v -t '\$7' mouse")}) printf 'on\n';;
                         "list-keys -T "*)
                             set -- ${'$'}command; table=${'$'}3; key=${'$'}4
@@ -166,7 +173,7 @@ class TmuxScrollSetupTest {
                     printf '${p}SCROLL_ACK\n'
                 }
             """.trimIndent()
-            val command = TmuxRemote.scrollSetup(target)
+            val command = TmuxRemote.scrollSetup(target, client)
             // Strip only our outer POSIX quoting, not any remote output.
             val body = command.removePrefix("sh -c '").removeSuffix("' moke-tmux").replace("'\\''", "'")
             val script = File(dir, "run.sh")
@@ -183,7 +190,7 @@ class TmuxScrollSetupTest {
             val commands = lines("commands")
             val writes = lines("writes")
             val restores = copyKeys.map { (t, k) -> copyLine(t, k, 5).trimEnd('\n') }
-            val permitted = setOf("display-message -p '#{version}'", "set-option -t '\$7' mouse on",
+            val permitted = setOf("display-message -p '#{version}'", "set-option -t '\$7' mouse on", register,
                 "show-options -v -t '\$7' mouse", writeUp, writeDown) +
                 (listOf("root" to "WheelUpPane", "root" to "WheelDownPane") + copyKeys).map { (t, k) -> "list-keys -T $t $k" } + restores
             assertTrue(commands.toString(), commands.all { it in permitted })
@@ -196,9 +203,9 @@ class TmuxScrollSetupTest {
     }
 
     @Test fun `earlier moke generators and tmux defaults become the desktop-like wheel binding`() {
-        val versions = listOf("3.2a\n", "3.4\n", "3.5a\n", "3.6\n")
-        val ups = listOf(old("WheelUpPane", 1), old("WheelUpPane", 3), safeUp, defaultUp)
-        val downs = listOf(old("WheelDownPane", 1), old("WheelDownPane", 3), safeDown, "MISSING\n")
+        val versions = listOf("3.2a\n", "3.3a\n", "3.4\n", "3.5a\n", "3.6\n")
+        val ups = listOf(old("WheelUpPane", 1), old("WheelUpPane", 3), old("WheelUpPane", 5), safeUp, defaultUp)
+        val downs = listOf(old("WheelDownPane", 1), old("WheelDownPane", 3), old("WheelDownPane", 5), safeDown, "MISSING\n")
         // Rotate the down binding so every pair of inputs occurs once.
         for ((i, version) in versions.withIndex()) {
             for ((j, up) in ups.withIndex()) {
@@ -267,10 +274,12 @@ class TmuxScrollSetupTest {
     }
 
     @Test fun `malformed oversized and incomplete responses cannot acknowledge success`() {
-        for (fault in listOf("no-ack", "failed", "extra", "oversized")) {
-            val run = scripted(fault = fault, faultAt = "set-option -t '\$7' mouse on")
-            assertEquals(fault, TmuxOperationCode.UNKNOWN, run.result?.code)
-            assertTrue(run.writes.isEmpty())
+        for (at in listOf("set-option -t '\$7' mouse on", register)) {
+            for (fault in listOf("no-ack", "failed", "extra", "oversized")) {
+                val run = scripted(fault = fault, faultAt = at)
+                assertEquals(fault, TmuxOperationCode.UNKNOWN, run.result?.code)
+                assertTrue(run.writes.isEmpty())
+            }
         }
         val huge = scripted(up = "x".repeat(5000))
         assertEquals(TmuxOperationCode.UNKNOWN, huge.result?.code)
@@ -286,7 +295,7 @@ class TmuxScrollSetupTest {
         val run = scripted(probeFails = true)
         assertEquals(TmuxOperationCode.OK, run.result?.code)
         assertEquals("SCROLL_DEFAULTS_UNAVAILABLE", run.result?.output)
-        assertEquals(listOf("display-message -p '#{version}'", "set-option -t '\$7' mouse on",
+        assertEquals(listOf("display-message -p '#{version}'", "set-option -t '\$7' mouse on", register,
             "show-options -v -t '\$7' mouse"), run.commands)
         assertTrue(run.writes.isEmpty())
         for (fault in listOf("no-ack", "failed", "extra", "oversized")) {
@@ -341,7 +350,7 @@ class TmuxScrollSetupTest {
             val session = tmux("display-message", "-p", "-t", "\$0", "#{session_id}|#{session_created}").trim().split('|')
             val ref = TmuxSessionRef(witnessed, session[0], session[1].toLong(), "ignored")
             fun setup(frozen: TmuxSessionRef = ref): TmuxOperationResult? {
-                val (status, result) = process("/bin/sh", "-c", TmuxRemote.scrollSetup(frozen))
+                val (status, result) = process("/bin/sh", "-c", TmuxRemote.scrollSetup(frozen, client))
                 assertEquals(result, 0, status)
                 return TmuxRemote.parseOperation(result)
             }
@@ -355,7 +364,7 @@ class TmuxScrollSetupTest {
             val before = tables.associateWith { tmux("list-keys", "-T", it) }
             val untouchedSession = tmux("show-options", "-t", "\$1", "mouse")
             val globalMouse = tmux("show-options", "-g", "mouse")
-            for (count in listOf(1, 3)) {
+            for (count in listOf(1, 3, 5)) {
                 for ((key, arrow, fallback) in listOf(Triple("WheelUpPane", "Up", "copy-mode -e; send -M"),
                     Triple("WheelDownPane", "Down", "send -M"))) {
                     tmux("bind", "-n", key, "if", "-F", forward, "send -M",
@@ -399,7 +408,7 @@ class TmuxScrollSetupTest {
     }
 
     @Test fun `frozen guard failures stop before writes including after candidate reread`() {
-        for (at in listOf(1, 2, 3, 4, 5)) for (code in listOf(2, 3)) {
+        for (at in 1..6) for (code in listOf(2, 3)) {
             val run = scripted(failVerify = at, verifyCode = code)
             assertEquals(if (code == 2) TmuxOperationCode.STALE else TmuxOperationCode.UNKNOWN, run.result?.code)
             assertTrue(run.writes.isEmpty())

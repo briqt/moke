@@ -389,7 +389,7 @@ impl TmuxWritePlan {
             Rename { target, name } => tmux_plan::rename(target, name),
             Detach { target } => tmux_plan::detach(target),
             Kill { target } => tmux_plan::kill(target),
-            Scroll { binding } => tmux_plan::scroll_setup(&binding.session),
+            Scroll { binding } => tmux_plan::scroll_setup(&binding.session, &binding.client),
         }?;
         tmux_plan::guard_peer(
             self.ready.nonce.as_deref(),
