@@ -45,7 +45,8 @@ pub(crate) struct Height {
     /// that it knows by its row.
     waits: u8,
     /// Lines that a program has ended since it went to the top of the screen,
-    /// until all of it is drawn.
+    /// until all of it is drawn. Kept if the program is taken for gone
+    /// meanwhile, as the rest would cover rows that come back.
     draws: Option<usize>,
     /// The history and the row of the cursor when a program was looked for.
     at: (usize, u16),
@@ -135,12 +136,11 @@ impl Terminal {
     /// History was cleared, or all of the terminal. A program that does so while
     /// it updates the screen begins here. Any other may be gone.
     pub(crate) fn cleared(&mut self, native: &mut Native) -> Result<()> {
-        if self.height.program.is_some() && !self.screen.1 {
-            if native.updates() {
-                native.begins = Some(native.track(0, self.screen.0 as u32)?);
-            } else {
-                (self.height.program, self.height.draws) = (None, None);
-            }
+        if self.height.program.is_some() && !self.screen.1 && native.updates() {
+            native.begins = Some(native.track(0, self.screen.0 as u32)?);
+        } else {
+            let h = &mut self.height;
+            (h.program, h.draws, h.blank, native.begins) = (None, None, None, None);
         }
         Ok(())
     }
@@ -152,12 +152,16 @@ impl Terminal {
     pub(crate) fn ended(&mut self, native: &mut Native, mode: bool) -> Result<()> {
         let h = &self.height;
         let blank = mode || h.blank.is_some_and(|since| h.now >= since + DRAWS);
-        if h.program.is_none() || !blank || !self.follows() || native.updates() {
+        let there = h.program.is_some() || h.draws.is_some();
+        if !there || !blank || !self.follows() || native.updates() {
             return Ok(());
         }
         self.height.blank = None;
         if self.below(native, native.cursor_row()?).is_none() {
-            (self.height.program, self.height.draws, native.begins) = (None, None, None);
+            (self.height.program, native.begins) = (None, None);
+            if mode {
+                self.height.draws = None;
+            }
         }
         Ok(())
     }
@@ -195,7 +199,9 @@ impl Terminal {
                 (h.draws, drawn) = (Some(0), &bytes[at..]);
             }
             if let Some(lines) = &mut h.draws {
-                *lines += drawn.iter().filter(|b| **b == b'\n').count();
+                // Those of the other screen do not count.
+                let ended = drawn.iter().filter(|b| **b == b'\n').count();
+                *lines = if primary { *lines + ended } else { 0 };
             } else if h.at.1 == y {
                 return Ok(());
             }
@@ -220,7 +226,7 @@ impl Terminal {
         if h.program.is_none() {
             // What came along with it may be of a shell.
             native.begins = Some(native.track(0, history as u32 + u32::from(y))?);
-            h.waits = h.waits.max(1);
+            (h.draws, h.waits) = (None, h.waits.max(1));
         }
         h.program = Some(last);
         // It has gone down as far as there is anything.
@@ -299,8 +305,10 @@ impl Terminal {
         let known = h.program.is_some() && h.waits == 0;
         let prints = h.printed.is_some_and(|at| h.now < at + PRINTS);
         let whole = program.is_some() && known && h.draws.is_none() && !prints;
+        // The cursor is in another row from now on.
+        h.at.1 = u16::MAX;
         // The engine knows of no program, and takes rows back as for a shell.
-        let pulls = h.program.is_none();
+        let pulls = h.program.is_none() && h.draws.is_none();
         if follows {
             native.pull_history(pulls)?;
         }

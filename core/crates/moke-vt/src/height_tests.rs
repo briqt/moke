@@ -714,9 +714,10 @@ fn rows_come_back_after_another_width_too() {
 }
 
 /// Rows that a shell printed, 100 and up.
-fn of_shell(t: &Terminal) -> usize {
-    let shell = |row: &&String| row.starts_with("row 1") && row.len() == 7;
-    text(t).iter().filter(shell).count()
+fn of_shell(t: &Terminal) -> Vec<String> {
+    let mut rows = text(t);
+    rows.retain(|row| row.starts_with("row 1") && row.len() == 7);
+    rows
 }
 
 #[test]
@@ -860,6 +861,16 @@ fn a_drawing_counts_once_all_of_it_is_there() {
     let history = t.history().unwrap();
     resize(&mut t, size(20, HIGH));
     assert_eq!(t.history().unwrap(), history);
+    // Lines of the other screen do not count.
+    let (mut t, _) = printed();
+    resize(&mut t, size(20, LOW));
+    t.told(false);
+    let other = "\r\n".repeat(HIGH.into());
+    feed(&mut t, "\x1b[H");
+    feed(&mut t, &format!("\x1b[?1049h{other}\x1b[?1049l"));
+    let history = t.history().unwrap();
+    resize(&mut t, size(20, HIGH));
+    assert_eq!(t.history().unwrap(), history);
     // An update may go to the top twice, and stands for one height even so.
     let (mut t, _) = printed();
     t.told(false);
@@ -904,7 +915,61 @@ fn a_screen_that_is_blank_while_a_program_draws_is_no_shell() {
             feed(&mut t, &format!("\x1b[H\x1b[J{rows}"));
             assert_eq!(of_shell(&t), kept, "{own} rows cut at {first}");
         }
+        // Nor is it if the rest takes a while.
+        for pause in [199, 250] {
+            let mut t = connected(size(20, LOW), false);
+            let (first, rest) = drawn.split_at(3 + blank.len());
+            for part in [&shell, &rows, first] {
+                write(&mut t, part);
+            }
+            t.at(t.height.now + Duration::from_millis(pause));
+            resize(&mut t, size(20, HIGH));
+            write(&mut t, rest);
+            t.told(false);
+            feed(&mut t, &format!("\x1b[H\x1b[J{rows}"));
+            assert_eq!(of_shell(&t), kept, "{own} rows after {pause} ms");
+        }
     }
+}
+
+#[test]
+fn a_program_that_is_gone_leaves_nothing_to_the_next() {
+    // It ends in the row where its cursor was before the screen got lower, and
+    // sets no mode.
+    let shell: Vec<_> = numbered(100..140).map(|row| row + "\r\n").collect();
+    let next = "> \r\nstatus\r\n\x1b[2A";
+    for (height, ends, shell) in [
+        (12, "\x1b[2B\r$ ", &shell[..]),
+        (12, "\x1b[H\x1b[J$ ", &shell),
+        (13, "\x1b[B\r\x1b[J$ ", &[]),
+    ] {
+        let (mut t, _) = printed();
+        resize(&mut t, size(20, height));
+        write(&mut t, ends);
+        shell.iter().for_each(|row| write(&mut t, row));
+        t.at(t.height.now + super::PRINTS);
+        feed(&mut t, &format!("\r\nmine\r\n{next}"));
+        let rows = |t: &Terminal| {
+            let mut rows = text(t);
+            rows.retain(|row| row.starts_with("row"));
+            rows
+        };
+        resize(&mut t, size(20, LOW));
+        t.told(false);
+        feed(&mut t, &format!("\x1b[H\x1b[Jmine\r\n{next}"));
+        let kept = rows(&t);
+        resize(&mut t, size(20, HIGH));
+        t.told(false);
+        feed(&mut t, &format!("\x1b[H\x1b[Jmine\r\n{next}"));
+        assert_eq!(rows(&t), kept, "{ends:?}");
+    }
+    // Nothing of it holds the blank rows of a screen that a shell has cleared.
+    let mut t = connected(size(20, HIGH), false);
+    numbered(100..140).for_each(|row| feed(&mut t, &format!("{row}\r\n")));
+    feed(&mut t, next);
+    feed(&mut t, "\x1b[H\x1b[2J\x1b[3J$ ");
+    resize(&mut t, size(20, LOW));
+    assert_eq!((t.history().unwrap(), text(&t)[0].as_str()), (0, "$"));
 }
 
 #[test]
