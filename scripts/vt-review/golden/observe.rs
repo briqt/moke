@@ -122,8 +122,10 @@ fn collect(input: &[u8], primary: bool, seed: usize) -> String {
         mouse(final_state).to_string(),
         format_id(final_state).to_string(),
     ]);
-    // The generation counts every change but those of the mouse, which it goes by
-    // the state of.
+    // The generation counts every change but those of the mouse, whose state is in
+    // its low bits.
+    let wheel = (final_state >> 12 & 7).min(2) | (final_state >> 16 & 7) << 4;
+    assert_eq!(generation & 255, i64::from(wheel));
     let of_mouse = |e: &&String| {
         let id = e.strip_prefix("mode:").and_then(|e| e.split(':').next());
         id.is_some_and(|id| {
