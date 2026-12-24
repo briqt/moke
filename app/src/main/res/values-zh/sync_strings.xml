@@ -78,7 +78,7 @@
     <string name="sync_mode">方式</string>
     <string name="sync_mode_merge">合并</string>
     <string name="sync_mode_replace">替换</string>
-    <string name="sync_mode_merge_hint">新增或更新备份中的内容，保留仅存在于本机的内容。</string>
+    <string name="sync_mode_merge_hint">新增或更新备份中的内容，保留仅存在于本机的内容。偏好设置除外，会按备份恢复。</string>
     <string name="sync_mode_replace_hint">所选内容将与备份完全一致，仅存在于本机的内容会被移除。</string>
     <string name="sync_auto_keys">已同时选中「密钥」，部分主机使用备份中的密钥。</string>
     <string name="sync_auto_networks">已同时选中「网络」，部分主机使用备份中的网络。</string>
@@ -121,7 +121,7 @@
     <string name="sync_delete_check">以上是此备份的当前内容，请确认后再删除。</string>
     <string name="sync_result_title">已恢复</string>
     <string name="sync_result_partial">部分内容已恢复</string>
-    <string name="sync_result_none">未恢复任何内容</string>
+    <string name="sync_result_none">恢复失败</string>
     <string name="sync_result_line_partial">%1$s：部分完成，%2$s</string>
     <string name="sync_result_line_skipped">%1$s：未写入，%2$s</string>
     <string name="sync_result_line_failed">%1$s：写入失败</string>
@@ -131,7 +131,7 @@
     <string name="sync_reason_cleanup">部分网络无法从本机移除，相关更改未生效</string>
     <string name="sync_reason_layout">分组顺序和折叠状态未保存</string>
     <string name="sync_reason_busy">本机存储正忙，恢复已中止</string>
-    <string name="sync_reason_network_list">%1$s 已从本机移除，但无法确认网络列表是否已更新</string>
+    <string name="sync_reason_network_list">已清除 %1$s 在本机的登录信息，但无法确认网络列表是否已更新</string>
     <string name="sync_result_repreview">重新预览</string>
     <string name="sync_result_login">需要在本机登录的网络</string>
     <string name="sync_result_login_hint">Tailscale 需要在每台设备上单独登录。</string>

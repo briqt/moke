@@ -59,11 +59,9 @@ data class SftpAttributes(
     val permissionsMask: Int? get() = mode?.toInt()?.and(0xfff)
 }
 
-/** UID and GID form a single optional field in SFTP v3. Never infer ownership from defaults. */
+/** A size beyond what a file can have counts as not reported. UID and GID form a single optional field in SFTP v3. Never infer ownership from defaults. */
 internal fun SftpAttrs.attributes(): SftpAttributes {
-    val length = size?.toLong()
-    if (length != null && length < 0) throw IOException()
-    return SftpAttributes(length, mtime?.toLong(), uid, mode, gid)
+    return SftpAttributes(size?.toLong()?.takeIf { it >= 0 }, mtime?.toLong(), uid, mode, gid)
 }
 
 internal fun SftpAttributes.wire() = SftpAttrs(size?.toULong(), mtime?.toUInt(), uid, gid, mode)

@@ -370,9 +370,10 @@
     <string name="mosh_client_starting">[moke-terminal] Port %1$d</string>
     <string name="hostkey_first_seen">First connection to %1$s; host fingerprint saved: %2$s</string>
     <string name="hostkey_first_seen_unsaved">First connection to %1$s; trusted this time, but the host fingerprint %2$s couldn\'t be saved</string>
-    <string name="hostkey_changed">Host key changed. Connection rejected.\nSaved %1$s\nThis connection %2$s</string>
+    <string name="hostkey_changed">Host key changed. This may be a different server. Connection rejected.\nSaved %1$s\nThis connection %2$s</string>
     <string name="hostkey_changed_title">Host key changed</string>
     <string name="hostkey_changed_rejected">Connection rejected.</string>
+    <string name="hostkey_changed_detail">The key of %1$s differs from the saved one, so this may be a different server. Connection rejected.</string>
     <string name="hostkey_changed_saved">Saved</string>
     <string name="hostkey_changed_current">This connection</string>
     <string name="hostkey_changed_ask">Clear the saved fingerprint only if you know the server\'s key was replaced.</string>
@@ -511,7 +512,7 @@
     <string name="fwd_row_remote">Remote %1$s</string>
     <string name="fwd_failed">Forward unavailable</string>
     <!-- Also shown for tmux, and in a terminal opened from another one. -->
-    <string name="session_other_server">The host key differs from the one this session connected with. The operation was stopped. Verify the server, then reconnect.</string>
+    <string name="session_other_server">The host key differs from the one this session connected with, so this may be a different server. The operation was stopped. Verify the server, then reconnect.</string>
     <string name="fwd_copy_address">Copy address</string>
     <string name="fwd_stop">Stop</string>
     <string name="fwd_remote_port">Remote port</string>

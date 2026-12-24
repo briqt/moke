@@ -362,9 +362,10 @@
     <string name="mosh_client_starting">[moke-terminal] 端口 %1$d</string>
     <string name="hostkey_first_seen">首次连接 %1$s，已记录主机指纹 %2$s</string>
     <string name="hostkey_first_seen_unsaved">首次连接 %1$s，本次已信任，但无法保存主机指纹 %2$s</string>
-    <string name="hostkey_changed">主机密钥已变更，已拒绝连接。\n已保存 %1$s\n本次连接 %2$s</string>
+    <string name="hostkey_changed">主机密钥已变更，可能不是同一台服务器，已拒绝连接。\n已保存 %1$s\n本次连接 %2$s</string>
     <string name="hostkey_changed_title">主机密钥已变更</string>
     <string name="hostkey_changed_rejected">已拒绝连接。</string>
+    <string name="hostkey_changed_detail">%1$s 的主机密钥与已保存的不同，可能不是同一台服务器，已拒绝连接。</string>
     <string name="hostkey_changed_saved">已保存</string>
     <string name="hostkey_changed_current">本次连接</string>
     <string name="hostkey_changed_ask">仅当确认服务器更换过密钥时，才清除已保存的主机指纹。</string>
@@ -502,7 +503,7 @@
     <string name="fwd_row_remote">远端 %1$s</string>
     <string name="fwd_failed">转发不可用</string>
     <!-- tmux 和从其他会话打开的终端也用它。 -->
-    <string name="session_other_server">主机密钥与此会话连接时不同，操作已停止。请核实服务器后重新连接。</string>
+    <string name="session_other_server">主机密钥与此会话连接时不同，可能不是同一台服务器，操作已停止。请核实后重新连接。</string>
     <string name="fwd_copy_address">复制地址</string>
     <string name="fwd_stop">停止</string>
     <string name="fwd_remote_port">远端端口</string>

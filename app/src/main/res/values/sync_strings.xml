@@ -80,7 +80,7 @@
     <string name="sync_mode">Mode</string>
     <string name="sync_mode_merge">Merge</string>
     <string name="sync_mode_replace">Replace</string>
-    <string name="sync_mode_merge_hint">Adds or updates what is in the backup. Keeps items that exist only on this device.</string>
+    <string name="sync_mode_merge_hint">Adds or updates what is in the backup and keeps items that exist only on this device. Preferences are the exception: they are restored as in the backup.</string>
     <string name="sync_mode_replace_hint">Makes the selected items match the backup exactly. Items that exist only on this device are removed.</string>
     <string name="sync_auto_keys">“SSH keys” was selected too, because some hosts use keys from this backup.</string>
     <string name="sync_auto_networks">“Networks” was selected too, because some hosts use networks from this backup.</string>
@@ -127,7 +127,7 @@
     <string name="sync_delete_check">This is what the backup holds now. Check it before deleting.</string>
     <string name="sync_result_title">Restored</string>
     <string name="sync_result_partial">Partly restored</string>
-    <string name="sync_result_none">Nothing was restored</string>
+    <string name="sync_result_none">Restore failed</string>
     <string name="sync_result_line_partial">%1$s: partly done; %2$s</string>
     <string name="sync_result_line_skipped">%1$s: not written; %2$s</string>
     <string name="sync_result_line_failed">%1$s: could not be written</string>
@@ -137,7 +137,7 @@
     <string name="sync_reason_cleanup">some networks couldn\'t be removed from this device, so their changes were not applied</string>
     <string name="sync_reason_layout">group order and collapsed groups weren\'t saved</string>
     <string name="sync_reason_busy">this device\'s storage was busy, so the restore stopped</string>
-    <string name="sync_reason_network_list">removed %1$s from this device, but couldn\'t confirm that the network list was updated</string>
+    <string name="sync_reason_network_list">cleared the login of %1$s on this device, but couldn\'t confirm that the network list was updated</string>
     <string name="sync_result_repreview">Preview again</string>
     <string name="sync_result_login">Networks that need to log in on this device</string>
     <string name="sync_result_login_hint">Each device logs in to Tailscale separately.</string>

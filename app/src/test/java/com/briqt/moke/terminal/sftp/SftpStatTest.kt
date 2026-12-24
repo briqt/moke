@@ -64,7 +64,7 @@ class SftpStatTest {
         val wire = SftpAttrs(size = 5_000_000_000uL, mtime = UInt.MAX_VALUE, uid = null, gid = null, mode = null)
         assertEquals(5_000_000_000L, wire.attributes().size)
         assertEquals(4_294_967_295L, wire.attributes().mtime)
-        assertThrows(IOException::class.java) { wire.copy(size = ULong.MAX_VALUE).attributes() }
+        assertNull(wire.copy(size = ULong.MAX_VALUE).attributes().size)
     }
 
     @Test fun fileTypesAndPermissionsComeFromDistinctModeBits() {

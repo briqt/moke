@@ -1265,7 +1265,7 @@ private fun HostKeyChangedDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(
-                    stringResource(R.string.hostkey_changed_rejected),
+                    stringResource(R.string.hostkey_changed_detail, request.target.substringAfterLast('/')),
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Text(
