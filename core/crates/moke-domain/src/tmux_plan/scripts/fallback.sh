@@ -1,5 +1,5 @@
 moke_attach_failure() {
-    printf '\nmoke: tmux attach failed; the following terminal is an ordinary shell.\n' || exit 1
+    printf '\n[moke-terminal] tmux attach failed; the following terminal is an ordinary shell.\n' || exit 1
     moke_restore_locale
     moke_login_shell=${SHELL:-/bin/sh}
     moke_login_name=${moke_login_shell##*/}

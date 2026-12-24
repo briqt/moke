@@ -83,4 +83,4 @@ See [CONTRIBUTING](CONTRIBUTING.md) for build instructions and contribution guid
 
 ## License
 
-Moke Terminal is released under **GPL-3.0-or-later**; see [LICENSE](LICENSE). The vendored `terminal-view/` module is under Apache-2.0. [COPYRIGHT.md](COPYRIGHT.md) lists what applies to each directory, and [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md) lists third-party components, fonts and their licenses. Anyone distributing Moke must meet the applicable license and corresponding-source requirements.
+Moke Terminal is released under **GPL-3.0-or-later**; see [LICENSE](LICENSE). The vendored `terminal-view/` module is under Apache-2.0. [COPYRIGHT.md](COPYRIGHT.md) lists what applies to each directory, and [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md) lists third-party components, fonts and their licenses. Anyone distributing Moke Terminal must meet the applicable license and corresponding-source requirements.

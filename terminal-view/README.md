@@ -3,7 +3,7 @@
 复制自 [termux/termux-app](https://github.com/termux/termux-app) 的 `terminal-view` 模块，
 许可 **Apache License 2.0**（源自 [Android Terminal Emulator](https://github.com/jackpal/Android-Terminal-Emulator)）。
 
-## moke 的修改
+## Moke Terminal 的修改
 
 除构建脚本改为 Kotlin DSL 外，本地修改如下：
 
