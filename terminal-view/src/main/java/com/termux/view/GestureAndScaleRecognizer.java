@@ -28,7 +28,7 @@ final class GestureAndScaleRecognizer {
     private final ScaleGestureDetector scale;
     private final Listener listener;
     private long downTime = -1, tapDownTime = -1;
-    private float pendingX, pendingY, downX, downY;
+    private float pendingX, pendingY, downX, downY, lastX, lastY;
     private final int tapSlopSquared;
     private boolean tapEligible, stoppedFling;
 
@@ -91,6 +91,8 @@ final class GestureAndScaleRecognizer {
 
     void onTouchEvent(MotionEvent event) {
         int action = event.getActionMasked();
+        lastX = event.getX();
+        lastY = event.getY();
         if (action == MotionEvent.ACTION_DOWN) {
             downTime = event.getDownTime();
             pendingX = pendingY = 0;
@@ -139,6 +141,26 @@ final class GestureAndScaleRecognizer {
         tapDownTime = -1;
         cancelDetector();
     }
+
+    /** What was touched is no longer there: a finger that is down may only go on dragging, and anything else ends. */
+    void dragOnly() {
+        if (owner != Owner.PENDING && owner != Owner.SCROLL) {
+            cancel();
+            return;
+        }
+        tapDownTime = -1;
+        if (owner == Owner.SCROLL || !tapEligible) return;
+        tapEligible = false;
+        // Begin again without a long press, which would end the drag also where nobody wants it any more.
+        cancelDetector();
+        gestures.setIsLongpressEnabled(false);
+        MotionEvent down = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_DOWN, lastX, lastY, 0);
+        gestures.onTouchEvent(down);
+        down.recycle();
+        pendingX = downX - lastX;
+        pendingY = downY - lastY;
+    }
+    boolean isDragging() { return owner == Owner.SCROLL; }
 
     void claimSelection() { cancel(); owner = Owner.SELECTION; }
     boolean isInProgress() { return owner == Owner.SCALE || scale.isInProgress(); }

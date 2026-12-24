@@ -86,13 +86,15 @@ public final class TerminalView extends View {
     private static final java.util.concurrent.atomic.AtomicLong NEXT_BINDING = new java.util.concurrent.atomic.AtomicLong();
     private static final java.util.concurrent.atomic.AtomicLong NEXT_SCROLL_GESTURE = new java.util.concurrent.atomic.AtomicLong();
     private boolean mDetached;
-    private long mBindingGeneration, mGeometryGeneration;
+    private long mBindingGeneration;
     private long mObservedInputGeneration = -1;
     private int mObservedScrollMode;
-    private int mGeometryWidth, mGeometryHeight, mGeometryLineHeight;
+    private int mGeometryLineHeight;
     private float mGeometryFontWidth;
     private boolean mFontGeometryDirty;
     private float mTouchStartX, mTouchStartY;
+    /** The rows there were when the finger came down. */
+    private int mTouchStartRows;
     private boolean mTouchBeganOnGrid;
     private boolean mMouseStopSequence;
     private int mMouseButton;
@@ -102,7 +104,7 @@ public final class TerminalView extends View {
     private double mPendingScrollPixels;
     /** The wheel had to wait until the present grid is drawn, and not all that the finger did has gone out since. */
     private boolean mScrollBehind;
-    /** Since when it waits, or 0. After so long a wait nobody expects what the finger did before. */
+    /** Since when it waits for this grid, or 0. After so long a wait nobody expects what the finger did before. */
     private long mScrollWaitSince;
     private static final long MAX_SCROLL_WAIT_MILLIS = 250;
 
@@ -327,6 +329,7 @@ public final class TerminalView extends View {
                 checkInputContext();
                 mTouchStartX = x;
                 mTouchStartY = y;
+                mTouchStartRows = mEmulator == null ? 0 : mEmulator.getRows();
                 // The next rows are here by the time the finger has moved far enough to scroll.
                 if (mEmulator != null && mTermSession != null && MokeScroll.ACTION_LOCAL
                     == mEmulator.route(mokeScrollMode, isSelectingText(), mTermSession.isRunning())) {
@@ -732,8 +735,9 @@ public final class TerminalView extends View {
     private int mSearchTopOverlayPx = -1;
     /** Newest frame installed by the engine on the UI thread; drives whole-view find-bar translation. */
     private DrawSource mInstalledFrame;
-    /** View translationY recorded at ACTION_DOWN so mid-gesture translation changes do not skew deltas. */
-    private float mTouchTranslationY;
+    /** Where the view began on the screen at ACTION_DOWN, so that a view that moves under a finger does not scroll. */
+    private float mTouchOffset;
+    private static float touchOffset(MotionEvent event) { return event.getRawY() - event.getY(); }
     public MokeSearchListener mokeSearchListener;
     /** Monotonic counter bumped on user viewport actions, screen switches, and session switches. */
     private long mViewportActionSerial;
@@ -1173,11 +1177,11 @@ public final class TerminalView extends View {
         final TerminalEngine emulator = mEmulator;
         final Screen screen = mEmulator.getScreen();
         final long inputGeneration = mEmulator.getInputModeGeneration();
-        final long binding = mBindingGeneration, geometry = mGeometryGeneration;
+        final long binding = mBindingGeneration;
         final int mode = mokeScrollMode;
         final boolean running = session.isRunning();
         final int action;
-        final int x, y;
+        int x, y;
         final double unitPixels;
         final boolean physical;
         final long id = NEXT_SCROLL_GESTURE.incrementAndGet();
@@ -1190,18 +1194,45 @@ public final class TerminalView extends View {
             physical = physicalWheel;
             action = emulator.route(mode, selection, running);
             if (action == MokeScroll.ACTION_WHEEL || action == MokeScroll.ACTION_ARROWS) followCurrentScreen();
-            x = Math.max(1, Math.min(emulator.getColumns(), (int) Math.floor(px / mRenderer.mFontWidth) + 1));
-            y = Math.max(1, Math.min(emulator.getRows(), currentScreenRow(py) + 1));
+            place(px, py, physicalWheel ? 0 : mTouchStartRows);
             // One wheel notch or arrow key per line height, as touchpads do. A program that scrolls several
             // rows per notch moves faster than the finger. No phone-side acceleration is added.
             unitPixels = mRenderer.mFontLineSpacing;
         }
+
+        /**
+         * The cell at that point. Where a view of {@code startRows} rows has become shorter than that, it is as far down
+         * as it was: the last row is often no part of what scrolls.
+         */
+        void place(float px, float py, int startRows) {
+            int rows = emulator.getRows(), row = currentScreenRow(py) + 1;
+            if (row > rows && startRows > rows) row = row * rows / startRows;
+            x = Math.max(1, Math.min(emulator.getColumns(), (int) Math.floor(px / mRenderer.mFontWidth) + 1));
+            y = Math.max(1, Math.min(rows, row));
+        }
+    }
+
+    /**
+     * The grid has other columns or rows. A finger that is down goes on from where it came down, and what a finger did
+     * waits for the new grid as it did for the last one. Whatever else there was to a touch ends.
+     */
+    private void regridTouch(boolean selecting) {
+        releaseMouse(null);
+        mMouseButton = 0;
+        if (selecting) mGestureRecognizer.cancel();
+        else mGestureRecognizer.dragOnly();
+        if (mScrollGesture == null || !mScrollBehind && !mGestureRecognizer.isDragging()) {
+            cancelScrollMotion();
+            return;
+        }
+        if (mScrollWaitSince != 0) mScrollWaitSince = SystemClock.uptimeMillis();
+        mScrollGesture.place(mTouchStartX, mTouchStartY, mTouchStartRows);
     }
 
     /** Another history generation ends no gesture: the engine may only now take over a size that the view had before it. */
     private boolean isScrollValid(ScrollGesture gesture) {
         return !gesture.cancelled && gesture.session == mTermSession && gesture.emulator == mEmulator
-            && gesture.binding == mBindingGeneration && gesture.geometry == mGeometryGeneration
+            && gesture.binding == mBindingGeneration
             && gesture.running == gesture.session.isRunning()
             && gesture.mode == mokeScrollMode && gesture.screen == mEmulator.getScreen()
             && gesture.inputGeneration == mEmulator.getInputModeGeneration();
@@ -1292,7 +1323,7 @@ public final class TerminalView extends View {
     }
 
     private boolean dispatchToGestureRecognizer(MotionEvent event, boolean checkDrag) {
-        float deltaY = getTranslationY() - mTouchTranslationY;
+        float deltaY = touchOffset(event) - mTouchOffset;
         if (deltaY == 0f) {
             mGestureRecognizer.onTouchEvent(event);
             return checkDrag && mGestureRecognizer.isDrag(event);
@@ -1314,7 +1345,7 @@ public final class TerminalView extends View {
         if (mEmulator == null) return true;
         final int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
-            mTouchTranslationY = getTranslationY();
+            mTouchOffset = touchOffset(event);
         }
         checkInputContext();
         if (isSelectingText()) {
@@ -1709,10 +1740,6 @@ public final class TerminalView extends View {
                 keepFocusVisible = focusedRow != Integer.MIN_VALUE;
             }
         }
-        if (w != oldw || h != oldh) {
-            mGeometryGeneration++;
-            mokeCancelScroll();
-        }
         boolean gridResized = updateSize(keepFocusVisible);
         if (keepFocusVisible && !gridResized && focusedRow != Integer.MIN_VALUE) {
             revealMokeMatch(focusedRow);
@@ -1735,17 +1762,14 @@ public final class TerminalView extends View {
         int viewWidth = getWidth();
         int viewHeight = getHeight();
         if (viewWidth == 0 || viewHeight == 0 || mTermSession == null || mRenderer == null) return false;
-        boolean geometryChanged = mFontGeometryDirty || viewWidth != mGeometryWidth || viewHeight != mGeometryHeight
+        boolean fontChanged = mFontGeometryDirty
             || mRenderer.mFontLineSpacing != mGeometryLineHeight || mRenderer.mFontWidth != mGeometryFontWidth;
-        if (geometryChanged) {
+        if (fontChanged) {
             mFontGeometryDirty = false;
-            mGeometryGeneration++;
             cancelScrollMotion();
             releaseMouse(null);
             // Font changes made by an active pinch must not end that pinch after its first frame.
             if (!mGestureRecognizer.isInProgress()) mGestureRecognizer.cancel();
-            mGeometryWidth = viewWidth;
-            mGeometryHeight = viewHeight;
             mGeometryLineHeight = mRenderer.mFontLineSpacing;
             mGeometryFontWidth = mRenderer.mFontWidth;
         }
@@ -1758,11 +1782,11 @@ public final class TerminalView extends View {
         if (mEmulator == null || (newColumns != mEmulator.getColumns() || newRows != mEmulator.getRows())) {
             boolean resizingExisting = mEmulator != null;
             long resizeBefore = resizingExisting ? mEmulator.getResizeSequence() : 0L;
+            boolean selecting = isSelectingText();
             if (resizingExisting) {
                 syncViewport();
                 forceStopTextSelection();
             }
-            cancelScrollMotion();
             mTermSession.updateSize(newColumns, newRows, (int) mRenderer.getFontWidth(), mRenderer.getFontLineSpacing());
             mEmulator = mTermSession.getEmulator();
             if (mEmulator == null) return false;
@@ -1772,6 +1796,8 @@ public final class TerminalView extends View {
                 mSearchFollow.repositionFor(resizeAfter);
             }
             mPreserveScaleOnCancel = mGestureRecognizer.isInProgress();
+            if (!mPreserveScaleOnCancel) regridTouch(selecting);
+            else cancelScrollMotion();
             try {
                 checkInputContext();
                 // What is read stays the same rows until the engine has the new size and says where they are then.

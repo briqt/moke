@@ -678,6 +678,23 @@ class KernelScrollTest {
     } }
 
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test(timeout = 60_000) fun anotherHeightEndsASelectionAndTheTouchOnIt() = terminal(400) { window {
+        press()
+        until("a selection") { draw(); view.isSelectingText }
+        touch(MotionEvent.ACTION_DOWN, 100f)
+        touch(MotionEvent.ACTION_MOVE, 200f)
+        assertTrue("${view.topRow}", view.topRow < -2)
+        view.layout(0, 0, 600, 250)
+        assertFalse(view.isSelectingText)
+        until("the frame") { exact() && settled() }
+        val first = first()
+        touch(MotionEvent.ACTION_MOVE, 300f)
+        touch(MotionEvent.ACTION_UP, 300f)
+        until("the same rows") { exact() && settled() }
+        assertEquals(first, first())
+    } }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test(timeout = 60_000) fun aHandlePastTheEdgeSelectsWhatItWasLetGoOnAndNothingAfter() = terminal(400) { window {
         fun drawn() = checkNotNull(screen.drawn)
         /** The last row selected, by its text, and the last one drawn. */
@@ -1460,13 +1477,15 @@ class KernelScrollTest {
     }
 
     /** What a finger or a mouse does on a view, in rows and columns of its grid. */
-    private inner class Pointer(private val paper: Paper, private val source: Int = InputDevice.SOURCE_TOUCHSCREEN) {
+    private inner class Pointer(val paper: Paper, private val source: Int = InputDevice.SOURCE_TOUCHSCREEN) {
         private var began = 0L
         // What measures the speed of a finger is used again, and takes no times that are earlier than another test's.
         init {
             val ahead = touched + 1000 - SystemClock.uptimeMillis()
             if (ahead > 0) shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ahead))
         }
+        /** Where the view begins on the screen. Rows are those that it has at 0. */
+        var top = 0f
         fun at(action: Int, row: Double, column: Int = 2, axis: Float = 0f) {
             touched = maxOf(touched, SystemClock.uptimeMillis())
             if (action == MotionEvent.ACTION_DOWN) began = SystemClock.uptimeMillis()
@@ -1484,6 +1503,7 @@ class KernelScrollTest {
             val buttons = if (mouse && action != MotionEvent.ACTION_UP) MotionEvent.BUTTON_PRIMARY else 0
             val event = MotionEvent.obtain(began, SystemClock.uptimeMillis(), action, 1, arrayOf(pointer), arrayOf(place),
                 0, buttons, 1f, 1f, 0, 0, source, 0)
+            event.offsetLocation(0f, -top)
             try {
                 if (action == MotionEvent.ACTION_SCROLL) view.onGenericMotionEvent(event) else view.onTouchEvent(event)
             } finally { event.recycle() }
@@ -1650,6 +1670,186 @@ class KernelScrollTest {
                 arrive()
                 finger.at(MotionEvent.ACTION_DOWN, 4.0)
                 finger.at(MotionEvent.ACTION_UP, 4.0)
+            })
+        }
+    }
+
+    /** A keyboard comes or goes in a dozen refreshes, one height each, and the finger is on the way meanwhile. */
+    private suspend fun Pointer.through(heights: List<Int>, from: Double, rows: Int, down: Int, moves: Int = 12, up: Boolean = true) {
+        for (step in 0 until maxOf(heights.size, down + moves + 1)) {
+            heights.getOrNull(step)?.let(paper::height)
+            if (step == down) at(MotionEvent.ACTION_DOWN, from)
+            if (step - down in 1..moves) at(MotionEvent.ACTION_MOVE, from + rows.toDouble() * (step - down) / moves)
+            refresh()
+            yield()
+            // The engine is as slow as the machine is busy, and the test's clock does not know.
+            if (step == heights.size + 1) soon("the last height", 1) { paper.draw(); paper.hand.screen.isGridDrawn() }
+        }
+        if (!up) return
+        repeat(10) {
+            at(MotionEvent.ACTION_MOVE, from + rows)
+            refresh()
+        }
+        at(MotionEvent.ACTION_UP, from + rows)
+        stop()
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test(timeout = 60_000) fun aFingerGoesOnWhileAKeyboardComesOrGoes() = terminal(400) {
+        timed {
+            val screenful = "\u001b[2J" + (1..20).joinToString("") { "\u001b[$it;1Hrow $it" }
+            all("\u001b[?1049h\u001b[?1000h\u001b[?1006h$screenful")
+            settled()
+            hand.mouse(::until)
+            var keyboards = 0
+            session.controller.onKeyboardRequest = { keyboards++; false }
+            val finger = Pointer(this)
+            val (shut, open) = (20 downTo 9).toList() to (9..20).toList()
+            for ((heights, start) in listOf(shut to 7.0, open to 7.0)) for (rows in listOf(5, -5)) for (down in listOf(0, 4, 9, 11)) {
+                height(heights.first())
+                settled()
+                hand.mouse(::until)
+                val cell = if (rows > 0) "64;2;7M" else "65;2;7M"
+                assertEquals("$heights $down", List(5) { cell }, heard(finger) { finger.through(heights, start, rows, down) })
+            }
+            // One that is over before the keyboard is counts as well.
+            height(20)
+            settled()
+            assertEquals(List(5) { "65;2;7M" }, heard(finger) {
+                finger.at(MotionEvent.ACTION_DOWN, 7.0)
+                for (step in 1..5) {
+                    height(20 - step)
+                    finger.at(MotionEvent.ACTION_MOVE, 7.0 - step)
+                    finger.refresh()
+                }
+                finger.at(MotionEvent.ACTION_UP, 2.0)
+                finger.stop()
+                for (rows in 14 downTo 9) {
+                    height(rows)
+                    finger.refresh()
+                }
+            })
+            // So does what came before the first of the heights, and all of it however long they take.
+            height(20)
+            settled()
+            hold()
+            assertEquals(List(5) { "64;2;7M" }, heard(finger) {
+                finger.at(MotionEvent.ACTION_DOWN, 7.0)
+                finger.at(MotionEvent.ACTION_MOVE, 7.4)
+                height(19)
+                finger.at(MotionEvent.ACTION_MOVE, 12.0)
+                for (rows in 18 downTo 9) {
+                    finger.refresh(30)
+                    height(rows)
+                }
+                finger.refresh()
+                arrive()
+                finger.at(MotionEvent.ACTION_UP, 12.0)
+                finger.stop()
+            })
+            // Where the keyboard is by then there was a pane, and not the last row, which is often no part of it.
+            for ((row, there) in listOf(15.0 to 6, 20.0 to 9)) {
+                height(20)
+                settled()
+                assertEquals(List(5) { "65;2;${there}M" }, heard(finger) { finger.through(shut, row, -5, 0) })
+            }
+            // A tap is none any more, and a finger that rested for long still scrolls.
+            height(20)
+            settled()
+            assertEquals(emptyList<String>(), heard(finger) {
+                finger.at(MotionEvent.ACTION_DOWN, 7.0)
+                height(15)
+                finger.refresh()
+                finger.at(MotionEvent.ACTION_UP, 7.0)
+            })
+            assertEquals(0, keyboards)
+            assertEquals(List(5) { "64;2;7M" }, heard(finger) {
+                finger.at(MotionEvent.ACTION_DOWN, 7.0)
+                for (rows in shut) {
+                    height(rows)
+                    finger.refresh()
+                }
+                arrive()
+                repeat(60) { finger.refresh() }
+                finger.through(emptyList(), 7.0, 5, -1)
+            })
+            assertFalse(view.isSelectingText)
+            // Arrow keys do not wait, and none is lost or sent twice.
+            all("\u001b[?1000l")
+            for (rows in listOf(5, -5)) {
+                height(20)
+                settled()
+                hand.mouse(::until)
+                finger.through(shut, 7.0, rows, 2)
+                assertEquals(5, hand.arrows(::until))
+            }
+            // The history follows the finger in rows, too.
+            all("\u001b[?1049l")
+            height(20)
+            view.setTopRow(-100)
+            settled()
+            finger.through(shut, 7.0, 5, 3)
+            settled()
+            assertEquals("line ${281 - 5}", text(0))
+        }
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test(timeout = 60_000) fun aFewPixelsMoreEndNoTouch() = terminal(400) {
+        timed {
+            all("\u001b[?1049h\u001b[?1002h\u001b[?1006h\u001b[2J" + (1..20).joinToString("") { "\u001b[$it;1Hrow $it" })
+            settled()
+            hand.mouse(::until)
+            var pixels = 0
+            fun taller() {
+                val rows = screen.rows
+                view.layout(0, 0, 600, view.getHeightForTerminalRows(20) + 1 + ++pixels)
+                assertEquals(rows, screen.rows)
+            }
+            val finger = Pointer(this)
+            val mouse = Pointer(this, InputDevice.SOURCE_MOUSE)
+            assertEquals(List(5) { "65;2;14M" }, heard(finger) {
+                finger.at(MotionEvent.ACTION_DOWN, 14.0)
+                for (row in 13 downTo 9) {
+                    taller()
+                    finger.at(MotionEvent.ACTION_MOVE, row.toDouble())
+                    finger.refresh()
+                }
+                finger.at(MotionEvent.ACTION_UP, 9.0)
+                finger.stop()
+            })
+            assertEquals(listOf("0;2;4M", "0;2;4m"), heard(finger) {
+                finger.at(MotionEvent.ACTION_DOWN, 4.0)
+                taller()
+                finger.at(MotionEvent.ACTION_UP, 4.0)
+            })
+            assertEquals(listOf("0;2;5M", "32;5;7M", "0;5;7m"), heard(mouse) {
+                mouse.at(MotionEvent.ACTION_DOWN, 5.0)
+                taller()
+                mouse.at(MotionEvent.ACTION_MOVE, 7.0, 5)
+                taller()
+                mouse.at(MotionEvent.ACTION_UP, 7.0, 5)
+            })
+        }
+    }
+
+    /** The finger rests, and the view goes away under it. */
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test(timeout = 60_000) fun aViewThatMovesUnderAFingerDoesNotScroll() = terminal(400) {
+        timed {
+            all("\u001b[?1049h\u001b[?1000h\u001b[?1006h\u001b[2J" + (1..20).joinToString("") { "\u001b[$it;1Hrow $it" })
+            settled()
+            hand.mouse(::until)
+            val finger = Pointer(this)
+            assertEquals(emptyList<String>(), heard(finger) {
+                finger.at(MotionEvent.ACTION_DOWN, 14.0)
+                for (top in 1..12) {
+                    finger.top = top * 10f
+                    finger.at(MotionEvent.ACTION_MOVE, 14.0)
+                    finger.refresh()
+                }
+                finger.top = 0f
+                finger.at(MotionEvent.ACTION_CANCEL, 14.0)
             })
         }
     }
