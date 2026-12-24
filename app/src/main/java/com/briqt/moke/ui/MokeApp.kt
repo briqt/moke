@@ -511,14 +511,14 @@ private fun HostKeyChangedDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 12.dp),
                 )
-                Text(request.saved, style = MaterialTheme.typography.bodySmall, fontFamily = MokeMono)
+                Text(request.saved, style = MaterialTheme.typography.bodySmall, fontFamily = MokeMono, color = MaterialTheme.colorScheme.onSurface)
                 Text(
                     stringResource(R.string.hostkey_changed_current),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 12.dp),
                 )
-                Text(request.current, style = MaterialTheme.typography.bodySmall, fontFamily = MokeMono)
+                Text(request.current, style = MaterialTheme.typography.bodySmall, fontFamily = MokeMono, color = MaterialTheme.colorScheme.onSurface)
                 Text(
                     stringResource(R.string.hostkey_changed_ask),
                     style = MaterialTheme.typography.bodyMedium,
@@ -528,7 +528,7 @@ private fun HostKeyChangedDialog(
         },
         confirmButton = {
             TextButton(onClick = onClear) {
-                Text(stringResource(R.string.action_clear_fingerprint))
+                Text(stringResource(R.string.action_clear_fingerprint), color = MaterialTheme.colorScheme.error)
             }
         },
         dismissButton = {

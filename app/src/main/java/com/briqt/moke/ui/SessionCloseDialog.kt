@@ -58,7 +58,7 @@ internal fun SessionCloseDialog(
             Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text(stringResource(R.string.tmux_target, target.targetLabel), style = MaterialTheme.typography.bodySmall)
+            Text(stringResource(R.string.tmux_target, target.targetLabel), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(selection?.session?.name ?: target.title, style = MaterialTheme.typography.bodyLarge)
             Text(
                 stringResource(when {
@@ -66,12 +66,12 @@ internal fun SessionCloseDialog(
                     target.unknown -> R.string.tmux_close_unknown
                     else -> R.string.session_close_plain_message
                 }),
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (selection != null && target.otherClients > 0) {
                 Text(
                     pluralStringResource(R.plurals.tmux_close_other_clients, target.otherClients, target.otherClients),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             if (failed || state.message != null) {

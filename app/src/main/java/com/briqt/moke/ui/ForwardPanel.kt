@@ -1,21 +1,22 @@
 package com.briqt.moke.ui
 
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.text.input.ImeAction
-import kotlinx.coroutines.CancellationException
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -26,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -35,16 +37,22 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
 import com.briqt.moke.terminal.PortForwards
 import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeMono
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -80,13 +88,14 @@ fun ForwardPanel(
     }
 
     val list: @Composable (Modifier) -> Unit = { modifier ->
-        LazyColumn(modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 20.dp)) {
+        LazyColumn(modifier.fillMaxWidth(), contentPadding = PaddingValues(start = RowSide, end = RowSide, bottom = if (sheet) 0.dp else listEnd())) {
                 if (entries.isEmpty() && pending.isEmpty()) {
                     item("empty") {
                         Text(
                             stringResource(R.string.fwd_empty),
                             style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(vertical = 16.dp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = RowPad, vertical = 16.dp),
                         )
                     }
                 }
@@ -99,7 +108,7 @@ fun ForwardPanel(
                         fontFamily = MokeMono,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 12.dp),
+                        modifier = Modifier.padding(horizontal = RowPad, vertical = 12.dp),
                     )
                 }
                 items(entries, key = { "forward:${it.target.address}" }) { e ->
@@ -119,9 +128,12 @@ fun ForwardPanel(
         list(Modifier.weight(1f, fill = false))
         add()
     } else Column(Modifier.fillMaxSize()) {
-        PanelLine(hostLabel)
+        val low = lowWindow()
+        PanelLine(AnnotatedString(hostLabel)) {
+            if (low) IconButton(onClick = { adding = true }) { Icon(MokeIcons.Add, contentDescription = stringResource(R.string.fwd_add_title)) }
+        }
         list(Modifier.weight(1f))
-        add()
+        if (!low) add()
     }
 
     if (adding) {
@@ -146,39 +158,36 @@ private fun ForwardRow(
     onStop: () -> Unit,
 ) {
     val active = entry.state == PortForwards.State.ACTIVE
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                stringResource(R.string.fwd_row_remote, entry.target.address),
-                fontFamily = MokeMono,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-            )
+    val address = entry.target.address
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = RowPad), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(RowIcon), contentAlignment = Alignment.Center) {
+            if (active) StateDot(true) else Icon(MokeIcons.Error, contentDescription = null, Modifier.size(RowIcon), tint = MaterialTheme.colorScheme.error)
+        }
+        Column(Modifier.weight(1f).padding(horizontal = 14.dp, vertical = 6.dp)) {
+            Text(stringResource(R.string.fwd_row_remote, address), style = MaterialTheme.typography.bodyLarge)
             Text(
                 when (entry.state) {
-                    PortForwards.State.ACTIVE -> "→ 127.0.0.1:${entry.localPort}"
-                    PortForwards.State.FAILED -> stringResource(R.string.fwd_failed)
-                    PortForwards.State.OTHER_SERVER -> stringResource(R.string.session_other_server)
+                    PortForwards.State.ACTIVE -> dataText("→ 127.0.0.1:${entry.localPort}")
+                    PortForwards.State.FAILED -> AnnotatedString(stringResource(R.string.fwd_failed))
+                    PortForwards.State.OTHER_SERVER -> AnnotatedString(stringResource(R.string.session_other_server))
                 },
-                fontFamily = MokeMono.takeIf { entry.state != PortForwards.State.OTHER_SERVER },
                 style = MaterialTheme.typography.bodySmall,
                 color = if (active) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
             )
         }
         if (active) {
-            TextButton(onClick = onOpen) { Text(stringResource(R.string.link_open)) }
-            IconButton(onClick = onCopy) {
-                Icon(MokeIcons.ContentCopy, contentDescription = stringResource(R.string.fwd_copy_address), modifier = Modifier.size(18.dp))
-            }
-        } else {
-            TextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
-        }
-        IconButton(onClick = onStop) {
-            Icon(MokeIcons.Close, contentDescription = stringResource(R.string.fwd_stop), modifier = Modifier.size(18.dp))
-        }
+            RowAction(MokeIcons.OpenInNew, stringResource(R.string.link_open), address, onOpen)
+            RowAction(MokeIcons.ContentCopy, stringResource(R.string.fwd_copy_address), address, onCopy)
+        } else RowAction(MokeIcons.Refresh, stringResource(R.string.action_retry), address, onRetry)
+        RowAction(MokeIcons.Close, stringResource(R.string.fwd_stop), address, onStop)
+    }
+}
+
+/** One of several things to do with a row; [what] tells rows apart where only the action is read aloud. */
+@Composable
+private fun RowAction(icon: ImageVector, label: String, what: String, onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.width(40.dp).heightIn(min = 48.dp)) {
+        Icon(icon, contentDescription = "$label $what", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -211,15 +220,17 @@ private fun AddForwardDialog(onConfirm: suspend (Int, Int?) -> Boolean, elsewher
             } finally { submitting = false }
         }
     }
+    val focus = remember { FocusRequester() }
     MokeDialog(
         onDismissRequest = { if (!submitting) onDismiss() },
         title = { Text(stringResource(R.string.fwd_add_title)) },
         text = {
+            LaunchedEffect(Unit) { focus.requestFocus() }
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 FormTextField(remote, { remote = it; failed = false }, stringResource(R.string.fwd_remote_port),
                     error = if (remotePort == null) stringResource(R.string.form_port_invalid) else null, submitted = submitted,
                     enabled = !submitting, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
-                    modifier = Modifier.editorTarget(remoteTarget))
+                    modifier = Modifier.editorTarget(remoteTarget).focusRequester(focus))
                 FormTextField(local, { local = it; failed = false }, stringResource(R.string.fwd_local_port),
                     error = if (!localOk) stringResource(R.string.fwd_local_port_invalid) else null, submitted = submitted,
                     hint = stringResource(R.string.fwd_local_port_hint), enabled = !submitting,

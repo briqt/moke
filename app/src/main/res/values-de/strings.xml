@@ -266,7 +266,7 @@
     <string name="files_sort_time">Nach Zeit sortieren</string>
     <string name="files_sort_size">Nach Größe sortieren</string>
     <string name="files_refresh">Aktualisieren</string>
-    <string name="files_goto">Zu Pfad wechseln…</string>
+    <string name="files_goto">Zu Pfad wechseln</string>
     <string name="files_goto_hint">/var/log</string>
     <string name="files_from_terminal">Aktueller Terminal-Ordner</string>
     <string name="files_upload_here">Hier hochladen</string>

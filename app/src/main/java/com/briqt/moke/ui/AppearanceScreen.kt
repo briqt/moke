@@ -2,9 +2,11 @@ package com.briqt.moke.ui
 
 import android.graphics.Typeface
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,18 +17,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -36,7 +36,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,19 +45,20 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
-import com.briqt.moke.terminal.TerminalGlyphs
 import com.briqt.moke.terminal.FontInstallState
 import com.briqt.moke.terminal.HostTerminalSession
 import com.briqt.moke.terminal.PreviewTransport
 import com.briqt.moke.terminal.TermColorScheme
 import com.briqt.moke.terminal.TerminalController
+import com.briqt.moke.terminal.TerminalGlyphs
 import com.briqt.moke.terminal.TerminalThemes
 import com.briqt.moke.ui.theme.MokeDimens
-import com.briqt.moke.ui.theme.Tone
-import com.briqt.moke.ui.theme.hasWallpaperColors
 import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeShapes
+import com.briqt.moke.ui.theme.Tone
+import com.briqt.moke.ui.theme.hasWallpaperColors
 import com.termux.view.TerminalView
+import kotlinx.coroutines.launch
 
 private fun hex(s: String): Color = Color(android.graphics.Color.parseColor(s))
 
@@ -195,13 +195,15 @@ fun AppearanceScreen(
         },
     ) { padding ->
         androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
-        val beside = maxWidth >= 720.dp && maxHeight >= 360.dp
+        // On its side a phone has no height for both.
+        val beside = maxWidth >= 640.dp && maxHeight < 480.dp
         // 控制区分组：字体 → 排版 → 配色 → 光标。恢复默认收进顶栏 ⋮。
         // 用 bodyMedium 收敛正文/输入框字号，与外层列表页一致（进设置页不再明显变大）；间距/内边距也向列表页看齐。
         val controls: @Composable (Modifier) -> Unit = { controlsModifier ->
             CompositionLocalProvider(LocalTextStyle provides MaterialTheme.typography.bodyMedium) {
                 CenteredScrollColumn(
                     modifier = controlsModifier,
+                    contentPadding = PaddingValues(bottom = padding.calculateBottomPadding()),
                 ) {
                 // 「界面」= 应用自身的明暗与取色；与下方「配色」（终端调色板）分成两个分区，避免混淆。
                 SectionHeader(stringResource(R.string.section_ui))
@@ -220,7 +222,7 @@ fun AppearanceScreen(
                         icon = MokeIcons.Colorize,
                         title = stringResource(R.string.menu_tone),
                         options = Tone.entries.map { t -> DropdownOption(t.id, stringResource(toneLabel(t)), leading = { ToneSample(t.sample) }) } +
-                            if (hasWallpaperColors) listOf(DropdownOption(Tone.WALLPAPER, stringResource(R.string.tone_wallpaper), leading = { RowGlyph(MokeIcons.Image) })) else emptyList(),
+                            if (hasWallpaperColors) listOf(DropdownOption(Tone.WALLPAPER, stringResource(R.string.tone_wallpaper), leading = { Icon(MokeIcons.Palette, contentDescription = null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) })) else emptyList(),
                         selectedId = if (tone == Tone.WALLPAPER && hasWallpaperColors) tone else Tone.of(tone).id,
                         onSelect = onTone,
                     )
@@ -344,7 +346,7 @@ fun AppearanceScreen(
 
         if (beside) {
             Box(
-                modifier = Modifier.fillMaxSize().padding(padding),
+                modifier = Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()),
                 contentAlignment = Alignment.TopCenter,
             ) {
                 Row(
@@ -365,14 +367,13 @@ fun AppearanceScreen(
                             .weight(0.42f)
                             .fillMaxHeight()
                             .padding(12.dp)
-                            .clip(MokeShapes.card),
+                            .previewCard(),
                     )
-                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     controls(Modifier.weight(0.58f))
                 }
             }
         } else {
-            Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            Column(modifier = Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()), horizontalAlignment = Alignment.CenterHorizontally) {
                 // 预览高度按样张 5 行估算：含中文回退时行高偏大（≈ 字号×行距×1.6dp）+ 上下留白。
                 // 上限 200dp：大字号时不至于吃掉整块滚动区（超出部分终端内部滚动，色带仍在底部可见）。
                 val previewHeight = (fontSizeSp * lineSpacing * 1.6f * 5 + 40).dp.coerceAtMost(200.dp)
@@ -389,18 +390,22 @@ fun AppearanceScreen(
                     cursorBlink = cursorBlink,
                     resolveTypeface = resolveTypeface,
                     modifier = Modifier
+                        .widthIn(max = MokeDimens.contentMaxWidth)
                         .fillMaxWidth()
                         .height(previewHeight)
                         .padding(12.dp)
-                        .clip(MokeShapes.card),
+                        .previewCard(),
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 controls(Modifier.weight(1f))
             }
         }
         }
     }
 }
+
+@Composable
+private fun Modifier.previewCard(): Modifier =
+    clip(MokeShapes.card).border(1.dp, MaterialTheme.colorScheme.outlineVariant, MokeShapes.card)
 
 private fun toneLabel(tone: Tone): Int = when (tone) {
     Tone.INK -> R.string.tone_ink
@@ -412,7 +417,7 @@ private fun toneLabel(tone: Tone): Int = when (tone) {
 
 @Composable
 private fun ToneSample(color: Color) {
-    Box(Modifier.size(20.dp).background(color, androidx.compose.foundation.shape.CircleShape))
+    Box(Modifier.size(24.dp).background(color, androidx.compose.foundation.shape.CircleShape))
 }
 
 /** 配色前导：5 个小色块（背景 / 红 / 绿 / 蓝 / 前景）。 */

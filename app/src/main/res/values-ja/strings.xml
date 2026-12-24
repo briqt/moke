@@ -260,7 +260,7 @@
     <string name="files_sort_time">更新日時順</string>
     <string name="files_sort_size">サイズ順</string>
     <string name="files_refresh">更新</string>
-    <string name="files_goto">パスへ移動…</string>
+    <string name="files_goto">パスへ移動</string>
     <string name="files_goto_hint">/var/log</string>
     <string name="files_from_terminal">ターミナルの現在のフォルダ</string>
     <string name="files_upload_here">ここにアップロード</string>

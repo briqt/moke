@@ -167,7 +167,7 @@ internal fun SectionHeader(
     text: String,
     modifier: Modifier = Modifier,
     startPadding: Dp = RowPad,
-    topPadding: Dp = 12.dp,
+    topPadding: Dp = 20.dp,
 ) {
     Text(
         text,
@@ -689,7 +689,7 @@ fun ListRow(
 /** Filled while there is a connection, hollow without one, so that it does not say so by its colour alone. */
 @Composable
 fun StateDot(on: Boolean) {
-    val color = if (on) MaterialTheme.extra.ok else MaterialTheme.colorScheme.outline
+    val color = if (on) MaterialTheme.extra.ok else MaterialTheme.colorScheme.onSurfaceVariant
     Box(Modifier.size(if (on) 8.dp else 9.dp).then(
         if (on) Modifier.background(color, androidx.compose.foundation.shape.CircleShape)
         else Modifier.border(1.5.dp, color, androidx.compose.foundation.shape.CircleShape)))
@@ -792,7 +792,7 @@ fun SliderSettingRow(
     }
     val controls: @Composable RowScope.(Modifier) -> Unit = { button ->
         androidx.compose.material3.IconButton(onClick = onMinus, modifier = button) {
-            Icon(MokeIcons.Remove, contentDescription = stringResource(R.string.decrease), modifier = Modifier.size(18.dp))
+            Icon(MokeIcons.Remove, contentDescription = title + " " + stringResource(R.string.decrease), modifier = Modifier.size(18.dp))
         }
         CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
             androidx.compose.material3.Slider(
@@ -804,7 +804,7 @@ fun SliderSettingRow(
                 colors = androidx.compose.material3.SliderDefaults.colors(
                     thumbColor = MaterialTheme.colorScheme.onSurface,
                     activeTrackColor = MaterialTheme.colorScheme.onSurface,
-                    inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    inactiveTrackColor = MaterialTheme.colorScheme.outlineVariant,
                     activeTickColor = androidx.compose.ui.graphics.Color.Transparent,
                     inactiveTickColor = androidx.compose.ui.graphics.Color.Transparent,
                 ),
@@ -812,7 +812,7 @@ fun SliderSettingRow(
             )
         }
         androidx.compose.material3.IconButton(onClick = onPlus, modifier = button) {
-            Icon(MokeIcons.Add, contentDescription = stringResource(R.string.increase), modifier = Modifier.size(18.dp))
+            Icon(MokeIcons.Add, contentDescription = title + " " + stringResource(R.string.increase), modifier = Modifier.size(18.dp))
         }
     }
     SettingsRowShell(onClick = null) {

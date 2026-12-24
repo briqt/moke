@@ -7,8 +7,14 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imeAnimationTarget
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -19,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -110,10 +117,15 @@ fun CenteredScrollColumn(
     scrollState: ScrollState = rememberScrollState(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val direction = LocalLayoutDirection.current
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(contentPadding)
+            .padding(
+                start = contentPadding.calculateStartPadding(direction), top = contentPadding.calculateTopPadding(),
+                end = contentPadding.calculateEndPadding(direction),
+            )
+            .imePadding()
             .then(extraContainerModifier)
             .verticalScroll(scrollState),
     ) {
@@ -122,9 +134,21 @@ fun CenteredScrollColumn(
                 .align(Alignment.CenterHorizontally)
                 .widthIn(max = maxWidth)
                 .fillMaxWidth()
+                // What the system bar covers can be scrolled out from under it.
+                .padding(bottom = contentPadding.calculateBottomPadding())
                 .padding(innerPadding),
             verticalArrangement = verticalArrangement,
             content = content,
         )
     }
 }
+
+/** How much of the end of a list lies under the system bar or, where nothing gives way to it, the keyboard. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+internal fun listEnd(padding: PaddingValues = PaddingValues()): Dp =
+    maxOf(padding.calculateBottomPadding(), WindowInsets.imeAnimationTarget.asPaddingValues().calculateBottomPadding())
+
+/** So low a window, a phone on its side, that what is not needed to use a panel leaves its height to the list. */
+@Composable
+internal fun lowWindow(): Boolean = LocalWindowInfo.current.containerDpSize.height < 480.dp

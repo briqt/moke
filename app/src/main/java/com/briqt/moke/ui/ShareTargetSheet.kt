@@ -34,6 +34,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -53,6 +54,7 @@ import com.briqt.moke.terminal.attach.Attachments
 import com.briqt.moke.terminal.attach.knownTotalBytes
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeIcons
+import com.briqt.moke.ui.theme.MokeShapes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -127,7 +129,7 @@ private fun shareSummary(request: ShareUpload): String {
 
 @Composable
 internal fun AttachmentHint(text: String, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE) {
-    Text(text, modifier, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    Text(text, modifier, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         maxLines = maxLines, overflow = TextOverflow.Ellipsis)
 }
 
@@ -259,12 +261,13 @@ private fun ShareTargetRow(target: ShareTarget, selected: Boolean, enabled: Bool
         else -> Modifier
     }
     Row(
-        Modifier.fillMaxWidth().background(if (selected) colors.surfaceContainerHighest else colors.surface)
+        Modifier.fillMaxWidth().clip(MokeShapes.card).current(selected)
             .then(action)
-            .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+            .heightIn(min = 56.dp).padding(horizontal = RowPad, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+        RowGlyph(MokeIcons.Terminal)
+        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
             Text(
                 title, color = if (canSelect) colors.onSurface else colors.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,

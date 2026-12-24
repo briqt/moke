@@ -39,12 +39,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -66,6 +68,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalClipboard
@@ -82,11 +85,14 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.briqt.moke.R
@@ -336,11 +342,49 @@ fun FilesScreen(
                 }
     }
 
+    val actionsOf: (RemoteEntry) -> List<List<EntryAction>> = { e ->
+        fun action(icon: ImageVector, label: Int, danger: Boolean = false, run: () -> Unit) = EntryAction(icon, label, danger) { selected = null; run() }
+        listOf(
+            if (e.isDir) emptyList() else listOf(
+                action(MokeIcons.InsertDriveFile, R.string.files_action_open) { onOpenFile(e) },
+                action(MokeIcons.Download, R.string.files_download) { onDownload(e) },
+                action(MokeIcons.OpenInNew, R.string.files_open_external) {
+                    if (!sharingExternal) {
+                        sharingExternal = true
+                        scope.launch {
+                            try {
+                                val cached = onOpenExternal(e) ?: return@launch
+                                openReadOnlyExternalFile(context, cached, e.name)
+                            } finally {
+                                sharingExternal = false
+                            }
+                        }
+                    }
+                },
+            ),
+            listOfNotNull(
+                action(MokeIcons.Edit, R.string.action_rename) { renameTarget = e },
+                action(MokeIcons.ContentCopy, R.string.files_copy_path) {
+                    scope.launch {
+                        clipboard.setClipEntry(ClipData.newPlainText("Moke Terminal", e.path).toClipEntry())
+                        Toast.makeText(context, R.string.files_path_copied, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onSendToTerminal?.let { send -> action(MokeIcons.Terminal, R.string.files_send_to_terminal) { send(RemotePath.shellQuote(e.path)) } },
+            ),
+            listOf(action(MokeIcons.Delete, R.string.action_delete, danger = true) { deleteTarget = e }),
+        ).filter { it.isNotEmpty() }
+    }
+
     Scaffold(
         containerColor = ground,
         topBar = {
             if (form == FilesForm.PANEL) PanelLine(
-                listOf(state.host?.displayName.orEmpty(), if (state.path == RemotePath.ROOT) "/" else state.path.substringAfterLast('/')).filter { it.isNotBlank() }.joinToString("  ·  "),
+                buildAnnotatedString {
+                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)) { append(state.host?.displayName.orEmpty()) }
+                    val folder = if (state.path == RemotePath.ROOT) "/" else state.path.substringAfterLast('/')
+                    if (folder.isNotBlank()) { append("  "); append(dataText(folder)) }
+                },
                 Modifier.semantics { if (state.path.isNotBlank()) contentDescription = state.path },
                 actions,
             ) else TopAppBar(
@@ -402,21 +446,19 @@ fun FilesScreen(
         },
         floatingActionButton = {
             if (floating) {
-                ExtendedFloatingActionButton(
-                    text = { Text(stringResource(R.string.files_upload_here)) },
-                    icon = { Icon(MokeIcons.Upload, contentDescription = null) },
+                // 与首页添加主机同款：一屏唯一的实心按钮，墨色反白，不用阴影。
+                FloatingActionButton(
                     onClick = pickUpload,
                     shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
                     modifier = Modifier.onGloballyPositioned { uploadFabTop = it.boundsInRoot().top },
-                    // 与首页添加主机同款：一屏唯一的实心按钮，墨色反白，不用阴影。
                     containerColor = MaterialTheme.colorScheme.inverseSurface,
                     contentColor = MaterialTheme.colorScheme.inverseOnSurface,
                     elevation = FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp),
-                )
+                ) { Icon(MokeIcons.Upload, contentDescription = stringResource(R.string.files_upload_here)) }
             }
         },
     ) { padding ->
-        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+        Column(modifier = Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
             if (form != FilesForm.PANEL) {
                 EntryItem(form) { Crumbs(path = state.path, onNavigate = { onNavigate(it, origin) }) }
                 HorizontalDivider()
@@ -480,7 +522,7 @@ fun FilesScreen(
                     else -> LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = tailPadding),
+                        contentPadding = PaddingValues(bottom = if (form == FilesForm.PAGE) maxOf(tailPadding, listEnd(padding)) else 8.dp + listEnd(padding)),
                     ) {
                         if (trimmedFilter.isEmpty() && state.path != RemotePath.ROOT && state.path.isNotBlank()) {
                             item {
@@ -497,9 +539,9 @@ fun FilesScreen(
                             }
                         }
                         items(visible, key = { it.path }) { e ->
-                            EntryItem(form) {
+                            EntryItem(form) { Box {
                                 EntryRow(
-                                    icon = if (e.isDir) MokeIcons.Folder else MokeIcons.InsertDriveFile,
+                                    icon = if (e.isDir) MokeIcons.Folder else if (RemotePath.guessMime(e.name).startsWith("image/")) MokeIcons.Image else MokeIcons.InsertDriveFile,
                                     title = e.name,
                                     subtitle = if (form == FilesForm.WIDE) "" else subtitleOf(e),
                                     columns = if (form == FilesForm.WIDE) sizeOf(e) to timeOf(e) else null,
@@ -511,7 +553,10 @@ fun FilesScreen(
                                     onClick = { if (e.isDir) onNavigate(e.path, e.origin) else onOpenFile(e) },
                                     onLongClick = { selected = e },
                                 )
-                            }
+                                if (form != FilesForm.PAGE) Box(Modifier.align(Alignment.BottomStart).padding(start = 48.dp)) {
+                                    EntryMenu(selected == e, { actionsOf(e) }, onDismiss = { selected = null })
+                                }
+                            } }
                         }
                     }
                 }
@@ -520,43 +565,7 @@ fun FilesScreen(
         }
     }
 
-    selected?.let { e ->
-        EntryActions(
-            entry = e,
-            canSendToTerminal = onSendToTerminal != null,
-            sharingExternal = sharingExternal,
-            onDismiss = { selected = null },
-            onOpen = { selected = null; onOpenFile(e) },
-            onDownload = { selected = null; onDownload(e) },
-            onOpenExternal = {
-                selected = null
-                if (!sharingExternal) {
-                    sharingExternal = true
-                    scope.launch {
-                        try {
-                            val cached = onOpenExternal(e) ?: return@launch
-                            openReadOnlyExternalFile(context, cached, e.name)
-                        } finally {
-                            sharingExternal = false
-                        }
-                    }
-                }
-            },
-            onRename = { selected = null; renameTarget = e },
-            onCopyPath = {
-                selected = null
-                scope.launch {
-                    clipboard.setClipEntry(ClipData.newPlainText("Moke Terminal", e.path).toClipEntry())
-                    Toast.makeText(context, R.string.files_path_copied, Toast.LENGTH_SHORT).show()
-                }
-            },
-            onSendToTerminal = {
-                selected = null
-                onSendToTerminal?.invoke(RemotePath.shellQuote(e.path))
-            },
-            onDelete = { selected = null; deleteTarget = e },
-        )
-    }
+    if (form == FilesForm.PAGE) selected?.let { e -> EntrySheet(e, actionsOf(e), onDismiss = { selected = null }) }
 
     renameTarget?.let { target ->
         TextPrompt(
@@ -629,7 +638,7 @@ fun FilesScreen(
     if (gotoOpen) {
         TextPrompt(
             title = stringResource(R.string.files_goto),
-            label = stringResource(R.string.files_goto_hint),
+            label = stringResource(R.string.webdav_directory),
             initial = state.path,
             action = stringResource(R.string.action_go),
             invalidMessage = stringResource(R.string.files_path_invalid),
@@ -884,7 +893,7 @@ private fun Crumbs(path: String, onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(start = 18.dp, end = 12.dp, top = 4.dp, bottom = 6.dp),
+            .padding(start = 16.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RemotePath.crumbs(path).forEachIndexed { i, (label, target) ->
@@ -906,7 +915,7 @@ private fun Crumbs(path: String, onNavigate: (String) -> Unit) {
                 fontWeight = if (target == path) FontWeight.SemiBold else FontWeight.Normal,
                 modifier = Modifier
                     .clickable(enabled = target != path) { onNavigate(target) }
-                    .padding(vertical = 4.dp, horizontal = 2.dp),
+                    .padding(vertical = 12.dp, horizontal = 4.dp),
             )
         }
     }
@@ -932,8 +941,8 @@ private fun EntryRow(
             .padding(horizontal = RowSide)
             .clip(MokeShapes.card)
             .current(current)
-            .combinedClickableCompat(onClick = onClick, onLongClick = onLongClick)
-            .heightIn(min = if (columns != null) 44.dp else 52.dp)
+            .combinedClickableCompat(onClick = onClick, onLongClick = onLongClick, longLabel = stringResource(R.string.action_more))
+            .heightIn(min = if (columns != null) 48.dp else 52.dp)
             .padding(horizontal = RowPad, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -958,10 +967,10 @@ private fun EntryRow(
                 )
             }
         }
-        columns?.toList()?.forEach { text ->
+        columns?.toList()?.zip(listOf(90.dp, 120.dp))?.forEach { (text, width) ->
             Text(
                 dataText(text), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = androidx.compose.ui.text.style.TextAlign.End, maxLines = 1, modifier = Modifier.width(110.dp),
+                textAlign = androidx.compose.ui.text.style.TextAlign.End, maxLines = 1, modifier = Modifier.width(width),
             )
         }
     }
@@ -969,78 +978,50 @@ private fun EntryRow(
 
 /** 点=进入/预览，长按=操作菜单。`combinedClickable` 是 Modifier 的扩展，必须这样包一层。 */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-private fun Modifier.combinedClickableCompat(onClick: () -> Unit, onLongClick: (() -> Unit)?) =
+private fun Modifier.combinedClickableCompat(onClick: () -> Unit, onLongClick: (() -> Unit)?, longLabel: String) =
     this.then(
-        Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
+        Modifier.combinedClickable(onClick = onClick, onLongClickLabel = longLabel, onLongClick = onLongClick)
     )
+
+private class EntryAction(val icon: ImageVector, val label: Int, val danger: Boolean, val run: () -> Unit)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun EntryActions(
-    entry: RemoteEntry,
-    canSendToTerminal: Boolean,
-    sharingExternal: Boolean,
-    onDismiss: () -> Unit,
-    onOpen: () -> Unit,
-    onDownload: () -> Unit,
-    onOpenExternal: () -> Unit,
-    onRename: () -> Unit,
-    onCopyPath: () -> Unit,
-    onSendToTerminal: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    MokeSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+private fun EntrySheet(entry: RemoteEntry, actions: List<List<EntryAction>>, onDismiss: () -> Unit) {
+    MokeSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-            SheetTitle(entry.name, entry.path)
-            if (entry.permissions.isNotBlank()) {
-                Text(
-                    entry.permissions,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = MokeMono,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
-                )
+            SheetTitle(entry.name, listOf(entry.path, entry.permissions).filter { it.isNotBlank() }.joinToString("  "))
+            actions.forEach { group ->
+                Spacer(Modifier.height(8.dp))
+                group.forEach { action ->
+                    val color = if (action.danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = RowSide).clip(MokeShapes.card).clickable(onClick = action.run).heightIn(min = 48.dp).padding(horizontal = RowPad),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RowGlyph(action.icon, if (action.danger) color else MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(stringResource(action.label), Modifier.padding(start = 14.dp), style = MaterialTheme.typography.bodyLarge, color = color)
+                    }
+                }
             }
-            Spacer(Modifier.height(8.dp))
-            if (!entry.isDir) {
-                SheetAction(MokeIcons.InsertDriveFile, stringResource(R.string.files_action_open), onOpen)
-                SheetAction(MokeIcons.Download, stringResource(R.string.files_download), onDownload)
-                SheetAction(
-                    icon = MokeIcons.OpenInNew,
-                    label = stringResource(R.string.files_open_external),
-                    onClick = { if (!sharingExternal) onOpenExternal() },
-                )
-            }
-            SheetAction(MokeIcons.Edit, stringResource(R.string.action_rename), onRename)
-            SheetAction(MokeIcons.ContentCopy, stringResource(R.string.files_copy_path), onCopyPath)
-            if (canSendToTerminal) {
-                SheetAction(MokeIcons.Terminal, stringResource(R.string.files_send_to_terminal), onSendToTerminal)
-            }
-            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-            SheetAction(
-                icon = MokeIcons.Delete,
-                label = stringResource(R.string.action_delete),
-                onClick = onDelete,
-                tint = MaterialTheme.colorScheme.error,
-            )
         }
     }
 }
 
 @Composable
-private fun SheetAction(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    onClick: () -> Unit,
-    tint: Color = MaterialTheme.colorScheme.onSurface,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = tint, modifier = Modifier.padding(start = 16.dp))
+private fun EntryMenu(open: Boolean, actions: () -> List<List<EntryAction>>, onDismiss: () -> Unit) {
+    MokeDropdownMenu(expanded = open, onDismissRequest = onDismiss) {
+        if (open) actions().forEachIndexed { index, group ->
+            if (index > 0) MenuGap()
+            group.forEach { action ->
+                val color = if (action.danger) MaterialTheme.colorScheme.error else Color.Unspecified
+                DropdownMenuItem(
+                    text = { Text(stringResource(action.label), color = color) },
+                    leadingIcon = { Icon(action.icon, contentDescription = null, Modifier.size(20.dp), tint = if (action.danger) color else LocalContentColor.current) },
+                    onClick = action.run,
+                )
+            }
+        }
     }
 }
 
@@ -1086,27 +1067,17 @@ private fun TransferBar(
                         else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (onDismiss != null) {
-                        IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                        IconButton(onClick = onDismiss) {
                             Icon(
                                 MokeIcons.Close,
-                                contentDescription = stringResource(R.string.action_close),
+                                contentDescription = stringResource(R.string.action_close) + " " + task.name,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(16.dp),
                             )
                         }
                     }
                 }
-                val fraction = task.fraction
-                if (task.active) {
-                    if (fraction != null) {
-                        LinearProgressIndicator(
-                            progress = { fraction },
-                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
-                        )
-                    } else {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp))
-                    }
-                }
+                TransferProgress(task, Modifier.padding(top = 6.dp, bottom = 4.dp))
             }
         }
     }
@@ -1153,17 +1124,18 @@ private fun TransferQueueSheet(
                         // Beside large buttons nothing would be left of the name.
                         val below = largeText()
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            RowGlyph(if (t.direction == com.briqt.moke.terminal.sftp.TransferDirection.UPLOAD) MokeIcons.Upload else MokeIcons.Download)
                             Text(
                                 t.name,
                                 style = MaterialTheme.typography.bodyMedium,
                                 maxLines = if (below) 2 else 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).padding(start = 14.dp),
                             )
                             if (!below) actions()
                         }
                         Text(
-                            buildString {
+                            dataText(buildString {
                                 append(t.hostLabel)
                                 append(" · ")
                                 append(RemotePath.formatSize(t.done))
@@ -1173,23 +1145,39 @@ private fun TransferQueueSheet(
                                 }
                                 append(" · ")
                                 append(stateLabel(t))
-                            },
+                            }),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 34.dp),
                         )
+                        TransferProgress(t, Modifier.padding(start = 34.dp, top = 6.dp))
                         if (t.error.isNotBlank()) {
                             Text(
                                 t.error,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(start = 34.dp),
                             )
                         }
                         if (below) FlowRow(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) { actions() }
                     }
-                    HorizontalDivider()
                 }
             }
         }
+    }
+}
+
+/** Moves while the transfer does; one that stopped shows how far it got. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun TransferProgress(task: TransferTask, modifier: Modifier) {
+    val fraction = task.fraction
+    val bar = modifier.fillMaxWidth()
+    when {
+        task.active && fraction != null -> LinearWavyProgressIndicator(progress = { fraction }, modifier = bar)
+        task.active -> LinearWavyProgressIndicator(modifier = bar)
+        task.state == TransferState.FAILED && fraction != null && fraction > 0f ->
+            LinearProgressIndicator(progress = { fraction }, modifier = bar, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

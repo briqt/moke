@@ -278,7 +278,7 @@
     <string name="files_sort_time">Sortuj wg czasu</string>
     <string name="files_sort_size">Sortuj wg rozmiaru</string>
     <string name="files_refresh">Odśwież</string>
-    <string name="files_goto">Przejdź do ścieżki…</string>
+    <string name="files_goto">Przejdź do ścieżki</string>
     <string name="files_goto_hint">/var/log</string>
     <string name="files_from_terminal">Bieżący katalog terminala</string>
     <string name="files_upload_here">Prześlij tutaj</string>

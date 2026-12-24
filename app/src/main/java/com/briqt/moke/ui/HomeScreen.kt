@@ -1,8 +1,8 @@
 package com.briqt.moke.ui
 
 import androidx.compose.foundation.layout.height
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.platform.LocalWindowInfo
 
 import android.app.Activity
 import android.os.Build
@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.only
@@ -229,8 +228,6 @@ fun HomeScreen(
     val endedCount = sessions.map { s -> key(s.id) { s.alive.collectAsState().value } }.count { !it }
     var confirmClearEnded by remember { mutableStateOf(false) }
 
-    // Alone in a wide window a list has all of it; its rows are too short to be read across.
-    val widest = if (!bar) Dp.Infinity else MokeDimens.contentMaxWidth
     val ground = if (panes) MaterialTheme.extra.ground else MaterialTheme.colorScheme.background
     val navTabs = navEntries(sessions.size, updateInfo)
     Scaffold(
@@ -321,8 +318,8 @@ fun HomeScreen(
             label = "homeTab",
         ) { currentTab ->
             when (currentTab) {
-                HomeTab.Connections -> ConnectionsContent(padding, (hostsState as? ListState.Ready)?.items ?: hosts, hostGroupOrder, hostCollapsedGroups, onToggleHostGroupCollapse, onReorderHostGroups, onReorderHosts, onEditHost, onOpenHostFiles, onDuplicateHost, { pendingDeleteHost = it }, connect, networks, networkLive, hostsState, networkState, keys, keyState, onRetryReads, addHostFabTop.takeIf { showAddHostFab }, sessions, shown.takeIf { place != Place.WHOLE }, widest)
-                HomeTab.Sessions -> SessionsContent(padding, sessions, sessionGroupBy, sessionSortBy, onSessionSortBy, sessionGroupOrder, sessionCollapsedGroups, onToggleSessionGroupCollapse, onReorderSessionGroups, onOpenSession, onOpenSessionFiles, closeRequest, onDuplicateSession, onReorderSessions, shown.sessionId.takeIf { place != Place.WHOLE }, widest)
+                HomeTab.Connections -> ConnectionsContent(padding, (hostsState as? ListState.Ready)?.items ?: hosts, hostGroupOrder, hostCollapsedGroups, onToggleHostGroupCollapse, onReorderHostGroups, onReorderHosts, onEditHost, onOpenHostFiles, onDuplicateHost, { pendingDeleteHost = it }, connect, networks, networkLive, hostsState, networkState, keys, keyState, onRetryReads, addHostFabTop.takeIf { showAddHostFab }, sessions, shown.takeIf { place != Place.WHOLE })
+                HomeTab.Sessions -> SessionsContent(padding, sessions, sessionGroupBy, sessionSortBy, onSessionSortBy, sessionGroupOrder, sessionCollapsedGroups, onToggleSessionGroupCollapse, onReorderSessionGroups, onOpenSession, onOpenSessionFiles, closeRequest, onDuplicateSession, onReorderSessions, shown.sessionId.takeIf { place != Place.WHOLE })
                 HomeTab.Settings -> SettingsMenuContent(
                     padding, keyboardMode, updateInfo, onOpenAppearance, onOpenTerminalSettings, onOpenAbout,
                     networks, networkLive, onOpenNetworks, networkState, keys, keyState, onOpenKeys, onOpenSync, syncSubtitle,
@@ -470,7 +467,6 @@ private fun ConnectionsContent(
     sessions: List<TermSession>,
     /** The page beside the list, whose host is marked. */
     beside: Screen?,
-    widest: Dp,
 ) {
     // Its dot says that something is open there.
     val online = sessions.filter { key(it.id) { it.alive.collectAsState().value } }.map { it.host.id }.toSet()
@@ -546,65 +542,35 @@ private fun ConnectionsContent(
     val fabOverlap = fabTop?.let { top ->
         with(density) { (listBottom - top).coerceAtLeast(0f).toDp() }
     } ?: 0.dp
-    val listPadding = PaddingValues(top = 4.dp, bottom = 12.dp + fabOverlap)
     // 长按主机后原地松手弹出的菜单（与行尾 ⋮ 同一个）：状态提到列表这层，因为长按由重排列表判定。
     var menuFor by remember { mutableStateOf<String?>(null) }
-    val listModifier = Modifier.fillMaxSize().onGloballyPositioned { listBottom = it.boundsInRoot().bottom }
-
-    Column(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = RowSide)) {
-        if (!projection.grouped) {
-            // 一台主机都没设分组 → 退化成无分组头的平铺列表，仍可长按拖动重排。
-            ReorderableColumn(
-                items = hosts,
-                key = { it.id },
-                onReorder = onReorderHosts,
-                modifier = listModifier,
-                contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp + fabOverlap),
-                spacing = 0.dp,
-                onItemHold = { menuFor = it.id },
-            ) { host, dragging, handle ->
-                CenteredItem(maxWidth = widest) {
-                    HostCard(host, { onConnect(host) }, { onEdit(host) }, { onFiles(host) }, { onDuplicate(host) }, { onDelete(host) }, dragHandle = handle, dragging = dragging, routeBadge = routeBadge(host), online = host.id in online, current = host.id == marked,
-                        menuOpen = menuFor == host.id, onMenu = { menuFor = if (it) host.id else null })
-                }
-            }
-        } else {
-            val groups = projection.groups(hosts)
-            GroupedReorderableList(
-                groups = groups,
-                itemKey = { it.id },
-                collapsed = collapsed,
-                onReorderGroups = onReorderGroups,
-                onReorderItems = { groupKey, newItems ->
-                    val byId = hosts.associateBy { it.id }
-                    val order = projection.dragOrder(hosts.map { it.id }, groupKey, newItems.map { it.id })
-                    onReorderHosts(order.map { byId.getValue(it) })
-                },
-                modifier = listModifier,
-                contentPadding = listPadding,
-                spacing = 0.dp,
-                onItemHold = { menuFor = it.id },
-                header = { group, dragging, handle ->
-                    val key = group.key
-                    CenteredItem(maxWidth = widest) {
-                        GroupHeaderRow(
-                            name = group.label.ifBlank { stringResource(R.string.ungrouped) },
-                            count = group.items.size,
-                            collapsed = key in collapsed,
-                            onToggle = { onToggleCollapse(key) },
-                            dragHandle = handle,
-                            dragging = dragging,
-                        )
-                    }
-                },
-            ) { host, dragging, handle ->
-                // 已按项目分组，分组头展示组名 → 卡片副标题尾部不再重复。
-                CenteredItem(maxWidth = widest) {
-                    HostCard(host, { onConnect(host) }, { onEdit(host) }, { onFiles(host) }, { onDuplicate(host) }, { onDelete(host) }, showGroup = false, dragHandle = handle, dragging = dragging, routeBadge = routeBadge(host), online = host.id in online, current = host.id == marked,
-                        menuOpen = menuFor == host.id, onMenu = { menuFor = if (it) host.id else null })
-                }
-            }
-        }
+    ReorderableGroups(
+        // 一台主机都没设分组 → 没有组头的平铺列表，仍可长按拖动重排。
+        groups = projection.groups(hosts),
+        itemKey = { it.id },
+        collapsed = if (projection.grouped) collapsed else emptySet(),
+        onReorderGroups = onReorderGroups,
+        onReorderItems = { groupKey, newItems ->
+            val byId = hosts.associateBy { it.id }
+            onReorderHosts(projection.dragOrder(hosts.map { it.id }, groupKey, newItems.map { it.id }).map { byId.getValue(it) })
+        },
+        modifier = Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()).onGloballyPositioned { listBottom = it.boundsInRoot().bottom },
+        contentPadding = PaddingValues(start = RowSide, end = RowSide, top = 4.dp, bottom = 12.dp + maxOf(listEnd(padding), fabOverlap)),
+        onItemHold = { menuFor = it.id },
+        header = if (projection.grouped) { group, dragging, handle ->
+            GroupHeaderRow(
+                name = group.label.ifBlank { stringResource(R.string.ungrouped) },
+                count = group.items.size,
+                collapsed = group.key in collapsed,
+                onToggle = { onToggleCollapse(group.key) },
+                dragHandle = handle,
+                dragging = dragging,
+            )
+        } else null,
+    ) { host, dragging, handle ->
+        // 已按项目分组，分组头展示组名 → 卡片副标题尾部不再重复。
+        HostCard(host, { onConnect(host) }, { onEdit(host) }, { onFiles(host) }, { onDuplicate(host) }, { onDelete(host) }, showGroup = !projection.grouped, dragHandle = handle, dragging = dragging, routeBadge = routeBadge(host), online = host.id in online, current = host.id == marked,
+            menuOpen = menuFor == host.id, onMenu = { menuFor = if (it) host.id else null })
     }
 }
 
@@ -881,7 +847,6 @@ private fun SessionsContent(
     onDuplicate: (String) -> Unit,
     onReorder: (List<String>) -> Unit,
     marked: String?,
-    widest: Dp = MokeDimens.contentMaxWidth,
 ) {
     if (sessions.isEmpty()) {
         EmptyState(
@@ -920,59 +885,36 @@ private fun SessionsContent(
         }
     }
 
-    val card: @Composable (TermSession, Boolean, Modifier) -> Unit = { ts, dragging, handle ->
-        CenteredItem(maxWidth = widest) {
-            SessionCard(
-                ts, onOpen = { onOpen(ts.id) }, onOpenFiles = { onOpenFiles(ts) }, onClose = { onClose(ts.id) },
-                onDuplicate = { onDuplicate(ts.id) }, onTitle = { editingTitleId = ts.id },
-                menuOpen = menuFor == ts.id, onMenu = { menuFor = if (it) ts.id else null },
-                dragHandle = handle, dragging = dragging, current = ts.id == marked,
+    ReorderableGroups(
+        groups = groups,
+        itemKey = { it.id },
+        collapsed = if (projection.grouped) collapsed else emptySet(),
+        onReorderGroups = onReorderGroups,
+        onReorderItems = { groupKey, newItems ->
+            val ids = sessions.map { it.id }
+            val order = projection.dragOrder(ids, groupKey, newItems.map { it.id })
+            commitOrder(order, projection.dragBase.map { ids[it.toInt()] })
+        },
+        modifier = Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()),
+        contentPadding = PaddingValues(start = RowSide, end = RowSide, top = 4.dp, bottom = 12.dp + listEnd(padding)),
+        onItemHold = { menuFor = it.id },
+        header = if (projection.grouped) { group, dragging, handle ->
+            GroupHeaderRow(
+                name = group.label.ifBlank { stringResource(R.string.ungrouped) },
+                count = group.items.size,
+                collapsed = group.key in collapsed,
+                onToggle = { onToggleCollapse(group.key) },
+                dragHandle = handle,
+                dragging = dragging,
             )
-        }
-    }
-
-    Column(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = RowSide)) {
-        if (!projection.grouped) {
-            val ordered = groups.single().items
-            ReorderableColumn(
-                items = ordered,
-                key = { it.id },
-                onReorder = { list -> commitOrder(list.map { it.id }, ordered.map { it.id }) },
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp),
-                spacing = 0.dp,
-                onItemHold = { menuFor = it.id },
-            ) { ts, dragging, handle -> card(ts, dragging, handle) }
-        } else {
-            GroupedReorderableList(
-                groups = groups,
-                itemKey = { it.id },
-                collapsed = collapsed,
-                onReorderGroups = onReorderGroups,
-                onReorderItems = { groupKey, newItems ->
-                    val ids = sessions.map { it.id }
-                    val order = projection.dragOrder(ids, groupKey, newItems.map { it.id })
-                    commitOrder(order, projection.dragBase.map { ids[it.toInt()] })
-                },
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp),
-                spacing = 0.dp,
-                onItemHold = { menuFor = it.id },
-                header = { group, dragging, handle ->
-                    val key = group.key
-                    CenteredItem(maxWidth = widest) {
-                        GroupHeaderRow(
-                            name = group.label.ifBlank { stringResource(R.string.ungrouped) },
-                            count = group.items.size,
-                            collapsed = key in collapsed,
-                            onToggle = { onToggleCollapse(key) },
-                            dragHandle = handle,
-                            dragging = dragging,
-                        )
-                    }
-                },
-            ) { ts, dragging, handle -> card(ts, dragging, handle) }
-        }
+        } else null,
+    ) { ts, dragging, handle ->
+        SessionCard(
+            ts, onOpen = { onOpen(ts.id) }, onOpenFiles = { onOpenFiles(ts) }, onClose = { onClose(ts.id) },
+            onDuplicate = { onDuplicate(ts.id) }, onTitle = { editingTitleId = ts.id },
+            menuOpen = menuFor == ts.id, onMenu = { menuFor = if (it) ts.id else null },
+            dragHandle = handle, dragging = dragging, current = ts.id == marked,
+        )
     }
     sessions.firstOrNull { it.id == editingTitleId }?.let { session ->
         key(session.id) {

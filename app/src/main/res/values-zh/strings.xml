@@ -23,7 +23,7 @@
     <!-- 连接 / 主机列表 -->
     <string name="add_host">添加主机</string>
     <string name="empty_hosts_title">暂无主机</string>
-    <string name="empty_hosts_hint">点按右下角的 + 添加主机</string>
+    <string name="empty_hosts_hint">点按 + 添加主机</string>
     <string name="ungrouped">未分组</string>
     <string name="group_collapse">折叠分组</string>
     <string name="group_expand">展开分组</string>
@@ -299,7 +299,7 @@
     <string name="files_sort_time">按时间排序</string>
     <string name="files_sort_size">按大小排序</string>
     <string name="files_refresh">刷新</string>
-    <string name="files_goto">跳转到路径…</string>
+    <string name="files_goto">跳转到路径</string>
     <string name="files_goto_hint">/var/log</string>
     <string name="files_from_terminal">回到终端当前目录</string>
     <string name="files_upload_here">上传到此目录</string>

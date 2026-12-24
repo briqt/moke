@@ -66,6 +66,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -113,7 +114,7 @@ internal fun <T> PanelTabs(labels: List<Triple<T, String, Int>>, selected: T, on
 
 /** What the panel is about, and what can be done with all of it. */
 @Composable
-internal fun PanelLine(label: String, modifier: Modifier = Modifier, actions: @Composable RowScope.() -> Unit = {}) {
+internal fun PanelLine(label: AnnotatedString, modifier: Modifier = Modifier, actions: @Composable RowScope.() -> Unit = {}) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 20.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
             label, modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,

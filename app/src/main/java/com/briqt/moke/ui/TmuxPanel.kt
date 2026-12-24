@@ -181,7 +181,7 @@ internal fun TmuxSessionSheet(
     val list: @Composable ColumnScope.() -> Unit = {
             LazyColumn(
                 modifier = Modifier.fillMaxWidth().weight(1f, fill = !sheet),
-                contentPadding = PaddingValues(bottom = 8.dp),
+                contentPadding = PaddingValues(bottom = if (sheet) 8.dp else 8.dp + listEnd()),
             ) {
                 if (openFailed || state.message != null) {
                     item("message") {
@@ -256,9 +256,15 @@ internal fun TmuxSessionSheet(
     if (!sheet) {
         LaunchedEffect(onPresented) { onPresented?.invoke() }
         Column(Modifier.fillMaxSize()) {
-            PanelLine(hostLabel, Modifier.semantics { contentDescription = targetDescription }) { refreshAction() }
+            val low = lowWindow()
+            PanelLine(androidx.compose.ui.text.AnnotatedString(hostLabel), Modifier.semantics { contentDescription = targetDescription }) {
+                if (low) IconButton(onClick = { creating = true }, enabled = canCreateTmuxFromEndNotice(state) && !opening) {
+                    Icon(MokeIcons.Add, contentDescription = stringResource(R.string.tmux_new))
+                }
+                refreshAction()
+            }
             Column(Modifier.weight(1f).padding(horizontal = RowSide)) { list() }
-            PanelFoot { foot() }
+            if (!low) PanelFoot { foot() }
         }
     } else {
         // confirmValueChange 是面板状态的记忆键：lambda 只能读 State，不能捕获会变的普通值——
@@ -362,13 +368,16 @@ private fun TmuxSessionRow(
     var menuTarget by remember { mutableStateOf<TmuxRowTarget?>(null) }
     val openLabel = stringResource(if (current) R.string.tmux_return else R.string.tmux_attach)
     val workingDescription = stringResource(R.string.action_working)
-    Row(Modifier.fillMaxWidth().clip(MokeShapes.card).current(current).padding(start = RowPad), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().clip(MokeShapes.card).current(current)
+            .clickable(enabled = enabled, onClickLabel = openLabel, onClick = onOpen)
+            .semantics { if (loading) stateDescription = workingDescription }
+            .padding(start = RowPad),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         RowGlyph(MokeIcons.Dashboard)
         Column(
-            Modifier.weight(1f).heightIn(min = 56.dp)
-                .clickable(enabled = enabled, onClickLabel = openLabel, onClick = onOpen)
-                .semantics { if (loading) stateDescription = workingDescription }
-                .padding(vertical = 6.dp, horizontal = 14.dp),
+            Modifier.weight(1f).heightIn(min = 56.dp).padding(vertical = 6.dp, horizontal = 14.dp),
             verticalArrangement = Arrangement.Center,
         ) {
             Text(

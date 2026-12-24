@@ -266,7 +266,7 @@
     <string name="files_sort_time">Zamana göre sırala</string>
     <string name="files_sort_size">Boyuta göre sırala</string>
     <string name="files_refresh">Yenile</string>
-    <string name="files_goto">Yola git…</string>
+    <string name="files_goto">Yola git</string>
     <string name="files_goto_hint">/var/log</string>
     <string name="files_from_terminal">Terminalin geçerli klasörü</string>
     <string name="files_upload_here">Buraya yükle</string>

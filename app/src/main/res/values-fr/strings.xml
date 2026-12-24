@@ -272,7 +272,7 @@
     <string name="files_sort_time">Trier par date</string>
     <string name="files_sort_size">Trier par taille</string>
     <string name="files_refresh">Actualiser</string>
-    <string name="files_goto">Aller au chemin…</string>
+    <string name="files_goto">Aller au chemin</string>
     <string name="files_goto_hint">/var/log</string>
     <string name="files_from_terminal">Dossier actuel du terminal</string>
     <string name="files_upload_here">Téléverser ici</string>

@@ -260,7 +260,7 @@
     <string name="files_sort_time">Urutkan menurut waktu</string>
     <string name="files_sort_size">Urutkan menurut ukuran</string>
     <string name="files_refresh">Muat ulang</string>
-    <string name="files_goto">Buka jalur…</string>
+    <string name="files_goto">Buka jalur</string>
     <string name="files_goto_hint">/var/log</string>
     <string name="files_from_terminal">Folder terminal saat ini</string>
     <string name="files_upload_here">Unggah ke sini</string>
