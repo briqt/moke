@@ -1202,6 +1202,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
     hostKeyChange?.let { req ->
         HostKeyChangedDialog(
             request = req,
+            targetLabel = hostKeyTargetLabel(req.target, networks),
             onClear = { vm.clearChangedFingerprint(req) },
             onCancel = { vm.dismissHostKeyChange(req) },
         )
@@ -1256,6 +1257,7 @@ private fun HostKeyConfirmDialog(
 @Composable
 private fun HostKeyChangedDialog(
     request: HostKeyChangePrompt.Request,
+    targetLabel: HostKeyTargetLabel,
     onClear: () -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -1265,9 +1267,12 @@ private fun HostKeyChangedDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(
-                    stringResource(R.string.hostkey_changed_detail, request.target.substringAfterLast('/')),
+                    stringResource(R.string.hostkey_changed_detail, targetLabel.address),
                     style = MaterialTheme.typography.bodyMedium,
                 )
+                targetLabel.networkName?.let { networkName ->
+                    Text(networkName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 Text(
                     stringResource(R.string.hostkey_changed_saved),
                     style = MaterialTheme.typography.bodySmall,

@@ -130,7 +130,7 @@
     <string name="sync_result_none">Restore failed</string>
     <string name="sync_result_line_partial">%1$s: partly done; %2$s</string>
     <string name="sync_result_line_skipped">%1$s: not written; %2$s</string>
-    <string name="sync_result_line_failed">%1$s: could not be written</string>
+    <string name="sync_result_line_failed">%1$s: not fully restored</string>
     <string name="sync_reason_stale">the configuration of this device changed after the preview</string>
     <string name="sync_reason_dependency">a jump host, network or key it relies on is not available, or differs from the one in the backup</string>
     <string name="sync_reason_capacity">the Tailscale network limit was reached</string>

@@ -124,7 +124,7 @@
     <string name="sync_result_none">恢复失败</string>
     <string name="sync_result_line_partial">%1$s：部分完成，%2$s</string>
     <string name="sync_result_line_skipped">%1$s：未写入，%2$s</string>
-    <string name="sync_result_line_failed">%1$s：写入失败</string>
+    <string name="sync_result_line_failed">%1$s：未能完整恢复</string>
     <string name="sync_reason_stale">预览后本机配置已变化</string>
     <string name="sync_reason_dependency">所用的跳板机、网络或密钥不可用，或与备份中的不同</string>
     <string name="sync_reason_capacity">已达 Tailscale 网络数量上限</string>
