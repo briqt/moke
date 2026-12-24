@@ -1753,6 +1753,19 @@ class KernelScrollTest {
                 settled()
                 assertEquals(List(5) { "65;2;${there}M" }, heard(finger) { finger.through(shut, row, -5, 0) })
             }
+            // A tap brings the keyboard, and a swipe right after it and near it is no second tap.
+            height(20)
+            settled()
+            val before = keyboards
+            assertEquals(listOf("0;2;7M", "0;2;7m") + List(5) { "64;2;7M" }, heard(finger) {
+                finger.at(MotionEvent.ACTION_DOWN, 7.0)
+                finger.refresh()
+                finger.at(MotionEvent.ACTION_UP, 7.0)
+                repeat(4) { finger.refresh() }
+                finger.through(shut, 7.0, 5, 0)
+            })
+            assertEquals(before + 1, keyboards)
+            keyboards = 0
             // A tap is none any more, and a finger that rested for long still scrolls.
             height(20)
             settled()

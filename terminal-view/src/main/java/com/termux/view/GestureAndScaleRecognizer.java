@@ -28,9 +28,9 @@ final class GestureAndScaleRecognizer {
     private final ScaleGestureDetector scale;
     private final Listener listener;
     private long downTime = -1, tapDownTime = -1;
-    private float pendingX, pendingY, downX, downY, lastX, lastY;
+    private float pendingX, pendingY, downX, downY;
     private final int tapSlopSquared;
-    private boolean tapEligible, stoppedFling;
+    private boolean tapEligible, stoppedFling, secondTap;
 
     GestureAndScaleRecognizer(Context context, Listener target) {
         listener = target;
@@ -76,6 +76,7 @@ final class GestureAndScaleRecognizer {
             }
             @Override public boolean onDoubleTap(MotionEvent e) {
                 tapDownTime = -1;
+                secondTap = true;
                 return listener.onDoubleTap(e);
             }
             @Override public boolean onDoubleTapEvent(MotionEvent e) { return true; }
@@ -91,10 +92,9 @@ final class GestureAndScaleRecognizer {
 
     void onTouchEvent(MotionEvent event) {
         int action = event.getActionMasked();
-        lastX = event.getX();
-        lastY = event.getY();
         if (action == MotionEvent.ACTION_DOWN) {
             downTime = event.getDownTime();
+            secondTap = false;
             pendingX = pendingY = 0;
             downX = event.getX();
             downY = event.getY();
@@ -107,6 +107,8 @@ final class GestureAndScaleRecognizer {
                 && tapEligible && isDrag(event)) {
             tapEligible = false;
             tapDownTime = -1;
+            // The detector keeps a second touch to itself that comes soon after a tap, also when it is a drag.
+            if (secondTap && owner == Owner.PENDING) beginDrag();
         } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
             tapEligible = false;
             if (owner != Owner.CONSUMED && owner != Owner.SELECTION) owner = Owner.SCALE;
@@ -151,14 +153,16 @@ final class GestureAndScaleRecognizer {
         tapDownTime = -1;
         if (owner == Owner.SCROLL || !tapEligible) return;
         tapEligible = false;
-        // Begin again without a long press, which would end the drag also where nobody wants it any more.
+        beginDrag();
+    }
+
+    /** Has the detector take the touch that is under way for a new one, without the long press that would end a drag. */
+    private void beginDrag() {
         cancelDetector();
         gestures.setIsLongpressEnabled(false);
-        MotionEvent down = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_DOWN, lastX, lastY, 0);
+        MotionEvent down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, downX, downY, 0);
         gestures.onTouchEvent(down);
         down.recycle();
-        pendingX = downX - lastX;
-        pendingY = downY - lastY;
     }
     boolean isDragging() { return owner == Owner.SCROLL; }
 
