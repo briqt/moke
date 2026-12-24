@@ -70,8 +70,8 @@ internal fun FieldGroup(modifier: Modifier = Modifier, content: @Composable Colu
 private fun fieldShape(hasNote: Boolean): Shape = when {
     !LocalGrouped.current -> MokeShapes.card
     // The note under it ends the block that can be seen.
-    hasNote -> RoundedCornerShape(3.dp, 3.dp, 12.dp, 12.dp)
-    else -> RoundedCornerShape(3.dp)
+    hasNote -> RoundedCornerShape(4.dp, 4.dp, 12.dp, 12.dp)
+    else -> MokeShapes.xs
 }
 
 @Composable

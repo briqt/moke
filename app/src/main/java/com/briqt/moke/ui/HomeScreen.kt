@@ -270,7 +270,7 @@ fun HomeScreen(
                         colors = ShortNavigationBarItemDefaults.colors().copy(
                             selectedIconColor = MaterialTheme.colorScheme.onSurface,
                             selectedTextColorTopIconPosition = MaterialTheme.colorScheme.onSurface,
-                            selectedIndicatorColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            selectedIndicatorColor = MaterialTheme.colorScheme.secondaryContainer,
                         ),
                     )
                 }

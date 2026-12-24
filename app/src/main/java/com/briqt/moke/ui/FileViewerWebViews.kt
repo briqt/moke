@@ -313,7 +313,7 @@ internal fun resolveViewerCodePalette(schemeId: String?): ViewerCodePalette? {
 
 /** The page a document lies on. */
 internal data class ViewerGround(val dark: Boolean, private val colors: Map<String, String>) {
-    val background: Int get() = colors["bg"]?.let(::parseArgbHex) ?: if (dark) 0xFF111111.toInt() else 0xFFF7F7F7.toInt()
+    val background: Int get() = colors["bg"]?.let(::parseArgbHex) ?: if (dark) 0xFF111111.toInt() else 0xFFF2F2F2.toInt()
     val backgroundHex: String get() = String.format(Locale.US, "#%06X", background and 0xFFFFFF)
     fun toJson(): JSONObject = JSONObject(colors)
 }
