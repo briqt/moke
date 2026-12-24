@@ -66,7 +66,7 @@ fun AboutScreen(
     crashReportCount: Int = 0,
     onOpenDiagnostics: () -> Unit = {},
     onOpenLicenses: () -> Unit = {},
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -96,11 +96,7 @@ fun AboutScreen(
         topBar = {
             TopAppBar(
                 title = { TopBarTitle(stringResource(R.string.about_title)) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(MokeIcons.ArrowBack, contentDescription = stringResource(R.string.action_back))
-                    }
-                },
+                navigationIcon = { BackButton(onBack) },
                 expandedHeight = MokeDimens.topBarHeight,
                 colors = mokeTopBarColors(),
             )

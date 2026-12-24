@@ -24,6 +24,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.material3.Badge
@@ -53,7 +54,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.DpOffset
-import com.briqt.moke.ui.theme.mokeFieldBorderColor
 import com.briqt.moke.ui.theme.mokeMenuBorder
 import com.briqt.moke.ui.theme.mokeSwitchColors
 import androidx.compose.foundation.layout.height
@@ -563,6 +563,8 @@ fun cardBorder(): BorderStroke = BorderStroke(1.dp, MaterialTheme.colorScheme.ou
 fun CountBadge(text: String, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
+            // Clear of the drawing under it.
+            .offset(x = 5.dp, y = (-3).dp)
             .heightIn(min = 16.dp)
             .widthIn(min = 16.dp)
             .background(MaterialTheme.colorScheme.secondaryContainer, MokeShapes.seal)
@@ -578,6 +580,12 @@ fun CountBadge(text: String, modifier: Modifier = Modifier) {
             fontFamily = MokeMono,
         )
     }
+}
+
+/** Leads back, where there is something to go back to. */
+@Composable
+internal fun BackButton(onBack: (() -> Unit)?) {
+    if (onBack != null) IconButton(onClick = onBack) { Icon(MokeIcons.ArrowBack, contentDescription = stringResource(R.string.action_back)) }
 }
 
 /** A page's title in its top bar: one line, and a stop for a screen reader's navigation by headings. */
@@ -819,10 +827,10 @@ fun SliderSettingRow(
                 onValueChange = onValue,
                 valueRange = valueRange,
                 steps = steps,
-                // 墨色滑块：滑钮是正文墨，已走过的轨道退一档，刻度点不画（字号有 30 多档，点会连成一串）。
+                // 墨色滑块：滑钮与已走过的轨道是正文墨，刻度点不画（字号有 30 多档，点会连成一串）。
                 colors = androidx.compose.material3.SliderDefaults.colors(
                     thumbColor = MaterialTheme.colorScheme.onSurface,
-                    activeTrackColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    activeTrackColor = MaterialTheme.colorScheme.onSurface,
                     inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     activeTickColor = androidx.compose.ui.graphics.Color.Transparent,
                     inactiveTickColor = androidx.compose.ui.graphics.Color.Transparent,

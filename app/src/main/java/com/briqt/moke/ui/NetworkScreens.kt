@@ -141,10 +141,10 @@ fun openLoginPage(context: Context, url: String): Boolean {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SubPageTopBar(title: String, onBack: () -> Unit) {
+private fun SubPageTopBar(title: String, onBack: (() -> Unit)?) {
     TopAppBar(
         title = { TopBarTitle(title) },
-        navigationIcon = { IconButton(onClick = onBack) { Icon(MokeIcons.ArrowBack, contentDescription = stringResource(R.string.action_back)) } },
+        navigationIcon = { BackButton(onBack) },
         expandedHeight = MokeDimens.topBarHeight,
         colors = mokeTopBarColors(),
     )
@@ -158,7 +158,7 @@ fun NetworksScreen(
     onWatch: (Boolean) -> Unit,
     onAdd: (NetworkKind) -> Unit,
     onOpen: (NetworkSummary) -> Unit,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
     networkState: ListState<NetworkSummary> = ListState.Ready(networks),
     onRetry: () -> Unit = {},
 ) {

@@ -152,7 +152,6 @@
     <string name="field_password">密码</string>
     <string name="auth_key">私钥</string>
     <string name="field_private_key">私钥</string>
-    <string name="label_protocol">协议</string>
     <string name="field_jump_host">跳板机</string>
     <string name="jump_none">不使用</string>
     <string name="mosh_jump_hint">跳板机仅用于启动 mosh，之后本机直接与此主机通信。本机无法直接访问此主机时，请改用 SSH。</string>
@@ -784,8 +783,6 @@
     <string name="telnet_backspace_del_desc">发送 0x7F · 适合多数系统与设备</string>
     <string name="telnet_backspace_ctrl_h">Ctrl+H（^H）</string>
     <string name="telnet_backspace_ctrl_h_desc">发送 0x08 · 适合较旧的交换机和串口设备</string>
-    <string name="host_section_target">基本与路由</string>
-    <string name="host_section_auth">身份与会话</string>
     <!-- 终端附件：粘贴或分享文件上传 -->
     <string name="attach_menu">上传附件</string>
     <string name="attach_images">选择图片</string>
@@ -851,4 +848,7 @@
     <string name="tone_hills">远山</string>
     <string name="tone_dusk">暮色</string>
     <string name="tone_wallpaper">跟随壁纸</string>
+    <string name="host_section_connection">连接</string>
+    <string name="host_section_name">名称与分组</string>
+    <string name="host_section_route">网络与跳板机</string>
 </resources>

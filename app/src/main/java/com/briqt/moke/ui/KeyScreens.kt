@@ -101,7 +101,7 @@ fun KeysScreen(
     onOpen: (KeySummary) -> Unit,
     onDelete: suspend (KeySummary) -> StoreResult<Unit>,
     onRetry: () -> Unit,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -115,11 +115,7 @@ fun KeysScreen(
         topBar = {
             TopAppBar(
                 title = { TopBarTitle(stringResource(R.string.menu_keys)) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(MokeIcons.ArrowBack, contentDescription = stringResource(R.string.action_back))
-                    }
-                },
+                navigationIcon = { BackButton(onBack) },
                 actions = {
                     if (keyState is ListState.Ready) {
                         Box {

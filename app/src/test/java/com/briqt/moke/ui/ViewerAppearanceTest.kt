@@ -85,7 +85,7 @@ class ViewerAppearanceTest {
     @Test
     fun `buildAppearanceJson serializes font ids and null or curated palette`() {
         val defaultJson = buildAppearanceJson(
-            darkTheme = true,
+            ground = ViewerGround(true, mapOf("bg" to "#111111")),
             primaryFontId = "",
             fallbackFontId = "",
             schemeId = TerminalThemes.DEFAULT_ID,
@@ -96,7 +96,7 @@ class ViewerAppearanceTest {
         assertTrue(defaultJson.isNull("palette"))
 
         val tokyoJson = buildAppearanceJson(
-            darkTheme = false,
+            ground = ViewerGround(false, mapOf("bg" to "#F7F7F7")),
             primaryFontId = "fira_code",
             fallbackFontId = "maple_mono",
             schemeId = "tokyo_night",

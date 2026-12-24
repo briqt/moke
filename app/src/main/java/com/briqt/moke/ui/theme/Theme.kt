@@ -7,7 +7,7 @@ import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.SwitchColors
 import androidx.compose.material3.SwitchDefaults
@@ -110,20 +110,23 @@ private val MokeTypography: Typography = Typography().let { t ->
     )
 }
 
-@Composable
-fun mokeFieldBorderColor(): Color = MaterialTheme.colorScheme.outline.copy(alpha = 0.42f)
+/** Whether what is shown lies on a dialog or a sheet, where a field needs a ground of its own to be seen. */
+val LocalRaised = staticCompositionLocalOf { false }
 
-/**
- * 输入框统一配色：保持 OutlinedTextField 官方透明内底以完美贴合浮动标签切线（在页面、弹窗与抽屉上均无色块补丁），
- * 常态使用柔和细描边、聚焦时显正文墨色描边，光标与选区手柄为朱砂印色。
- */
+/** 输入框：填充、不描边，和列表行一个样；光标与选区手柄为朱砂印色。 */
 @Composable
 fun mokeTextFieldColors(): TextFieldColors {
-    val restingBorder = mokeFieldBorderColor()
-    return OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = MaterialTheme.colorScheme.onSurface,
-        unfocusedBorderColor = restingBorder,
-        disabledBorderColor = restingBorder.copy(alpha = 0.5f),
+    val ground = if (LocalRaised.current) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surface
+    return TextFieldDefaults.colors(
+        focusedContainerColor = ground,
+        unfocusedContainerColor = ground,
+        disabledContainerColor = ground,
+        errorContainerColor = ground,
+        focusedIndicatorColor = Color.Transparent,
+        unfocusedIndicatorColor = Color.Transparent,
+        disabledIndicatorColor = Color.Transparent,
+        errorIndicatorColor = Color.Transparent,
+        focusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
         cursorColor = MaterialTheme.extra.seal,
         selectionColors = TextSelectionColors(
             handleColor = MaterialTheme.extra.seal,

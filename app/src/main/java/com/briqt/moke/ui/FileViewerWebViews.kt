@@ -1,5 +1,8 @@
 package com.briqt.moke.ui
 
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.Color
 import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Handler
@@ -24,7 +27,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -45,7 +47,6 @@ import androidx.core.net.toUri
 import com.briqt.moke.R
 import com.briqt.moke.terminal.FontCatalog
 import com.briqt.moke.terminal.TerminalThemes
-import com.briqt.moke.ui.theme.mokeTextFieldColors
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -277,14 +278,12 @@ private fun rgbaCss(hex: String, alpha: Float): String {
 
 /**
  * Maps curated terminal color schemes onto code viewer/editor tokens.
- * Returns `null` for `"default"` (raw xterm neon primaries) and `"owl"` (monochrome),
- * falling back to Moke Ink's built-in warm neutral code palette.
+ * Returns `null` for both defaults, which lie on the page as it is (and raw xterm primaries are hard to read), and for
+ * `"owl"` (monochrome); the viewer then uses colours of its own.
  */
 internal fun resolveViewerCodePalette(schemeId: String?): ViewerCodePalette? {
-    if (schemeId.isNullOrBlank() || schemeId == TerminalThemes.DEFAULT_ID || schemeId == "owl") {
-        return null
-    }
-    val scheme = TerminalThemes.byId(schemeId)
+    val scheme = TerminalThemes.all.firstOrNull { it.id == schemeId?.substringBefore(':') } ?: return null
+    if (scheme.id == TerminalThemes.DEFAULT_ID || scheme.id == TerminalThemes.DEFAULT_LIGHT_ID || scheme.id == "owl") return null
     if (scheme.ansi.size < 7) return null
     val bg = normalizeHex(scheme.bg)
     val fg = normalizeHex(scheme.fg)
@@ -312,15 +311,35 @@ internal fun resolveViewerCodePalette(schemeId: String?): ViewerCodePalette? {
     )
 }
 
+/** The page a document lies on. */
+internal data class ViewerGround(val dark: Boolean, private val colors: Map<String, String>) {
+    val background: Int get() = colors["bg"]?.let(::parseArgbHex) ?: if (dark) 0xFF111111.toInt() else 0xFFF7F7F7.toInt()
+    val backgroundHex: String get() = String.format(Locale.US, "#%06X", background and 0xFFFFFF)
+    fun toJson(): JSONObject = JSONObject(colors)
+}
+
+@Composable
+internal fun viewerGround(): ViewerGround {
+    val c = MaterialTheme.colorScheme
+    return remember(c) {
+        fun hex(color: Color) = String.format(Locale.US, "#%06X", color.toArgb() and 0xFFFFFF)
+        ViewerGround(c.background.luminance() < 0.5f, mapOf(
+            "bg" to hex(c.background), "surface" to hex(c.surface), "surface-low" to hex(c.surface), "control" to hex(c.surfaceContainerHighest),
+            "lifted" to hex(c.secondaryContainer), "hairline" to hex(c.outlineVariant), "outline" to hex(c.outline), "ink" to hex(c.onSurface), "muted" to hex(c.onSurfaceVariant),
+        ))
+    }
+}
+
 internal fun buildAppearanceJson(
-    darkTheme: Boolean,
+    ground: ViewerGround,
     primaryFontId: String,
     fallbackFontId: String,
     schemeId: String,
 ): JSONObject {
     val palette = resolveViewerCodePalette(schemeId)
     return JSONObject()
-        .put("theme", if (darkTheme) "dark" else "light")
+        .put("theme", if (ground.dark) "dark" else "light")
+        .put("ground", ground.toJson())
         .put("primaryFontId", primaryFontId.ifBlank { FontCatalog.DEFAULT_ID })
         .put("fallbackFontId", fallbackFontId)
         .put("palette", palette?.toJson() ?: JSONObject.NULL)
@@ -354,12 +373,12 @@ private fun buildInitOptionsJson(
 private fun largeDocumentUrl(token: String, revision: Int): String =
     "$TRUSTED_VIEWER_ORIGIN/doc?t=${android.net.Uri.encode(token)}&rev=$revision"
 
-private fun viewerCanvasBackgroundColor(darkTheme: Boolean, jsMode: String, schemeId: String): Int {
+private fun viewerCanvasBackgroundColor(ground: ViewerGround, jsMode: String, schemeId: String): Int {
     if (jsMode != "markdown") {
         val palette = resolveViewerCodePalette(schemeId)
         if (palette != null) return parseArgbHex(palette.bg)
     }
-    return if (darkTheme) 0xFF0C0D0E.toInt() else 0xFFF2F1EC.toInt()
+    return ground.background
 }
 
 /**
@@ -383,7 +402,7 @@ internal fun TrustedCodeViewerWebView(
     jsMode: String,
     editableAllowed: Boolean,
     wrapLines: Boolean,
-    darkTheme: Boolean,
+    ground: ViewerGround,
     primaryFontId: String = FontCatalog.DEFAULT_ID,
     fallbackFontId: String = "",
     schemeId: String = TerminalThemes.DEFAULT_ID,
@@ -420,7 +439,7 @@ internal fun TrustedCodeViewerWebView(
     val latestJsMode by rememberUpdatedState(jsMode)
     val latestEditable by rememberUpdatedState(editableAllowed)
     val latestWrap by rememberUpdatedState(wrapLines)
-    val latestDark by rememberUpdatedState(darkTheme)
+    val latestGround by rememberUpdatedState(ground)
     val latestPrimaryFontId by rememberUpdatedState(primaryFontId)
     val latestFallbackFontId by rememberUpdatedState(fallbackFontId)
     val latestSchemeId by rememberUpdatedState(schemeId)
@@ -460,7 +479,7 @@ internal fun TrustedCodeViewerWebView(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
-            setBackgroundColor(viewerCanvasBackgroundColor(darkTheme, jsMode, schemeId))
+            setBackgroundColor(viewerCanvasBackgroundColor(ground, jsMode, schemeId))
             isFocusable = true
             isFocusableInTouchMode = true
             settings.apply {
@@ -600,7 +619,7 @@ internal fun TrustedCodeViewerWebView(
                 override fun onPageFinished(view: WebView, url: String?) {
                     if (url != TRUSTED_VIEWER_URL) return
                     bridge.documentText = latestDocText
-                    val initDark = latestDark
+                    val initDark = latestGround
                     val initPrimary = latestPrimaryFontId
                     val initFallback = latestFallbackFontId
                     val initScheme = latestSchemeId
@@ -661,7 +680,7 @@ internal fun TrustedCodeViewerWebView(
         }
     }
 
-    val currentAppearanceKey = "$darkTheme|$primaryFontId|$fallbackFontId|$schemeId"
+    val currentAppearanceKey = "${ground.hashCode()}|$primaryFontId|$fallbackFontId|$schemeId"
 
     LaunchedEffect(pageLoadedTick, documentRevision) {
         if (!handle.pageReady || initializedRevision == documentRevision) return@LaunchedEffect
@@ -671,8 +690,8 @@ internal fun TrustedCodeViewerWebView(
         appliedWrap = wrapLines
         appliedAppearanceKey = currentAppearanceKey
         bridge.documentText = documentText
-        webView.setBackgroundColor(viewerCanvasBackgroundColor(darkTheme, jsMode, schemeId))
-        val appearance = buildAppearanceJson(darkTheme, primaryFontId, fallbackFontId, schemeId)
+        webView.setBackgroundColor(viewerCanvasBackgroundColor(ground, jsMode, schemeId))
+        val appearance = buildAppearanceJson(ground, primaryFontId, fallbackFontId, schemeId)
         val opts = buildInitOptionsJson(
             appearance, fileName, jsMode, wrapLines, editableAllowed, savedCount,
             docUrl = documentFile?.let { largeDocumentUrl(bridgeToken, documentRevision) },
@@ -689,7 +708,7 @@ internal fun TrustedCodeViewerWebView(
 
     // The page can have left editing by itself. If the state did not follow, the page returns to it.
     LaunchedEffect(pageLoadedTick, jsMode, appliedJsMode) {
-        webView.setBackgroundColor(viewerCanvasBackgroundColor(darkTheme, jsMode, schemeId))
+        webView.setBackgroundColor(viewerCanvasBackgroundColor(ground, jsMode, schemeId))
         if (!handle.pageReady || appliedJsMode == jsMode) return@LaunchedEffect
         appliedJsMode = jsMode
         handle.eval("window.MokeViewer && window.MokeViewer.setMode(${JSONObject.quote(jsMode)});")
@@ -702,10 +721,10 @@ internal fun TrustedCodeViewerWebView(
     }
 
     LaunchedEffect(pageLoadedTick, currentAppearanceKey) {
-        webView.setBackgroundColor(viewerCanvasBackgroundColor(darkTheme, jsMode, schemeId))
+        webView.setBackgroundColor(viewerCanvasBackgroundColor(ground, jsMode, schemeId))
         if (!handle.pageReady || appliedAppearanceKey == currentAppearanceKey) return@LaunchedEffect
         appliedAppearanceKey = currentAppearanceKey
-        val appearance = buildAppearanceJson(darkTheme, primaryFontId, fallbackFontId, schemeId)
+        val appearance = buildAppearanceJson(ground, primaryFontId, fallbackFontId, schemeId)
         handle.eval("window.MokeViewer && window.MokeViewer.setAppearance($appearance);")
     }
 
@@ -1021,11 +1040,10 @@ private fun PageScriptDialog(request: JsDialogRequest, onDone: () -> Unit) {
                     modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
                 )
                 if (request.kind == JsDialogRequest.Kind.PROMPT) {
-                    OutlinedTextField(
+                    MokeTextField(
                         value = value,
                         onValueChange = { value = it },
                         singleLine = true,
-                        colors = mokeTextFieldColors(),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -1050,14 +1068,14 @@ private fun PageScriptDialog(request: JsDialogRequest, onDone: () -> Unit) {
 internal fun UntrustedSvgPreviewWebView(
     svgFile: File,
     documentRevision: Int,
-    darkTheme: Boolean,
+    ground: ViewerGround,
     onRenderProcessGone: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val latestSvgFile by rememberUpdatedState(svgFile)
     val currentRenderGoneCb by rememberUpdatedState(onRenderProcessGone)
-    val bgHex = if (darkTheme) "#0C0D0E" else "#F2F1EC"
+    val bgHex = ground.backgroundHex
     val wrapperHtml = remember(bgHex, documentRevision) {
         """
         <!DOCTYPE html>
@@ -1089,7 +1107,7 @@ internal fun UntrustedSvgPreviewWebView(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
-            setBackgroundColor(if (darkTheme) 0xFF0C0D0E.toInt() else 0xFFF2F1EC.toInt())
+            setBackgroundColor(ground.background)
             settings.apply {
                 javaScriptEnabled = false
                 allowFileAccess = false
@@ -1165,9 +1183,9 @@ internal fun UntrustedSvgPreviewWebView(
         }
     }
 
-    LaunchedEffect(documentRevision, svgFile, darkTheme) {
+    LaunchedEffect(documentRevision, svgFile, ground) {
         wrapperHolder[0] = wrapperHtml
-        webView.setBackgroundColor(if (darkTheme) 0xFF0C0D0E.toInt() else 0xFFF2F1EC.toInt())
+        webView.setBackgroundColor(ground.background)
         webView.loadUrl(UNTRUSTED_SVG_URL)
     }
 

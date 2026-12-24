@@ -67,7 +67,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -131,7 +130,6 @@ import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.extra
 import com.briqt.moke.ui.theme.MokeShapes
-import com.briqt.moke.ui.theme.mokeTextFieldColors
 import com.termux.view.TerminalView
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
@@ -707,7 +705,7 @@ fun TerminalScreen(
         }
     }
     // 返回键先收起浮在终端上的东西，再离开终端页。
-    BackHandler(enabled = selectingText || entityMenu != null || keysOpen || searchOpen) {
+    BackHandler(enabled = selectingText || entityMenu != null || keysOpen || searchOpen || showComposer) {
         when {
             selectingText -> {
                 view.dismissTextSelectionMode()
@@ -716,6 +714,7 @@ fun TerminalScreen(
             entityMenu != null -> dropCard()
             keysOpen -> keysOpen = false
             searchOpen -> closeSearch()
+            showComposer -> showComposer = false
         }
     }
 
@@ -825,6 +824,7 @@ fun TerminalScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .windowInsetsPadding(horizontalCutout)
+                        .padding(horizontal = if (panes) 12.dp else 4.dp)
                         .onSizeChanged { viewportHeightPx = it.height },
                     hasAttachment = hasAttachment,
                     terminal = {
@@ -1352,7 +1352,7 @@ private fun TerminalTopBar(
         BarTool(MokeIcons.Dashboard, stringResource(R.string.tmux_open), tmuxCount) { onOpenPanel(SidePanel.TMUX) }
         if (panes) BarTool(MokeIcons.SwapHoriz, stringResource(R.string.menu_port_forward), forwardCount) { onOpenPanel(SidePanel.FORWARDS) }
     }
-    Surface(color = ground) {
+    Surface(color = ground, contentColor = MaterialTheme.colorScheme.onSurface) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1853,7 +1853,7 @@ private fun TerminalSearchBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            OutlinedTextField(
+            MokeTextField(
                 value = query,
                 onValueChange = onQueryChange,
                 placeholder = {
@@ -1865,7 +1865,6 @@ private fun TerminalSearchBar(
                     )
                 },
                 singleLine = true,
-                colors = mokeTextFieldColors(),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { onNext() }),
                 textStyle = MaterialTheme.typography.bodyMedium,

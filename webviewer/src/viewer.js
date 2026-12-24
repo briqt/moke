@@ -662,6 +662,16 @@ const dosBatch = {
     document.documentElement.dataset.theme = normalized;
   }
 
+  /** The colours of the page around it, which the style sheet only knows for one tone. */
+  function applyGround(ground) {
+    const rootStyle = document.documentElement.style;
+    for (const name of ["bg", "surface", "surface-low", "control", "lifted", "hairline", "outline", "ink", "muted"]) {
+      const val = ground && ground[name];
+      if (typeof val === "string" && val) rootStyle.setProperty(`--moke-${name}`, val);
+      else rootStyle.removeProperty(`--moke-${name}`);
+    }
+  }
+
   function applyFonts(primaryFontId, fallbackFontId) {
     const primary = typeof primaryFontId === "string" && primaryFontId ? primaryFontId : "jetbrains_mono";
     const fallback = typeof fallbackFontId === "string" ? fallbackFontId : "";
@@ -714,6 +724,7 @@ const dosBatch = {
   function applyAppearance(appearance, fallbackTheme) {
     if (appearance && typeof appearance === "object") {
       applyTheme(appearance.theme || fallbackTheme || "dark");
+      applyGround(appearance.ground || null);
       applyFonts(appearance.primaryFontId, appearance.fallbackFontId);
       applyCodePalette(appearance.palette || null);
     } else if (fallbackTheme) {

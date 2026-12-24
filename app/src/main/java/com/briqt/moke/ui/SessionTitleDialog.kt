@@ -9,7 +9,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -23,7 +22,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
-import com.briqt.moke.ui.theme.mokeTextFieldColors
 
 /** Shared title editor. Automatic updates never enter the draft or change the input selection. */
 @Composable
@@ -95,8 +93,7 @@ private fun SessionTitleField(
     keyboardActions: KeyboardActions = KeyboardActions.Default,
 ) {
     Column {
-        OutlinedTextField(
-            colors = mokeTextFieldColors(),
+        MokeTextField(
             value = value,
             onValueChange = onValueChange,
             singleLine = true,

@@ -12,22 +12,22 @@
 
 :root,
 html[data-theme="dark"] {
-  --moke-bg: #0C0D0E;
-  --moke-surface: #161718;
-  --moke-surface-low: #121314;
-  --moke-control: #272829;
-  --moke-lifted: #323334;
-  --moke-hairline: #2C2D2E;
-  --moke-outline: #73726C;
-  --moke-ink: #ECEAE4;
-  --moke-muted: #A6A59F;
+  --moke-bg: #111111;
+  --moke-surface: #171717;
+  --moke-surface-low: #141414;
+  --moke-control: #262626;
+  --moke-lifted: #303030;
+  --moke-hairline: #272727;
+  --moke-outline: #838383;
+  --moke-ink: #EAEAEA;
+  --moke-muted: #A0A0A0;
   --moke-seal: #D9532C;
   --moke-seal-selection: rgba(217, 83, 44, 0.28);
   --moke-active-line: rgba(236, 234, 228, 0.04);
   --moke-match-bg: rgba(236, 234, 228, 0.16);
   --moke-match-active-bg: rgba(217, 83, 44, 0.36);
-  --moke-ok: #72C48F;
-  --moke-danger: #F07892;
+  --moke-ok: #6EC28C;
+  --moke-danger: #EB7697;
   --moke-default-syn-keyword: #D6B88C;
   --moke-default-syn-string: #72C48F;
   --moke-default-syn-number: #D89B7B;
@@ -37,22 +37,22 @@ html[data-theme="dark"] {
 }
 
 html[data-theme="light"] {
-  --moke-bg: #F2F1EC;
-  --moke-surface: #FCFBF8;
-  --moke-surface-low: #F7F6F2;
-  --moke-control: #E6E4DD;
-  --moke-lifted: #DAD8D0;
-  --moke-hairline: #DEDCD5;
-  --moke-outline: #86857F;
-  --moke-ink: #17181A;
-  --moke-muted: #55544E;
+  --moke-bg: #F7F7F7;
+  --moke-surface: #FBFBFB;
+  --moke-surface-low: #F9F9F9;
+  --moke-control: #EBEBEB;
+  --moke-lifted: #E0E0E0;
+  --moke-hairline: #E4E4E4;
+  --moke-outline: #737373;
+  --moke-ink: #1A1A1A;
+  --moke-muted: #535353;
   --moke-seal: #BC3D17;
   --moke-seal-selection: rgba(188, 61, 23, 0.22);
   --moke-active-line: rgba(23, 24, 26, 0.04);
   --moke-match-bg: rgba(23, 24, 26, 0.12);
   --moke-match-active-bg: rgba(188, 61, 23, 0.28);
-  --moke-ok: #2A7449;
-  --moke-danger: #A8244D;
+  --moke-ok: #206A40;
+  --moke-danger: #A6244A;
   --moke-default-syn-keyword: #7A4B16;
   --moke-default-syn-string: #2A7449;
   --moke-default-syn-number: #8F3E19;

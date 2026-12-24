@@ -37,7 +37,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -94,7 +93,6 @@ import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.fitting
-import com.briqt.moke.ui.theme.mokeTextFieldColors
 import kotlin.math.hypot
 
 fun extraKeyHeightLabelRes(height: ExtraKeyHeight): Int = when (height) {
@@ -206,11 +204,7 @@ fun ExtraKeysSettingsScreen(
         topBar = {
             TopAppBar(
                 title = { TopBarTitle(stringResource(R.string.menu_extra_keys)) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(MokeIcons.ArrowBack, contentDescription = stringResource(R.string.action_back))
-                    }
-                },
+                navigationIcon = { BackButton(onBack) },
                 actions = {
                     TextButton(
                         onClick = { confirmReset = true },
@@ -1361,7 +1355,7 @@ private fun DisplayOverrideSection(
             DisplayOverrideMode.DEFAULT -> Unit
             DisplayOverrideMode.TEXT -> {
                 val defaultHintLabel = spec.localizedDefaultLabel(compactSymbols)
-                OutlinedTextField(
+                MokeTextField(
                     value = textFieldValue,
                     onValueChange = { newValue ->
                         val cleanText = ExtraKeyLayout.stripControlChars(newValue.text)
@@ -1391,7 +1385,6 @@ private fun DisplayOverrideSection(
                         }
                     },
                     singleLine = true,
-                    colors = mokeTextFieldColors(),
                     placeholder = {
                         Text(
                             "$defaultHintLabel (${stringResource(R.string.extra_keys_display_text_hint)})",

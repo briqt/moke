@@ -176,7 +176,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
 
 /** 80 columns of the terminal's font, whose advance is about 0.6 of its size. */
 private fun terminalColumnsDp(fontSize: Float, letterSpacing: Float): Float =
-    WorkspaceRoom.COLUMNS * fontSize * (0.6f + letterSpacingEm(letterSpacing))
+    WorkspaceRoom.COLUMNS * fontSize * (0.6f + letterSpacingEm(letterSpacing)) + 24
 
 private fun ownsBack(screen: Screen) = screen is Screen.Edit || screen is Screen.NetworkEdit || screen is Screen.KeyEdit ||
     screen is Screen.SyncSetup || screen is Screen.FileViewer

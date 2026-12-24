@@ -142,17 +142,16 @@ internal fun syncSummary(settings: SyncSettings?): String {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SyncTopBar(title: String, onBack: () -> Unit, actions: @Composable () -> Unit = {}) {
+private fun SyncTopBar(title: String, onBack: (() -> Unit)?, actions: @Composable () -> Unit = {}) {
     TopAppBar(
         title = {
             Text(
                 title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.horizontalScroll(rememberScrollState()).semantics { heading() },
             )
         },
-        navigationIcon = { IconButton(onClick = onBack) { Icon(MokeIcons.ArrowBack, contentDescription = stringResource(R.string.action_back)) } },
+        navigationIcon = { BackButton(onBack) },
         actions = { actions() },
         expandedHeight = MokeDimens.topBarHeight,
         colors = mokeTopBarColors(),
@@ -187,7 +186,7 @@ fun SyncScreen(
     onRetryConfig: () -> Unit,
     onSetup: () -> Unit,
     onOpen: (RemoteBackup) -> Unit,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
 ) {
     val scope = rememberCoroutineScope()
     val settings = (state as? MokeViewModel.SyncSettingsState.Ready)?.settings

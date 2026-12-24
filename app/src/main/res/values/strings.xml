@@ -158,7 +158,6 @@
     <string name="field_password">Password</string>
     <string name="auth_key">Private key</string>
     <string name="field_private_key">Private key</string>
-    <string name="label_protocol">Protocol</string>
     <string name="field_jump_host">Jump host</string>
     <string name="jump_none">None</string>
     <string name="mosh_jump_hint">The jump host only starts mosh. After that, this device talks to the host directly. If this device can\'t reach the host directly, use SSH.</string>
@@ -798,8 +797,6 @@
     <string name="telnet_backspace_del_desc">Sends 0x7F · Works with most systems and devices</string>
     <string name="telnet_backspace_ctrl_h">Ctrl+H (^H)</string>
     <string name="telnet_backspace_ctrl_h_desc">Sends 0x08 · For older switches and serial devices</string>
-    <string name="host_section_target">Target &amp; routing</string>
-    <string name="host_section_auth">Authentication &amp; session</string>
     <!-- 终端附件：粘贴或分享文件上传 -->
     <string name="attach_menu">Upload attachments</string>
     <string name="attach_images">Choose images</string>
@@ -871,4 +868,7 @@
     <string name="tone_hills">Hills</string>
     <string name="tone_dusk">Dusk</string>
     <string name="tone_wallpaper">Match wallpaper</string>
+    <string name="host_section_connection">Connection</string>
+    <string name="host_section_name">Name &amp; group</string>
+    <string name="host_section_route">Network &amp; jump host</string>
 </resources>

@@ -48,7 +48,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -110,7 +109,6 @@ import java.util.Date
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import com.briqt.moke.ui.theme.mokeTextFieldColors
 import androidx.compose.material3.FloatingActionButtonDefaults
 
 /** Where the files are shown. */
@@ -404,7 +402,8 @@ fun FilesScreen(
         },
         // 队列条走 bottomBar：放在内容 Column 末尾会被上传 FAB 压住右半边（真机实测「已完成」被挡）。
         bottomBar = {
-            Column {
+            // An empty bar would still count as one and take the place of the inset under the button.
+            if (barTask != null || form == FilesForm.LIST || form == FilesForm.PANEL) Column {
                 if (barTask != null) TransferBar(
                     task = barTask,
                     activeCount = activeTasks.size,
@@ -893,7 +892,7 @@ private fun FilesFilterBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                OutlinedTextField(
+                MokeTextField(
                     value = query,
                     onValueChange = onQueryChange,
                     placeholder = {
@@ -905,7 +904,6 @@ private fun FilesFilterBar(
                         )
                     },
                     singleLine = true,
-                    colors = mokeTextFieldColors(),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     textStyle = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier
@@ -956,7 +954,7 @@ private fun Crumbs(path: String, onNavigate: (String) -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             RemotePath.crumbs(path).forEachIndexed { i, (label, target) ->
-                if (i > 0) {
+                if (i > 1) {
                     Text(
                         "/",
                         style = MaterialTheme.typography.bodySmall,
@@ -1350,8 +1348,7 @@ private fun TextPrompt(
         onDismissRequest = { if (!busy) onDismiss() },
         title = { Text(title) },
         text = {
-            OutlinedTextField(
-                colors = mokeTextFieldColors(),
+            MokeTextField(
                 value = fieldValue,
                 onValueChange = { fieldValue = it; failed = false },
                 enabled = !busy,

@@ -107,11 +107,7 @@ fun FontsScreen(
         topBar = {
             TopAppBar(
                 title = { TopBarTitle(stringResource(R.string.fonts_title)) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(MokeIcons.ArrowBack, contentDescription = stringResource(R.string.action_back))
-                    }
-                },
+                navigationIcon = { BackButton(onBack) },
                 expandedHeight = MokeDimens.topBarHeight,
                 colors = mokeTopBarColors(),
             )

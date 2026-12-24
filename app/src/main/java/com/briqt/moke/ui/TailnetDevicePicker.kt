@@ -1,5 +1,10 @@
 package com.briqt.moke.ui
 
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +23,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -54,12 +58,13 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.extra
-import com.briqt.moke.ui.theme.mokeTextFieldColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TailnetDevicePicker(
     network: NetworkSummary,
+    networks: List<NetworkSummary> = listOf(network),
+    onNetwork: (NetworkSummary) -> Unit = {},
     load: suspend (NetworkSummary) -> List<TailnetDevice>,
     onSelect: (TailnetDevice) -> Unit,
     onOpenNetwork: () -> Unit,
@@ -122,9 +127,16 @@ internal fun TailnetDevicePicker(
                     IconButton(onClick = onDismiss) { Icon(MokeIcons.Close, contentDescription = stringResource(R.string.action_close)) }
                 }
             }
+            if (networks.size > 1) item("networks") {
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    networks.forEach { entry ->
+                        FilterChip(selected = entry.id == network.id, onClick = { onNetwork(entry) }, label = { Text(entry.name, maxLines = 1) }, border = null,
+                            colors = FilterChipDefaults.filterChipColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest))
+                    }
+                }
+            }
             item("search") {
-                OutlinedTextField(
-                    colors = mokeTextFieldColors(),
+                MokeTextField(
                     value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp), singleLine = true,
                     label = { Text(stringResource(R.string.tailnet_search_devices)) },
                     leadingIcon = { Icon(MokeIcons.Search, contentDescription = null) },

@@ -25,7 +25,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -72,7 +71,6 @@ import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.fitting
-import com.briqt.moke.ui.theme.mokeTextFieldColors
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -116,7 +114,7 @@ fun FileViewerScreen(
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
-    val darkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val ground = viewerGround()
 
     val trustedHandle = remember { TrustedViewerHandle() }
     val untrustedSearchHandle = remember { UntrustedSearchHandle() }
@@ -517,7 +515,7 @@ fun FileViewerScreen(
                                 jsMode = jsModeOf(content, state.docMode),
                                 editableAllowed = content.decoded.canEdit,
                                 wrapLines = state.wrapLines,
-                                darkTheme = darkTheme,
+                                ground = ground,
                                 primaryFontId = primaryFontId,
                                 fallbackFontId = fallbackFontId,
                                 schemeId = schemeId,
@@ -556,7 +554,7 @@ fun FileViewerScreen(
                                 jsMode = "code",
                                 editableAllowed = false,
                                 wrapLines = state.wrapLines,
-                                darkTheme = darkTheme,
+                                ground = ground,
                                 primaryFontId = primaryFontId,
                                 fallbackFontId = fallbackFontId,
                                 schemeId = schemeId,
@@ -583,7 +581,7 @@ fun FileViewerScreen(
                             jsMode = "code",
                             editableAllowed = false,
                             wrapLines = state.wrapLines,
-                            darkTheme = darkTheme,
+                            ground = ground,
                             primaryFontId = primaryFontId,
                             fallbackFontId = fallbackFontId,
                             schemeId = schemeId,
@@ -609,7 +607,7 @@ fun FileViewerScreen(
                         UntrustedSvgPreviewWebView(
                             svgFile = content.localCacheFile,
                             documentRevision = state.documentRevision,
-                            darkTheme = darkTheme,
+                            ground = ground,
                             onRenderProcessGone = { rendererGone = true },
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -849,12 +847,11 @@ private fun ViewerSearchBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                OutlinedTextField(
+                MokeTextField(
                     value = query,
                     onValueChange = onQueryChange,
                     placeholder = { Text(stringResource(R.string.viewer_search_hint), style = MaterialTheme.typography.bodyMedium) },
                     singleLine = true,
-                    colors = mokeTextFieldColors(),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { onNext() }),
                     textStyle = MaterialTheme.typography.bodyMedium,

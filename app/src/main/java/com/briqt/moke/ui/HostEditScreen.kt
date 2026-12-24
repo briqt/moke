@@ -1,5 +1,13 @@
 package com.briqt.moke.ui
 
+import androidx.compose.ui.Alignment
+import com.briqt.moke.ui.theme.MokeShapes
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -281,6 +289,7 @@ fun HostEditScreen(
             annotatedSubtitle = sub.takeIf { it.isNotEmpty() },
         )
     }
+    val tailnets = loadedNetworks.filter { it.kind == NetworkKind.TAILSCALE }
     EditorScaffold(
         title = stringResource(if (initial == null) R.string.add_host else R.string.host_edit_title),
         dirty = rawDraft() != baseline, submitting = submitting, onLeave = onCancel, onSave = ::save,
@@ -288,7 +297,8 @@ fun HostEditScreen(
         CenteredScrollColumn(
             contentPadding = padding,
             extraContainerModifier = Modifier.consumeWindowInsets(padding).imePadding(),
-            innerPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            innerPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 24.dp),
+            maxWidth = 960.dp,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Column(modifier = Modifier.editorTarget(targets[7])) {
@@ -296,24 +306,17 @@ fun HostEditScreen(
                     ?.let { InfoNote(stringResource(storeFailureMessage(it)), error = true) }
                 if (hostStoreState == ListState.Unreadable) InfoNote(stringResource(R.string.hosts_unreadable_title), error = true)
             }
-            FormSectionHeader(stringResource(R.string.host_section_target))
-            // 名称与分组都短，并排放一行（同类表单的通行做法），省出一整行。
-            FieldPair({
-                FormTextField(label, { label = it }, stringResource(R.string.field_name), enabled = !submitting, modifier = it)
-            }) {
-                EditableDropdownField(
-                    label = stringResource(R.string.field_group), value = group, onValueChange = { if (!submitting) group = it },
-                    options = loadedHosts.mapNotNull { it.group.trim().ifEmpty { null } }.distinct().sorted(), modifier = it,
-                )
-            }
+            val main: @Composable ColumnScope.() -> Unit = {
+            FormSectionHeader(stringResource(R.string.host_section_connection))
             MokeSegmentedChoices(
-                options = listOf("SSH", "Telnet"),
-                selectedIndex = if (isTelnet) 1 else 0,
+                options = listOf("SSH", "mosh", "Telnet"),
+                selectedIndex = if (isTelnet) 2 else if (useMosh) 1 else 0,
                 onSelect = { index ->
-                    if (index == 0 && isTelnet) {
+                    if (index < 2) {
+                        useMosh = index == 1
+                        if (isTelnet && port.trim() == "23") port = "22"
                         hostProtocol = HostProtocol.SSH
-                        if (port.trim() == "23") port = "22"
-                    } else if (index == 1 && !isTelnet) {
+                    } else if (!isTelnet) {
                         hostProtocol = HostProtocol.TELNET
                         if (port.trim() == "22") port = "23"
                         choosingDevice = false
@@ -321,64 +324,26 @@ fun HostEditScreen(
                 },
                 enabled = !submitting,
             )
-            if (isTelnet) {
-                InfoNote(stringResource(R.string.telnet_cleartext_hint))
-            }
-            if (jumpOptions.size > 1 || jumpHostId.isNotEmpty()) {
-                Column(modifier = Modifier.editorTarget(targets[4])) {
-                    RichDropdown(label = stringResource(R.string.field_jump_host), options = jumpOptions, selectedId = jumpHostId,
-                        onSelect = { jumpHostId = it; choosingDevice = false }, enabled = !submitting && hostStoreState is ListState.Ready,
-                        isError = jumpError != null, missingTitle = if (hostStoreState is ListState.Ready) stringResource(R.string.badge_jump_deleted) else stringResource(R.string.field_jump_host), supportingText = jumpSupport)
-                    if (jumpKeyError && !keyFieldVisible && keyState == ListState.Unreadable) {
-                        TextButton(onClick = onRetryNetworks) { Text(stringResource(R.string.action_retry)) }
-                    }
-                    if (!isTelnet && useMosh && jumpHostId.isNotEmpty()) InfoNote(stringResource(R.string.mosh_jump_hint))
+            FieldGroup {
+                // 地址与端口并排：端口只有几位数，独占一行是浪费。
+                FieldPair({
+                    FormTextField(host, { host = it }, stringResource(R.string.field_host), error = hostError, submitted = submitted,
+                        enabled = !submitting, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+                        trailingIcon = if (tailnets.isNotEmpty() && jumpHostId.isEmpty()) { {
+                            IconButton(onClick = { choosingDevice = true }, enabled = !submitting) {
+                                Icon(MokeIcons.Devices, contentDescription = stringResource(R.string.tailnet_choose_device), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        } } else null,
+                        modifier = it.editorTarget(targets[0]))
+                }, secondWidth = 96.dp) {
+                    FormTextField(port, { port = it }, stringResource(R.string.field_port), error = portError, submitted = submitted,
+                        enabled = !submitting, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next), modifier = it.editorTarget(targets[1]))
                 }
-            }
-            Column(modifier = Modifier.editorTarget(targets[5])) {
-                RichDropdown(
-                    label = stringResource(R.string.field_network), options = networkOptions, selectedId = networkId,
-                    onSelect = { networkId = it; choosingDevice = false }, enabled = !submitting && jumpHostId.isEmpty() && networkState is ListState.Ready,
-                    isError = networkError != null, missingTitle = if (networkState is ListState.Ready) stringResource(R.string.network_missing_option) else stringResource(R.string.field_network),
-                    supportingText = networkError.takeIf { networkState is ListState.Ready },
-                    footer = { dismiss ->
-                        val limit = loadedNetworks.count { it.kind == NetworkKind.TAILSCALE } >= MAX_TAILNET_ENTRIES
-                        DropdownMenuItem(text = { Text(stringResource(R.string.network_new_tailnet_item)) }, enabled = !limit,
-                            onClick = { dismiss(); editingNetwork = null; creatingNetwork = NetworkKind.TAILSCALE })
-                        if (limit) Text(stringResource(R.string.tailnet_limit, MAX_TAILNET_ENTRIES), modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
-                        DropdownMenuItem(text = { Text(stringResource(R.string.network_new_proxy_item)) }, onClick = { dismiss(); editingNetwork = null; creatingNetwork = NetworkKind.PROXY })
-                    },
-                )
-                if (networkState == ListState.Loading) InfoNote(stringResource(R.string.networks_loading))
-                if (networkState == ListState.Unreadable) {
-                    InfoNote(stringResource(R.string.networks_unreadable), error = true)
-                    TextButton(onClick = onRetryNetworks) { Text(stringResource(R.string.action_retry)) }
-                }
-                if (selectedNetwork?.kind == NetworkKind.TAILSCALE && jumpHostId.isEmpty()) {
-                    TextButton(onClick = { choosingDevice = true }, enabled = !submitting && networkState is ListState.Ready, contentPadding = PaddingValues(horizontal = 0.dp)) {
-                        Text(stringResource(R.string.tailnet_choose_device))
-                    }
-                }
-            }
-            if (jumpHost != null && !jumpHost.isTelnet && (jumpHost.networkId.isEmpty() || networkState is ListState.Ready)) {
-                val via = when {
-                    jumpHost.networkId.isEmpty() -> stringResource(R.string.network_direct)
-                    else -> loadedNetworks.firstOrNull { it.id == jumpHost.networkId }?.name ?: stringResource(R.string.network_missing_option)
-                }
-                InfoNote(stringResource(R.string.network_via_jump, jumpHost.displayName, via))
-            }
-            // 地址与端口并排：端口只有几位数，独占一行是浪费。
-            FieldPair({
-                FormTextField(host, { host = it }, stringResource(R.string.field_host), error = hostError, submitted = submitted,
-                    enabled = !submitting, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next), modifier = it.editorTarget(targets[0]))
-            }, secondWidth = 96.dp) {
-                FormTextField(port, { port = it }, stringResource(R.string.field_port), error = portError, submitted = submitted,
-                    enabled = !submitting, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next), modifier = it.editorTarget(targets[1]))
-            }
-            if (!isTelnet) {
-                FormSectionHeader(stringResource(R.string.host_section_auth))
-                FormTextField(username, { username = it }, stringResource(R.string.field_username), error = usernameError, submitted = submitted,
+                if (!isTelnet) FormTextField(username, { username = it }, stringResource(R.string.field_username), error = usernameError, submitted = submitted,
                     enabled = !submitting, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next), modifier = Modifier.editorTarget(targets[2]))
+            }
+            if (isTelnet) InfoNote(stringResource(R.string.telnet_cleartext_hint))
+            if (!isTelnet) {
                 val authOptions = listOf(AuthType.PASSWORD, AuthType.KEY, AuthType.TAILSCALE_SSH)
                 MokeSegmentedChoices(
                     options = listOf(
@@ -442,19 +407,69 @@ fun HostEditScreen(
                         InfoNote(keyError ?: stringResource(R.string.tailnet_ssh_hint), error = keyError != null && submitted)
                     }
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(stringResource(R.string.label_protocol), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    MokeSegmentedChoices(
-                        options = listOf("SSH", "mosh"),
-                        selectedIndex = if (useMosh) 1 else 0,
-                        onSelect = { useMosh = it == 1 },
-                        enabled = !submitting,
+                FormSectionHeader(stringResource(R.string.host_persistence))
+                val persistences = listOf(SessionPersistence.NONE, SessionPersistence.TMUX)
+                MokeSegmentedChoices(
+                    options = listOf(stringResource(R.string.persistence_none), stringResource(R.string.persistence_tmux)),
+                    selectedIndex = persistences.indexOf(persistence).coerceAtLeast(0),
+                    onSelect = { persistence = persistences[it] },
+                    enabled = !submitting,
+                )
+            }
+            }
+            val rest: @Composable ColumnScope.() -> Unit = {
+            FormSectionHeader(stringResource(R.string.host_section_name))
+            // 名称与分组都短，并排放一行（同类表单的通行做法），省出一整行。
+            FieldGroup {
+                FieldPair({
+                    FormTextField(label, { label = it }, stringResource(R.string.field_name), enabled = !submitting, modifier = it)
+                }) {
+                    EditableDropdownField(
+                        label = stringResource(R.string.field_group), value = group, onValueChange = { if (!submitting) group = it },
+                        options = loadedHosts.mapNotNull { it.group.trim().ifEmpty { null } }.distinct().sorted(), modifier = it,
                     )
                 }
-                RichDropdown(label = stringResource(R.string.host_persistence), options = listOf(
-                    DropdownOption(SessionPersistence.NONE.name, stringResource(R.string.persistence_none)),
-                    DropdownOption(SessionPersistence.TMUX.name, stringResource(R.string.persistence_tmux))),
-                    selectedId = persistence.name, onSelect = { persistence = SessionPersistence.valueOf(it) }, enabled = !submitting)
+            }
+            FormSectionHeader(stringResource(R.string.host_section_route))
+            FieldGroup {
+                Column(modifier = Modifier.editorTarget(targets[5])) {
+                    RichDropdown(
+                        label = stringResource(R.string.field_network), options = networkOptions, selectedId = networkId,
+                        onSelect = { networkId = it; choosingDevice = false }, enabled = !submitting && jumpHostId.isEmpty() && networkState is ListState.Ready,
+                        isError = networkError != null, missingTitle = if (networkState is ListState.Ready) stringResource(R.string.network_missing_option) else stringResource(R.string.field_network),
+                        supportingText = networkError.takeIf { networkState is ListState.Ready },
+                        footer = { dismiss ->
+                            val limit = loadedNetworks.count { it.kind == NetworkKind.TAILSCALE } >= MAX_TAILNET_ENTRIES
+                            DropdownMenuItem(text = { Text(stringResource(R.string.network_new_tailnet_item)) }, enabled = !limit,
+                                onClick = { dismiss(); editingNetwork = null; creatingNetwork = NetworkKind.TAILSCALE })
+                            if (limit) Text(stringResource(R.string.tailnet_limit, MAX_TAILNET_ENTRIES), modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+                            DropdownMenuItem(text = { Text(stringResource(R.string.network_new_proxy_item)) }, onClick = { dismiss(); editingNetwork = null; creatingNetwork = NetworkKind.PROXY })
+                        },
+                    )
+                    if (networkState == ListState.Loading) InfoNote(stringResource(R.string.networks_loading))
+                    if (networkState == ListState.Unreadable) {
+                        InfoNote(stringResource(R.string.networks_unreadable), error = true)
+                        TextButton(onClick = onRetryNetworks) { Text(stringResource(R.string.action_retry)) }
+                    }
+                }
+                if (jumpOptions.size > 1 || jumpHostId.isNotEmpty()) {
+                    Column(modifier = Modifier.editorTarget(targets[4])) {
+                        RichDropdown(label = stringResource(R.string.field_jump_host), options = jumpOptions, selectedId = jumpHostId,
+                            onSelect = { jumpHostId = it; choosingDevice = false }, enabled = !submitting && hostStoreState is ListState.Ready,
+                            isError = jumpError != null, missingTitle = if (hostStoreState is ListState.Ready) stringResource(R.string.badge_jump_deleted) else stringResource(R.string.field_jump_host), supportingText = jumpSupport)
+                        if (jumpKeyError && !keyFieldVisible && keyState == ListState.Unreadable) {
+                            TextButton(onClick = onRetryNetworks) { Text(stringResource(R.string.action_retry)) }
+                        }
+                        if (!isTelnet && useMosh && jumpHostId.isNotEmpty()) InfoNote(stringResource(R.string.mosh_jump_hint))
+                    }
+                }
+            }
+            if (jumpHost != null && !jumpHost.isTelnet && (jumpHost.networkId.isEmpty() || networkState is ListState.Ready)) {
+                val via = when {
+                    jumpHost.networkId.isEmpty() -> stringResource(R.string.network_direct)
+                    else -> loadedNetworks.firstOrNull { it.id == jumpHost.networkId }?.name ?: stringResource(R.string.network_missing_option)
+                }
+                InfoNote(stringResource(R.string.network_via_jump, jumpHost.displayName, via))
             }
             // 不常用的放进「更多选项」：默认收起，填过内容或有待改的错误时自动展开。
             var moreOpen by remember(base.id) {
@@ -464,10 +479,7 @@ fun HostEditScreen(
                 )
             }
             val showMore = moreOpen || (submitted && errors[6] != null)
-            TextButton(onClick = { moreOpen = !showMore }, contentPadding = PaddingValues(horizontal = 0.dp)) {
-                Text(stringResource(R.string.host_more_options))
-                Icon(if (showMore) MokeIcons.KeyboardArrowUp else MokeIcons.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(18.dp))
-            }
+            ExpandRow(stringResource(R.string.host_more_options), showMore) { moreOpen = !showMore }
             if (showMore) {
                 if (isTelnet) {
                     RichDropdown(
@@ -501,18 +513,27 @@ fun HostEditScreen(
                     FormTextField(forwardPorts, { forwardPorts = it }, stringResource(R.string.field_forward_ports), enabled = !submitting,
                         error = errors[6], submitted = submitted, hint = stringResource(R.string.field_forward_ports_hint), modifier = Modifier.editorTarget(targets[6]))
                 }
-            }
-            if (!isTelnet && host.isNotBlank()) {
-                TextButton(onClick = { if (fingerprintTarget != null && fingerprint != null) confirmFingerprint = fingerprintTarget to fingerprint }, enabled = fingerprintTarget != null && fingerprint != null && !fingerprintCleared && !submitting, contentPadding = PaddingValues(0.dp)) {
-                    Text(stringResource(R.string.hostkey_clear))
+                if (!isTelnet && host.isNotBlank()) {
+                    TextButton(onClick = { if (fingerprintTarget != null && fingerprint != null) confirmFingerprint = fingerprintTarget to fingerprint }, enabled = fingerprintTarget != null && fingerprint != null && !fingerprintCleared && !submitting, contentPadding = PaddingValues(0.dp)) {
+                        Text(stringResource(R.string.hostkey_clear))
+                    }
+                    Text(when {
+                        validPort == null -> stringResource(R.string.form_port_invalid)
+                        fingerprintCleared -> stringResource(R.string.hostkey_cleared)
+                        fingerprintClearFailed && fingerprint != null -> stringResource(R.string.hostkey_clear_failed) + "\n" + stringResource(R.string.hostkey_clear_hint, fingerprint)
+                        fingerprint != null -> stringResource(R.string.hostkey_clear_hint, fingerprint)
+                        else -> stringResource(R.string.hostkey_none)
+                    }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Text(when {
-                    validPort == null -> stringResource(R.string.form_port_invalid)
-                    fingerprintCleared -> stringResource(R.string.hostkey_cleared)
-                    fingerprintClearFailed && fingerprint != null -> stringResource(R.string.hostkey_clear_failed) + "\n" + stringResource(R.string.hostkey_clear_hint, fingerprint)
-                    fingerprint != null -> stringResource(R.string.hostkey_clear_hint, fingerprint)
-                    else -> stringResource(R.string.hostkey_none)
-                }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            }
+            // Where both fit next to each other the whole form shows without scrolling.
+            BoxWithConstraints {
+                val gap = Arrangement.spacedBy(8.dp)
+                if (maxWidth >= 640.dp && !largeText()) Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                    Column(Modifier.weight(1f), gap, content = main)
+                    Column(Modifier.weight(1f), gap, content = rest)
+                } else Column(verticalArrangement = gap) { main(); rest() }
             }
         }
     }
@@ -534,17 +555,21 @@ fun HostEditScreen(
                 }
             }, onDismiss = { confirmFingerprint = null })
     }
-    if (choosingDevice && networkState is ListState.Ready && selectedNetwork?.kind == NetworkKind.TAILSCALE && jumpHostId.isEmpty()) {
-        val chosenNetwork = selectedNetwork
+    if (choosingDevice && networkState is ListState.Ready && tailnets.isNotEmpty() && jumpHostId.isEmpty()) {
+        var asked by remember { mutableStateOf<String?>(null) }
+        val chosenNetwork = tailnets.firstOrNull { it.id == (asked ?: networkId) } ?: tailnets.first()
         TailnetDevicePicker(
             network = chosenNetwork,
+            networks = tailnets,
+            onNetwork = { asked = it.id },
             load = loadDevices,
             onSelect = select@{ device ->
-                if (!choosingDevice || networkId != chosenNetwork.id || jumpHostId.isNotEmpty()) return@select
+                if (!choosingDevice || jumpHostId.isNotEmpty()) return@select
                 val draft = base.copy(label = label, hostProtocol = hostProtocol, host = host, port = validPort ?: base.port, username = username,
                     authType = authType, password = password, keyId = keyId, privateKeyPem = legacyPem, networkId = networkId)
                 val selected = selectTailnetDevice(draft, chosenNetwork.id, device, initial == null, automaticLabel, authenticationChosen)
                 val generated = label.isBlank() || label == automaticLabel
+                networkId = chosenNetwork.id
                 host = selected.host
                 label = selected.label
                 if (generated) automaticLabel = selected.label
@@ -579,13 +604,24 @@ fun HostEditScreen(
     }
 }
 
+@Composable
+private fun ExpandRow(text: String, open: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(MokeShapes.card).clickable(role = Role.Button, onClick = onClick).heightIn(min = 48.dp).padding(horizontal = RowPad),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        Icon(if (open) MokeIcons.KeyboardArrowUp else MokeIcons.KeyboardArrowDown, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+    }
+}
+
 /** Two short fields share a line, evenly unless [secondWidth] is given; with large text each has its own. */
 @Composable
 private fun FieldPair(first: @Composable (Modifier) -> Unit, secondWidth: Dp? = null, second: @Composable (Modifier) -> Unit) {
     if (largeText()) {
         first(Modifier)
         second(Modifier)
-    } else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    } else Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         first(Modifier.weight(1f))
         second(if (secondWidth != null) Modifier.width(secondWidth) else Modifier.weight(1f))
     }

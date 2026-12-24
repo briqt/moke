@@ -98,7 +98,7 @@ fun AppearanceScreen(
     onCursorBlink: (Boolean) -> Unit,
     onResetDefaults: () -> Unit,
     onOpenFonts: () -> Unit,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
 ) {
     // 能力标签在 @Composable 作用域先取好（capTags 是普通局部函数，内部不能调 stringResource）。
     val tagBundled = stringResource(R.string.tag_bundled)
@@ -172,11 +172,7 @@ fun AppearanceScreen(
         topBar = {
             TopAppBar(
                 title = { TopBarTitle(stringResource(R.string.menu_appearance)) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(MokeIcons.ArrowBack, contentDescription = stringResource(R.string.action_back))
-                    }
-                },
+                navigationIcon = { BackButton(onBack) },
                 actions = {
                     Box {
                         IconButton(onClick = { overflowOpen = true }) {

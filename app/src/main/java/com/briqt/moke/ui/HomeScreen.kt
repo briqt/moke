@@ -89,6 +89,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.PaddingValues
@@ -226,6 +227,8 @@ fun HomeScreen(
     val endedCount = sessions.map { s -> key(s.id) { s.alive.collectAsState().value } }.count { !it }
     var confirmClearEnded by remember { mutableStateOf(false) }
 
+    // Alone in a wide window a list has all of it; its rows are too short to be read across.
+    val widest = if (panes) Dp.Infinity else MokeDimens.contentMaxWidth
     val ground = if (panes) MaterialTheme.extra.ground else MaterialTheme.colorScheme.background
     val navTabs = navEntries(sessions.size, updateInfo)
     Scaffold(
@@ -245,7 +248,7 @@ fun HomeScreen(
                 // 连接页固定按项目分组、手动排序，没有可选项，不放按钮。
                 actions = {
                     if (canAddHost && !bar) {
-                        if (panes && place == Place.WHOLE) MokeButton(onClick = onAddHost, tonal = true) {
+                        if (panes && place == Place.WHOLE) MokeButton(onClick = onAddHost, tonal = true, modifier = Modifier.padding(end = 12.dp)) {
                             Icon(MokeIcons.Add, contentDescription = null, Modifier.size(18.dp))
                             Text(stringResource(R.string.add_host), Modifier.padding(start = 6.dp))
                         } else IconButton(onClick = onAddHost) { Icon(MokeIcons.Add, contentDescription = stringResource(R.string.add_host)) }
@@ -316,8 +319,8 @@ fun HomeScreen(
             label = "homeTab",
         ) { currentTab ->
             when (currentTab) {
-                HomeTab.Connections -> ConnectionsContent(padding, (hostsState as? ListState.Ready)?.items ?: hosts, hostGroupOrder, hostCollapsedGroups, onToggleHostGroupCollapse, onReorderHostGroups, onReorderHosts, onEditHost, onOpenHostFiles, onDuplicateHost, { pendingDeleteHost = it }, connect, networks, networkLive, hostsState, networkState, keys, keyState, onRetryReads, addHostFabTop.takeIf { showAddHostFab }, sessions, shown.takeIf { place != Place.WHOLE })
-                HomeTab.Sessions -> SessionsContent(padding, sessions, sessionGroupBy, sessionSortBy, onSessionSortBy, sessionGroupOrder, sessionCollapsedGroups, onToggleSessionGroupCollapse, onReorderSessionGroups, onOpenSession, onOpenSessionFiles, closeRequest, onDuplicateSession, onReorderSessions, shown.sessionId.takeIf { place != Place.WHOLE })
+                HomeTab.Connections -> ConnectionsContent(padding, (hostsState as? ListState.Ready)?.items ?: hosts, hostGroupOrder, hostCollapsedGroups, onToggleHostGroupCollapse, onReorderHostGroups, onReorderHosts, onEditHost, onOpenHostFiles, onDuplicateHost, { pendingDeleteHost = it }, connect, networks, networkLive, hostsState, networkState, keys, keyState, onRetryReads, addHostFabTop.takeIf { showAddHostFab }, sessions, shown.takeIf { place != Place.WHOLE }, widest)
+                HomeTab.Sessions -> SessionsContent(padding, sessions, sessionGroupBy, sessionSortBy, onSessionSortBy, sessionGroupOrder, sessionCollapsedGroups, onToggleSessionGroupCollapse, onReorderSessionGroups, onOpenSession, onOpenSessionFiles, closeRequest, onDuplicateSession, onReorderSessions, shown.sessionId.takeIf { place != Place.WHOLE }, widest)
                 HomeTab.Settings -> SettingsMenuContent(
                     padding, keyboardMode, updateInfo, onOpenAppearance, onOpenTerminalSettings, onOpenAbout,
                     networks, networkLive, onOpenNetworks, networkState, keys, keyState, onOpenKeys, onOpenSync, syncSubtitle,
@@ -465,6 +468,7 @@ private fun ConnectionsContent(
     sessions: List<TermSession>,
     /** The page beside the list, whose host is marked. */
     beside: Screen?,
+    widest: Dp,
 ) {
     // Its dot says that something is open there.
     val online = sessions.filter { key(it.id) { it.alive.collectAsState().value } }.map { it.host.id }.toSet()
@@ -557,7 +561,7 @@ private fun ConnectionsContent(
                 spacing = 0.dp,
                 onItemHold = { menuFor = it.id },
             ) { host, dragging, handle ->
-                CenteredItem {
+                CenteredItem(maxWidth = widest) {
                     HostCard(host, { onConnect(host) }, { onEdit(host) }, { onFiles(host) }, { onDuplicate(host) }, { onDelete(host) }, dragHandle = handle, dragging = dragging, routeBadge = routeBadge(host), online = host.id in online, current = host.id == marked,
                         menuOpen = menuFor == host.id, onMenu = { menuFor = if (it) host.id else null })
                 }
@@ -580,7 +584,7 @@ private fun ConnectionsContent(
                 onItemHold = { menuFor = it.id },
                 header = { group, dragging, handle ->
                     val key = group.key
-                    CenteredItem {
+                    CenteredItem(maxWidth = widest) {
                         GroupHeaderRow(
                             name = group.label.ifBlank { stringResource(R.string.ungrouped) },
                             count = group.items.size,
@@ -593,7 +597,7 @@ private fun ConnectionsContent(
                 },
             ) { host, dragging, handle ->
                 // 已按项目分组，分组头展示组名 → 卡片副标题尾部不再重复。
-                CenteredItem {
+                CenteredItem(maxWidth = widest) {
                     HostCard(host, { onConnect(host) }, { onEdit(host) }, { onFiles(host) }, { onDuplicate(host) }, { onDelete(host) }, showGroup = false, dragHandle = handle, dragging = dragging, routeBadge = routeBadge(host), online = host.id in online, current = host.id == marked,
                         menuOpen = menuFor == host.id, onMenu = { menuFor = if (it) host.id else null })
                 }
@@ -894,6 +898,7 @@ private fun SessionsContent(
     onDuplicate: (String) -> Unit,
     onReorder: (List<String>) -> Unit,
     marked: String?,
+    widest: Dp = MokeDimens.contentMaxWidth,
 ) {
     if (sessions.isEmpty()) {
         EmptyState(
@@ -933,7 +938,7 @@ private fun SessionsContent(
     }
 
     val card: @Composable (TermSession, Boolean, Modifier) -> Unit = { ts, dragging, handle ->
-        CenteredItem {
+        CenteredItem(maxWidth = widest) {
             SessionCard(
                 ts, onOpen = { onOpen(ts.id) }, onOpenFiles = { onOpenFiles(ts) }, onClose = { onClose(ts.id) },
                 onDuplicate = { onDuplicate(ts.id) }, onTitle = { editingTitleId = ts.id },
@@ -972,7 +977,7 @@ private fun SessionsContent(
                 onItemHold = { menuFor = it.id },
                 header = { group, dragging, handle ->
                     val key = group.key
-                    CenteredItem {
+                    CenteredItem(maxWidth = widest) {
                         GroupHeaderRow(
                             name = group.label.ifBlank { stringResource(R.string.ungrouped) },
                             count = group.items.size,

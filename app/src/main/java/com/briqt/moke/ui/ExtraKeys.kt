@@ -348,7 +348,7 @@ fun ExtraKeys(
     onAction: (String) -> Unit,
     onSecondaryAction: ((String) -> Unit)? = null,
 ) {
-    Surface(color = ground, modifier = Modifier.fillMaxWidth()) {
+    Surface(color = ground, contentColor = MaterialTheme.colorScheme.onSurface, modifier = Modifier.fillMaxWidth()) {
         androidx.compose.foundation.layout.BoxWithConstraints(Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))) {
             val width = maxWidth.value
             val shown = if (low) oneRow(rows, width - 16) else rows
@@ -1079,7 +1079,7 @@ fun TextBlockComposer(
         TextButton(onClick = { onSend(value, false) }, button, shape = MokeShapes.button, contentPadding = narrow) { Text(stringResource(R.string.composer_send)) }
         MokeButton(onClick = { onSend(value, true) }, button) { Text(stringResource(R.string.composer_send_enter)) }
     }
-    Surface(color = ground, modifier = Modifier.fillMaxWidth()) {
+    Surface(color = ground, contentColor = MaterialTheme.colorScheme.onSurface, modifier = Modifier.fillMaxWidth()) {
         val cutout = Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
         if (low) Row(cutout.padding(horizontal = 4.dp, vertical = 5.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
             close(); field(Modifier.weight(1f)); buttons(); send()

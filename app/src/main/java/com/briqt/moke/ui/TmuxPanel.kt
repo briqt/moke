@@ -186,7 +186,7 @@ internal fun TmuxSessionSheet(
                 if (openFailed || state.message != null) {
                     item("message") {
                         InfoNote(state.message ?: stringResource(R.string.tmux_action_failed), error = true,
-                            modifier = Modifier.padding(vertical = 8.dp))
+                            modifier = Modifier.padding(horizontal = RowPad, vertical = 8.dp))
                     }
                 }
                 when (state.phase) {
@@ -348,7 +348,7 @@ internal fun TmuxSessionSheet(
 
 @Composable
 private fun TmuxStatusText(text: String, loading: Boolean = false) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = RowPad, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         if (loading) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
         Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }

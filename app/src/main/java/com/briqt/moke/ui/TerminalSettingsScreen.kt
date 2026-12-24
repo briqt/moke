@@ -62,7 +62,7 @@ fun TerminalSettingsScreen(
     onBackgroundWakeLock: (Boolean) -> Unit,
     onConfirmClose: (Boolean) -> Unit,
     onAutoTrustNewHostKey: (Boolean) -> Unit,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -163,11 +163,7 @@ fun TerminalSettingsScreen(
         topBar = {
             TopAppBar(
                 title = { TopBarTitle(stringResource(R.string.menu_terminal_input)) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(MokeIcons.ArrowBack, contentDescription = stringResource(R.string.action_back))
-                    }
-                },
+                navigationIcon = { BackButton(onBack) },
                 expandedHeight = MokeDimens.topBarHeight,
                 colors = mokeTopBarColors(),
             )

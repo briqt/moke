@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import com.briqt.moke.ui.theme.MokeIcons
+import com.briqt.moke.ui.theme.LocalRaised
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.extra
 
@@ -145,7 +146,8 @@ internal fun MokeSheet(
         },
     ) {
         BlurBehind(dim = false)
-        content()
+        val column = this
+        CompositionLocalProvider(LocalRaised provides true) { column.content() }
     }
 }
 
@@ -166,7 +168,7 @@ internal fun MokeDialog(
         modifier = modifier,
         dismissButton = dismissButton,
         title = title?.let { { androidx.compose.material3.ProvideTextStyle(MaterialTheme.typography.titleMedium, it) } },
-        text = text,
+        text = text?.let { { CompositionLocalProvider(LocalRaised provides true, content = it) } },
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         properties = properties,
     )

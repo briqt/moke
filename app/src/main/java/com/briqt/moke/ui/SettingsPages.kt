@@ -10,6 +10,8 @@ import androidx.compose.runtime.key
 internal fun SettingsPage(app: AppPages, page: Screen, onBack: () -> Unit) {
     val vm = app.vm
     val nav = app.nav
+    // Next to the menu that opened it there is nothing to go back to.
+    val back = onBack.takeUnless { nav.room.panes && nav.room.menu && settingsParent(page) == null }
     when (page) {
         is Screen.Edit, is Screen.NetworkEdit, is Screen.KeyEdit -> EditPage(app, page)
         is Screen.Appearance -> {
@@ -59,7 +61,7 @@ internal fun SettingsPage(app: AppPages, page: Screen, onBack: () -> Unit) {
                 onCursorBlink = { vm.setCursorBlink(it) },
                 onResetDefaults = { vm.resetAppearanceDefaults() },
                 onOpenFonts = { nav.go(Screen.Fonts) },
-                onBack = onBack,
+                onBack = back,
             )
         }
         is Screen.Fonts -> {
@@ -114,7 +116,7 @@ internal fun SettingsPage(app: AppPages, page: Screen, onBack: () -> Unit) {
                 onAutoTrustNewHostKey = { vm.setAutoTrustNewHostKey(it) },
                 extraKeysLayout = extraKeysLayout,
                 onOpenExtraKeys = { nav.go(Screen.ExtraKeysSettings) },
-                onBack = onBack,
+                onBack = back,
             )
         }
         is Screen.ExtraKeysSettings -> {
@@ -132,7 +134,7 @@ internal fun SettingsPage(app: AppPages, page: Screen, onBack: () -> Unit) {
                 onOpen = { entry -> nav.go(Screen.KeyEdit(entry.id, KeyCreateMode.GENERATE, Screen.Keys)) },
                 onDelete = vm::deleteKey,
                 onRetry = vm::retryNetworkReads,
-                onBack = onBack,
+                onBack = back,
             )
         }
         is Screen.Networks -> {
@@ -147,7 +149,7 @@ internal fun SettingsPage(app: AppPages, page: Screen, onBack: () -> Unit) {
                 onWatch = vm::watchNetworks,
                 onAdd = { kind -> nav.go(Screen.NetworkEdit(kind, null, Screen.Networks)) },
                 onOpen = { e -> nav.go(Screen.NetworkEdit(e.kind, e.id, Screen.Networks)) },
-                onBack = onBack,
+                onBack = back,
                 networkState = networksState,
                 onRetry = vm::retryNetworkReads,
             )
@@ -163,7 +165,7 @@ internal fun SettingsPage(app: AppPages, page: Screen, onBack: () -> Unit) {
                 onRetryConfig = vm.sync::retryConfig,
                 onSetup = { nav.go(Screen.SyncSetup) },
                 onOpen = { nav.go(Screen.SyncBackup(it)) },
-                onBack = onBack,
+                onBack = back,
             )
         }
         is Screen.SyncSetup -> {
@@ -212,7 +214,7 @@ internal fun SettingsPage(app: AppPages, page: Screen, onBack: () -> Unit) {
                 crashReportCount = crashReports.size,
                 onOpenDiagnostics = { nav.go(Screen.Diagnostics(back = Screen.About)) },
                 onOpenLicenses = { nav.go(Screen.Licenses) },
-                onBack = onBack,
+                onBack = back,
             )
         }
         is Screen.Licenses -> LicensesScreen(onBack = onBack)

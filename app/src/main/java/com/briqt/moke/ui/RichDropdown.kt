@@ -16,7 +16,6 @@ import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -34,7 +33,6 @@ import androidx.compose.ui.unit.sp
 import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.mokeMenuBorder
-import com.briqt.moke.ui.theme.mokeTextFieldColors
 
 /** 富下拉项：不止 name，还带副标题 / 标签 / 状态 / 前导（色块或图标）。 */
 data class DropdownOption(
@@ -76,8 +74,7 @@ fun RichDropdown(
         onExpandedChange = { if (enabled) expanded = it },
         modifier = modifier,
     ) {
-        OutlinedTextField(
-            colors = mokeTextFieldColors(),
+        MokeTextField(
             value = selected?.title ?: missingTitle,
             onValueChange = {},
             readOnly = true,
@@ -149,8 +146,7 @@ fun EditableDropdownField(
         onExpandedChange = { expanded = it },
         modifier = modifier,
     ) {
-        OutlinedTextField(
-            colors = mokeTextFieldColors(),
+        MokeTextField(
             value = value,
             onValueChange = { onValueChange(it); expanded = true },
             singleLine = true,

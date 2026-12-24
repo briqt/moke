@@ -64,15 +64,15 @@ class CrashActivity : Activity() {
         val uploaderConfigured = CrashUploader.isConfigured()
 
         val dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-        val bgColor = if (dark) Color.parseColor("#0C0D0E") else Color.parseColor("#F2F1EC")
-        val surfaceColor = if (dark) Color.parseColor("#161718") else Color.parseColor("#FAF9F5")
-        val hairlineColor = if (dark) Color.parseColor("#2E2F33") else Color.parseColor("#DFDDD5")
-        val textColor = if (dark) Color.parseColor("#ECEAE4") else Color.parseColor("#17181A")
-        val mutedColor = if (dark) Color.parseColor("#A6A59F") else Color.parseColor("#55544E")
-        val errorColor = if (dark) Color.parseColor("#F07892") else Color.parseColor("#A8244D")
+        val bgColor = if (dark) Color.parseColor("#111111") else Color.parseColor("#F7F7F7")
+        val surfaceColor = if (dark) Color.parseColor("#171717") else Color.parseColor("#FBFBFB")
+        val hairlineColor = if (dark) Color.parseColor("#272727") else Color.parseColor("#E4E4E4")
+        val textColor = if (dark) Color.parseColor("#EAEAEA") else Color.parseColor("#1A1A1A")
+        val mutedColor = if (dark) Color.parseColor("#A0A0A0") else Color.parseColor("#535353")
+        val errorColor = if (dark) Color.parseColor("#EB7697") else Color.parseColor("#A6244A")
         val primaryBtnBg = textColor
         val primaryBtnFg = bgColor
-        val secondaryBtnBg = if (dark) Color.parseColor("#2A2B2F") else Color.parseColor("#E6E4DD")
+        val secondaryBtnBg = if (dark) Color.parseColor("#262626") else Color.parseColor("#EBEBEB")
 
         // Large text or a low window leaves no room for a scrolling report between the text and the buttons:
         // then the whole page scrolls, with the report last.
