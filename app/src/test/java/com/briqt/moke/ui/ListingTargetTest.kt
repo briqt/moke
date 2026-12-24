@@ -540,6 +540,16 @@ class ListingTargetTest {
                 files.holdTo(HostKeys(key, null))
                 assertEquals(key == "SHA256:first", files.state.value.entries.isNotEmpty())
             }
+            // A document goes with it, unless it holds what was typed since.
+            for (typed in listOf(false, true)) {
+                files.open(config)
+                until { files.state.value.path == "/" && !files.state.value.loading }
+                files.openViewer(files.state.value.entries.single { it.name == "doc" })
+                until { files.viewerState.value.content != null }
+                if (typed) files.updateViewerEditorState(0, dirty = true, canUndo = true, canRedo = false)
+                files.holdTo(HostKeys("SHA256:second", null))
+                assertEquals(typed, files.viewerState.value.content != null)
+            }
             // One that is on its way is not shown either.
             val gate = CompletableDeferred<Unit>().also { NotedFiles.gate = it }
             NotedFiles.asked.clear()

@@ -302,24 +302,23 @@ internal abstract class KernelTerminal(context: Context) {
         }
     }
 
-    /** Whether the input was taken. [action] also gets the question that is on show now. The kernel drops input for one that is over by then. */
-    private fun enqueue(cost: Int, action: suspend (TerminalHandle, ULong) -> InputResult): Boolean {
+    /** [refused] is called if it does not get to the program. [action] also gets the question that is on show now. The kernel drops input for one that is over by then. */
+    private fun enqueue(cost: Int, refused: () -> Unit = {}, action: suspend (TerminalHandle, ULong) -> InputResult) {
         val asked = question
-        if (!usable) return false
-        if (cost > LIMIT) { rejected(); return false }
+        if (!usable) return refused()
+        if (cost > LIMIT) { rejected(); return refused() }
         if (pendingBytes.addAndGet(cost) > LIMIT || !dispatch {
                 try {
                     when (action(it, asked)) {
-                        InputResult.BUSY, InputResult.TOO_LARGE -> rejected()
+                        InputResult.BUSY, InputResult.TOO_LARGE -> { rejected(); refused() }
                         else -> Unit
                     }
                 } finally { pendingBytes.addAndGet(-cost) }
             }) {
             pendingBytes.addAndGet(-cost)
             rejected()
-            return false
+            refused()
         }
-        return true
     }
 
     internal open fun send(input: VtInput, count: Int = 1, token: ULong? = null, mode: Long = 0) {
@@ -331,10 +330,10 @@ internal abstract class KernelTerminal(context: Context) {
         val bytes = text.encodeToByteArray()
         enqueue(bytes.size) { terminal, asked -> terminal.literal(bytes, false, asked) }
     }
-    /** Whether [text] was taken, to be sent. It is not where nothing is connected, or when it is too long. */
-    internal open fun submit(text: String, enter: Boolean): Boolean {
+    /** Sends [text] as one. [refused] is called on the main thread if it was not taken: there is no connection, or it is too much. */
+    internal open fun submit(text: String, enter: Boolean, refused: () -> Unit = {}) {
         val bytes = text.encodeToByteArray()
-        return enqueue(bytes.size + if (enter) 1 else 0) { terminal, asked -> terminal.literal(bytes, enter, asked) }
+        enqueue(bytes.size + if (enter) 1 else 0, { bridge.scope.launch(Dispatchers.Main.immediate) { refused() } }) { terminal, asked -> terminal.literal(bytes, enter, asked) }
     }
 
     internal open suspend fun insert(text: String, expected: TerminalContext?): Boolean = coroutineScope {

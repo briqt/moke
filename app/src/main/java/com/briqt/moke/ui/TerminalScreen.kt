@@ -989,7 +989,7 @@ fun TerminalScreen(
             }
 
             if (endNotice != null) {
-                Column(Modifier.fillMaxWidth().background(ground)) {
+                Surface(Modifier.fillMaxWidth(), color = ground) { Column {
                     HorizontalDivider()
                     CenteredItem(
                         maxWidth = MokeDimens.terminalControlsMaxWidth,
@@ -1038,7 +1038,7 @@ fun TerminalScreen(
                             }
                         }
                     }
-                }
+                } }
             }
 
             // 底部：文本段展开时就地替换附加键行（同窗口，软键盘不收起再弹起）；否则显示附加键。
@@ -1053,11 +1053,14 @@ fun TerminalScreen(
                     onDismiss = { closeComposer() },
                     onSend = { text, appendEnter ->
                         if (text.isNotEmpty() || appendEnter) view.mokePrepareForUserInput()
-                        // What did not get through stays to be sent again.
-                        if (ts.transport.submit(text, appendEnter)) {
-                            composerText = ""
-                            // What was only filled in is most often followed by a key.
-                            closeComposer(typing = !appendEnter)
+                        composerText = ""
+                        // What was only filled in is most often followed by a key.
+                        closeComposer(typing = !appendEnter)
+                        ts.transport.submit(text, appendEnter) {
+                            // It did not get through, and is there to be sent again.
+                            if (composerText.isEmpty()) composerText = text
+                            showComposer = true
+                            composerFocus++
                         }
                     },
                 )

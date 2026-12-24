@@ -236,12 +236,19 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
         return copy(path = path, entries = listing.entries, origin = listing.origin)
     }
 
-    /** The session these files belong to got to its [server] since. What another one listed is let go. */
+    /** The session these files belong to got to its [server] since. What another one listed is let go, and a document read there unless it was changed: that is saved where it came from. */
     internal fun holdTo(server: HostKeys) {
         val config = configuration?.takeIf { it.server == null && it.refusal == null } ?: return
         configuration = config.copy(server = server)
         val origin = _state.value.origin
         if (origin.hasServer() && origin?.server != server) forgetListing(R.string.session_other_server)
+        val document = _viewerState.value
+        val from = document.origin?.server?.takeIf { document.origin.hasServer() } ?: document.listedBy
+        if (document.active && from != null && from != server && !document.unsaved && !document.saving) {
+            viewerJob?.cancel()
+            cleanupViewerContent(document.content)
+            _viewerState.update { it.copy(loading = false, refreshing = false, content = null, recovery = null, error = appContext.localized(R.string.session_other_server)) }
+        }
     }
 
     /** Something of [host] is about to be opened, once it is known where that leads. */

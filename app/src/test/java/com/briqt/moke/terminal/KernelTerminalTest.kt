@@ -250,6 +250,9 @@ class KernelTerminalTest {
             current.submit("go", true)
             until("remote exit") { !next.isRunning }
             assertEquals(0,next.exitStatus)
+            var refused = false
+            current.submit("too late", true) { refused = true }
+            until("a text that is not taken") { refused }
             screen.viewport(2,0,0f)
             until("retained tail") {
                 screen.frame(2, 0, 0f)?.let { screen.displayed(it) }
