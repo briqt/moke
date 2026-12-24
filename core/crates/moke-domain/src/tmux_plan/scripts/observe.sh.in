@@ -8,7 +8,28 @@ case "$moke_platform" in
 esac
 moke_boot || moke_finish UNKNOWN
 printf '__MOKE_TMUX_V1__|PEER|%s\n' "$moke_boot_id"
-@@owner@@@@prior@@command -v tmux >/dev/null 2>&1 || moke_finish NOT_INSTALLED
+@@owner@@@@prior@@command -v tmux >/dev/null 2>&1 || {
+    # One that is not in the path here may still have been started from a shell that finds it.
+    if [ "$moke_platform" = Darwin ]; then
+        moke_names=$(ps -axo comm= 2>/dev/null) && [ -n "$moke_names" ] || moke_finish ERROR
+        printf '%s\n' "$moke_names" | grep -Eq '(^|/)tmux$'
+        [ "$?" -eq 1 ] || moke_finish ERROR
+    else
+        moke_proc_visible 2>/dev/null || moke_finish ERROR
+        for moke_stat_file in /proc/[0-9]*/stat; do
+            IFS= read -r moke_stat 2>/dev/null < "$moke_stat_file" || {
+                [ ! -e "$moke_stat_file" ] || moke_finish ERROR
+                continue
+            }
+            case "${moke_stat#* }" in
+                # It has ended and only waits to be collected.
+                '(tmux) Z'*|'(tmux: '*') Z'*) :;;
+                '(tmux) '*|'(tmux: '*) moke_finish ERROR;;
+            esac
+        done
+    fi
+    moke_finish NOT_INSTALLED
+}
 unset TMUX TMUX_PANE
 @@socket@@ || moke_finish UNKNOWN
 printf '__MOKE_TMUX_V1__|DEFAULT_SOCKET|%s\n' "$moke_socket"

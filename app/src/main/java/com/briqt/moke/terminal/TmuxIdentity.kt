@@ -147,7 +147,7 @@ sealed interface TmuxPresence {
     data class Ended(val lastBinding: TmuxBinding? = null, val remoteEnded: Boolean = false) : TmuxPresence
 }
 
-enum class TmuxUnknownReason { UNAVAILABLE, UNSUPPORTED, STALE, AMBIGUOUS, TARGET_CHANGED, RECONNECT_REQUIRED }
+enum class TmuxUnknownReason { UNAVAILABLE, UNSUPPORTED, NOT_INSTALLED, STALE, AMBIGUOUS, TARGET_CHANGED, RECONNECT_REQUIRED }
 
 /** Open and restore never create a replacement for a missing remote session. */
 sealed interface TmuxIntent {

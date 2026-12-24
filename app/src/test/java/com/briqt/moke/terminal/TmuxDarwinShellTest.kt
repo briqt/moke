@@ -309,8 +309,8 @@ class TmuxDarwinShellTest {
     private fun previousServer(server: TmuxServerId): String {
         val command = TmuxRemote.observe("prior", null, false, previousServer = server)
         return command.replace("'\\''", "'")
-            .substringAfterLast("if [ \"\$moke_platform\" = Darwin ]; then\n")
             .substringBefore("\nfi\ncommand -v tmux")
+            .substringAfterLast("if [ \"\$moke_platform\" = Darwin ]; then\n")
     }
 
     @Test fun `prior process disappearance requires ESRCH or different tagged birth not permissions`() {

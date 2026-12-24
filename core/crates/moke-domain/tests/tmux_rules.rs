@@ -206,6 +206,13 @@ fn only_a_verified_owner_without_a_pending_attachment_proves_a_shell() {
     let v = refresh(&mut h, &s, &observation("NOT_INSTALLED", ""));
     assert_eq!(v.phase, TmuxPhase::NotInstalled);
     assert!(v.presence == Presence::Unknown && !v.restore_missing && v.verified().is_none());
+    // It stays the last answer while the next is awaited, and only until that comes.
+    assert_eq!(v.reason, Some(TmuxUnknownReason::NotInstalled));
+    let b = request(&mut h, &s, A::Refresh);
+    assert!(view(&h, &s).refreshing);
+    assert_eq!(view(&h, &s).reason, Some(TmuxUnknownReason::NotInstalled));
+    read(&mut h, b, &s, "");
+    assert_eq!(view(&h, &s).reason, Some(TmuxUnknownReason::Unavailable));
     assert_eq!(h.reconnect_intent(&s), Some(restore()));
     for (kind, expected) in [
         ("PENDING", Presence::Pending),

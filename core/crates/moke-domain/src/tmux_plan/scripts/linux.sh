@@ -18,6 +18,23 @@ moke_ticks() {
     moke_uint "${20}" && [ "${20}" -gt 0 ] || return 1
     printf '%s\n' "${20}"
 }
+# Absence is proof only on a readable, unhidden Linux procfs. A hidden PID or
+# an unsupported stat/proc layout is UNKNOWN, not evidence of remote exit.
+moke_proc_visible() (
+    [ "$(stat -f -c %T -- /proc 2>/dev/null)" = proc ] || return 1
+    moke_proc_mount=0
+    set -f
+    while IFS=' ' read -r moke_source moke_mount moke_fs moke_options moke_rest; do
+        [ "$moke_mount" = /proc ] || continue
+        [ "$moke_fs" = proc ] || return 1
+        moke_proc_mount=1
+        IFS=,
+        for moke_option in $moke_options; do
+            case "$moke_option" in hidepid=0) :;; hidepid=*) return 1;; esac
+        done
+    done < /proc/mounts
+    [ "$moke_proc_mount" -eq 1 ]
+)
 moke_private_dir() {
     [ -d "$1" ] && [ ! -L "$1" ] || return 1
     [ "$(stat -c %u -- "$1" 2>/dev/null)" = "$(id -u)" ] || return 1

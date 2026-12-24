@@ -194,6 +194,24 @@ class TmuxPresentationTest {
         assertEquals(state.message, sessionClosePresentationState(state, historic, observeCurrent = false).message)
     }
 
+    @Test fun `a server without tmux leaves closing to the setting also while it is asked again`() {
+        for (phase in listOf(TmuxPhase.NOT_INSTALLED, TmuxPhase.CHECKING)) {
+            val none = TmuxUiState(phase = phase, presence = TmuxPresence.Unknown(TmuxUnknownReason.NOT_INSTALLED),
+                message = "Not installed")
+            assertFalse(requiresSessionCloseChoice(none, confirmClose = false, observeCurrent = true))
+            assertTrue(requiresSessionCloseChoice(none, confirmClose = true, observeCurrent = true))
+            val target = freezeSessionCloseTarget(none, "terminal", "host", observeCurrent = true)
+            assertFalse(target.unknown)
+            assertNull(sessionClosePresentationState(none, target, observeCurrent = true).message)
+            // Not being able to tell is something else.
+            for (reason in TmuxUnknownReason.entries - TmuxUnknownReason.NOT_INSTALLED) {
+                val unknown = none.copy(presence = TmuxPresence.Unknown(reason))
+                assertTrue(requiresSessionCloseChoice(unknown, confirmClose = false, observeCurrent = true))
+                assertTrue(freezeSessionCloseTarget(unknown, "terminal", "host", observeCurrent = true).unknown)
+            }
+        }
+    }
+
     @Test fun `requested but unresolved observation keeps only disconnect and refresh regardless of the setting`() {
         for (state in listOf(TmuxUiState(), unobservedSshState())) {
             assertTrue(requiresSessionCloseChoice(state, confirmClose = false, observeCurrent = true))

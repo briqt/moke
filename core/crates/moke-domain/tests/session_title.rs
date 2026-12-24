@@ -101,6 +101,7 @@ fn attached() -> SessionTmuxState {
         sessions: vec![main, other],
         restore_missing: false,
         target_changed: false,
+        not_installed: false,
     }
 }
 
@@ -112,6 +113,7 @@ fn plain() -> SessionTmuxState {
         sessions: vec![],
         restore_missing: false,
         target_changed: false,
+        not_installed: false,
     }
 }
 
@@ -458,6 +460,25 @@ fn close_choice_and_polling_follow_tmux_context() {
         false
     ));
     assert!(session_close_target(&p, true).unknown);
+
+    // Without tmux on the server there is nothing to choose or to say, only the setting counts.
+    let none = SessionTmuxState {
+        presence: SessionTmuxPresence::Unknown,
+        not_installed: true,
+        ..plain()
+    };
+    assert!(!session_close_requires_choice(&none, false, true, true));
+    assert!(session_close_requires_choice(&none, true, true, true));
+    assert!(!session_close_target(&none, true).unknown);
+    assert!(session_close_hides_message(&none, false, false, true));
+    // It was in tmux before: that one may go on, whatever became of the program.
+    let removed = SessionTmuxState {
+        last_binding: attached().last_binding,
+        ..none
+    };
+    assert!(session_close_requires_choice(&removed, false, true, true));
+    assert!(session_close_target(&removed, true).unknown);
+    assert!(!session_close_hides_message(&removed, false, true, true));
 
     let remote_ended = SessionTmuxState {
         presence: SessionTmuxPresence::Ended {

@@ -73,6 +73,7 @@ internal fun TmuxPresence.core(): SessionTmuxPresence = when (this) {
 /** Only the fields title and close decisions read; messages and busy flags stay in the app. */
 internal fun TmuxUiState.core() = SessionTmuxState(
     snapshot?.core(), presence.core(), lastBinding?.core(), sessions.map { it.core() }, restoreMissing, targetChanged,
+    notInstalled = presence == TmuxPresence.Unknown(TmuxUnknownReason.NOT_INSTALLED),
 )
 
 internal fun CoreBinding.binding() = TmuxBinding(scope.scope(), owner.proof(), client.clientId(), session.ref())

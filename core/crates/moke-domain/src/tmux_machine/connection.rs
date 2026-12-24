@@ -114,7 +114,8 @@ impl TmuxView {
                 Presence::Unknown
             };
             self.reason = (!pending).then_some(match problem {
-                Problem::PlatformUnsupported | Problem::NotInstalled => Reason::Unsupported,
+                Problem::PlatformUnsupported => Reason::Unsupported,
+                Problem::NotInstalled => Reason::NotInstalled,
                 Problem::OwnerUnavailable => Reason::ReconnectRequired,
                 Problem::TargetChanged => Reason::TargetChanged,
                 _ => Reason::Unavailable,

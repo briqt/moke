@@ -26,7 +26,7 @@ class TmuxObservationRecoveryTest {
 
     @Test
     fun installingTmuxDoesNotRequireRecreatingTheConnection() {
-        assertTrue(canRefreshTmuxObservation(state(TmuxPhase.NOT_INSTALLED, TmuxUnknownReason.UNSUPPORTED)))
+        assertTrue(canRefreshTmuxObservation(state(TmuxPhase.NOT_INSTALLED, TmuxUnknownReason.NOT_INSTALLED)))
     }
 
     @Test

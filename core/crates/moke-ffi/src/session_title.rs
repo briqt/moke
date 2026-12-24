@@ -25,6 +25,7 @@ pub struct SessionTmuxState {
     pub sessions: Vec<TmuxWireSession>,
     pub restore_missing: bool,
     pub target_changed: bool,
+    pub not_installed: bool,
 }
 
 #[uniffi::remote(Record)]

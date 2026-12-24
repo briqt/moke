@@ -40,6 +40,8 @@ pub struct SessionTmuxState {
     pub sessions: Vec<TmuxWireSession>,
     pub restore_missing: bool,
     pub target_changed: bool,
+    /// What the server answered last is that it has no tmux and that none runs there.
+    pub not_installed: bool,
 }
 
 impl SessionTmuxState {
@@ -64,11 +66,13 @@ impl SessionTmuxState {
         self.ended().is_some_and(|(_, remote)| remote)
     }
 
-    fn pending_or_unknown(&self) -> bool {
-        matches!(
-            self.presence,
-            SessionTmuxPresence::Pending | SessionTmuxPresence::Unknown
-        )
+    /// Nothing is known of a tmux in this terminal, and there may be one.
+    fn may_have_tmux(&self) -> bool {
+        !self.not_installed
+            && matches!(
+                self.presence,
+                SessionTmuxPresence::Pending | SessionTmuxPresence::Unknown
+            )
     }
 }
 
@@ -420,7 +424,7 @@ pub fn session_close_target(
     let unknown = selection.is_none()
         && !state.restore_missing
         && !state.remote_ended()
-        && (has_close_context(state) || (observe_current && state.pending_or_unknown()));
+        && (has_close_context(state) || (observe_current && state.may_have_tmux()));
     SessionCloseDecision {
         selection,
         other_clients,
@@ -439,7 +443,7 @@ pub fn session_close_requires_choice(
     if !alive {
         has_close_context(state)
     } else {
-        confirm_close || has_close_context(state) || (observe_current && state.pending_or_unknown())
+        confirm_close || has_close_context(state) || (observe_current && state.may_have_tmux())
     }
 }
 
@@ -450,7 +454,10 @@ pub fn session_close_hides_message(
     unknown: bool,
     observe_current: bool,
 ) -> bool {
-    !observe_current && !has_close_context(state) && !has_selection && !unknown
+    (!observe_current || state.not_installed)
+        && !has_close_context(state)
+        && !has_selection
+        && !unknown
 }
 
 pub fn session_should_poll_tmux(

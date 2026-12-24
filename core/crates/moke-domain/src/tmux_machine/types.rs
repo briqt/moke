@@ -37,6 +37,7 @@ pub enum TmuxPhase {
 pub enum TmuxUnknownReason {
     Unavailable,
     Unsupported,
+    NotInstalled,
     Ambiguous,
     TargetChanged,
     ReconnectRequired,
