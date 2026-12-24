@@ -1206,7 +1206,8 @@ public final class TerminalView extends View {
          */
         void place(float px, float py, int startRows) {
             int rows = emulator.getRows(), row = currentScreenRow(py) + 1;
-            if (row > rows && startRows > rows) row = row * rows / startRows;
+            // By the middle of the row, so that the first row below a half stays below it.
+            if (row > rows && startRows > rows) row = (2 * row - 1) * rows / (2 * startRows) + 1;
             x = Math.max(1, Math.min(emulator.getColumns(), (int) Math.floor(px / mRenderer.mFontWidth) + 1));
             y = Math.max(1, Math.min(rows, row));
         }
@@ -1221,7 +1222,9 @@ public final class TerminalView extends View {
         mMouseButton = 0;
         if (selecting) mGestureRecognizer.cancel();
         else mGestureRecognizer.dragOnly();
-        if (mScrollGesture == null || !mScrollBehind && !mGestureRecognizer.isDragging()) {
+        // A finger may be up again before anything it did has gone out.
+        boolean owed = mScrollBehind || mPendingScrollPixels != 0;
+        if (mScrollGesture == null || !owed && !mGestureRecognizer.isDragging()) {
             cancelScrollMotion();
             return;
         }

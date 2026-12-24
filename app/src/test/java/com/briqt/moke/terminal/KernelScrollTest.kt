@@ -1729,6 +1729,16 @@ class KernelScrollTest {
                     finger.refresh()
                 }
             })
+            // And one that is over before any of it has gone out.
+            height(20)
+            settled()
+            assertEquals(List(4) { "65;2;7M" }, heard(finger) {
+                finger.at(MotionEvent.ACTION_DOWN, 7.0)
+                finger.at(MotionEvent.ACTION_MOVE, 3.0)
+                finger.at(MotionEvent.ACTION_UP, 3.0)
+                finger.stop()
+                height(14)
+            })
             // So does what came before the first of the heights, and all of it however long they take.
             height(20)
             settled()
@@ -1748,23 +1758,26 @@ class KernelScrollTest {
                 finger.stop()
             })
             // Where the keyboard is by then there was a pane, and not the last row, which is often no part of it.
-            for ((row, there) in listOf(15.0 to 6, 20.0 to 9)) {
+            // What was the first row below the middle still is.
+            for ((row, rows, there) in listOf(Triple(15.0, 9, 7), Triple(20.0, 9, 9), Triple(11.0, 10, 6))) {
                 height(20)
                 settled()
-                assertEquals(List(5) { "65;2;${there}M" }, heard(finger) { finger.through(shut, row, -5, 0) })
+                assertEquals(List(5) { "65;2;${there}M" }, heard(finger) { finger.through((20 downTo rows).toList(), row, -5, 0) })
             }
-            // A tap brings the keyboard, and a swipe right after it and near it is no second tap.
-            height(20)
-            settled()
-            val before = keyboards
-            assertEquals(listOf("0;2;7M", "0;2;7m") + List(5) { "64;2;7M" }, heard(finger) {
-                finger.at(MotionEvent.ACTION_DOWN, 7.0)
-                finger.refresh()
-                finger.at(MotionEvent.ACTION_UP, 7.0)
-                repeat(4) { finger.refresh() }
-                finger.through(shut, 7.0, 5, 0)
-            })
-            assertEquals(before + 1, keyboards)
+            // A tap brings the keyboard, and a swipe right after it and near it is no second tap, also if none comes.
+            for (heights in listOf(shut, emptyList())) {
+                height(20)
+                settled()
+                val before = keyboards
+                assertEquals("$heights", listOf("0;2;7M", "0;2;7m") + List(5) { "64;2;7M" }, heard(finger) {
+                    finger.at(MotionEvent.ACTION_DOWN, 7.0)
+                    finger.refresh()
+                    finger.at(MotionEvent.ACTION_UP, 7.0)
+                    repeat(4) { finger.refresh() }
+                    finger.through(heights, 7.0, 5, 0)
+                })
+                assertEquals(before + 1, keyboards)
+            }
             keyboards = 0
             // A tap is none any more, and a finger that rested for long still scrolls.
             height(20)
