@@ -2049,8 +2049,14 @@ class KernelScrollTest {
 
             suspend fun slide(by: Float, moves: Int) {
                 touch(MotionEvent.ACTION_DOWN, if (by > 0) 50f else 350f)
-                until("rows around the screen") { drawn().stamp.rowCount > screen.rows + 1 }
                 repeat(moves) {
+                    // The rows for it are here before it comes, however busy the machine is.
+                    until("rows around the screen for move $it") {
+                        drawn().run {
+                            stamp.firstRow <= maxOf(firstRow() - 2, -historyDepth()) &&
+                                stamp.firstRow + stamp.rowCount >= minOf(firstRow() + rowCount() + 2, terminalRows())
+                        }
+                    }
                     touch(MotionEvent.ACTION_MOVE, by)
                     assertTrue("move $it", exact())
                     settle()
