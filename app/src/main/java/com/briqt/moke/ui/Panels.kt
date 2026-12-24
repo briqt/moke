@@ -140,7 +140,7 @@ internal fun MokeSheet(
         contentWindowInsets = contentWindowInsets,
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        scrimColor = MaterialTheme.colorScheme.scrim.copy(alpha = SCRIM),
+        scrimColor = MaterialTheme.colorScheme.scrim,
         dragHandle = {
             Box(Modifier.padding(vertical = 8.dp).size(32.dp, 4.dp).background(MaterialTheme.colorScheme.outline, RoundedCornerShape(2.dp)))
         },
@@ -174,8 +174,6 @@ internal fun MokeDialog(
     )
 }
 
-private const val SCRIM = 0.44f
-
 /**
  * Blurs what is behind the window this is shown in, from Android 12 and only while the system allows it: it does not when
  * saving power. Without it the page is just dimmed.
@@ -184,11 +182,12 @@ private const val SCRIM = 0.44f
 internal fun BlurBehind(dim: Boolean = true) {
     val view = LocalView.current
     val radius = with(LocalDensity.current) { 14.dp.roundToPx() }
+    val scrim = MaterialTheme.colorScheme.scrim.alpha
     DisposableEffect(view) {
         val window = generateSequence(view.parent) { it.parent }.filterIsInstance<DialogWindowProvider>().firstOrNull()?.window
             ?: (view as? DialogWindowProvider)?.window
         if (window != null) {
-            if (dim) window.setDimAmount(SCRIM)
+            if (dim) window.setDimAmount(scrim)
             val manager = view.context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && manager.isCrossWindowBlurEnabled) {
                 window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)

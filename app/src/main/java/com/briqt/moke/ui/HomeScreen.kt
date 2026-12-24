@@ -228,7 +228,7 @@ fun HomeScreen(
     var confirmClearEnded by remember { mutableStateOf(false) }
 
     // Alone in a wide window a list has all of it; its rows are too short to be read across.
-    val widest = if (panes) Dp.Infinity else MokeDimens.contentMaxWidth
+    val widest = if (!bar) Dp.Infinity else MokeDimens.contentMaxWidth
     val ground = if (panes) MaterialTheme.extra.ground else MaterialTheme.colorScheme.background
     val navTabs = navEntries(sessions.size, updateInfo)
     Scaffold(
@@ -238,7 +238,7 @@ fun HomeScreen(
                 title = {
                     TopBarTitle(
                         when (tab) {
-                            HomeTab.Connections -> stringResource(if (panes) R.string.nav_connections else R.string.app_name)
+                            HomeTab.Connections -> stringResource(if (bar) R.string.app_name else R.string.nav_connections)
                             HomeTab.Sessions -> stringResource(R.string.nav_sessions)
                             HomeTab.Settings -> stringResource(R.string.nav_settings)
                         },

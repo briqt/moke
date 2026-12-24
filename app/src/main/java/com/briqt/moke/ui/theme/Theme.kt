@@ -49,7 +49,7 @@ private fun scheme(c: Palette, dark: Boolean): ColorScheme {
         error = if (dark) InkDanger else PaperDanger, onError = if (dark) InkOnDanger else PaperOnDanger,
         errorContainer = if (dark) InkDangerContainer else PaperDangerContainer,
         onErrorContainer = if (dark) InkOnDangerContainer else PaperOnDangerContainer,
-        outline = c.outline, outlineVariant = c.hairline, scrim = Color(0xFF000000),
+        outline = c.outline, outlineVariant = c.hairline, scrim = if (dark) Color(0x70000000) else Color(0x3314161A),
     )
 }
 
@@ -168,7 +168,7 @@ fun MokeTheme(
     val scheme = remember(darkTheme, tone, context, LocalConfiguration.current) {
         if (dynamic) (if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)).let {
             // A chosen row is filled like in the other tones, and the page is the lowest level.
-            it.copy(surface = it.surfaceContainerLow, background = it.surface, primary = it.onSurface, onPrimary = it.surface)
+            it.copy(scrim = if (darkTheme) Color(0x70000000) else Color(0x3314161A), surface = it.surfaceContainerLow, background = it.surface, primary = it.onSurface, onPrimary = it.surface)
         } else scheme(palette, darkTheme)
     }
     val ground = if (darkTheme) scheme.surface else scheme.background

@@ -134,7 +134,7 @@ private fun BoxScope.Over(visible: Boolean, onDismiss: () -> Unit, from: Dp, atE
     // Taken before what the page below does with it.
     if (visible) androidx.activity.compose.BackHandler(onBack = onDismiss)
     AnimatedVisibility(visible, Modifier.padding(start = from), enter = fadeIn(tween(160)), exit = fadeOut(tween(120))) {
-        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.44f))
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim)
             .semantics { contentDescription = dismiss }
             .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onDismiss))
     }
