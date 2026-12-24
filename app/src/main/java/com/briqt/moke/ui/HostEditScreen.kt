@@ -11,12 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -72,6 +66,7 @@ import com.briqt.moke.net.TailnetDevice
 import com.briqt.moke.net.selectTailnetDevice
 import com.briqt.moke.terminal.KnownHosts
 import com.briqt.moke.terminal.PortForwards
+import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeMono
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -437,7 +432,7 @@ fun HostEditScreen(
                                 enabled = !submitting,
                                 contentPadding = PaddingValues(horizontal = 0.dp),
                             ) {
-                                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(MokeIcons.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Text(stringResource(R.string.key_copy_public), modifier = Modifier.padding(start = 6.dp))
                             }
                         }
@@ -471,7 +466,7 @@ fun HostEditScreen(
             val showMore = moreOpen || (submitted && errors[6] != null)
             TextButton(onClick = { moreOpen = !showMore }, contentPadding = PaddingValues(horizontal = 0.dp)) {
                 Text(stringResource(R.string.host_more_options))
-                Icon(if (showMore) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(if (showMore) MokeIcons.KeyboardArrowUp else MokeIcons.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(18.dp))
             }
             if (showMore) {
                 if (isTelnet) {
@@ -599,7 +594,7 @@ private fun FieldPair(first: @Composable (Modifier) -> Unit, secondWidth: Dp? = 
 @Composable
 private fun RevealToggle(revealed: Boolean, onToggle: () -> Unit) {
     IconButton(onClick = onToggle) {
-        Icon(if (revealed) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+        Icon(if (revealed) MokeIcons.VisibilityOff else MokeIcons.Visibility,
             contentDescription = stringResource(if (revealed) R.string.action_hide else R.string.action_reveal))
     }
 }

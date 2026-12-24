@@ -34,28 +34,6 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CloudSync
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Hub
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -135,6 +113,7 @@ import com.briqt.moke.data.SortBy
 import com.briqt.moke.terminal.TermSession
 import com.briqt.moke.terminal.TmuxSelection
 import com.briqt.moke.ui.theme.MokeDimens
+import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.update.UpdateInfo
@@ -268,10 +247,10 @@ fun HomeScreen(
         railState.snapTo(targetRailValue)
     }
     val navTabs = listOf(
-        NavSpec(HomeTab.Connections, Icons.Filled.Dns, stringResource(R.string.nav_connections)),
-        NavSpec(HomeTab.Sessions, Icons.Filled.Terminal, stringResource(R.string.nav_sessions), sessions.size.takeIf { it > 0 }),
+        NavSpec(HomeTab.Connections, MokeIcons.Dns, stringResource(R.string.nav_connections)),
+        NavSpec(HomeTab.Sessions, MokeIcons.Terminal, stringResource(R.string.nav_sessions), sessions.size.takeIf { it > 0 }),
         // 有新版时给「设置」tab 点一方朱砂小印（顺着分组一路指到「关于」）。
-        NavSpec(HomeTab.Settings, Icons.Filled.Settings, stringResource(R.string.nav_settings),
+        NavSpec(HomeTab.Settings, MokeIcons.Settings, stringResource(R.string.nav_settings),
             news = updateInfo?.let { stringResource(R.string.update_found, it.tag) }),
     )
     Row(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -317,7 +296,7 @@ fun HomeScreen(
                         if (endedCount > 0) {
                             IconButton(onClick = { confirmClearEnded = true }) {
                                 Icon(
-                                    Icons.Filled.DeleteSweep,
+                                    MokeIcons.DeleteSweep,
                                     contentDescription = stringResource(R.string.sessions_clear_ended, endedCount),
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -363,7 +342,7 @@ fun HomeScreen(
                     contentColor = MaterialTheme.colorScheme.inverseOnSurface,
                     elevation = FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp),
                 ) {
-                    Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.add_host))
+                    Icon(MokeIcons.Add, contentDescription = stringResource(R.string.add_host))
                 }
             }
         },
@@ -543,13 +522,13 @@ private fun ConnectionsContent(
     // 「读不出来」不能伪装成「一台都没有」——那会让用户以为数据没了，
     // 转头新建一条连接就把还在磁盘上的密文覆盖掉（写入已在 HostStore 侧挡住，这里负责说清楚）。
     if (hostsState == ListState.Loading) {
-        EmptyState(padding, Icons.Filled.Dns, stringResource(R.string.hosts_loading))
+        EmptyState(padding, MokeIcons.Dns, stringResource(R.string.hosts_loading))
         return
     }
     if (hostsState == ListState.Unreadable) {
         EmptyState(
             padding = padding,
-            icon = Icons.Filled.Shield,
+            icon = MokeIcons.Shield,
             title = stringResource(R.string.hosts_unreadable_title),
             error = true,
             onRetry = onRetryReads,
@@ -559,7 +538,7 @@ private fun ConnectionsContent(
     if (hosts.isEmpty()) {
         EmptyState(
             padding = padding,
-            icon = Icons.Filled.Dns,
+            icon = MokeIcons.Dns,
             title = stringResource(R.string.empty_hosts_title),
             hint = stringResource(R.string.empty_hosts_hint),
         )
@@ -645,7 +624,7 @@ private fun SessionListMenu(
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }) {
-            Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.action_more))
+            Icon(MokeIcons.MoreVert, contentDescription = stringResource(R.string.action_more))
         }
         MokeDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             MenuSectionLabel(stringResource(R.string.group_menu_hint))
@@ -677,7 +656,7 @@ private fun CheckedMenuItem(text: String, checked: Boolean, onClick: () -> Unit)
         text = { Text(text, fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal) },
         onClick = onClick,
         trailingIcon = if (checked) {
-            { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
+            { Icon(MokeIcons.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
         } else null,
         modifier = Modifier
             .padding(horizontal = 4.dp)
@@ -738,7 +717,7 @@ internal fun GroupHeaderRow(
             )
         }
         Icon(
-            if (collapsed) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp,
+            if (collapsed) MokeIcons.KeyboardArrowDown else MokeIcons.KeyboardArrowUp,
             contentDescription = stringResource(if (collapsed) R.string.group_expand else R.string.group_collapse),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(20.dp),
@@ -778,7 +757,7 @@ private fun HostCard(
         }
     }
     ListRow(
-        icon = Icons.Filled.Dns,
+        icon = MokeIcons.Dns,
         title = host.displayName.ifBlank { stringResource(R.string.unnamed) },
         subtitle = subtitle,
         onClick = onConnect,
@@ -788,30 +767,30 @@ private fun HostCard(
     ) {
             Box {
                 IconButton(onClick = { onMenu(true) }) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.action_more), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(MokeIcons.MoreVert, contentDescription = stringResource(R.string.action_more), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 MokeDropdownMenu(expanded = menuOpen, onDismissRequest = { onMenu(false) }) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.host_edit)) },
-                        leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                        leadingIcon = { Icon(MokeIcons.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
                         onClick = { onMenu(false); onEdit() },
                     )
                     if (!host.isTelnet) {
                         // 文件：无存活会话也能独立进入；若存在同目标存活会话则默认定位到其当前目录。
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.files_open)) },
-                            leadingIcon = { Icon(Icons.Filled.Folder, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                            leadingIcon = { Icon(MokeIcons.Folder, contentDescription = null, modifier = Modifier.size(20.dp)) },
                             onClick = { onMenu(false); onFiles() },
                         )
                     }
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.host_duplicate)) },
-                        leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                        leadingIcon = { Icon(MokeIcons.FileCopy, contentDescription = null, modifier = Modifier.size(20.dp)) },
                         onClick = { onMenu(false); onDuplicate() },
                     )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.host_copy_command)) },
-                        leadingIcon = { Icon(Icons.Filled.Terminal, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                        leadingIcon = { Icon(MokeIcons.Terminal, contentDescription = null, modifier = Modifier.size(20.dp)) },
                         onClick = {
                             onMenu(false)
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -822,7 +801,7 @@ private fun HostCard(
                     HorizontalDivider()
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error) },
-                        leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp)) },
+                        leadingIcon = { Icon(MokeIcons.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp)) },
                         onClick = { onMenu(false); onDelete() },
                     )
                 }
@@ -882,7 +861,7 @@ private fun SessionsContent(
     if (sessions.isEmpty()) {
         EmptyState(
             padding = padding,
-            icon = Icons.Filled.Terminal,
+            icon = MokeIcons.Terminal,
             title = stringResource(R.string.empty_sessions_title),
             hint = stringResource(R.string.empty_sessions_hint),
         )
@@ -1013,7 +992,7 @@ private fun SessionCard(
     })
     // 行尾与主机行一致用 ⋮：点按与长按打开同一份菜单（锚定行尾），破坏性的「关闭会话」放在分隔线后。
     ListRow(
-        icon = Icons.Filled.Terminal,
+        icon = MokeIcons.Terminal,
         // 已结束的会话图标退成淡色，一眼区分还连着的。
         iconTint = if (alive) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.outline,
         title = title,
@@ -1025,31 +1004,31 @@ private fun SessionCard(
     ) {
         Box {
             IconButton(onClick = { onMenu(true) }) {
-                Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.action_more), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(MokeIcons.MoreVert, contentDescription = stringResource(R.string.action_more), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             MokeDropdownMenu(expanded = menuOpen, onDismissRequest = { onMenu(false) }) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.session_set_title)) },
-                    leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                    leadingIcon = { Icon(MokeIcons.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
                     onClick = { onMenu(false); onTitle() },
                 )
                 if (!ts.host.isTelnet) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.files_open)) },
-                        leadingIcon = { Icon(Icons.Filled.Folder, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                        leadingIcon = { Icon(MokeIcons.Folder, contentDescription = null, modifier = Modifier.size(20.dp)) },
                         onClick = { onMenu(false); onOpenFiles() },
                     )
                 }
                 // 复制：用同一主机再开一个独立会话（新连接，非克隆 live 状态）；沿用标题并加不重复标记。
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.duplicate_session)) },
-                    leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                    leadingIcon = { Icon(MokeIcons.FileCopy, contentDescription = null, modifier = Modifier.size(20.dp)) },
                     onClick = { onMenu(false); onDuplicate() },
                 )
                 HorizontalDivider()
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.close_session), color = MaterialTheme.colorScheme.error) },
-                    leadingIcon = { Icon(Icons.Filled.Close, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp)) },
+                    leadingIcon = { Icon(MokeIcons.Close, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp)) },
                     onClick = { onMenu(false); onClose() },
                 )
             }
@@ -1115,28 +1094,28 @@ private fun SettingsMenuContent(
         SectionHeader(stringResource(R.string.section_preferences))
         SettingsGroup {
             NavRow(
-                Icons.Filled.Palette,
+                MokeIcons.Palette,
                 stringResource(R.string.menu_appearance),
                 stringResource(R.string.menu_appearance_subtitle),
                 onClick = onOpenAppearance,
             )
             NavRow(
-                Icons.Filled.Terminal,
+                MokeIcons.Terminal,
                 stringResource(R.string.menu_terminal_input),
                 stringResource(R.string.menu_terminal_input_subtitle),
                 onClick = onOpenTerminalSettings,
             )
-            NavRow(Icons.Filled.Language, stringResource(R.string.menu_language), langLabel, onClick = { langDialog = true })
+            NavRow(MokeIcons.Language, stringResource(R.string.menu_language), langLabel, onClick = { langDialog = true })
         }
         SectionHeader(stringResource(R.string.section_connections_data))
         SettingsGroup {
-            NavRow(Icons.Filled.Hub, stringResource(R.string.menu_network), networkSubtitle, onClick = onOpenNetworks, showDot = needsLogin != null)
-            NavRow(Icons.Filled.Key, stringResource(R.string.menu_keys), keysSubtitle, onClick = onOpenKeys)
-            NavRow(Icons.Filled.CloudSync, stringResource(R.string.menu_sync), syncSubtitle, onClick = onOpenSync)
+            NavRow(MokeIcons.Hub, stringResource(R.string.menu_network), networkSubtitle, onClick = onOpenNetworks, showDot = needsLogin != null)
+            NavRow(MokeIcons.Key, stringResource(R.string.menu_keys), keysSubtitle, onClick = onOpenKeys)
+            NavRow(MokeIcons.CloudSync, stringResource(R.string.menu_sync), syncSubtitle, onClick = onOpenSync)
         }
         // 有新版时在「关于」上点一方朱砂小印（静默检查的唯一提示）。
         NavRow(
-            Icons.Filled.Info,
+            MokeIcons.Info,
             stringResource(R.string.menu_about),
             modifier = Modifier.padding(top = 6.dp),
             subtitle = updateInfo?.let { stringResource(R.string.update_found, it.tag) }.orEmpty(),

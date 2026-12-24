@@ -11,9 +11,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Image
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -45,6 +42,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import com.briqt.moke.ui.theme.MokeIcons
 
 @Composable
 internal fun AttachmentSourceSheet(
@@ -67,8 +65,8 @@ internal fun AttachmentSourceSheet(
                 progress != null -> AttachmentHint(attachmentMessage(progress), maxLines = 1)
                 reason != null -> AttachmentHint(stringResource(reason), maxLines = 1)
                 else -> SettingsGroup {
-                    NavRow(Icons.Filled.Image, stringResource(R.string.attach_images), onClick = { onChoose(true) })
-                    NavRow(Icons.Filled.Description, stringResource(R.string.attach_documents), onClick = { onChoose(false) })
+                    NavRow(MokeIcons.Image, stringResource(R.string.attach_images), onClick = { onChoose(true) })
+                    NavRow(MokeIcons.InsertDriveFile, stringResource(R.string.attach_documents), onClick = { onChoose(false) })
                 }
             }
         }

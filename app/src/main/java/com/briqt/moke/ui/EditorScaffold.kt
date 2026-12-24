@@ -5,8 +5,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -28,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
 import com.briqt.moke.data.StoreFailure
 import com.briqt.moke.ui.theme.MokeDimens
+import com.briqt.moke.ui.theme.MokeIcons
 import kotlinx.coroutines.launch
 
 /** Only draft pages use this shell; immediate settings and read-only panels do not. */
@@ -70,7 +69,7 @@ internal fun EditorScaffold(
                 title = { TopBarTitle(title) },
                 navigationIcon = {
                     IconButton(onClick = leave, enabled = !held) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                        Icon(MokeIcons.ArrowBack, contentDescription = stringResource(R.string.action_back))
                     }
                 },
                 actions = {

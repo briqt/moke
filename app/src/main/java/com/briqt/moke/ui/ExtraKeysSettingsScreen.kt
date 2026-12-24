@@ -31,13 +31,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ShortText
-import androidx.compose.material.icons.filled.EditNote
-import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.Height
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -98,6 +91,7 @@ import com.briqt.moke.terminal.ModKind
 import com.briqt.moke.terminal.ModState
 import com.briqt.moke.terminal.Modifiers
 import com.briqt.moke.ui.theme.MokeDimens
+import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.fitting
@@ -133,8 +127,8 @@ private fun ExtraKeySpec.localizedEffectiveLabel(compactSymbols: Boolean): Strin
 
 private fun ExtraKeySpec.defaultActionIconOrNull(): ImageVector? = when {
     this !is ExtraKeySpec.Builtin -> null
-    id == ACTION_PANEL -> Icons.Filled.KeyboardArrowUp
-    id == ACTION_COMPOSER -> Icons.Filled.EditNote
+    id == ACTION_PANEL -> MokeIcons.KeyboardArrowUp
+    id == ACTION_COMPOSER -> MokeIcons.EditNote
     else -> null
 }
 
@@ -215,7 +209,7 @@ fun ExtraKeysSettingsScreen(
                 title = { TopBarTitle(stringResource(R.string.menu_extra_keys)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                        Icon(MokeIcons.ArrowBack, contentDescription = stringResource(R.string.action_back))
                     }
                 },
                 actions = {
@@ -269,14 +263,14 @@ fun ExtraKeysSettingsScreen(
                     }
                     SettingsGroup {
                         DropdownSettingRow(
-                            icon = Icons.Filled.GridView,
+                            icon = MokeIcons.GridView,
                             title = stringResource(R.string.extra_keys_columns),
                             options = columnOptions,
                             selectedId = config.columns.toString(),
                             onSelect = { applyConfig(currentConfig.resizeColumns(it.toInt())) },
                         )
                         DropdownSettingRow(
-                            icon = Icons.Filled.Height,
+                            icon = MokeIcons.Height,
                             title = stringResource(R.string.extra_keys_height),
                             options = heightOptions,
                             selectedId = config.height.name,
@@ -287,7 +281,7 @@ fun ExtraKeysSettingsScreen(
                             },
                         )
                         SwitchRow(
-                            icon = Icons.AutoMirrored.Filled.ShortText,
+                            icon = MokeIcons.ShortText,
                             title = stringResource(R.string.extra_keys_compact_symbols),
                             checked = config.compactSymbols,
                             onCheckedChange = { applyConfig(currentConfig.copy(compactSymbols = it)) },
@@ -1034,14 +1028,14 @@ private fun BuiltinKeyGridPicker(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             ActionPickerChip(
-                icon = Icons.Filled.KeyboardArrowUp,
+                icon = MokeIcons.KeyboardArrowUp,
                 label = stringResource(R.string.key_more),
                 selected = selectedId == ACTION_PANEL,
                 onClick = { onSelect(ACTION_PANEL) },
                 modifier = Modifier.weight(1f),
             )
             ActionPickerChip(
-                icon = Icons.Filled.EditNote,
+                icon = MokeIcons.EditNote,
                 label = stringResource(R.string.key_text),
                 selected = selectedId == ACTION_COMPOSER,
                 onClick = { onSelect(ACTION_COMPOSER) },

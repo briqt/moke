@@ -19,14 +19,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Login
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.LinkOff
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
@@ -69,6 +61,7 @@ import com.briqt.moke.terminal.TmuxSession
 import com.briqt.moke.terminal.TmuxUiState
 import com.briqt.moke.terminal.selectionFor
 import kotlinx.coroutines.launch
+import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.extra
 
 /** The sheet already displays the coordinator's message above the status row. */
@@ -190,7 +183,7 @@ internal fun TmuxSessionSheet(
                         if (state.refreshing || sheetBusy) {
                             CircularProgressIndicator(modifier = Modifier.size(24.dp).clearAndSetSemantics {}, strokeWidth = 2.dp)
                         } else {
-                            Icon(Icons.Filled.Refresh, contentDescription = null)
+                            Icon(MokeIcons.Refresh, contentDescription = null)
                         }
                     }
                 } else if (sheetBusy) {
@@ -280,7 +273,7 @@ internal fun TmuxSessionSheet(
             Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
                 TextButton(onClick = { creating = true }, enabled = canCreateTmuxFromEndNotice(state) && !opening,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(MokeIcons.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Text(stringResource(R.string.tmux_new), modifier = Modifier.padding(start = 8.dp))
                 }
                 if (onPlainShell != null) {
@@ -408,7 +401,7 @@ private fun TmuxSessionRow(
                 }
             }, enabled = managementEnabled,
                 modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
-                Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.tmux_more_for, session.name))
+                Icon(MokeIcons.MoreVert, contentDescription = stringResource(R.string.tmux_more_for, session.name))
             }
             // Keep the captured content through the row menu's fade-only exit transition.
             TmuxRowDropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
@@ -425,25 +418,25 @@ private fun TmuxSessionRow(
                     HorizontalDivider()
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.tmux_rename)) },
-                        leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                        leadingIcon = { Icon(MokeIcons.Edit, contentDescription = null) },
                         enabled = menu.canManage,
                         onClick = { choose(onRename) },
                     )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.tmux_take_over)) },
-                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.Login, contentDescription = null) },
+                        leadingIcon = { Icon(MokeIcons.Login, contentDescription = null) },
                         enabled = menu.canTakeOver,
                         onClick = { choose { onConfirm(TmuxConfirmAction.TAKE_OVER, it) } },
                     )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.tmux_detach)) },
-                        leadingIcon = { Icon(Icons.Filled.LinkOff, contentDescription = null) },
+                        leadingIcon = { Icon(MokeIcons.LinkOff, contentDescription = null) },
                         enabled = menu.canDetach,
                         onClick = { choose { onConfirm(TmuxConfirmAction.DETACH, it) } },
                     )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.tmux_kill), color = MaterialTheme.colorScheme.error) },
-                        leadingIcon = { Icon(Icons.Filled.Close, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                        leadingIcon = { Icon(MokeIcons.Close, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
                         enabled = menu.canManage,
                         onClick = { choose { onConfirm(TmuxConfirmAction.END, it) } },
                     )

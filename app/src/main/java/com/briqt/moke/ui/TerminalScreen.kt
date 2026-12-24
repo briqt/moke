@@ -6,7 +6,6 @@ import android.content.Context
 import android.view.ViewTreeObserver
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.material.icons.filled.Link
 import androidx.compose.ui.text.style.TextOverflow
 import com.briqt.moke.core.uniffi.MoshHealth
 import com.briqt.moke.core.uniffi.MoshSendFailure
@@ -21,7 +20,6 @@ import androidx.compose.ui.platform.testTag
 import com.briqt.moke.terminal.ContentSelection
 import com.briqt.moke.terminal.attach.AttachmentUploads
 import com.briqt.moke.terminal.PortForwards
-import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
@@ -57,26 +55,6 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AttachFile
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.FormatSize
-import androidx.compose.material.icons.filled.KeyboardAlt
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.KeyboardDoubleArrowDown
-import androidx.compose.material.icons.filled.KeyboardDoubleArrowUp
-import androidx.compose.material.icons.filled.Dashboard
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material.icons.filled.RestartAlt
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DropdownMenuItem
@@ -145,6 +123,7 @@ import com.briqt.moke.terminal.TerminalDirectory
 import com.briqt.moke.terminal.TerminalThemes
 import com.briqt.moke.terminal.TmuxSelection
 import com.briqt.moke.ui.theme.MokeDimens
+import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.extra
 import com.briqt.moke.ui.theme.MokeShapes
@@ -1008,12 +987,12 @@ fun TerminalScreen(
                                     }
                                 }
                                 TextButton(onClick = onReconnect) {
-                                    Icon(Icons.Filled.Refresh, contentDescription = null)
+                                    Icon(MokeIcons.Refresh, contentDescription = null)
                                     Text(stringResource(R.string.reconnect), modifier = Modifier.padding(start = 8.dp))
                                 }
                             }
                             TextButton(onClick = { requestClose() }) {
-                                Icon(Icons.Filled.Close, contentDescription = null)
+                                Icon(MokeIcons.Close, contentDescription = null)
                                 Text(stringResource(R.string.action_close), modifier = Modifier.padding(start = 8.dp))
                             }
                         }
@@ -1304,7 +1283,7 @@ private fun TerminalTopBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                Icon(MokeIcons.ArrowBack, contentDescription = stringResource(R.string.action_back))
             }
             Row(
                 modifier = Modifier.weight(1f),
@@ -1337,14 +1316,14 @@ private fun TerminalTopBar(
                             CountBadge(forwardCount.toString())
                         },
                     ) {
-                        Icon(Icons.Filled.SwapHoriz, contentDescription = stringResource(R.string.menu_port_forward), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(MokeIcons.SwapHoriz, contentDescription = stringResource(R.string.menu_port_forward), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
             if (!isTelnet) {
                 IconButton(onClick = onOpenFiles) {
                     Icon(
-                        Icons.Filled.Folder,
+                        MokeIcons.Folder,
                         contentDescription = stringResource(R.string.files_open),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1359,7 +1338,7 @@ private fun TerminalTopBar(
                             }
                         },
                     ) {
-                        Icon(Icons.Filled.Dashboard, contentDescription = stringResource(R.string.tmux_open), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(MokeIcons.Dashboard, contentDescription = stringResource(R.string.tmux_open), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -1453,7 +1432,7 @@ internal fun TerminalTopBarOverflowMenu(
             modifier = Modifier.testTag("top_bar_overflow"),
         ) {
             Icon(
-                Icons.Filled.MoreVert,
+                MokeIcons.MoreVert,
                 contentDescription = stringResource(R.string.action_more),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1497,7 +1476,7 @@ internal fun TerminalTopBarOverflowMenu(
             }
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.terminal_find)) },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                leadingIcon = { Icon(MokeIcons.Search, contentDescription = null, modifier = Modifier.size(20.dp)) },
                 onClick = { closeMenu(); onOpenSearch() },
             )
             val itemAnnouncesUpload = pasteState.announcesUpload
@@ -1509,7 +1488,7 @@ internal fun TerminalTopBarOverflowMenu(
                 }
                 DropdownMenuItem(
                     text = { Text(stringResource(pasteLabelRes)) },
-                    leadingIcon = { Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                    leadingIcon = { Icon(MokeIcons.ContentPaste, contentDescription = null, modifier = Modifier.size(20.dp)) },
                     enabled = canSendPaste && pasteState.canPaste,
                     modifier = Modifier.testTag("menu_paste"),
                     onClick = {
@@ -1526,20 +1505,20 @@ internal fun TerminalTopBarOverflowMenu(
             if (!isTelnet) {
                 if (onUpload != null) DropdownMenuItem(
                     text = { Text(stringResource(R.string.attach_menu)) },
-                    leadingIcon = { Icon(Icons.Filled.AttachFile, null, Modifier.size(20.dp)) },
+                    leadingIcon = { Icon(MokeIcons.AttachFile, null, Modifier.size(20.dp)) },
                     onClick = { closeMenu(); onUpload() },
                 )
                 // 端口转发的主入口（交互原则 P2）；顶栏图标与 localhost 链接都只是它的快捷方式。
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.menu_port_forward)) },
-                    leadingIcon = { Icon(Icons.Filled.SwapHoriz, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                    leadingIcon = { Icon(MokeIcons.SwapHoriz, contentDescription = null, modifier = Modifier.size(20.dp)) },
                     onClick = { closeMenu(); onOpenForwards() },
                 )
             }
             // 会话标题：自定义标题（覆盖动态标题）。
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.session_set_title)) },
-                leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                leadingIcon = { Icon(MokeIcons.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
                 onClick = { closeMenu(); onSetTitle() },
             )
             HorizontalDivider()
@@ -1552,7 +1531,7 @@ internal fun TerminalTopBarOverflowMenu(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    Icons.Filled.FormatSize,
+                    MokeIcons.FormatSize,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp),
@@ -1566,31 +1545,31 @@ internal fun TerminalTopBarOverflowMenu(
                     modifier = Modifier.padding(start = 12.dp).weight(1f),
                 )
                 IconButton(onClick = { onFontSize(fontSizeSp - 0.5f) }, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Filled.Remove, contentDescription = stringResource(R.string.decrease), tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
+                    Icon(MokeIcons.Remove, contentDescription = stringResource(R.string.decrease), tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
                 }
                 Text(fmtFontSize(fontSizeSp), fontFamily = MokeMono, style = MaterialTheme.typography.bodyMedium, maxLines = 1, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.widthIn(min = 44.dp))
                 IconButton(onClick = { onFontSize(fontSizeSp + 0.5f) }, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.increase), tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
+                    Icon(MokeIcons.Add, contentDescription = stringResource(R.string.increase), tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
                 }
                 IconButton(
                     onClick = { onFontSize(TerminalController.DEFAULT_FONT_SIZE_SP) },
                     enabled = fontSizeSp != TerminalController.DEFAULT_FONT_SIZE_SP,
                     modifier = Modifier.size(36.dp),
                 ) {
-                    Icon(Icons.Filled.RestartAlt, contentDescription = stringResource(R.string.reset_font_size), modifier = Modifier.size(18.dp))
+                    Icon(MokeIcons.RestartAlt, contentDescription = stringResource(R.string.reset_font_size), modifier = Modifier.size(18.dp))
                 }
             }
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.terminal_input)) },
-                leadingIcon = { Icon(Icons.Filled.KeyboardAlt, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                leadingIcon = { Icon(MokeIcons.KeyboardAlt, contentDescription = null, modifier = Modifier.size(20.dp)) },
                 onClick = { closeMenu(); onInput() },
             )
-            // 显示 / 隐藏底部快捷键条（双箭头表意“底部工具条上/下”）。
+            // 显示 / 隐藏底部快捷键条。
             DropdownMenuItem(
                 text = { Text(if (extraKeysVisible) stringResource(R.string.hide_extra_keys) else stringResource(R.string.show_extra_keys)) },
                 leadingIcon = {
                     Icon(
-                        if (extraKeysVisible) Icons.Filled.KeyboardDoubleArrowDown else Icons.Filled.KeyboardDoubleArrowUp,
+                        if (extraKeysVisible) MokeIcons.KeyboardHide else MokeIcons.Keyboard,
                         contentDescription = null,
                         modifier = Modifier.size(20.dp),
                     )
@@ -1601,7 +1580,7 @@ internal fun TerminalTopBarOverflowMenu(
             // The shared close layer separates disconnecting from ending the verified remote session.
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.close_connection), color = MaterialTheme.colorScheme.error) },
-                leadingIcon = { Icon(Icons.Filled.Close, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp)) },
+                leadingIcon = { Icon(MokeIcons.Close, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp)) },
                 onClick = { closeMenu(); onClose() },
             )
         }
@@ -1644,7 +1623,7 @@ private fun JumpToBottomButton(visible: MutableTransitionState<Boolean>, onClick
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
                 Icon(
-                    Icons.Filled.KeyboardDoubleArrowDown,
+                    MokeIcons.KeyboardDoubleArrowDown,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
                 )
@@ -1853,13 +1832,13 @@ private fun TerminalSearchBar(
                 )
             }
             IconButton(onClick = onPrev, enabled = total > 0, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Filled.KeyboardArrowUp, contentDescription = stringResource(R.string.terminal_search_prev))
+                Icon(MokeIcons.KeyboardArrowUp, contentDescription = stringResource(R.string.terminal_search_prev))
             }
             IconButton(onClick = onNext, enabled = total > 0, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Filled.KeyboardArrowDown, contentDescription = stringResource(R.string.terminal_search_next))
+                Icon(MokeIcons.KeyboardArrowDown, contentDescription = stringResource(R.string.terminal_search_next))
             }
             IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.action_close))
+                Icon(MokeIcons.Close, contentDescription = stringResource(R.string.action_close))
             }
         }
     }

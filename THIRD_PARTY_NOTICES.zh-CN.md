@@ -62,6 +62,7 @@ Moke Terminal 包含以下组件，各自保留版权与许可。本页只列主
 | 组件 | 许可 |
 |---|---|
 | AndroidX（含 Jetpack Compose 与 Material 3）、Kotlin 与 kotlinx、[OkHttp](https://github.com/square/okhttp) 与 Okio | Apache-2.0 |
+| [Material Symbols](https://github.com/google/material-design-icons)，应用图标 | Apache-2.0 |
 | [JNA](https://github.com/java-native-access/jna)，含 [libffi](https://github.com/libffi/libffi) | Apache-2.0（Apache-2.0 / LGPL-2.1+ 双许可中选用），libffi 为 MIT |
 | Protocol Buffers，随 AndroidX DataStore 打包 | BSD-3-Clause |
 | [Public Suffix List](https://publicsuffix.org/)，随 OkHttp 打包 | MPL-2.0 |

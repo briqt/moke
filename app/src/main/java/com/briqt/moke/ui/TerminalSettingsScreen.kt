@@ -6,18 +6,6 @@ import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.BatterySaver
-import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Keyboard
-import androidx.compose.material.icons.filled.KeyboardAlt
-import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.SwipeVertical
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,6 +34,7 @@ import com.briqt.moke.terminal.AlertToggleAction
 import com.briqt.moke.terminal.BackgroundKeepalive
 import com.briqt.moke.terminal.MokeSessionService
 import com.briqt.moke.ui.theme.MokeDimens
+import com.briqt.moke.ui.theme.MokeIcons
 import kotlinx.coroutines.delay
 
 private data class NotificationSystemState(
@@ -176,7 +165,7 @@ fun TerminalSettingsScreen(
                 title = { TopBarTitle(stringResource(R.string.menu_terminal_input)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                        Icon(MokeIcons.ArrowBack, contentDescription = stringResource(R.string.action_back))
                     }
                 },
                 expandedHeight = MokeDimens.topBarHeight,
@@ -191,13 +180,13 @@ fun TerminalSettingsScreen(
             SectionHeader(stringResource(R.string.section_input_scrolling))
             SettingsGroup {
                 NavRow(
-                    Icons.Filled.KeyboardAlt,
+                    MokeIcons.KeyboardAlt,
                     stringResource(R.string.keyboard_mode),
                     stringResource(keyboardModeLabel(keyboardMode)),
                     onClick = { kbDialog = true },
                 )
                 NavRow(
-                    Icons.Filled.Keyboard,
+                    MokeIcons.Keyboard,
                     stringResource(R.string.menu_extra_keys),
                     stringResource(
                         R.string.extra_keys_summary_format,
@@ -207,7 +196,7 @@ fun TerminalSettingsScreen(
                     onClick = onOpenExtraKeys,
                 )
                 SwitchRow(
-                    icon = Icons.Filled.SwipeVertical,
+                    icon = MokeIcons.SwipeVertical,
                     title = stringResource(R.string.menu_tmux_scroll_setup),
                     checked = tmuxScrollSetup,
                     onCheckedChange = onTmuxScrollSetup,
@@ -216,7 +205,7 @@ fun TerminalSettingsScreen(
             SectionHeader(stringResource(R.string.section_background_notifications))
             SettingsGroup {
                 SwitchRow(
-                    icon = Icons.Filled.BatterySaver,
+                    icon = MokeIcons.BatterySaver,
                     title = stringResource(R.string.ignore_battery_optimizations),
                     checked = ignoringBatteryOptimizations,
                     onCheckedChange = {
@@ -228,14 +217,14 @@ fun TerminalSettingsScreen(
                     },
                 )
                 SwitchRow(
-                    icon = Icons.Filled.Bolt,
+                    icon = MokeIcons.Bolt,
                     title = stringResource(R.string.menu_background_wakelock),
                     subtitle = stringResource(R.string.menu_background_wakelock_desc),
                     checked = backgroundWakeLock,
                     onCheckedChange = onBackgroundWakeLock,
                 )
                 SwitchRow(
-                    icon = Icons.Filled.NotificationsActive,
+                    icon = MokeIcons.NotificationsActive,
                     title = stringResource(R.string.menu_terminal_alerts),
                     checked = BackgroundKeepalive.effectiveTerminalAlertsChecked(
                         prefEnabled = terminalAlerts,
@@ -268,7 +257,7 @@ fun TerminalSettingsScreen(
                 )
                 if (notifState.appAllowed) {
                     SwitchRow(
-                        icon = Icons.Filled.Notifications,
+                        icon = MokeIcons.Notifications,
                         title = stringResource(R.string.menu_ongoing_notification),
                         checked = notifState.sessionChannelEnabled,
                         onCheckedChange = {
@@ -280,13 +269,13 @@ fun TerminalSettingsScreen(
             SectionHeader(stringResource(R.string.section_sessions))
             SettingsGroup {
                 SwitchRow(
-                    icon = Icons.Filled.LightMode,
+                    icon = MokeIcons.LightMode,
                     title = stringResource(R.string.menu_keep_screen_on),
                     checked = keepScreenOn,
                     onCheckedChange = onKeepScreenOn,
                 )
                 SwitchRow(
-                    icon = Icons.Filled.Shield,
+                    icon = MokeIcons.Shield,
                     title = stringResource(R.string.menu_confirm_close),
                     checked = confirmClose,
                     onCheckedChange = onConfirmClose,
@@ -295,7 +284,7 @@ fun TerminalSettingsScreen(
             SectionHeader(stringResource(R.string.section_host_verification))
             SettingsGroup {
                 SwitchRow(
-                    icon = Icons.Filled.Key,
+                    icon = MokeIcons.Key,
                     title = stringResource(R.string.menu_auto_trust_hostkey),
                     checked = autoTrustNewHostKey,
                     onCheckedChange = onAutoTrustNewHostKey,

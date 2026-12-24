@@ -62,6 +62,7 @@ The other modules are under BSD, MIT or Apache-2.0.
 | Component | License |
 |---|---|
 | AndroidX with Jetpack Compose and Material 3, Kotlin and kotlinx, [OkHttp](https://github.com/square/okhttp) and Okio | Apache-2.0 |
+| [Material Symbols](https://github.com/google/material-design-icons), application icons | Apache-2.0 |
 | [JNA](https://github.com/java-native-access/jna), with [libffi](https://github.com/libffi/libffi) | Apache-2.0, chosen from Apache-2.0 or LGPL-2.1+; libffi is under MIT |
 | Protocol Buffers, in AndroidX DataStore | BSD-3-Clause |
 | [Public Suffix List](https://publicsuffix.org/), in OkHttp | MPL-2.0 |

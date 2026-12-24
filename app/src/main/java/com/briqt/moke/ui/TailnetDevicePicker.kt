@@ -12,10 +12,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -57,6 +53,7 @@ import com.briqt.moke.net.recovery
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.extra
 import com.briqt.moke.ui.theme.mokeTextFieldColors
 
@@ -121,9 +118,9 @@ internal fun TailnetDevicePicker(
                     val refresh = stringResource(R.string.action_refresh)
                     IconButton(onClick = { revision++ }, enabled = !loading, modifier = Modifier.semantics { contentDescription = refresh }) {
                         if (loading) CircularProgressIndicator(Modifier.size(20.dp).clearAndSetSemantics {}, strokeWidth = 2.dp)
-                        else Icon(Icons.Default.Refresh, contentDescription = null)
+                        else Icon(MokeIcons.Refresh, contentDescription = null)
                     }
-                    IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_close)) }
+                    IconButton(onClick = onDismiss) { Icon(MokeIcons.Close, contentDescription = stringResource(R.string.action_close)) }
                 }
             }
             item("search") {
@@ -131,9 +128,9 @@ internal fun TailnetDevicePicker(
                     colors = mokeTextFieldColors(),
                     value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp), singleLine = true,
                     label = { Text(stringResource(R.string.tailnet_search_devices)) },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    leadingIcon = { Icon(MokeIcons.Search, contentDescription = null) },
                     trailingIcon = if (query.isNotEmpty()) { {
-                        IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, contentDescription = stringResource(R.string.tailnet_devices_clear_search)) }
+                        IconButton(onClick = { query = "" }) { Icon(MokeIcons.Close, contentDescription = stringResource(R.string.tailnet_devices_clear_search)) }
                     } } else null,
                 )
             }

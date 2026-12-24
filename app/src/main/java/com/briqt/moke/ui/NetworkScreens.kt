@@ -18,12 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -70,6 +64,7 @@ import com.briqt.moke.data.StoreResult
 import com.briqt.moke.core.uniffi.NetworkNode
 import com.briqt.moke.net.NetworkManager
 import com.briqt.moke.ui.theme.MokeDimens
+import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.extra
@@ -151,7 +146,7 @@ fun openLoginPage(context: Context, url: String): Boolean {
 private fun SubPageTopBar(title: String, onBack: () -> Unit) {
     TopAppBar(
         title = { TopBarTitle(title) },
-        navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back)) } },
+        navigationIcon = { IconButton(onClick = onBack) { Icon(MokeIcons.ArrowBack, contentDescription = stringResource(R.string.action_back)) } },
         expandedHeight = MokeDimens.topBarHeight,
         colors = mokeTopBarColors(),
     )
@@ -212,7 +207,7 @@ private fun NetworkSectionHeader(title: String, addText: String, onAdd: () -> Un
         SectionHeader(title, Modifier.weight(1f), topPadding = 0.dp)
         TextButton(onClick = onAdd, enabled = enabled, contentPadding = PaddingValues(horizontal = 8.dp),
             modifier = Modifier.weight(1f, fill = false).sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
-            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+            Icon(MokeIcons.Add, contentDescription = null, modifier = Modifier.size(18.dp))
             Text(addText, modifier = Modifier.padding(start = 6.dp))
         }
     }
@@ -238,7 +233,7 @@ private fun NetworkCard(e: NetworkSummary, status: String?, statusColor: Color, 
                     fontFamily = if (e.kind == NetworkKind.PROXY) MokeMono else null)
                 if (status != null) MokeBadge(status, statusColor)
             }
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null,
+            Icon(MokeIcons.KeyboardArrowRight, contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 8.dp))
         }
     }
@@ -464,7 +459,7 @@ fun NetworkEditScreen(
                         error = passwordError, submitted = submitted, enabled = !submitting, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), modifier = Modifier.editorTarget(targets[6]),
                         visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = { IconButton(onClick = { showPassword = !showPassword }) {
-                            Icon(if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, contentDescription = stringResource(if (showPassword) R.string.action_hide else R.string.action_reveal))
+                            Icon(if (showPassword) MokeIcons.VisibilityOff else MokeIcons.Visibility, contentDescription = stringResource(if (showPassword) R.string.action_hide else R.string.action_reveal))
                         } })
                     if (proxyType == ProxyType.HTTP && (username.isNotEmpty() || password.isNotEmpty())) InfoNote(stringResource(R.string.proxy_http_plaintext_note))
                     if (proxyType == ProxyType.HTTPS) FormTextField(extraCa, { extraCa = it }, stringResource(R.string.field_extra_ca),

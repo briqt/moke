@@ -32,28 +32,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Backspace
-import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
-import androidx.compose.material.icons.automirrored.filled.KeyboardTab
-import androidx.compose.material.icons.automirrored.filled.LastPage
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.EditNote
-import androidx.compose.material.icons.filled.FirstPage
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.HorizontalSplit
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SpaceBar
-import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.SwapHoriz
-import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.filled.VerticalAlignBottom
-import androidx.compose.material.icons.filled.VerticalAlignTop
-import androidx.compose.material.icons.filled.VerticalSplit
-import androidx.compose.material.icons.filled.Window
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -114,6 +92,7 @@ import com.briqt.moke.terminal.ModKind
 import com.briqt.moke.terminal.ModState
 import com.briqt.moke.terminal.Modifiers
 import com.briqt.moke.ui.theme.MokeDimens
+import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.extra
@@ -181,24 +160,24 @@ internal fun ExtraKey.secondaryOrNull(): ExtraKeySecondary? = when (this) {
 }
 
 fun ExtraKeyIcon.imageVector(): ImageVector = when (this) {
-    ExtraKeyIcon.RETURN -> Icons.AutoMirrored.Filled.KeyboardReturn
-    ExtraKeyIcon.BACKSPACE -> Icons.AutoMirrored.Filled.Backspace
-    ExtraKeyIcon.TAB -> Icons.AutoMirrored.Filled.KeyboardTab
-    ExtraKeyIcon.SPACE -> Icons.Filled.SpaceBar
-    ExtraKeyIcon.FIRST_PAGE -> Icons.Filled.FirstPage
-    ExtraKeyIcon.LAST_PAGE -> Icons.AutoMirrored.Filled.LastPage
-    ExtraKeyIcon.TOP -> Icons.Filled.VerticalAlignTop
-    ExtraKeyIcon.BOTTOM -> Icons.Filled.VerticalAlignBottom
-    ExtraKeyIcon.SPLIT_VERTICAL -> Icons.Filled.VerticalSplit
-    ExtraKeyIcon.SPLIT_HORIZONTAL -> Icons.Filled.HorizontalSplit
-    ExtraKeyIcon.ADD -> Icons.Filled.Add
-    ExtraKeyIcon.CLOSE -> Icons.Filled.Close
-    ExtraKeyIcon.STOP -> Icons.Filled.Stop
-    ExtraKeyIcon.SEARCH -> Icons.Filled.Search
-    ExtraKeyIcon.HISTORY -> Icons.Filled.History
-    ExtraKeyIcon.TERMINAL -> Icons.Filled.Terminal
-    ExtraKeyIcon.SWAP_HORIZ -> Icons.Filled.SwapHoriz
-    ExtraKeyIcon.WINDOW -> Icons.Filled.Window
+    ExtraKeyIcon.RETURN -> MokeIcons.KeyboardReturn
+    ExtraKeyIcon.BACKSPACE -> MokeIcons.Backspace
+    ExtraKeyIcon.TAB -> MokeIcons.KeyboardTab
+    ExtraKeyIcon.SPACE -> MokeIcons.SpaceBar
+    ExtraKeyIcon.FIRST_PAGE -> MokeIcons.FirstPage
+    ExtraKeyIcon.LAST_PAGE -> MokeIcons.LastPage
+    ExtraKeyIcon.TOP -> MokeIcons.VerticalAlignTop
+    ExtraKeyIcon.BOTTOM -> MokeIcons.VerticalAlignBottom
+    ExtraKeyIcon.SPLIT_VERTICAL -> MokeIcons.VerticalSplit
+    ExtraKeyIcon.SPLIT_HORIZONTAL -> MokeIcons.HorizontalSplit
+    ExtraKeyIcon.ADD -> MokeIcons.Add
+    ExtraKeyIcon.CLOSE -> MokeIcons.Close
+    ExtraKeyIcon.STOP -> MokeIcons.Stop
+    ExtraKeyIcon.SEARCH -> MokeIcons.Search
+    ExtraKeyIcon.HISTORY -> MokeIcons.History
+    ExtraKeyIcon.TERMINAL -> MokeIcons.Terminal
+    ExtraKeyIcon.SWAP_HORIZ -> MokeIcons.SwapHoriz
+    ExtraKeyIcon.WINDOW -> MokeIcons.Window
 }
 
 fun ExtraKeyIcon.labelRes(): Int = when (this) {
@@ -417,8 +396,8 @@ private fun KeyRow(
                 is ExtraKey.Action -> when {
                     key.icon != null -> key.icon.imageVector()
                     key.label.isNotEmpty() -> null
-                    isComposer -> Icons.Filled.EditNote
-                    isPanel -> if (panelOpen) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp
+                    isComposer -> MokeIcons.EditNote
+                    isPanel -> if (panelOpen) MokeIcons.KeyboardArrowDown else MokeIcons.KeyboardArrowUp
                     else -> null
                 }
             }
@@ -450,8 +429,8 @@ private fun KeyRow(
                     secIcon = when {
                         secondary.icon != null -> secondary.icon.imageVector()
                         secondary.label.isNotEmpty() -> null
-                        secondary.id == ACTION_COMPOSER -> Icons.Filled.EditNote
-                        secondary.id == ACTION_PANEL -> if (panelOpen) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp
+                        secondary.id == ACTION_COMPOSER -> MokeIcons.EditNote
+                        secondary.id == ACTION_PANEL -> if (panelOpen) MokeIcons.KeyboardArrowDown else MokeIcons.KeyboardArrowUp
                         else -> null
                     }
                     secHint = if (secIcon != null) {
@@ -1060,7 +1039,7 @@ fun TextBlockComposer(
                         contentPadding = PaddingValues(horizontal = 8.dp),
                     ) { Text(stringResource(R.string.composer_clear)) }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.action_close), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(MokeIcons.Close, contentDescription = stringResource(R.string.action_close), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 val scroll = rememberScrollState()

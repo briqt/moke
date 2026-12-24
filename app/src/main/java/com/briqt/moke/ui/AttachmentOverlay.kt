@@ -17,9 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Error
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -43,6 +40,7 @@ import com.briqt.moke.terminal.TermSession
 import com.briqt.moke.terminal.attach.AttachmentStatus
 import com.briqt.moke.terminal.attach.AttachmentUploads
 import com.briqt.moke.ui.theme.MokeDimens
+import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeShapes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -142,7 +140,7 @@ internal fun AttachmentOverlay(
             if (separateActions) Text(message, Modifier.padding(top = 10.dp, end = 10.dp), style = MaterialTheme.typography.bodyMedium)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (status is AttachmentStatus.Failed) {
-                    Icon(Icons.Filled.Error, null, Modifier.padding(end = 8.dp), tint = colors.error)
+                    Icon(MokeIcons.Error, null, Modifier.padding(end = 8.dp), tint = colors.error)
                 }
                 if (!separateActions) {
                     Text(
@@ -175,7 +173,7 @@ internal fun AttachmentOverlay(
                     }
                     if (status is AttachmentStatus.Uploaded || status is AttachmentStatus.Failed) {
                         IconButton(onClick = { uploads.dismiss(ts, status) }) {
-                            Icon(Icons.Filled.Close, stringResource(R.string.action_close))
+                            Icon(MokeIcons.Close, stringResource(R.string.action_close))
                         }
                     }
                 }

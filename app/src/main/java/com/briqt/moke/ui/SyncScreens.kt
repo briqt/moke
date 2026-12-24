@@ -19,14 +19,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Cloud
-import androidx.compose.material.icons.filled.CloudSync
-import androidx.compose.material.icons.filled.PhoneAndroid
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -84,6 +76,7 @@ import com.briqt.moke.sync.SyncSettings
 import com.briqt.moke.sync.WebDavConfig
 import com.briqt.moke.sync.WebDavFailure
 import com.briqt.moke.ui.theme.MokeDimens
+import com.briqt.moke.ui.theme.MokeIcons
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -161,7 +154,7 @@ private fun SyncTopBar(title: String, onBack: () -> Unit, actions: @Composable (
                 modifier = Modifier.horizontalScroll(rememberScrollState()).semantics { heading() },
             )
         },
-        navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back)) } },
+        navigationIcon = { IconButton(onClick = onBack) { Icon(MokeIcons.ArrowBack, contentDescription = stringResource(R.string.action_back)) } },
         actions = { actions() },
         expandedHeight = MokeDimens.topBarHeight,
         colors = mokeTopBarColors(),
@@ -220,7 +213,7 @@ fun SyncScreen(
     Scaffold(topBar = {
         SyncTopBar(stringResource(R.string.menu_sync), onBack) {
             if (settings != null) IconButton(onClick = { reload++ }, enabled = !uploading && listing !is Listing.Loading) {
-                Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.action_refresh))
+                Icon(MokeIcons.Refresh, contentDescription = stringResource(R.string.action_refresh))
             }
         }
     }) { padding ->
@@ -237,7 +230,7 @@ fun SyncScreen(
                 contentPadding = padding,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                NavRow(Icons.Filled.Cloud, "WebDAV",
+                NavRow(MokeIcons.Cloud, "WebDAV",
                     listOfNotNull(settings.webDav.username.takeIf { it.isNotBlank() }, settings.webDav.url.toHttpUrlOrNull()?.host).joinToString(" · "),
                     onClick = onSetup)
                 Button(
@@ -285,7 +278,7 @@ fun SyncScreen(
                             l.items.forEachIndexed { i, b ->
                                 CompositionLocalProvider(LocalRowPosition provides RowPosition(i, l.items.size)) {
                                     ListRow(
-                                        icon = Icons.Filled.PhoneAndroid,
+                                        icon = MokeIcons.PhoneAndroid,
                                         title = b.parsed?.device ?: b.name,
                                         maxLines = Int.MAX_VALUE,
                                         subtitle = backupSubtitle(b)?.let(::AnnotatedString),
@@ -315,7 +308,7 @@ private fun SyncEmpty(
         contentAlignment = Alignment.Center,
     ) {
         Column(modifier = Modifier.widthIn(max = 420.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Icon(Icons.Filled.CloudSync, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(44.dp))
+            Icon(MokeIcons.CloudSync, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(44.dp))
             Text(stringResource(title), fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
             Text(stringResource(hint), style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
@@ -420,7 +413,7 @@ fun WebDavEditScreen(
                 visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {
                     IconButton(onClick = { showPassword = !showPassword }) {
-                        Icon(if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                        Icon(if (showPassword) MokeIcons.VisibilityOff else MokeIcons.Visibility,
                             contentDescription = stringResource(if (showPassword) R.string.action_hide else R.string.action_reveal))
                     }
                 },

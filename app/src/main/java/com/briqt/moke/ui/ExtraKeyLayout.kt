@@ -29,7 +29,7 @@ enum class ExtraKeyHeight(val dp: Int) {
     COMFORTABLE(40),
 }
 
-/** 可选终端实心图标标识（由 UI 层映射到 Material Filled 矢量图标，避免序列化绑定 UI 对象）。 */
+/** 可选终端图标标识（由 UI 层映射到 MokeIcons 矢量图标，避免序列化绑定 UI 对象）。 */
 enum class ExtraKeyIcon(val id: String) {
     RETURN("return"),
     BACKSPACE("backspace"),

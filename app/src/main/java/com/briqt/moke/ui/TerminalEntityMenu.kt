@@ -17,10 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Link
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -50,6 +46,7 @@ import com.briqt.moke.core.uniffi.TextEntity
 import com.briqt.moke.core.uniffi.TextHit
 import com.briqt.moke.terminal.linkChoices
 import com.briqt.moke.ui.theme.MokeDimens
+import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
 
@@ -262,7 +259,7 @@ internal fun EntityActionMenu(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp),
                 ) {
                     Icon(
-                        if (hit.entity == TextEntity.URL) Icons.Filled.Link else Icons.Filled.Description,
+                        if (hit.entity == TextEntity.URL) MokeIcons.Link else MokeIcons.InsertDriveFile,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 7.dp).size(18.dp),
@@ -284,7 +281,7 @@ internal fun EntityActionMenu(
                         modifier = Modifier.size(32.dp).testTag("entity_menu_close"),
                     ) {
                         Icon(
-                            Icons.Filled.Close,
+                            MokeIcons.Close,
                             contentDescription = stringResource(R.string.action_close),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp),

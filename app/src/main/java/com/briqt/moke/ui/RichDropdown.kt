@@ -7,8 +7,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenu
@@ -33,6 +31,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.mokeMenuBorder
 import com.briqt.moke.ui.theme.mokeTextFieldColors
@@ -104,7 +103,7 @@ fun RichDropdown(
                 DropdownMenuItem(
                     text = { OptionRow(opt, selected = isSelected) },
                     trailingIcon = if (isSelected && opt.status == null) {
-                        { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                        { Icon(MokeIcons.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
                     } else null,
                     onClick = {
                         onSelect(opt.id)

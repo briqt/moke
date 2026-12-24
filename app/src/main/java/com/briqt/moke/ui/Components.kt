@@ -14,6 +14,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.text.style.TextOverflow
+import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeMono
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -24,9 +25,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Error
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
@@ -41,7 +39,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.IconButton
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -51,10 +48,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -393,7 +386,7 @@ internal fun ErrorBanner(
                 }
                 IconButton(onClick = onDismiss) {
                     Icon(
-                        Icons.Filled.Close,
+                        MokeIcons.Close,
                         contentDescription = stringResource(R.string.action_close),
                         tint = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.size(18.dp),
@@ -541,7 +534,7 @@ fun InfoNote(text: String, modifier: Modifier = Modifier, error: Boolean = false
     val color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
     Row(modifier = modifier.semantics { if (error) liveRegion = LiveRegionMode.Polite }, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Top) {
         Icon(
-            if (error) Icons.Filled.Error else Icons.Filled.Info,
+            if (error) MokeIcons.Error else MokeIcons.Info,
             contentDescription = null,
             modifier = Modifier.padding(top = 1.dp).size(16.dp),
             tint = color,
@@ -743,7 +736,7 @@ fun DropdownSettingRow(
                     textAlign = androidx.compose.ui.text.style.TextAlign.End,
                     modifier = Modifier.widthIn(max = valueMaxWidth),
                 )
-                Icon(Icons.Filled.ArrowDropDown, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(MokeIcons.ArrowDropDown, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             MokeDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 options.forEach { opt ->
@@ -751,7 +744,7 @@ fun DropdownSettingRow(
                     androidx.compose.material3.DropdownMenuItem(
                         text = { OptionRow(opt, selected = isSelected) },
                         trailingIcon = if (isSelected && opt.status == null) {
-                            { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                            { Icon(MokeIcons.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
                         } else null,
                         onClick = { onSelect(opt.id); open = false },
                         modifier = Modifier
@@ -800,7 +793,7 @@ fun SliderSettingRow(
     }
     val controls: @Composable RowScope.(Modifier) -> Unit = { button ->
         androidx.compose.material3.IconButton(onClick = onMinus, modifier = button) {
-            Icon(Icons.Filled.Remove, contentDescription = stringResource(R.string.decrease), modifier = Modifier.size(18.dp))
+            Icon(MokeIcons.Remove, contentDescription = stringResource(R.string.decrease), modifier = Modifier.size(18.dp))
         }
         CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
             androidx.compose.material3.Slider(
@@ -820,7 +813,7 @@ fun SliderSettingRow(
             )
         }
         androidx.compose.material3.IconButton(onClick = onPlus, modifier = button) {
-            Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.increase), modifier = Modifier.size(18.dp))
+            Icon(MokeIcons.Add, contentDescription = stringResource(R.string.increase), modifier = Modifier.size(18.dp))
         }
     }
     SettingsRowShell(onClick = null) {

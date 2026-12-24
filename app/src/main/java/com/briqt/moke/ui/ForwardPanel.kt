@@ -14,10 +14,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.input.ImeAction
 import kotlinx.coroutines.CancellationException
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -47,6 +43,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
 import com.briqt.moke.terminal.PortForwards
+import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeMono
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -93,7 +90,7 @@ fun ForwardPanel(
                     modifier = Modifier.weight(1f).semantics { heading() },
                 )
                 TextButton(onClick = { adding = true }) {
-                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(MokeIcons.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Text("  " + stringResource(R.string.fwd_add))
                 }
             }
@@ -180,13 +177,13 @@ private fun ForwardRow(
         if (active) {
             TextButton(onClick = onOpen) { Text(stringResource(R.string.link_open)) }
             IconButton(onClick = onCopy) {
-                Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.fwd_copy_address), modifier = Modifier.size(18.dp))
+                Icon(MokeIcons.ContentCopy, contentDescription = stringResource(R.string.fwd_copy_address), modifier = Modifier.size(18.dp))
             }
         } else {
             TextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
         }
         IconButton(onClick = onStop) {
-            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.fwd_stop), modifier = Modifier.size(18.dp))
+            Icon(MokeIcons.Close, contentDescription = stringResource(R.string.fwd_stop), modifier = Modifier.size(18.dp))
         }
     }
 }

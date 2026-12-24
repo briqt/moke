@@ -17,26 +17,6 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.automirrored.filled.Redo
-import androidx.compose.material.icons.automirrored.filled.Undo
-import androidx.compose.material.icons.automirrored.filled.WrapText
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.VerticalAlignBottom
-import androidx.compose.material.icons.filled.VerticalAlignTop
-import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
@@ -90,6 +70,7 @@ import com.briqt.moke.terminal.sftp.TextCharset
 import com.briqt.moke.terminal.sftp.ViewerFormat
 import com.briqt.moke.terminal.sftp.webLabel
 import com.briqt.moke.ui.theme.MokeDimens
+import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.fitting
@@ -258,7 +239,7 @@ fun FileViewerScreen(
                 navigationIcon = {
                     IconButton(onClick = ::requestBack, enabled = !state.saving) {
                         Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
+                            MokeIcons.ArrowBack,
                             contentDescription = stringResource(R.string.action_back),
                         )
                     }
@@ -270,7 +251,7 @@ fun FileViewerScreen(
                             enabled = state.canUndo,
                         ) {
                             Icon(
-                                Icons.AutoMirrored.Filled.Undo,
+                                MokeIcons.Undo,
                                 contentDescription = stringResource(R.string.viewer_action_undo),
                             )
                         }
@@ -279,26 +260,26 @@ fun FileViewerScreen(
                             enabled = state.canRedo,
                         ) {
                             Icon(
-                                Icons.AutoMirrored.Filled.Redo,
+                                MokeIcons.Redo,
                                 contentDescription = stringResource(R.string.viewer_action_redo),
                             )
                         }
                         Box {
                             IconButton(onClick = { menuOpen = true }, enabled = !state.saving) {
-                                Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.action_more))
+                                Icon(MokeIcons.MoreVert, contentDescription = stringResource(R.string.action_more))
                             }
                             MokeDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.viewer_action_find)) },
-                                    leadingIcon = { Icon(Icons.Filled.Search, null, Modifier.size(20.dp)) },
+                                    leadingIcon = { Icon(MokeIcons.Search, null, Modifier.size(20.dp)) },
                                     onClick = { menuOpen = false; searchOpen = true },
                                 )
                                 JumpMenuItems(onJump = { toEnd -> menuOpen = false; jumpTo(toEnd) })
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.viewer_wrap_lines)) },
-                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.WrapText, null, Modifier.size(20.dp)) },
+                                    leadingIcon = { Icon(MokeIcons.WrapText, null, Modifier.size(20.dp)) },
                                     trailingIcon = if (state.wrapLines) {
-                                        { Icon(Icons.Filled.Check, null, Modifier.size(18.dp)) }
+                                        { Icon(MokeIcons.Check, null, Modifier.size(18.dp)) }
                                     } else null,
                                     onClick = { menuOpen = false; onToggleWrap() },
                                 )
@@ -324,7 +305,7 @@ fun FileViewerScreen(
                                 enabled = !state.loading && !state.refreshing,
                             ) {
                                 Icon(
-                                    if (showingPreview) Icons.Filled.Code else Icons.Filled.Visibility,
+                                    if (showingPreview) MokeIcons.Code else MokeIcons.Visibility,
                                     contentDescription = stringResource(
                                         if (showingPreview) R.string.viewer_mode_source else R.string.viewer_mode_preview
                                     ),
@@ -333,12 +314,12 @@ fun FileViewerScreen(
                         }
                         if (supportsSearch) {
                             IconButton(onClick = { if (searchOpen) closeSearch() else searchOpen = true }) {
-                                Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.viewer_action_find))
+                                Icon(MokeIcons.Search, contentDescription = stringResource(R.string.viewer_action_find))
                             }
                         }
                         if (content is RemoteFileContent.TailText) {
                             IconButton(onClick = onLoadTail, enabled = !state.loading && !state.refreshing) {
-                                Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.action_refresh))
+                                Icon(MokeIcons.Refresh, contentDescription = stringResource(R.string.action_refresh))
                             }
                         }
                         if (content is RemoteFileContent.Text && content.decoded.canEdit) {
@@ -346,19 +327,19 @@ fun FileViewerScreen(
                                 onClick = { requestModeSwitch(DocViewMode.EDIT) },
                                 enabled = !rendererGone && !state.loading && !state.refreshing && content.snapshot.evidence != null,
                             ) {
-                                Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.viewer_mode_edit))
+                                Icon(MokeIcons.Edit, contentDescription = stringResource(R.string.viewer_mode_edit))
                             }
                         }
                         if (content != null) {
                             Box {
                                 IconButton(onClick = { menuOpen = true }) {
-                                    Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.action_more))
+                                    Icon(MokeIcons.MoreVert, contentDescription = stringResource(R.string.action_more))
                                 }
                                 MokeDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                                     if (content !is RemoteFileContent.TailText) {
                                         DropdownMenuItem(
                                             text = { Text(stringResource(R.string.action_refresh)) },
-                                            leadingIcon = { Icon(Icons.Filled.Refresh, null, Modifier.size(20.dp)) },
+                                            leadingIcon = { Icon(MokeIcons.Refresh, null, Modifier.size(20.dp)) },
                                             enabled = !state.loading && !state.refreshing && !state.saving,
                                             onClick = { menuOpen = false; onRefresh() },
                                         )
@@ -371,9 +352,9 @@ fun FileViewerScreen(
                                     if (supportsWrap) {
                                         DropdownMenuItem(
                                             text = { Text(stringResource(R.string.viewer_wrap_lines)) },
-                                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.WrapText, null, Modifier.size(20.dp)) },
+                                            leadingIcon = { Icon(MokeIcons.WrapText, null, Modifier.size(20.dp)) },
                                             trailingIcon = if (state.wrapLines) {
-                                                { Icon(Icons.Filled.Check, null, Modifier.size(18.dp)) }
+                                                { Icon(MokeIcons.Check, null, Modifier.size(18.dp)) }
                                             } else null,
                                             onClick = { menuOpen = false; onToggleWrap() },
                                         )
@@ -381,12 +362,12 @@ fun FileViewerScreen(
                                     }
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.files_download)) },
-                                        leadingIcon = { Icon(Icons.Filled.Download, null, Modifier.size(20.dp)) },
+                                        leadingIcon = { Icon(MokeIcons.Download, null, Modifier.size(20.dp)) },
                                         onClick = { menuOpen = false; onDownload(content) },
                                     )
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.files_open_external)) },
-                                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, null, Modifier.size(20.dp)) },
+                                        leadingIcon = { Icon(MokeIcons.OpenInNew, null, Modifier.size(20.dp)) },
                                         enabled = !state.sharingExternal && !state.loading && !state.refreshing && !state.saving,
                                         onClick = {
                                             menuOpen = false
@@ -881,13 +862,13 @@ private fun ViewerSearchBar(
                     )
                 }
                 IconButton(onClick = onPrev, enabled = total > 0, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Filled.KeyboardArrowUp, contentDescription = stringResource(R.string.viewer_search_prev))
+                    Icon(MokeIcons.KeyboardArrowUp, contentDescription = stringResource(R.string.viewer_search_prev))
                 }
                 IconButton(onClick = onNext, enabled = total > 0, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Filled.KeyboardArrowDown, contentDescription = stringResource(R.string.viewer_search_next))
+                    Icon(MokeIcons.KeyboardArrowDown, contentDescription = stringResource(R.string.viewer_search_next))
                 }
                 IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.action_close))
+                    Icon(MokeIcons.Close, contentDescription = stringResource(R.string.action_close))
                 }
             }
         }
@@ -941,12 +922,12 @@ internal class InfoAction(val label: String, val enabled: Boolean = true, val on
 private fun JumpMenuItems(onJump: (toEnd: Boolean) -> Unit) {
     DropdownMenuItem(
         text = { Text(stringResource(R.string.viewer_jump_top)) },
-        leadingIcon = { Icon(Icons.Filled.VerticalAlignTop, null, Modifier.size(20.dp)) },
+        leadingIcon = { Icon(MokeIcons.VerticalAlignTop, null, Modifier.size(20.dp)) },
         onClick = { onJump(false) },
     )
     DropdownMenuItem(
         text = { Text(stringResource(R.string.viewer_jump_bottom)) },
-        leadingIcon = { Icon(Icons.Filled.VerticalAlignBottom, null, Modifier.size(20.dp)) },
+        leadingIcon = { Icon(MokeIcons.VerticalAlignBottom, null, Modifier.size(20.dp)) },
         onClick = { onJump(true) },
     )
 }
@@ -1014,7 +995,7 @@ private fun FileMetadataInfoCard(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Icon(
-                    Icons.AutoMirrored.Filled.InsertDriveFile,
+                    MokeIcons.InsertDriveFile,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(36.dp),

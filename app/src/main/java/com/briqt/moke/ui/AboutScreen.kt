@@ -13,14 +13,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.BugReport
-import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Science
-import androidx.compose.material.icons.filled.RateReview
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -51,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
 import com.briqt.moke.ui.theme.MokeDimens
+import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.update.UpdateChecker
@@ -107,7 +100,7 @@ fun AboutScreen(
                 title = { TopBarTitle(stringResource(R.string.about_title)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                        Icon(MokeIcons.ArrowBack, contentDescription = stringResource(R.string.action_back))
                     }
                 },
                 expandedHeight = MokeDimens.topBarHeight,
@@ -164,7 +157,7 @@ fun AboutScreen(
 
             SettingsGroup {
                 SwitchRow(
-                    icon = Icons.Filled.Science,
+                    icon = MokeIcons.Science,
                     title = stringResource(R.string.include_prerelease),
                     checked = includePrerelease,
                     onCheckedChange = {
@@ -175,7 +168,7 @@ fun AboutScreen(
                 )
 
                 NavRow(
-                    Icons.Filled.BugReport,
+                    MokeIcons.BugReport,
                     stringResource(R.string.diag_title),
                     if (crashReportCount > 0) {
                         stringResource(R.string.diag_subtitle_count, crashReportCount)
@@ -186,7 +179,7 @@ fun AboutScreen(
                 )
 
                 NavRow(
-                    Icons.Filled.Code,
+                    MokeIcons.Code,
                     stringResource(R.string.github_repo),
                     REPO_LABEL,
                     onClick = {
@@ -197,7 +190,7 @@ fun AboutScreen(
                 )
 
                 NavRow(
-                    Icons.Filled.Description,
+                    MokeIcons.Description,
                     stringResource(R.string.licenses_header),
                     "GPL-3.0-or-later",
                     onClick = onOpenLicenses,
@@ -262,10 +255,10 @@ private fun PitchCard(onFeedback: () -> Unit, onShare: () -> Unit, modifier: Mod
             ) {
                 val share = if (largeText()) Modifier.fillMaxWidth() else Modifier.weight(1f)
                 FilledTonalButton(onClick = onFeedback, modifier = share) {
-                    ButtonLabel(Icons.Filled.RateReview, stringResource(R.string.about_feedback))
+                    ButtonLabel(MokeIcons.RateReview, stringResource(R.string.about_feedback))
                 }
                 FilledTonalButton(onClick = onShare, modifier = share) {
-                    ButtonLabel(Icons.Filled.Share, stringResource(R.string.about_share))
+                    ButtonLabel(MokeIcons.Share, stringResource(R.string.about_share))
                 }
             }
         }

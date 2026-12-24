@@ -13,22 +13,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Colorize
-import androidx.compose.material.icons.filled.Contrast
-import androidx.compose.material.icons.filled.FontDownload
-import androidx.compose.material.icons.filled.TextFields
-import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.Timelapse
-import androidx.compose.material.icons.filled.Translate
-import androidx.compose.material.icons.filled.FormatSize
-import androidx.compose.material.icons.filled.FormatLineSpacing
-import androidx.compose.material.icons.filled.SpaceBar
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -70,6 +54,7 @@ import com.briqt.moke.terminal.TermColorScheme
 import com.briqt.moke.terminal.TerminalController
 import com.briqt.moke.terminal.TerminalThemes
 import com.briqt.moke.ui.theme.MokeDimens
+import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeShapes
 import com.termux.view.TerminalView
 
@@ -185,18 +170,18 @@ fun AppearanceScreen(
                 title = { TopBarTitle(stringResource(R.string.menu_appearance)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                        Icon(MokeIcons.ArrowBack, contentDescription = stringResource(R.string.action_back))
                     }
                 },
                 actions = {
                     Box {
                         IconButton(onClick = { overflowOpen = true }) {
-                            Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.action_more))
+                            Icon(MokeIcons.MoreVert, contentDescription = stringResource(R.string.action_more))
                         }
                         MokeDropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.reset_default)) },
-                                leadingIcon = { Icon(Icons.Filled.RestartAlt, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                                leadingIcon = { Icon(MokeIcons.RestartAlt, contentDescription = null, modifier = Modifier.size(20.dp)) },
                                 onClick = {
                                     overflowOpen = false
                                     confirmReset = true
@@ -226,7 +211,7 @@ fun AppearanceScreen(
                 }
                 SettingsGroup {
                     DropdownSettingRow(
-                        icon = Icons.Filled.Contrast,
+                        icon = MokeIcons.Contrast,
                         title = stringResource(R.string.menu_theme),
                         options = themeOptions,
                         selectedId = themeMode.name,
@@ -234,7 +219,7 @@ fun AppearanceScreen(
                     )
                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
                         SwitchRow(
-                            icon = Icons.Filled.Colorize,
+                            icon = MokeIcons.Colorize,
                             title = stringResource(R.string.menu_dynamic_color),
                             checked = dynamicColor,
                             onCheckedChange = onDynamicColor,
@@ -246,14 +231,14 @@ fun AppearanceScreen(
                 // 字体、排版都用与设置一级页同款的分组行：一样的行高与对齐，当前值靠右。
                 SettingsGroup {
                     DropdownSettingRow(
-                        icon = Icons.Filled.TextFields,
+                        icon = MokeIcons.MatchCase,
                         title = stringResource(R.string.primary_font),
                         options = primaryOptions,
                         selectedId = primaryFontId,
                         onSelect = onSelectPrimary,
                     )
                     DropdownSettingRow(
-                        icon = Icons.Filled.Translate,
+                        icon = MokeIcons.Translate,
                         title = stringResource(R.string.fallback_font),
                         options = fallbackOptions,
                         selectedId = fallbackFontId,
@@ -261,7 +246,7 @@ fun AppearanceScreen(
                     )
                     // 常驻入口：进入字体管理下载/上传/设角色。
                     NavRow(
-                        icon = Icons.Filled.FontDownload,
+                        icon = MokeIcons.FontDownload,
                         title = stringResource(R.string.font_manage_title),
                         onClick = onOpenFonts,
                     )
@@ -271,7 +256,7 @@ fun AppearanceScreen(
                 // 字号 0.5 步进；行距/字距 0.1 步进。滑块快调 + ± 精调。
                 SettingsGroup {
                 SliderSettingRow(
-                    icon = Icons.Filled.FormatSize,
+                    icon = MokeIcons.FormatSize,
                     title = stringResource(R.string.font_size),
                     valueText = fmtFontSize(fontSizeSp),
                     value = fontSizeSp,
@@ -282,7 +267,7 @@ fun AppearanceScreen(
                     onPlus = { onFontSize(fontSizeSp + 0.5f) },
                 )
                 SliderSettingRow(
-                    icon = Icons.Filled.FormatLineSpacing,
+                    icon = MokeIcons.FormatLineSpacing,
                     title = stringResource(R.string.line_spacing),
                     valueText = String.format("%.1f", lineSpacing),
                     value = lineSpacing,
@@ -293,7 +278,7 @@ fun AppearanceScreen(
                     onPlus = { onLineSpacing((lineSpacing + 0.1f).coerceIn(0.7f, 1.3f)) },
                 )
                 SliderSettingRow(
-                    icon = Icons.Filled.SpaceBar,
+                    icon = MokeIcons.FormatLetterSpacing,
                     title = stringResource(R.string.letter_spacing),
                     valueText = String.format("%.1f", letterSpacing),
                     value = letterSpacing,
@@ -309,13 +294,13 @@ fun AppearanceScreen(
                 // 联动开启后拆成两套（深色用 / 浅色用），关闭时只有一套——避免平时多摆一个用不上的选项。
                 SettingsGroup {
                     SwitchRow(
-                        icon = Icons.Filled.Contrast,
+                        icon = MokeIcons.Contrast,
                         title = stringResource(R.string.scheme_follows_theme),
                         checked = schemeFollowsTheme,
                         onCheckedChange = onSchemeFollowsTheme,
                     )
                     DropdownSettingRow(
-                        icon = if (schemeFollowsTheme) Icons.Filled.DarkMode else Icons.Filled.Palette,
+                        icon = if (schemeFollowsTheme) MokeIcons.DarkMode else MokeIcons.Palette,
                         title = stringResource(if (schemeFollowsTheme) R.string.color_scheme_dark else R.string.color_scheme),
                         options = schemeOptions,
                         selectedId = schemeId,
@@ -323,7 +308,7 @@ fun AppearanceScreen(
                     )
                     if (schemeFollowsTheme) {
                         DropdownSettingRow(
-                            icon = Icons.Filled.LightMode,
+                            icon = MokeIcons.LightMode,
                             title = stringResource(R.string.color_scheme_light),
                             options = schemeOptions,
                             selectedId = lightSchemeId,
@@ -337,14 +322,14 @@ fun AppearanceScreen(
                     .mapIndexed { i, res -> DropdownOption(i.toString(), stringResource(res)) }
                 SettingsGroup {
                     DropdownSettingRow(
-                        icon = Icons.Filled.TextFields,
+                        icon = MokeIcons.TextSelectStart,
                         title = stringResource(R.string.cursor_style),
                         options = cursorOptions,
                         selectedId = cursorStyle.toString(),
                         onSelect = { onCursorStyle(it.toInt()) },
                     )
                     SwitchRow(
-                        icon = Icons.Filled.Timelapse,
+                        icon = MokeIcons.Timelapse,
                         title = stringResource(R.string.cursor_blink),
                         checked = cursorBlink,
                         onCheckedChange = onCursorBlink,

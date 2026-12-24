@@ -32,31 +32,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
-import androidx.compose.material.icons.automirrored.filled.NoteAdd
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.automirrored.filled.Sort
-import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.CreateNewFolder
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SortByAlpha
-import androidx.compose.material.icons.filled.SwapVert
-import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.filled.Upload
-import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
@@ -122,6 +97,7 @@ import com.briqt.moke.terminal.sftp.TransferState
 import com.briqt.moke.terminal.sftp.TransferTask
 import com.briqt.moke.terminal.sftp.isValidEntryName
 import com.briqt.moke.ui.theme.MokeDimens
+import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.fitting
 import java.text.SimpleDateFormat
@@ -291,7 +267,7 @@ fun FilesScreen(
                 },
                 navigationIcon = {
                     IconButton(onClick = { keyboard?.hide(); onBack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                        Icon(MokeIcons.ArrowBack, contentDescription = stringResource(R.string.action_back))
                     }
                 },
                 actions = {
@@ -307,38 +283,38 @@ fun FilesScreen(
                         },
                         enabled = state.browsingActive && state.path.isNotBlank(),
                     ) {
-                        Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.files_filter_action))
+                        Icon(MokeIcons.Search, contentDescription = stringResource(R.string.files_filter_action))
                     }
                     IconButton(onClick = onRefresh) {
-                        Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.files_refresh))
+                        Icon(MokeIcons.Refresh, contentDescription = stringResource(R.string.files_refresh))
                     }
                     Box {
                         IconButton(onClick = { menuOpen = true }) {
-                            Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.action_more))
+                            Icon(MokeIcons.MoreVert, contentDescription = stringResource(R.string.action_more))
                         }
                         MokeDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.files_new_file)) },
-                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.NoteAdd, null, Modifier.size(20.dp)) },
+                                leadingIcon = { Icon(MokeIcons.NoteAdd, null, Modifier.size(20.dp)) },
                                 enabled = state.canUpload,
                                 onClick = { menuOpen = false; newFileOpen = true },
                             )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.files_new_folder)) },
-                                leadingIcon = { Icon(Icons.Filled.CreateNewFolder, null, Modifier.size(20.dp)) },
+                                leadingIcon = { Icon(MokeIcons.CreateNewFolder, null, Modifier.size(20.dp)) },
                                 enabled = state.canUpload,
                                 onClick = { menuOpen = false; mkdirOpen = true },
                             )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.files_goto)) },
-                                leadingIcon = { Icon(Icons.Filled.FolderOpen, null, Modifier.size(20.dp)) },
+                                leadingIcon = { Icon(MokeIcons.FolderOpen, null, Modifier.size(20.dp)) },
                                 enabled = state.browsingActive && !state.loading,
                                 onClick = { menuOpen = false; gotoOpen = true },
                             )
                             if (state.terminalPath.isNotBlank()) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.files_from_terminal)) },
-                                    leadingIcon = { Icon(Icons.Filled.Terminal, null, Modifier.size(20.dp)) },
+                                    leadingIcon = { Icon(MokeIcons.Terminal, null, Modifier.size(20.dp)) },
                                     enabled = state.browsingActive && !state.loading,
                                     onClick = { menuOpen = false; onNavigate(state.terminalPath, origin) },
                                 )
@@ -346,17 +322,17 @@ fun FilesScreen(
                             HorizontalDivider()
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.files_show_hidden)) },
-                                leadingIcon = { Icon(Icons.Filled.Visibility, null, Modifier.size(20.dp)) },
+                                leadingIcon = { Icon(MokeIcons.Visibility, null, Modifier.size(20.dp)) },
                                 trailingIcon = if (showHidden) {
-                                    { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                                    { Icon(MokeIcons.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
                                 } else null,
                                 onClick = { menuOpen = false; onShowHidden(!showHidden) },
                             )
                             HorizontalDivider()
                             listOf(
-                                Triple(FilesSort.NAME, R.string.files_sort_name, Icons.Filled.SortByAlpha),
-                                Triple(FilesSort.TIME, R.string.files_sort_time, Icons.Filled.Schedule),
-                                Triple(FilesSort.SIZE, R.string.files_sort_size, Icons.AutoMirrored.Filled.Sort),
+                                Triple(FilesSort.NAME, R.string.files_sort_name, MokeIcons.SortByAlpha),
+                                Triple(FilesSort.TIME, R.string.files_sort_time, MokeIcons.Schedule),
+                                Triple(FilesSort.SIZE, R.string.files_sort_size, MokeIcons.Sort),
                             ).forEach { (s, label, icon) ->
                                 DropdownMenuItem(
                                     text = {
@@ -367,7 +343,7 @@ fun FilesScreen(
                                     },
                                     leadingIcon = { Icon(icon, null, Modifier.size(20.dp)) },
                                     trailingIcon = if (s == sort) {
-                                        { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                                        { Icon(MokeIcons.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
                                     } else null,
                                     onClick = { menuOpen = false; onSort(s) },
                                 )
@@ -376,13 +352,13 @@ fun FilesScreen(
                             if (tasks.isNotEmpty()) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.files_transfers)) },
-                                    leadingIcon = { Icon(Icons.Filled.SwapVert, null, Modifier.size(20.dp)) },
+                                    leadingIcon = { Icon(MokeIcons.SwapVert, null, Modifier.size(20.dp)) },
                                     onClick = { menuOpen = false; showQueue = true },
                                 )
                             }
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.files_change_download_dir)) },
-                                leadingIcon = { Icon(Icons.Filled.Download, null, Modifier.size(20.dp)) },
+                                leadingIcon = { Icon(MokeIcons.Download, null, Modifier.size(20.dp)) },
                                 onClick = { menuOpen = false; onPickDownloadDir() },
                             )
                         }
@@ -410,7 +386,7 @@ fun FilesScreen(
             if (state.canUpload) {
                 ExtendedFloatingActionButton(
                     text = { Text(stringResource(R.string.files_upload_here)) },
-                    icon = { Icon(Icons.Filled.Upload, contentDescription = null) },
+                    icon = { Icon(MokeIcons.Upload, contentDescription = null) },
                     onClick = { if (onBeforePickUpload(state.path, origin)) uploadLauncher.launch(arrayOf("*/*")) },
                     modifier = Modifier.onGloballyPositioned { uploadFabTop = it.boundsInRoot().top },
                     // 与首页添加主机同款：一屏唯一的实心按钮，墨色反白，不用阴影。
@@ -485,7 +461,7 @@ fun FilesScreen(
                             item {
                                 CenteredItem {
                                     EntryRow(
-                                        icon = Icons.Filled.ArrowUpward,
+                                        icon = MokeIcons.ArrowUpward,
                                         title = "..",
                                         subtitle = stringResource(R.string.files_parent),
                                         onClick = { onNavigate(RemotePath.parent(state.path), origin) },
@@ -497,7 +473,7 @@ fun FilesScreen(
                         items(visible, key = { it.path }) { e ->
                             CenteredItem {
                                 EntryRow(
-                                    icon = if (e.isDir) Icons.Filled.Folder else Icons.AutoMirrored.Filled.InsertDriveFile,
+                                    icon = if (e.isDir) MokeIcons.Folder else MokeIcons.InsertDriveFile,
                                     title = e.name,
                                     subtitle = subtitleOf(e),
                                     titleDescription = stringResource(
@@ -896,7 +872,7 @@ private fun FilesFilterBar(
                 )
                 IconButton(onClick = onClearOrClose, modifier = Modifier.size(36.dp)) {
                     Icon(
-                        Icons.Filled.Close,
+                        MokeIcons.Close,
                         contentDescription = stringResource(
                             if (query.isNotEmpty()) R.string.composer_clear else R.string.action_close
                         ),
@@ -1048,22 +1024,22 @@ private fun EntryActions(
             }
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
             if (!entry.isDir) {
-                SheetAction(Icons.AutoMirrored.Filled.InsertDriveFile, stringResource(R.string.files_action_open), onOpen)
-                SheetAction(Icons.Filled.Download, stringResource(R.string.files_download), onDownload)
+                SheetAction(MokeIcons.InsertDriveFile, stringResource(R.string.files_action_open), onOpen)
+                SheetAction(MokeIcons.Download, stringResource(R.string.files_download), onDownload)
                 SheetAction(
-                    icon = Icons.AutoMirrored.Filled.OpenInNew,
+                    icon = MokeIcons.OpenInNew,
                     label = stringResource(R.string.files_open_external),
                     onClick = { if (!sharingExternal) onOpenExternal() },
                 )
             }
-            SheetAction(Icons.Filled.Edit, stringResource(R.string.action_rename), onRename)
-            SheetAction(Icons.Filled.ContentCopy, stringResource(R.string.files_copy_path), onCopyPath)
+            SheetAction(MokeIcons.Edit, stringResource(R.string.action_rename), onRename)
+            SheetAction(MokeIcons.ContentCopy, stringResource(R.string.files_copy_path), onCopyPath)
             if (canSendToTerminal) {
-                SheetAction(Icons.Filled.Terminal, stringResource(R.string.files_send_to_terminal), onSendToTerminal)
+                SheetAction(MokeIcons.Terminal, stringResource(R.string.files_send_to_terminal), onSendToTerminal)
             }
             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
             SheetAction(
-                icon = Icons.Filled.Delete,
+                icon = MokeIcons.Delete,
                 label = stringResource(R.string.action_delete),
                 onClick = onDelete,
                 tint = MaterialTheme.colorScheme.error,
@@ -1109,8 +1085,8 @@ private fun TransferBar(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        if (task.direction == com.briqt.moke.terminal.sftp.TransferDirection.UPLOAD) Icons.Filled.Upload
-                        else Icons.Filled.Download,
+                        if (task.direction == com.briqt.moke.terminal.sftp.TransferDirection.UPLOAD) MokeIcons.Upload
+                        else MokeIcons.Download,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )
@@ -1130,7 +1106,7 @@ private fun TransferBar(
                     if (onDismiss != null) {
                         IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
                             Icon(
-                                Icons.Filled.Close,
+                                MokeIcons.Close,
                                 contentDescription = stringResource(R.string.action_close),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(16.dp),

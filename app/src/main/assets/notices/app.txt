@@ -681,7 +681,7 @@ the library.  If this is what you want to do, use the GNU Lesser General
 Public License instead of this License.  But first, please read
 <https://www.gnu.org/licenses/why-not-lgpl.html>.
 
-== AndroidX, Kotlin, OkHttp, JNA, terminal view and other Android components ==
+== AndroidX, Kotlin, OkHttp, JNA, Material Symbols, terminal view and other Android components ==
 
 These components are used under the Apache License, Version 2.0, copied below.
 
@@ -704,6 +704,8 @@ org.jetbrains.kotlinx is kotlinx.coroutines, kotlinx.serialization and atomicfu 
 org.jspecify is JSpecify (https://github.com/jspecify/jspecify).
 
 The terminal view is adapted from Termux (https://github.com/termux/termux-app), which is based on Android Terminal Emulator by Jack Palevich and others. Moke Terminal changes its drawing, scrolling, selection and text input.
+
+Material Symbols are by Google (https://github.com/google/material-design-icons).
 
                                  Apache License
                            Version 2.0, January 2004

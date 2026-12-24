@@ -9,9 +9,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Description
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -32,6 +29,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
 import com.briqt.moke.ui.theme.MokeDimens
+import com.briqt.moke.ui.theme.MokeIcons
 import java.io.IOException
 import java.io.InputStream
 import kotlinx.coroutines.Dispatchers
@@ -102,7 +100,7 @@ fun LicensesScreen(onBack: () -> Unit) {
                 title = { TopBarTitle(selected?.names ?: stringResource(R.string.licenses_header)) },
                 navigationIcon = {
                     IconButton(onClick = { if (selected != null) selected = null else onBack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                        Icon(MokeIcons.ArrowBack, contentDescription = stringResource(R.string.action_back))
                     }
                 },
                 expandedHeight = MokeDimens.topBarHeight,
@@ -153,7 +151,7 @@ fun LicensesScreen(onBack: () -> Unit) {
                     itemsIndexed(notices) { i, row ->
                         CenteredItem {
                             CompositionLocalProvider(LocalRowPosition provides RowPosition(i, notices.size)) {
-                                ListRow(Icons.Filled.Description, row.names, subtitle = null, onClick = { selected = row }, maxLines = 2)
+                                ListRow(MokeIcons.Description, row.names, subtitle = null, onClick = { selected = row }, maxLines = 2)
                             }
                         }
                     }

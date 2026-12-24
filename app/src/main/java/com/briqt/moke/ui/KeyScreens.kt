@@ -22,16 +22,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -82,6 +72,7 @@ import com.briqt.moke.terminal.KeyParseError
 import com.briqt.moke.terminal.KeyParseResult
 import com.briqt.moke.terminal.SshKeys
 import com.briqt.moke.ui.theme.MokeDimens
+import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
 import java.io.ByteArrayOutputStream
@@ -129,24 +120,24 @@ fun KeysScreen(
                 title = { TopBarTitle(stringResource(R.string.menu_keys)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                        Icon(MokeIcons.ArrowBack, contentDescription = stringResource(R.string.action_back))
                     }
                 },
                 actions = {
                     if (keyState is ListState.Ready) {
                         Box {
                             IconButton(onClick = { addMenu = true }) {
-                                Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.action_add))
+                                Icon(MokeIcons.Add, contentDescription = stringResource(R.string.action_add))
                             }
                             MokeDropdownMenu(expanded = addMenu, onDismissRequest = { addMenu = false }) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.key_action_generate)) },
-                                    leadingIcon = { Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                                    leadingIcon = { Icon(MokeIcons.Key, contentDescription = null, modifier = Modifier.size(20.dp)) },
                                     onClick = { addMenu = false; onAdd(KeyCreateMode.GENERATE) },
                                 )
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.key_action_import)) },
-                                    leadingIcon = { Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                                    leadingIcon = { Icon(MokeIcons.FolderOpen, contentDescription = null, modifier = Modifier.size(20.dp)) },
                                     onClick = { addMenu = false; onAdd(KeyCreateMode.IMPORT) },
                                 )
                             }
@@ -204,7 +195,7 @@ fun KeysScreen(
                             CompositionLocalProvider(LocalRowPosition provides RowPosition(index, entries.size)) {
                                 Box {
                                     ListRow(
-                                        icon = Icons.Filled.Key,
+                                        icon = MokeIcons.Key,
                                         title = entry.name,
                                         maxLines = Int.MAX_VALUE,
                                         subtitle = subtitle.takeIf { it.isNotEmpty() },
@@ -214,7 +205,7 @@ fun KeysScreen(
                                             if (entry.publicKey.isNotBlank()) {
                                                 IconButton(onClick = { copyPublicKey(context, entry.publicKey) }) {
                                                     Icon(
-                                                        Icons.Filled.ContentCopy,
+                                                        MokeIcons.ContentCopy,
                                                         contentDescription = stringResource(R.string.key_copy_public),
                                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     )
@@ -229,7 +220,7 @@ fun KeysScreen(
                                         if (entry.publicKey.isNotBlank()) {
                                             DropdownMenuItem(
                                                 text = { Text(stringResource(R.string.key_copy_public)) },
-                                                leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                                                leadingIcon = { Icon(MokeIcons.ContentCopy, contentDescription = null, modifier = Modifier.size(20.dp)) },
                                                 onClick = {
                                                     menuFor = null
                                                     copyPublicKey(context, entry.publicKey)
@@ -238,7 +229,7 @@ fun KeysScreen(
                                         }
                                         DropdownMenuItem(
                                             text = { Text(stringResource(R.string.host_edit)) },
-                                            leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                                            leadingIcon = { Icon(MokeIcons.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
                                             onClick = {
                                                 menuFor = null
                                                 onOpen(entry)
@@ -247,7 +238,7 @@ fun KeysScreen(
                                         HorizontalDivider()
                                         DropdownMenuItem(
                                             text = { Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error) },
-                                            leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp)) },
+                                            leadingIcon = { Icon(MokeIcons.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp)) },
                                             onClick = {
                                                 menuFor = null
                                                 pendingDelete = entry
@@ -296,7 +287,7 @@ private fun KeysEmpty(padding: PaddingValues, onAdd: (KeyCreateMode) -> Unit) {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Icon(
-                Icons.Filled.Key,
+                MokeIcons.Key,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(44.dp),
@@ -669,7 +660,7 @@ fun KeyEditScreen(
                         trailingIcon = {
                             IconButton(onClick = { showPassphrase = !showPassphrase }) {
                                 Icon(
-                                    if (showPassphrase) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    if (showPassphrase) MokeIcons.VisibilityOff else MokeIcons.Visibility,
                                     contentDescription = stringResource(if (showPassphrase) R.string.action_hide else R.string.action_reveal),
                                 )
                             }
@@ -758,7 +749,7 @@ fun KeyEditScreen(
                         trailingIcon = {
                             IconButton(onClick = { showPassphrase = !showPassphrase }) {
                                 Icon(
-                                    if (showPassphrase) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    if (showPassphrase) MokeIcons.VisibilityOff else MokeIcons.Visibility,
                                     contentDescription = stringResource(if (showPassphrase) R.string.action_hide else R.string.action_reveal),
                                 )
                             }
@@ -772,7 +763,7 @@ fun KeyEditScreen(
                             enabled = !submitting,
                             modifier = Modifier.sizeIn(minHeight = 44.dp),
                         ) {
-                            Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(MokeIcons.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                             Text(stringResource(R.string.key_import_file), modifier = Modifier.padding(start = 8.dp))
                         }
                     }
@@ -812,7 +803,7 @@ fun KeyEditScreen(
                         trailingIcon = {
                             IconButton(onClick = { showPassphrase = !showPassphrase }) {
                                 Icon(
-                                    if (showPassphrase) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    if (showPassphrase) MokeIcons.VisibilityOff else MokeIcons.Visibility,
                                     contentDescription = stringResource(if (showPassphrase) R.string.action_hide else R.string.action_reveal),
                                 )
                             }
@@ -905,7 +896,7 @@ private fun KeyMetadataSummary(
                     enabled = enabled,
                     modifier = Modifier.sizeIn(minHeight = 44.dp),
                 ) {
-                    Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(MokeIcons.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
                     Text(stringResource(R.string.key_copy_public), modifier = Modifier.padding(start = 8.dp))
                 }
             } else if (showUnavailableNote) {

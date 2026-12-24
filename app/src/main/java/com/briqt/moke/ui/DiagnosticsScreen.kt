@@ -23,14 +23,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.BugReport
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -65,6 +57,7 @@ import com.briqt.moke.diag.CrashKind
 import com.briqt.moke.diag.CrashReport
 import com.briqt.moke.diag.CrashUploader
 import com.briqt.moke.ui.theme.MokeDimens
+import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.extra
@@ -114,7 +107,7 @@ fun DiagnosticsScreen(
                 navigationIcon = {
                     IconButton(onClick = handleBack) {
                         Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
+                            MokeIcons.ArrowBack,
                             contentDescription = stringResource(R.string.action_back),
                         )
                     }
@@ -123,7 +116,7 @@ fun DiagnosticsScreen(
                     if (selected == null && reports.isNotEmpty()) {
                         IconButton(onClick = { confirmClear = true }) {
                             Icon(
-                                Icons.Filled.DeleteOutline,
+                                MokeIcons.Delete,
                                 contentDescription = stringResource(R.string.diag_clear_all),
                             )
                         }
@@ -212,7 +205,7 @@ fun DiagnosticsScreen(
                             Text(stringResource(R.string.diag_sending))
                         } else {
                             Icon(
-                                if (selected.uploaded) Icons.Filled.CheckCircle else Icons.AutoMirrored.Filled.Send,
+                                if (selected.uploaded) MokeIcons.CheckCircle else MokeIcons.Send,
                                 contentDescription = null,
                                 modifier = Modifier.size(ButtonDefaults.IconSize),
                             )
@@ -248,7 +241,7 @@ fun DiagnosticsScreen(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                         ) {
                             Icon(
-                                Icons.Filled.ContentCopy,
+                                MokeIcons.ContentCopy,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(15.dp),
@@ -288,7 +281,7 @@ fun DiagnosticsScreen(
                         },
                         modifier = share,
                     ) {
-                        Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
+                        Icon(MokeIcons.ContentCopy, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
                         Spacer(Modifier.width(ButtonDefaults.IconSpacing))
                         Text(stringResource(R.string.diag_copy), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -302,7 +295,7 @@ fun DiagnosticsScreen(
                         },
                         modifier = share,
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
+                        Icon(MokeIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
                         Spacer(Modifier.width(ButtonDefaults.IconSpacing))
                         Text(stringResource(R.string.diag_github_issue), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -342,7 +335,7 @@ fun DiagnosticsScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Icon(
-                                Icons.Filled.BugReport,
+                                MokeIcons.BugReport,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
