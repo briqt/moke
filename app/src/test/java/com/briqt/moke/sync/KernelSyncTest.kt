@@ -176,7 +176,7 @@ class KernelSyncTest {
         }
     }
 
-    @Test fun theDefaultDirectoryGivesWayToTheEarlierOneThatHoldsBackups(): Unit = runBlocking {
+    @Test fun settingsWithTheEarlierDirectoryMoveOnAndItsBackupsStayListed(): Unit = runBlocking {
         withTimeout(20_000) {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             val host = app.kernelHost
@@ -186,16 +186,37 @@ class KernelSyncTest {
             val files = (Block.entries - Block.TRUST).associateWith { block ->
                 PreferenceDataStoreFactory.create(scope = scope) { dir.resolve("$block.preferences_pb") }
             }
+            val earlier = WebDavConfig("https://example.invalid", "", "", WebDavConfig.EARLIER_DIRECTORY)
+            val saved = files.getValue(Block.SYNC)
+            saved.edit { it[stringPreferencesKey("config")] = SyncSettings(earlier, "password").configJson() }
+            var made = false
+            val created = mutableListOf<String>()
             host.storeRequests = LegacyBlobs(files, app.knownHosts, { it }, { it })
-            host.syncRequests = SyncRequests { call, _ ->
-                val at = JSONObject((call as SyncCall.Dav).config.decodeToString()).getString("directory")
-                val held = if (at == WebDavConfig.EARLIER_DIRECTORY) """[{"name":"a.mokesync","size":1}]""" else "[]"
-                if (call.op == DavOp.Ensure) SyncReply.Done else SyncReply.Listed(held.encodeToByteArray())
+            host.syncRequests = SyncRequests { call, waiter ->
+                if (call !is SyncCall.Dav) return@SyncRequests checkNotNull(original).answer(call, waiter)
+                val at = JSONObject(call.config.decodeToString()).getString("directory")
+                val here = at == WebDavConfig.DEFAULT_DIRECTORY
+                check(here || at == WebDavConfig.EARLIER_DIRECTORY)
+                when (val op = call.op) {
+                    DavOp.Ensure -> { check(here); made = true; SyncReply.Done }
+                    is DavOp.Create -> {
+                        check(here)
+                        if (made) { created += op.name; SyncReply.Created } else SyncReply.DavFailed("NOT_FOUND", 409)
+                    }
+                    DavOp.List -> if (here && !made) SyncReply.DavFailed("NOT_FOUND", 404) else SyncReply.Listed(
+                        (if (here) created else listOf("moke_20261115-143005_x_android_1.mokesync"))
+                            .joinToString(",", "[", "]") { """{"name":"$it","size":1}""" }.encodeToByteArray())
+                    else -> error("unexpected")
+                }
             }
+            suspend fun names() = (sync.list() as SyncOutcome.Ok).value.map { it.parsed?.device to it.file.name.substringBefore('_') }
             try {
-                assertTrue(sync.testAndSave(WebDavConfig("https://example.invalid", "", ""), "password") is SyncOutcome.Ok)
-                assertEquals(WebDavConfig.EARLIER_DIRECTORY,
-                    SyncConfigStore(files.getValue(Block.SYNC)) { it }.settings.first()?.webDav?.directory)
+                val settings = SyncConfigStore(saved) { it }.settings
+                assertEquals(WebDavConfig.DEFAULT_DIRECTORY, settings.first()?.webDav?.directory)
+                assertEquals(listOf("x" to "moke"), names())
+                assertTrue(sync.upload() is SyncOutcome.Ok)
+                assertEquals(setOf("moke-terminal", "moke"), names().map { it.second }.toSet())
+                assertTrue((settings.first()?.lastBackupMillis ?: 0) > 0)
             } finally {
                 try {
                     finishKernelHost(host)

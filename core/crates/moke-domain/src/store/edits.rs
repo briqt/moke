@@ -268,7 +268,7 @@ pub fn put_key(
 
 /// Where backups go unless the user names another directory.
 pub const BACKUP_DIRECTORY: &str = "/moke-terminal/";
-/// The same up to 0.3.0-rc.1, and what a stored entry without a directory means.
+/// The same up to 0.3.0-rc.1. An entry that names it, or none, means the default.
 pub const EARLIER_BACKUP_DIRECTORY: &str = "/moke/";
 
 pub fn config(bytes: &[u8]) -> Result<Object, Error> {
@@ -276,11 +276,10 @@ pub fn config(bytes: &[u8]) -> Result<Object, Error> {
         return Err(Error::Invalid);
     };
     for name in ["url", "username", "password", "directory", "syncPassword"] {
-        let s = if name == "directory" && !map.contains_key(name) {
-            EARLIER_BACKUP_DIRECTORY.to_owned()
-        } else {
-            text(&mut map, name)
-        };
+        let mut s = text(&mut map, name);
+        if name == "directory" && (s.is_empty() || s == EARLIER_BACKUP_DIRECTORY) {
+            s = BACKUP_DIRECTORY.to_owned();
+        }
         if name == "url" && blank(&s) {
             return Err(Error::Invalid);
         }

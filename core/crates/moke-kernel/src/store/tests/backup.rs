@@ -457,7 +457,10 @@ async fn trying_again_reads_what_did_not_open_before() {
         let mut f = Fixture::new(
             [
                 (Block::Hosts, json!([{"id":"h"}])),
-                (Block::Sync, json!({"url":"https://example.invalid"})),
+                (
+                    Block::Sync,
+                    json!({"url":"https://example.invalid","directory":"/own/"}),
+                ),
             ],
             json!({}),
         );
@@ -512,7 +515,7 @@ async fn trying_again_reads_what_did_not_open_before() {
 async fn only_an_explicit_collision_advances_the_suffix() {
     tokio::time::timeout(Duration::from_secs(10), async {
         for attempts in [1, 2, 9] {
-            let entry = json!({"url":"https://example.invalid"});
+            let entry = json!({"url":"https://example.invalid","directory":"/own/"});
             let mut f = Fixture::new(
                 [(Block::Sync, json!({"url":"https://changed.invalid"}))],
                 json!({}),
@@ -572,7 +575,10 @@ async fn settings_that_did_not_open_are_read_again_or_entered_anew() {
     tokio::time::timeout(Duration::from_secs(10), async {
         for recovers in [true, false] {
             let mut f = Fixture::new(
-                [(Block::Sync, json!({"url":"https://example.invalid"}))],
+                [(
+                    Block::Sync,
+                    json!({"url":"https://example.invalid","directory":"/own/"}),
+                )],
                 json!({}),
             );
             let disk = f.flow.backend.disk.clone();
@@ -700,7 +706,7 @@ async fn whatever_a_download_brings_is_shown_and_only_the_named_version_is_delet
                 kept(),
             ),
         ] {
-            let settings = json!({"url":"https://example.invalid"});
+            let settings = json!({"url":"https://example.invalid","directory":"/own/"});
             let mut f = Fixture::new([(Block::Sync, settings)], json!({}));
             let (name, etag) = ("n".to_owned(), tag.map(str::to_owned));
             let command = if delete {
@@ -742,7 +748,10 @@ async fn whatever_a_download_brings_is_shown_and_only_the_named_version_is_delet
 async fn retire_lets_a_request_finish_and_cancel_drops_the_waiter() {
     tokio::time::timeout(Duration::from_secs(10), async {
         let mut f = Fixture::new(
-            [(Block::Sync, json!({"url":"https://example.invalid"}))],
+            [(
+                Block::Sync,
+                json!({"url":"https://example.invalid","directory":"/own/"}),
+            )],
             json!({}),
         );
         let store = &f.flow.store;
@@ -1259,7 +1268,7 @@ async fn an_exchange_may_take_long_but_ends_once() {
 #[tokio::test(start_paused = true)]
 async fn a_lost_deletion_receipt_is_a_network_failure_without_a_second_request() {
     tokio::time::timeout(Duration::from_secs(10), async {
-        let settings = json!({"url":"https://example.invalid"});
+        let settings = json!({"url":"https://example.invalid","directory":"/own/"});
         let mut f = Fixture::new([(Block::Sync, settings)], json!({}));
         let delete = BackupCommand::Delete {
             name: "n".into(),
@@ -1291,7 +1300,7 @@ async fn a_lost_deletion_receipt_is_a_network_failure_without_a_second_request()
 #[tokio::test(start_paused = true)]
 async fn looking_for_what_refused_a_deletion_takes_no_longer_than_deleting() {
     tokio::time::timeout(Duration::from_secs(600), async {
-        let settings = json!({"url":"https://example.invalid"});
+        let settings = json!({"url":"https://example.invalid","directory":"/own/"});
         let mut f = Fixture::new([(Block::Sync, settings)], json!({}));
         let delete = BackupCommand::Delete {
             name: "n".into(),
@@ -1384,83 +1393,177 @@ async fn a_save_that_is_stopped_tells_whether_it_was_stored() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_first_set_up_finds_the_backups_of_the_earlier_directory() {
-    let listed = |names: &[&str]| SyncReply::Listed {
-        files: bytes(names.iter().map(|n| json!({"name":n})).collect()),
+async fn backups_of_the_earlier_directory_stay_in_reach() {
+    let listed = |rows: &[(&str, i32)]| SyncReply::Listed {
+        files: bytes(
+            rows.iter()
+                .map(|(n, size)| json!({"name":n,"size":size}))
+                .collect(),
+        ),
     };
-    let failed = |failure: &str, status| SyncReply::DavFailed {
+    let failed = |failure: &str| SyncReply::DavFailed {
         failure: failure.into(),
-        status,
+        status: 0,
     };
-    let absent = || failed("NOT_FOUND", 404);
+    let absent = || failed("NOT_FOUND");
+    let body = || SyncReply::Body {
+        bytes: bytes(json!("text")),
+        etag: None,
+    };
+    let get = |name: &str| BackupCommand::Download {
+        name: name.into(),
+        etag: None,
+    };
+    let delete = |name: &str| BackupCommand::Delete {
+        name: name.into(),
+        etag: None,
+    };
     let (new, old) = (BACKUP_DIRECTORY, EARLIER_BACKUP_DIRECTORY);
-    let settings = |dir: &str| json!({"url":"https://example.invalid","directory":dir});
-    // What is stored before, the directory asked for, what each listing brings and the directory stored.
+    let names = |names: &[&str]| Ok(json!(names));
+    // The directory in the settings, the command, each request with its answer, and what comes of it.
     let cases = [
+        // Settings from before name the earlier directory, or none.
         (
-            None,
-            new,
-            vec![(old, listed(&["a"])), (new, absent())],
             Some(old),
+            BackupCommand::List,
+            vec![
+                ("list", new, listed(&[("b", 1)])),
+                ("list", old, listed(&[("a", 1), ("b", 2)])),
+            ],
+            names(&["b", "a"]),
         ),
         (
             None,
-            new,
-            vec![(old, listed(&["a"])), (new, listed(&["b"]))],
-            Some(new),
+            BackupCommand::List,
+            vec![("list", new, absent()), ("list", old, listed(&[("a", 1)]))],
+            names(&["a"]),
         ),
-        (None, new, vec![(old, listed(&[]))], Some(new)),
-        (None, new, vec![(old, absent())], Some(new)),
-        (None, new, vec![(old, failed("FORBIDDEN", 403))], Some(new)),
+        (
+            Some(new),
+            BackupCommand::List,
+            vec![("list", new, listed(&[("b", 1)])), ("list", old, absent())],
+            names(&["b"]),
+        ),
+        (
+            Some(new),
+            BackupCommand::List,
+            vec![
+                ("list", new, listed(&[])),
+                ("list", old, failed("FORBIDDEN")),
+            ],
+            names(&[]),
+        ),
+        (
+            Some(new),
+            BackupCommand::List,
+            vec![("list", new, absent()), ("list", old, absent())],
+            Err("NOT_FOUND"),
+        ),
         // Not known is not the same as not there.
-        (None, new, vec![(old, failed("NETWORK", 0))], None),
-        (None, "/own/", vec![], Some("/own/")),
-        // A directory that is changed later is the user's choice.
-        (Some(old), new, vec![], Some(new)),
+        (
+            Some(new),
+            BackupCommand::List,
+            vec![
+                ("list", new, listed(&[("b", 1)])),
+                ("list", old, failed("NETWORK")),
+            ],
+            Err("NETWORK"),
+        ),
+        (
+            Some(new),
+            BackupCommand::List,
+            vec![("list", new, failed("AUTH"))],
+            Err("AUTH"),
+        ),
+        (
+            Some("/own/"),
+            BackupCommand::List,
+            vec![("list", "/own/", listed(&[("c", 1)]))],
+            names(&["c"]),
+        ),
+        // A file is used and deleted where it is.
+        (
+            Some(new),
+            get("moke_a"),
+            vec![("list", new, listed(&[])), ("get", old, body())],
+            Ok(json!("text")),
+        ),
+        (
+            Some(new),
+            get("moke_a"),
+            vec![
+                ("list", new, listed(&[("moke_a", 1)])),
+                ("get", new, body()),
+            ],
+            Ok(json!("text")),
+        ),
+        (
+            Some(new),
+            get("moke-terminal_a"),
+            vec![("get", new, body())],
+            Ok(json!("text")),
+        ),
+        (
+            Some(new),
+            delete("moke_a"),
+            vec![("list", new, absent()), ("delete", old, SyncReply::Done)],
+            Ok(Value::Null),
+        ),
+        (
+            Some(new),
+            delete("moke_a"),
+            vec![("list", new, failed("NETWORK"))],
+            Err("NETWORK"),
+        ),
+        (
+            Some("/own/"),
+            delete("moke_a"),
+            vec![("delete", "/own/", SyncReply::Done)],
+            Ok(Value::Null),
+        ),
     ];
     tokio::time::timeout(Duration::from_secs(10), async {
-        for (stored, asked, listings, expected) in cases {
-            let before = stored.map(|dir| (Block::Sync, settings(dir)));
-            let mut f = Fixture::new(before, json!({}));
-            let command = BackupCommand::Configure {
-                settings: bytes(settings(asked)),
-                reuse_password: false,
-            };
+        for (stored, command, requests, expected) in cases {
+            let at = format!("{stored:?} {expected:?}");
+            let mut settings = json!({"url":"https://example.invalid"});
+            if let Some(dir) = stored {
+                settings["directory"] = dir.into();
+            }
+            let mut f = Fixture::new([(Block::Sync, settings)], json!({}));
             let (result, ()) = tokio::join!(
                 f.flow.backup(command, &mut f.session, Serial::default()),
                 async {
-                    let mut next = async || {
+                    for (kind, dir, reply) in requests {
                         let (SyncCall::Dav { config, op }, tx) = f.calls.recv().await.unwrap()
                         else {
-                            panic!()
+                            panic!("{at}")
                         };
-                        (json_value(&config).unwrap()["directory"].clone(), op, tx)
-                    };
-                    for (dir, reply) in listings {
-                        let (at, op, tx) = next().await;
-                        assert!(matches!(op, DavOp::List));
-                        assert_eq!(at, dir);
-                        assert!(tx.send(reply).is_ok());
-                    }
-                    if let Some(dir) = expected {
-                        let (at, op, tx) = next().await;
-                        assert!(matches!(op, DavOp::Ensure));
-                        assert_eq!(at, dir);
-                        assert!(tx.send(SyncReply::Done).is_ok());
+                        let asked = match op {
+                            DavOp::List => "list",
+                            DavOp::Get { .. } => "get",
+                            DavOp::Delete { .. } => "delete",
+                            _ => "other",
+                        };
+                        assert_eq!(asked, kind, "{at}");
+                        assert_eq!(json_value(&config).unwrap()["directory"], dir, "{at}");
+                        assert!(tx.send(reply).is_ok(), "{at}");
                     }
                 }
             );
-            let disk = f.flow.backend.disk.clone();
-            let saved = disk.lock().unwrap().docs.get(&Block::Sync).cloned();
-            if let Some(dir) = expected {
-                assert_eq!(result.unwrap().status, StoreStatus::Saved);
-                assert_eq!(saved.unwrap()["directory"], dir);
-            } else {
-                let value = json_value(&result.unwrap().value.unwrap()).unwrap();
-                assert_eq!(value["error"], "NETWORK");
-                assert!(saved.is_none());
+            let value = result
+                .unwrap()
+                .value
+                .map_or(Value::Null, |v| json_value(&v).unwrap());
+            match expected {
+                Err(error) => assert_eq!(value["error"], error, "{at}"),
+                Ok(expected) => {
+                    let got = value.as_array().map_or(value.clone(), |rows| {
+                        rows.iter().map(|row| row["name"].clone()).collect()
+                    });
+                    assert_eq!(got, expected, "{at}");
+                }
             }
-            assert!(f.calls.try_recv().is_err());
+            assert!(f.calls.try_recv().is_err(), "{at}");
             f.finish().await;
         }
     })
@@ -1705,7 +1808,10 @@ async fn upload_wipes_its_snapshot_on_preparation_failure_or_cancellation() {
         for case in ["preferences", "device", "cancel", "timestamp"] {
             let mut f = Fixture::new(
                 [
-                    (Block::Sync, json!({"url":"https://example.invalid"})),
+                    (
+                        Block::Sync,
+                        json!({"url":"https://example.invalid","directory":"/own/"}),
+                    ),
                     (Block::Hosts, json!([{"id":"h","password":"secret"}])),
                     (
                         Block::Keys,

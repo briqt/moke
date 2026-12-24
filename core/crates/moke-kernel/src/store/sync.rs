@@ -11,7 +11,7 @@ use super::{
 use moke_domain::store::*;
 use moke_ssh::keys::{storage_id, with_comment_if_blank};
 use moke_sync::{
-    backup_name::build_backup_name,
+    backup_name::{PREFIX, build_backup_name},
     crypto::{self, SyncCryptoError},
     restore_apply::*,
 };
@@ -379,9 +379,6 @@ impl<B: Blobs> Flow<B> {
                     let password = text(&mut self.settings().await?, "syncPassword");
                     cfg.insert("syncPassword".into(), password.into());
                 }
-                if let Some(failed) = self.find_earlier_backups(&mut cfg).await? {
-                    return dav_result(failed);
-                }
                 let reply = self.dav(&cfg, DavOp::Ensure).await?;
                 if !matches!(reply, SyncReply::Done) {
                     return dav_result(reply);
@@ -402,10 +399,13 @@ impl<B: Blobs> Flow<B> {
             Upload => self.upload().await,
             List => {
                 let cfg = self.settings().await?;
-                dav_result(self.dav(&cfg, DavOp::List).await?)
+                dav_result(self.list_backups(&cfg).await?)
             }
             Download { name, etag } => {
-                let cfg = self.settings().await?;
+                let cfg = match self.locate(self.settings().await?, &name).await? {
+                    Ok(cfg) => cfg,
+                    Err(failed) => return dav_result(failed),
+                };
                 let reply = self.dav(&cfg, DavOp::Get { name }).await?;
                 let named = matches!(&reply, SyncReply::Body { etag: given, .. } if *given == etag);
                 let mut result = dav_result(reply)?;
@@ -416,7 +416,10 @@ impl<B: Blobs> Flow<B> {
                 Ok(result)
             }
             Delete { name, etag } => {
-                let cfg = self.settings().await?;
+                let cfg = match self.locate(self.settings().await?, &name).await? {
+                    Ok(cfg) => cfg,
+                    Err(failed) => return dav_result(failed),
+                };
                 let op = DavOp::Delete {
                     name: name.clone(),
                     etag: etag.clone(),
@@ -479,25 +482,59 @@ impl<B: Blobs> Flow<B> {
             reply => reply,
         }
     }
-    /// A first set-up with the default directory takes the earlier default
-    /// where only that one holds backups, or they would seem to be gone.
-    /// Gives the failure that leaves this unknown.
-    async fn find_earlier_backups(&self, cfg: &mut Object) -> Result<Option<SyncReply>> {
-        if cfg["directory"] != BACKUP_DIRECTORY
-            || !matches!(self.settings().await, Err(StoreStatus::Missing))
-        {
-            return Ok(None);
+    /// What the directory holds, and with it what the default one held up to
+    /// 0.3.0-rc.1. Of two files with one name only the first is listed.
+    async fn list_backups(&self, cfg: &Object) -> Result<SyncReply> {
+        let reply = self.dav(cfg, DavOp::List).await?;
+        let Some(earlier) = earlier_directory(cfg) else {
+            return Ok(reply);
+        };
+        let mut files = match &reply {
+            SyncReply::Listed { files } => rows(files)?,
+            reply if failed_with(reply, &["NOT_FOUND"]) => Vec::new(),
+            _ => return Ok(reply),
+        };
+        match self.dav(&earlier, DavOp::List).await? {
+            SyncReply::Listed { files: more } => {
+                for row in rows(&more)? {
+                    if files.iter().all(|known| known["name"] != row["name"]) {
+                        files.push(row);
+                    }
+                }
+                Ok(SyncReply::Listed {
+                    files: bytes(Value::Array(files)),
+                })
+            }
+            // Without this the earlier ones would seem to be gone.
+            failed if !failed_with(&failed, &["NOT_FOUND", "FORBIDDEN"]) => Ok(failed),
+            _ => Ok(reply),
         }
-        let mut earlier = cfg.clone();
-        earlier.insert("directory".into(), EARLIER_BACKUP_DIRECTORY.into());
-        let reply = self.dav(&earlier, DavOp::List).await?;
-        if matches!(&reply, SyncReply::DavFailed { failure, .. } if failure == "NETWORK") {
-            return Ok(Some(reply));
-        }
-        if holds_backups(&reply)? && !holds_backups(&self.dav(cfg, DavOp::List).await?)? {
-            *cfg = earlier;
-        }
-        Ok(None)
+    }
+    /// `cfg` with the directory that holds `name`, or why that is not known.
+    async fn locate(
+        &self,
+        cfg: Object,
+        name: &str,
+    ) -> Result<std::result::Result<Object, SyncReply>> {
+        let Some(earlier) = earlier_directory(&cfg).filter(|_| !name.starts_with(PREFIX)) else {
+            return Ok(Ok(cfg));
+        };
+        // No longer than a deletion may take, which waits for it.
+        let list = self.dav(&cfg, DavOp::List);
+        let Ok(list) = tokio::time::timeout(crate::platform::DELETION, list).await else {
+            return Ok(Err(SyncReply::DavFailed {
+                failure: "NETWORK".into(),
+                status: 0,
+            }));
+        };
+        Ok(match list? {
+            SyncReply::Listed { files } if rows(&files)?.iter().any(|row| row["name"] == name) => {
+                Ok(cfg)
+            }
+            SyncReply::Listed { .. } => Ok(earlier),
+            reply if failed_with(&reply, &["NOT_FOUND"]) => Ok(earlier),
+            reply => Err(reply),
+        })
     }
     async fn upload(&self) -> Result<StoreResult> {
         let cfg = self.settings().await?;
@@ -553,15 +590,20 @@ impl<B: Blobs> Flow<B> {
             let name = build_backup_name(
                 y, m as u8, d as u8, h as u8, min as u8, s as u8, device, version, platform, suffix,
             );
-            let reply = self
-                .dav(
-                    &cfg,
-                    DavOp::Create {
-                        name: name.clone(),
-                        bytes: blob.clone(),
-                    },
-                )
-                .await?;
+            let create = || DavOp::Create {
+                name: name.clone(),
+                bytes: blob.clone(),
+            };
+            let mut reply = self.dav(&cfg, create()).await?;
+            // The directory may be gone, or never have been made: settings from before
+            // 0.3.0-rc.2 name another one.
+            if failed_with(&reply, &["NOT_FOUND", "FORBIDDEN"]) {
+                let made = self.dav(&cfg, DavOp::Ensure).await?;
+                if !matches!(made, SyncReply::Done) {
+                    return dav_result(made);
+                }
+                reply = self.dav(&cfg, create()).await?;
+            }
             if matches!(reply, SyncReply::Exists) {
                 continue;
             }
@@ -587,14 +629,22 @@ impl<B: Blobs> Flow<B> {
         Ok(failure("PROTOCOL", 412))
     }
 }
-/// Any failure counts as none. What follows meets the same one and reports it.
-fn holds_backups(reply: &SyncReply) -> Result<bool> {
-    let SyncReply::Listed { files } = reply else {
-        return Ok(false);
+/// Where the default directory was up to 0.3.0-rc.1, if `cfg` uses the default.
+fn earlier_directory(cfg: &Object) -> Option<Object> {
+    (cfg["directory"] == BACKUP_DIRECTORY).then(|| {
+        let mut earlier = cfg.clone();
+        earlier.insert("directory".into(), EARLIER_BACKUP_DIRECTORY.into());
+        earlier
+    })
+}
+fn rows(files: &StoreBytes) -> Result<Vec<Value>> {
+    let Value::Array(rows) = json_value(files)? else {
+        return Err(StoreStatus::Io);
     };
-    Ok(json_value(files)?
-        .as_array()
-        .is_some_and(|rows| !rows.is_empty()))
+    Ok(rows)
+}
+fn failed_with(reply: &SyncReply, kinds: &[&str]) -> bool {
+    matches!(reply, SyncReply::DavFailed { failure, .. } if kinds.contains(&failure.as_str()))
 }
 fn dav_result(reply: SyncReply) -> Result<StoreResult> {
     match reply {

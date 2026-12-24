@@ -46,6 +46,8 @@ Release APKs are published with a build provenance attestation, which you can ch
 gh attestation verify moke-terminal-<tag>.apk --repo briqt/moke-terminal
 ```
 
+Releases up to v0.3.0-rc.1 were built under the earlier repository name: the file is `moke-<tag>.apk` and the repository `briqt/moke`.
+
 ## Use built-in Tailscale
 
 1. Open **Settings → Network**, add Tailscale, choose the official or a self-hosted control server, and log in.

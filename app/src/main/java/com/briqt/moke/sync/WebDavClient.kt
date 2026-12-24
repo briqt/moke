@@ -33,7 +33,7 @@ data class WebDavConfig(
     companion object {
         const val DEFAULT_DIRECTORY = "/moke-terminal/"
 
-        /** The default up to 0.3.0-rc.1, and what a stored entry without a directory means. */
+        /** The default up to 0.3.0-rc.1. An entry that names it, or none, means the default. */
         const val EARLIER_DIRECTORY = "/moke/"
     }
 }

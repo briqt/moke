@@ -46,6 +46,8 @@
 gh attestation verify moke-terminal-<tag>.apk --repo briqt/moke-terminal
 ```
 
+v0.3.0-rc.1 及更早的版本在仓库改名前构建：文件名为 `moke-<tag>.apk`，仓库写 `briqt/moke`。
+
 ## 使用内置 Tailscale
 
 1. 在「设置 → 网络」添加 Tailscale，选择官方或自建控制服务器并完成登录。
