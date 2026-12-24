@@ -354,10 +354,14 @@ fn a_frame_tells_how_a_console_host_leaves_a_lower_screen() {
 fn modes_are_effective_even_for_transient_changes() {
     let mut t = terminal(10, 4);
     let a = draw(&mut t, None);
+    // The mouse counts by what it is, all else that input depends on by each change.
     t.feed(b"\x1b[?1002h\x1b[?1000l").unwrap();
     let b = draw(&mut t, Some(&a));
     assert_eq!(b.meta.flags & (8 | 32), 0);
-    assert_eq!(b.meta.revisions[2] - a.meta.revisions[2], 2);
+    assert_eq!(b.meta.revisions[2], a.meta.revisions[2]);
+    t.feed(b"\x1b[?1h\x1b[?1l").unwrap();
+    let b = draw(&mut t, Some(&b));
+    assert_ne!(b.meta.revisions[2], a.meta.revisions[2]);
     t.feed(b"\x1b[?1049h\x1b[?1049l").unwrap();
     let c = draw(&mut t, Some(&b));
     assert_eq!(c.reused, 0);
@@ -878,7 +882,7 @@ fn local_reset_once_and_read_after_eof() {
         0,
     );
     let reset = t.apply_mutation("test".into(), Mutation::Reset).unwrap();
-    assert_eq!(reset.input_generation, u.input_generation + 1);
+    assert_ne!(reset.input_generation, u.input_generation);
     assert_eq!(reset.encoding_revision, u.encoding_revision + 1);
     assert_eq!(reset.events.len(), 2);
     assert_eq!(
@@ -1051,11 +1055,11 @@ fn mutation_routes_revisions_and_lossless_order() {
     let u = feed_event(&mut t, b"\x1b[?1002h\x1b[?1000l\x1b[?2004h", true, 3);
     assert_eq!(
         (u.mouse_mode, u.input_generation, u.encoding_revision),
-        (0, 2, 3)
+        (0, 0, 3)
     );
     let f = draw(&mut t, None);
     assert_eq!(
-        t.scroll_route(&f.stamp, 2, VtScrollMode::Smart, false, true),
+        t.scroll_route(&f.stamp, 0, VtScrollMode::Smart, false, true),
         Ok(VtScrollRoute::Local)
     );
     assert_eq!(
@@ -1230,6 +1234,17 @@ fn a_scroll_outlives_mouse_modes_that_report_the_wheel_alike() {
         assert_eq!(u.input_generation, gesture, "{part:?}");
         assert_eq!(route(&t, gesture), Ok(VtScrollRoute::Wheel), "{part:?}");
     }
+    // It may take the mouse off first, as tmux does for each new size. Until it
+    // is on again a scroll goes nowhere.
+    for part in [
+        "\x1b[?1006l\x1b[?1000l\x1b[?1002l\x1b[?1003l",
+        "\x1b[?1006h\x1b[?1000h\x1b[?1002h",
+    ] {
+        let u = feed_event(&mut t, part.as_bytes(), false, 0);
+        let on = u.mouse_mode != 0;
+        assert_eq!(u.input_generation == gesture, on);
+        assert_eq!(route(&t, gesture).is_ok(), on);
+    }
     // What else is reported does depend on the mode.
     let same = feed_event(&mut t, b"", false, 0).encoding_revision;
     let narrower = feed_event(&mut t, b"\x1b[?1000h", false, 0);
@@ -1238,10 +1253,16 @@ fn a_scroll_outlives_mouse_modes_that_report_the_wheel_alike() {
     let mut last = gesture;
     for part in ["\x1b[?1015h", "\x1b[?9h", "\x1b[?1003h", "\x1b[?1003l"] {
         let u = feed_event(&mut t, part.as_bytes(), false, 0);
-        assert!(u.input_generation > last, "{part:?}");
+        assert_ne!(u.input_generation, last, "{part:?}");
         last = u.input_generation;
     }
     assert_eq!(route(&t, last), Ok(VtScrollRoute::Arrows));
+    // A program that sets the same modes in the place of another ends it too.
+    let first = feed_event(&mut t, b"\x1b[?1003;1006h", false, 0);
+    let next = b"\x1b[?1049l\x1b[?1003;1006l\x1b[?1049h\x1b[?1003;1006h";
+    let next = feed_event(&mut t, next, false, 0);
+    assert_eq!(first.mouse_mode, next.mouse_mode);
+    assert_ne!(first.input_generation, next.input_generation);
 }
 
 #[test]

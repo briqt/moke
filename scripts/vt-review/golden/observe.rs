@@ -122,7 +122,16 @@ fn collect(input: &[u8], primary: bool, seed: usize) -> String {
         mouse(final_state).to_string(),
         format_id(final_state).to_string(),
     ]);
-    format!("{generation}\t{}\t{}", stream.join(","), fields.join(","))
+    // The generation counts every change but those of the mouse, which it goes by
+    // the state of.
+    let of_mouse = |e: &&String| {
+        let id = e.strip_prefix("mode:").and_then(|e| e.split(':').next());
+        id.is_some_and(|id| {
+            ["9", "1000", "1002", "1003", "1005", "1006", "1015", "1016"].contains(&id)
+        })
+    };
+    let changes = (generation >> 8) + stream.iter().filter(of_mouse).count() as i64;
+    format!("{changes}\t{}\t{}", stream.join(","), fields.join(","))
 }
 
 const BITS: [u16; 11] = [1, 66, 1004, 1007, 2004, 5, 25, 1049, 6, 7, 69];
@@ -139,8 +148,7 @@ fn expected(name: &str, java: &str) -> String {
     let (before, after) = match name {
         "mouse" => (
             "5\tmode:1000:1,mode:1002:1,mode:1002:0,",
-            // Going from one that reports the wheel to another is no change.
-            "4\tmode:1000:1,mode:1002:1,mode:1003:1,mode:1003:0,",
+            "6\tmode:1000:1,mode:1002:1,mode:1003:1,mode:1003:0,",
         ),
         "mosh" => (
             "mode:1002:1,mode:1:0,mode:1002:0",

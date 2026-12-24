@@ -516,9 +516,6 @@ mod tests {
             let r = t.native.as_mut().unwrap().frame_revisions();
             [r[0], r[1]]
         };
-        // The mouse goes off before a drawn screen changes it, and a scroll with
-        // it. Directly, one that reports the wheel may follow another.
-        let alike = "\x1b[?1003h";
         for (bytes, input, encoding) in [
             // Neither the cursor nor the colors have to do with input.
             ("\x1b[?25l", 0, 0),
@@ -533,7 +530,8 @@ mod tests {
             ("\x1b[?1004h", 1, 1),
             ("\x1b[?1006l", 1, 1),
             ("\x1b[?1006h", 1, 1),
-            ("\x1b[?1003h", 1, 1),
+            // One that reports the wheel may follow another.
+            ("\x1b[?1003h", 0, 1),
             ("\x1b[?1002;1015h", 1, 1),
             ("\x1b[?1002;1015l", 1, 1),
             ("\x1b[?1000h", 1, 1),
@@ -545,11 +543,11 @@ mod tests {
             let data = next.paint(Some(&prev), Scroll::None, 8, 4).unwrap();
             dst.feed(&data).unwrap();
             verify(&mut dst, &next);
-            let grown = |now: [u64; 2], old: [u64; 2]| [now[0] - old[0], now[1] - old[1]];
-            let got = grown(revisions(&mut dst), before).map(|n| n.min(1));
-            let same = grown(revisions(&mut direct), other).map(|n| n.min(1));
+            let other_than =
+                |now: [u64; 2], old: [u64; 2]| [0, 1].map(|i| u8::from(now[i] != old[i]));
+            let got = other_than(revisions(&mut dst), before);
+            let same = other_than(revisions(&mut direct), other);
             assert_eq!(got, [input, encoding], "{bytes:?}");
-            let input = input - u64::from(bytes == alike);
             assert_eq!(same, [input, encoding], "{bytes:?}");
             prev = next;
         }
