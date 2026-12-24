@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="transfer_unverified">Не удалось проверить файл. Выберите его снова.</string>
+    <string name="transfer_length_mismatch">Размер файла не совпадает. Ожидалось %1$d байт, найдено %2$d.</string>
+    <string name="transfer_length_grew">Размер файла не совпадает. Ожидалось %1$d байт, найдено не менее %2$d.</string>
+    <string name="transfer_check_failed">Не удалось возобновить передачу. Придётся начать заново.</string>
+    <string name="transfer_partial">Сбой передачи. Целевой файл может быть неполным.</string>
+    <string name="transfer_unknown">Не удалось подтвердить полную запись файла. Проверьте целевой файл.</string>
+    <string name="transfer_other_server">Ключ хоста отличается от записанного для этой передачи — возможно, это другой сервер. Файлы не читались и не записывались. Обновите список и выберите файл снова.</string>
+    <string name="transfer_other_folder">Папка загрузки перемещена или ведёт в другое место — загрузка остановлена. Обновите список и выберите файл снова.</string>
+    <string name="transfer_restart">Передать заново</string>
+    <string name="transfer_restart_upload">Начать заново? Существующий удалённый файл будет перезаписан.</string>
+    <string name="transfer_restart_download">Скачать заново в новый файл? Существующий файл сохранится.</string>
+    <string name="transfer_remove">Убрать передачу</string>
+    <string name="transfer_remove_delete">Незавершённый файл также будет удалён. Это действие нельзя отменить.</string>
+    <string name="transfer_remove_keep">Незавершённый файл останется в своей папке.</string>
+    <string name="transfer_discard_kept">Файл изменился после остановки скачивания, поэтому сохранён в «Загрузках».</string>
+    <string name="transfer_discard_failed">Не удалось удалить незавершённый файл. Запись передачи сохранена.</string>
+    <string name="transfer_store_read">Не удалось прочитать историю передач.</string>
+    <string name="transfer_store_write">Прогресс передачи не сохранён. Повторная попытка.</string>
+    <string name="transfer_source_changed">Исходный файл изменился. Выберите его снова.</string>
+    <string name="transfer_store_skipped">Пропущено повреждённых записей передач: %1$d.</string>
+    <string name="transfer_store_reset">История передач повреждена. Создана резервная копия и выполнен сброс.</string>
+</resources>

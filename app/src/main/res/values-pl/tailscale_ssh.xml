@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tailscale_ssh_auth_title">Uwierzytelnianie Tailscale SSH</string>
+    <string name="tailscale_ssh_auth_open_browser">Otwórz link logowania</string>
+    <string name="tailscale_ssh_auth_waiting">Dokończ uwierzytelnianie w przeglądarce. Połączenie będzie kontynuowane po potwierdzeniu przez serwer.</string>
+    <string name="tailscale_ssh_auth_cancelled">Anulowano uwierzytelnianie Tailscale SSH.</string>
+    <string name="tailscale_ssh_auth_timed_out">Przekroczono czas uwierzytelniania Tailscale SSH. Połącz się ponownie i dokończ je w przeglądarce w ciągu pięciu minut.</string>
+    <string name="tailscale_ssh_auth_rejected">Uwierzytelnianie Tailscale SSH nie powiodło się. Sprawdź nazwę użytkownika i zasady SSH w tailnet.</string>
+    <string name="tailscale_ssh_auth_rejected_detail">Błąd uwierzytelniania Tailscale SSH: %1$s</string>
+</resources>

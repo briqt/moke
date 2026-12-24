@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="transfer_unverified">無法檢查此檔案。重新選取。</string>
+    <string name="transfer_length_mismatch">檔案大小不符。預期為 %1$d 位元組，實際為 %2$d 位元組。</string>
+    <string name="transfer_length_grew">檔案大小不符。預期為 %1$d 位元組，實際至少為 %2$d 位元組。</string>
+    <string name="transfer_check_failed">無法繼續傳輸，必須重新開始。</string>
+    <string name="transfer_partial">傳輸失敗。目標檔案可能不完整。</string>
+    <string name="transfer_unknown">無法確認檔案是否已完整寫入。檢查目標檔案。</string>
+    <string name="transfer_other_server">伺服器的主機金鑰與此傳輸紀錄的不同，可能不是同一台伺服器，未讀取或寫入任何檔案。重新整理檔案清單後再重新選取檔案。</string>
+    <string name="transfer_other_folder">上傳資料夾已移動或指向其他位置，上傳已停止。重新整理檔案清單後再重新選取檔案。</string>
+    <string name="transfer_restart">重新傳輸</string>
+    <string name="transfer_restart_upload">要重新開始嗎？若遠端已有同名檔案將會覆寫。</string>
+    <string name="transfer_restart_download">要重新下載為新檔案嗎？現有檔案將會保留。</string>
+    <string name="transfer_remove">移除傳輸</string>
+    <string name="transfer_remove_delete">未完成的檔案也會一併刪除。此操作無法復原。</string>
+    <string name="transfer_remove_keep">未完成的檔案會保留在原資料夾中。</string>
+    <string name="transfer_discard_kept">下載停止後檔案曾被修改，已保留在「下載」中。</string>
+    <string name="transfer_discard_failed">無法刪除未完成的檔案，已保留此傳輸。</string>
+    <string name="transfer_store_read">無法讀取傳輸紀錄。</string>
+    <string name="transfer_store_write">未儲存傳輸進度。正在重試。</string>
+    <string name="transfer_source_changed">來源檔案已變更。重新選取。</string>
+    <string name="transfer_store_skipped">已略過 %1$d 筆損毀的傳輸紀錄。</string>
+    <string name="transfer_store_reset">傳輸紀錄已損毀，已備份並重設。</string>
+</resources>

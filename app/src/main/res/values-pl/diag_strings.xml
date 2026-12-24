@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="diag_title">Raporty awarii</string>
+    <string name="diag_detail_title">Szczegóły raportu</string>
+    <string name="diag_subtitle_empty">Brak wpisów</string>
+    <string name="diag_subtitle_count">Ostatnie: %1$d</string>
+    <string name="diag_empty_title">Brak raportów awarii</string>
+    <string name="diag_empty_body">Jeśli aplikacja zamknie się nieoczekiwanie, raport awarii zapisze się na urządzeniu. Nic nie jest wysyłane automatycznie.</string>
+    <string name="diag_privacy_note">Usunięto hosty, adresy, dane logowania i zawartość terminala. Nic nie jest wysyłane automatycznie.</string>
+    <string name="diag_privacy_note_offline">Usunięto hosty, adresy, dane logowania i zawartość terminala. Raporty zostają na tym urządzeniu.</string>
+    <string name="diag_crash_title">Moke Terminal zamknął się nieoczekiwanie</string>
+    <string name="diag_crash_subtitle">Usunięto hosty, adresy, klucze i zawartość terminala. Nic nie jest wysyłane automatycznie. Raport znajdziesz później w Ustawienia → O aplikacji → Raporty awarii.</string>
+    <string name="diag_crash_subtitle_offline">Usunięto hosty, adresy, klucze i zawartość terminala. Raport zostaje na tym urządzeniu. Znajdziesz go później w Ustawienia → O aplikacji → Raporty awarii.</string>
+    <string name="diag_report_missing">Brak raportu do wyświetlenia.</string>
+    <string name="diag_send_report">Wyślij raport awarii</string>
+    <string name="diag_sending">Wysyłanie…</string>
+    <string name="diag_sent">Wysłano</string>
+    <string name="diag_send_retry">Wyślij ponownie</string>
+    <string name="diag_report_id_card">ID raportu: %1$s · Stuknij, aby skopiować</string>
+    <string name="diag_id_copied">Skopiowano ID raportu</string>
+    <string name="diag_send_rate_limited">Ostatnio wysłano zbyt wiele raportów. Spróbuj później.</string>
+    <string name="diag_send_failed">Nie udało się wysłać: %1$s\nSkopiuj raport lub otwórz zgłoszenie na GitHub.</string>
+    <string name="diag_copy">Kopiuj</string>
+    <string name="diag_copied">Skopiowano raport</string>
+    <string name="diag_github_issue">GitHub Issue</string>
+    <string name="diag_restart">Uruchom ponownie</string>
+    <string name="diag_clear_all">Wyczyść</string>
+    <string name="diag_clear_confirm_title">Wyczyścić wszystkie raporty awarii?</string>
+    <string name="diag_clear_confirm_body">Wszystkie raporty awarii na tym urządzeniu zostaną usunięte. Tej operacji nie można cofnąć.</string>
+    <string name="diag_exit_prompt_title">Moke Terminal ostatnio zamknął się nieoczekiwanie</string>
+    <string name="diag_exit_prompt_body">Raport awarii zapisano na tym urządzeniu. Nic nie wysłano. Znajdziesz go później w Ustawienia → O aplikacji → Raporty awarii.</string>
+    <string name="diag_exit_prompt_view">Zobacz raport</string>
+    <string name="diag_exit_prompt_dismiss">Odrzuć</string>
+    <string name="diag_kind_uncaught">Awaria</string>
+    <string name="diag_kind_oom">Brak pamięci</string>
+    <string name="diag_kind_native">Awaria natywna</string>
+    <string name="diag_kind_anr">Brak odpowiedzi</string>
+    <string name="diag_kind_lmk">Zamknięte przez system</string>
+</resources>

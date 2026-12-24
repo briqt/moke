@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sftp_save_missing">Brak danych z serwera (%1$s), więc zapis nie jest bezpieczny.</string>
+    <string name="sftp_save_separator">", "</string>
+    <string name="sftp_save_size">rozmiar pliku</string>
+    <string name="sftp_save_mtime">czas modyfikacji</string>
+    <string name="sftp_save_mode">typ i uprawnienia pliku</string>
+    <string name="sftp_save_invalid">Nie udało się potwierdzić, że to zwykły plik.</string>
+    <string name="sftp_save_denied">Odmowa dostępu. Plik nie został zapisany.</string>
+    <string name="sftp_save_owner">Ten plik należy do innego użytkownika lub grupy, a zapis zmieni dostęp do niego. Użyj konta z prawem zapisu.</string>
+    <string name="sftp_save_permissions">Nie udało się sprawdzić uprawnień pliku. Plik nie został zapisany.</string>
+    <string name="sftp_save_failed">Plik nie został zapisany. Sprawdź połączenie i spróbuj ponownie.</string>
+    <string name="sftp_save_verify">Nie udało się sprawdzić zdalnego pliku. Plik nie został zapisany.</string>
+    <string name="sftp_save_replace">Nie udało się zastąpić zdalnego pliku.</string>
+    <string name="sftp_save_residue">Na serwerze może pozostać plik tymczasowy.</string>
+    <string name="sftp_save_refresh">Zapisano. Odśwież przed kolejną edycją.</string>
+    <string name="sftp_save_partial">Zdalny plik może być pusty lub niepełny. Kolejny zapis najpierw go sprawdzi.</string>
+    <string name="sftp_save_unknown">Serwer nie potwierdził zapisu, więc nie wiadomo, czy plik został zapisany. Kolejny zapis najpierw go sprawdzi.</string>
+    <string name="sftp_save_check">Sprawdź zdalny plik</string>
+    <string name="sftp_save_unanswered">Serwer nie potwierdził ostatniego zapisu.</string>
+    <string name="sftp_save_unread">Ostatni zapis został zapisany, ale nie udało się ponownie odczytać pliku.</string>
+    <string name="sftp_save_matches_draft">Zdalny plik pasuje do wersji roboczej. Zapisz ponownie, aby potwierdzić.</string>
+    <string name="sftp_save_matches_sent">Zdalny plik to ostatnio zapisana wersja. Nadpisać go bieżącą wersją roboczą?</string>
+    <string name="sftp_save_matches_neither">Zdalny plik nie pasuje ani do ostatniego zapisu, ani do wersji roboczej. Ktoś lub coś mogło go zmienić. Nadpisać wersją roboczą?</string>
+    <string name="sftp_save_not_compared">Nie udało się porównać zdalnego pliku. Nadpisać go wersją roboczą?</string>
+    <string name="sftp_save_rewrite">Zapisz ponownie</string>
+    <string name="sftp_save_late">Ostatni zapis może jeszcze zostać zapisany później i nadpisać ten plik. Sprawdź plik ponownie po zapisaniu.</string>
+    <string name="sftp_save_missing_prompt">Zdalny plik już nie istnieje. Utworzyć go ponownie?</string>
+    <string name="sftp_save_recreate">Utwórz ponownie</string>
+    <string name="sftp_save_link">Nadpisać plik, na który obecnie wskazuje to dowiązanie?</string>
+    <string name="sftp_save_elsewhere">Ścieżka prowadzi teraz do innego katalogu, więc to może nie być otwarty plik. Nadpisać go wersją roboczą?</string>
+    <string name="sftp_save_elsewhere_link">Ścieżka prowadzi teraz do innego katalogu, gdzie ta nazwa to dowiązanie symboliczne. Nadpisać plik docelowy wersją roboczą?</string>
+    <string name="sftp_save_elsewhere_missing">Ścieżka prowadzi teraz do innego katalogu, w którym nie ma tego pliku. Utworzyć go tam?</string>
+    <string name="sftp_save_again">Nie zapisano. Zapisz ponownie, aby sprawdzić zdalny plik.</string>
+    <string name="sftp_save_ahead">Zapisano wcześniejszą wersję, ale późniejsze zmiany nie zostały zapisane. Kolejny zapis najpierw sprawdzi plik.</string>
+    <string name="sftp_save_stopped">Nie zapisano. %1$s</string>
+    <string name="sftp_save_other_target">Ustawienia połączenia tego hosta zmieniono lub usunięto po otwarciu pliku, więc wersji roboczej nie można zapisać w pierwotnym miejscu. Skopiuj potrzebne dane i otwórz plik ponownie.</string>
+    <string name="sftp_save_other_key">Klucz hosta różni się od klucza z chwili otwarcia pliku — to może być inny serwer. Skopiuj potrzebne dane i otwórz plik ponownie.</string>
+    <string name="sftp_save_answer_stale">Wersja robocza lub połączenie zmieniły się po potwierdzeniu. Zapisz ponownie.</string>
+    <string name="sftp_save_unchecked">%1$s Tym razem nie udało się sprawdzić zdalnego pliku. %2$s</string>
+    <string name="sftp_save_unwritten">%1$s Tym razem nic nie zapisano. %2$s</string>
+    <string name="sftp_save_recheck">%1$s Stuknij „Zapisz” ponownie, aby sprawdzić plik.</string>
+    <string name="sftp_save_retry">Nie zapisano. Stuknij „Zapisz” ponownie.</string>
+    <string name="sftp_save_look">Nie udało się potwierdzić powodzenia ostatniego zapisu. Odśwież, aby zobaczyć zdalny plik.</string>
+</resources>

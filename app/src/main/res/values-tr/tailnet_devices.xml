@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tailnet_choose_device">Cihaz seç</string>
+    <string name="tailnet_search_devices">Cihaz ara</string>
+    <string name="tailnet_devices_scope">Bu ağda görünür cihazlar</string>
+    <string name="tailnet_devices_loading">Cihazlar yükleniyor…</string>
+    <string name="tailnet_devices_empty">Görünür cihaz yok. Bu ağın cihaz erişim ayarlarını kontrol edin veya adresi elle girin.</string>
+    <string name="tailnet_devices_no_matches">Eşleşen cihaz yok</string>
+    <string name="tailnet_devices_error">Cihazlar yüklenemedi. Tekrar deneyin.</string>
+    <string name="tailnet_devices_stale">Cihaz seçmeden önce listeyi yenileyin.</string>
+    <string name="tailnet_device_online">Çevrimiçi</string>
+    <string name="tailnet_device_offline">Çevrimdışı</string>
+    <string name="tailnet_devices_clear_search">Aramayı temizle</string>
+    <string name="auth_tailscale_ssh">Tailscale SSH</string>
+    <string name="tailnet_ssh_hint">Tailscale kimliğinizi kullanır. Uzak cihaz bu kullanıcı adına izin vermelidir.</string>
+    <string name="tailnet_ssh_route_hint">Tailscale SSH için bir Tailscale ağı, 22 portu gerekir ve atlama sunucusu olmamalıdır.</string>
+    <string name="tailnet_ssh_cancel_connection">Bağlantıyı iptal et</string>
+    <string name="tailnet_ssh_browser_unavailable">Tarayıcı açılamadı. Bir tarayıcı kurup veya etkinleştirip tekrar deneyin.</string>
+</resources>

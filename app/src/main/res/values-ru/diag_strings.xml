@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="diag_title">Отчёты о сбоях</string>
+    <string name="diag_detail_title">Подробности отчёта</string>
+    <string name="diag_subtitle_empty">Нет записей</string>
+    <string name="diag_subtitle_count">Недавних: %1$d</string>
+    <string name="diag_empty_title">Нет отчётов о сбоях</string>
+    <string name="diag_empty_body">При неожиданном закрытии приложения отчёт о сбое сохраняется на устройстве. Автоматически ничего не отправляется.</string>
+    <string name="diag_privacy_note">Хосты, адреса, учётные данные и содержимое терминала удалены. Автоматически ничего не отправляется.</string>
+    <string name="diag_privacy_note_offline">Хосты, адреса, учётные данные и содержимое терминала удалены. Отчёты хранятся только на устройстве.</string>
+    <string name="diag_crash_title">Moke Terminal неожиданно закрылся</string>
+    <string name="diag_crash_subtitle">Хосты, адреса, ключи и содержимое терминала удалены. Автоматически ничего не отправляется. Отчёт можно найти позже в разделе «Настройки → О приложении → Отчёты о сбоях».</string>
+    <string name="diag_crash_subtitle_offline">Хосты, адреса, ключи и содержимое терминала удалены. Отчёт хранится только на устройстве. Его можно найти позже в разделе «Настройки → О приложении → Отчёты о сбоях».</string>
+    <string name="diag_report_missing">Нет отчёта для показа.</string>
+    <string name="diag_send_report">Отправить отчёт</string>
+    <string name="diag_sending">Отправка…</string>
+    <string name="diag_sent">Отправлено</string>
+    <string name="diag_send_retry">Отправить снова</string>
+    <string name="diag_report_id_card">ID отчёта: %1$s · Нажмите, чтобы скопировать</string>
+    <string name="diag_id_copied">ID отчёта скопирован</string>
+    <string name="diag_send_rate_limited">Недавно отправлено слишком много отчётов. Повторите позже.</string>
+    <string name="diag_send_failed">Не удалось отправить: %1$s\nСкопируйте отчёт или создайте GitHub Issue.</string>
+    <string name="diag_copy">Копировать</string>
+    <string name="diag_copied">Отчёт скопирован</string>
+    <string name="diag_github_issue">GitHub Issue</string>
+    <string name="diag_restart">Перезапустить</string>
+    <string name="diag_clear_all">Очистить</string>
+    <string name="diag_clear_confirm_title">Очистить все отчёты о сбоях?</string>
+    <string name="diag_clear_confirm_body">Все отчёты о сбоях на этом устройстве будут удалены. Это действие нельзя отменить.</string>
+    <string name="diag_exit_prompt_title">В прошлый раз Moke Terminal неожиданно закрылся</string>
+    <string name="diag_exit_prompt_body">Отчёт о сбое сохранён на этом устройстве и никуда не отправлялся. Его можно найти позже в разделе «Настройки → О приложении → Отчёты о сбоях».</string>
+    <string name="diag_exit_prompt_view">Открыть отчёт</string>
+    <string name="diag_exit_prompt_dismiss">Закрыть</string>
+    <string name="diag_kind_uncaught">Сбой</string>
+    <string name="diag_kind_oom">Нехватка памяти</string>
+    <string name="diag_kind_native">Нативный сбой</string>
+    <string name="diag_kind_anr">Не отвечает</string>
+    <string name="diag_kind_lmk">Закрыто системой</string>
+</resources>

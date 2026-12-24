@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tailscale_ssh_auth_title">Tailscale SSH 認証</string>
+    <string name="tailscale_ssh_auth_open_browser">認証リンクを開く</string>
+    <string name="tailscale_ssh_auth_waiting">ブラウザで認証を完了してください。サーバーの確認後に接続を続行します。</string>
+    <string name="tailscale_ssh_auth_cancelled">Tailscale SSH 認証がキャンセルされました。</string>
+    <string name="tailscale_ssh_auth_timed_out">Tailscale SSH 認証がタイムアウトしました。再接続して 5 分以内にブラウザで認証を完了してください。</string>
+    <string name="tailscale_ssh_auth_rejected">Tailscale SSH 認証に失敗しました。ユーザー名と tailnet の SSH ポリシーを確認してください。</string>
+    <string name="tailscale_ssh_auth_rejected_detail">Tailscale SSH 認証に失敗しました: %1$s</string>
+</resources>

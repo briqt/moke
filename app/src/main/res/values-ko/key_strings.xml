@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="menu_keys">SSH 키</string>
+    <string name="menu_keys_empty">키 생성 또는 가져오기</string>
+    <plurals name="menu_keys_summary">
+        <item quantity="other">키 %1$d개</item>
+    </plurals>
+    <string name="keys_loading">저장된 키 불러오는 중…</string>
+    <string name="keys_unreadable">저장된 키를 읽을 수 없습니다. 기존 데이터는 유지되었습니다.</string>
+    <string name="route_unreadable_keys">저장된 키를 읽을 수 없습니다. 기존 데이터는 유지되었습니다. 다시 시도하십시오.</string>
+    <string name="route_missing_key">이 호스트의 SSH 키가 삭제되었습니다. 호스트를 편집하여 다른 키를 선택하십시오.</string>
+    <string name="route_missing_jump_key">점프 호스트의 SSH 키가 삭제되었습니다. 점프 호스트를 편집하여 다른 키를 선택하십시오.</string>
+    <string name="badge_key_deleted">키 삭제됨</string>
+    <string name="keys_empty_title">SSH 키 없음</string>
+    <string name="keys_empty_hint">키를 생성하거나 가져오면 원하는 호스트에서 사용할 수 있습니다.</string>
+    <string name="key_action_generate">새 키 생성</string>
+    <string name="key_action_import">기존 키 가져오기</string>
+    <string name="key_copy_public">공개 키 복사</string>
+    <string name="key_public_copied">공개 키 복사됨</string>
+    <plurals name="key_used_by_hosts">
+        <item quantity="other">호스트 %1$d대</item>
+    </plurals>
+    <string name="key_generate_title">키 생성</string>
+    <string name="key_import_title">키 가져오기</string>
+    <string name="key_edit_title">키 편집</string>
+    <string name="key_generating">생성 중…</string>
+    <string name="key_algorithm">알고리즘</string>
+    <string name="key_name_generate_hint">비워 두면 %1$s 사용</string>
+    <string name="key_name_import_hint">비워 두면 키 주석 또는 알고리즘 사용</string>
+    <string name="key_name_duplicate">같은 이름의 키가 이미 있습니다.</string>
+    <string name="key_passphrase_optional">키 암호(선택)</string>
+    <string name="field_key_passphrase">키 암호</string>
+    <string name="key_import_file">파일에서 가져오기</string>
+    <string name="key_private_pem_hint">OpenSSH, PEM / PKCS#8 또는 PPK(.ppk)</string>
+    <string name="form_private_key_invalid">이 개인 키를 인식할 수 없거나 지원하지 않는 형식입니다.</string>
+    <string name="form_key_passphrase_required">이 키는 암호화되어 있습니다. 암호를 입력하십시오.</string>
+    <string name="form_key_passphrase_wrong">암호가 올바르지 않거나 키가 손상되었습니다.</string>
+    <string name="key_file_empty">선택한 파일이 비어 있습니다.</string>
+    <string name="key_file_too_large">선택한 파일이 너무 큽니다.</string>
+    <string name="key_file_read_failed">선택한 파일을 읽을 수 없습니다.</string>
+    <string name="key_label_fingerprint">지문</string>
+    <string name="key_label_public">공개 키(authorized_keys)</string>
+    <string name="key_public_unavailable">이 키의 공개 키를 사용할 수 없습니다.</string>
+    <string name="key_legacy_passphrase_hint">이 키는 암호화되어 있습니다. 암호를 입력하고 저장하면 공개 키와 지문이 표시됩니다.</string>
+    <string name="key_replace_private">개인 키 교체</string>
+    <string name="key_cancel_replace">교체 취소</string>
+    <string name="key_delete">키 삭제</string>
+    <string name="key_delete_title">“%1$s” 키를 삭제하시겠습니까?</string>
+    <plurals name="key_delete_hosts">
+        <item quantity="other">호스트 %1$d대가 연결 시 이 키를 사용합니다. 삭제 후 해당 호스트 또는 점프 호스트의 키를 변경하십시오.</item>
+    </plurals>
+    <string name="key_select_placeholder">키 선택</string>
+    <string name="key_new_generate_item">새 키 생성…</string>
+    <string name="key_new_import_item">기존 키 가져오기…</string>
+    <string name="key_missing_error">선택한 키가 삭제되었습니다. 다른 키를 선택하십시오.</string>
+    <string name="form_key_required">SSH 키를 선택하십시오.</string>
+</resources>

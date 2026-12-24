@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="menu_keys">Klucze SSH</string>
+    <string name="menu_keys_empty">Wygeneruj lub zaimportuj klucze</string>
+    <plurals name="menu_keys_summary">
+        <item quantity="one">%1$d klucz</item>
+        <item quantity="few">%1$d klucze</item>
+        <item quantity="many">%1$d kluczy</item>
+        <item quantity="other">%1$d klucza</item>
+    </plurals>
+    <string name="keys_loading">Ładowanie zapisanych kluczy…</string>
+    <string name="keys_unreadable">Nie udało się odczytać zapisanych kluczy. Zapisane dane zostały zachowane.</string>
+    <string name="route_unreadable_keys">Nie udało się odczytać zapisanych kluczy. Zapisane dane zostały zachowane. Spróbuj ponownie.</string>
+    <string name="route_missing_key">Klucz SSH tego hosta został usunięty. Edytuj host, aby wybrać inny.</string>
+    <string name="route_missing_jump_key">Klucz SSH hosta przesiadkowego został usunięty. Edytuj host przesiadkowy, aby wybrać inny.</string>
+    <string name="badge_key_deleted">Klucz usunięty</string>
+    <string name="keys_empty_title">Brak kluczy SSH</string>
+    <string name="keys_empty_hint">Wygeneruj lub zaimportuj klucz i używaj go z dowolnymi hostami.</string>
+    <string name="key_action_generate">Wygeneruj nowy klucz</string>
+    <string name="key_action_import">Importuj klucz</string>
+    <string name="key_copy_public">Kopiuj klucz publiczny</string>
+    <string name="key_public_copied">Skopiowano klucz publiczny</string>
+    <plurals name="key_used_by_hosts">
+        <item quantity="one">%1$d host</item>
+        <item quantity="few">%1$d hosty</item>
+        <item quantity="many">%1$d hostów</item>
+        <item quantity="other">%1$d hosta</item>
+    </plurals>
+    <string name="key_generate_title">Generuj klucz</string>
+    <string name="key_import_title">Importuj klucz</string>
+    <string name="key_edit_title">Edytuj klucz</string>
+    <string name="key_generating">Generowanie…</string>
+    <string name="key_algorithm">Algorytm</string>
+    <string name="key_name_generate_hint">Puste — użyj %1$s</string>
+    <string name="key_name_import_hint">Puste — komentarz klucza lub algorytm</string>
+    <string name="key_name_duplicate">Klucz o tej nazwie już istnieje.</string>
+    <string name="key_passphrase_optional">Hasło klucza (opcjonalne)</string>
+    <string name="field_key_passphrase">Hasło klucza</string>
+    <string name="key_import_file">Importuj z pliku</string>
+    <string name="key_private_pem_hint">OpenSSH, PEM / PKCS#8 lub PPK (.ppk)</string>
+    <string name="form_private_key_invalid">Ten klucz prywatny nie został rozpoznany lub jego format nie jest obsługiwany.</string>
+    <string name="form_key_passphrase_required">Ten klucz jest zaszyfrowany. Wpisz jego hasło.</string>
+    <string name="form_key_passphrase_wrong">Nieprawidłowe hasło lub uszkodzony klucz.</string>
+    <string name="key_file_empty">Wybrany plik jest pusty.</string>
+    <string name="key_file_too_large">Wybrany plik jest za duży.</string>
+    <string name="key_file_read_failed">Nie udało się odczytać wybranego pliku.</string>
+    <string name="key_label_fingerprint">Odcisk klucza</string>
+    <string name="key_label_public">Klucz publiczny (authorized_keys)</string>
+    <string name="key_public_unavailable">Klucz publiczny nie jest dostępny dla tego klucza.</string>
+    <string name="key_legacy_passphrase_hint">Ten klucz jest zaszyfrowany. Wpisz hasło i zapisz, aby zobaczyć klucz publiczny i odcisk.</string>
+    <string name="key_replace_private">Zastąp klucz prywatny</string>
+    <string name="key_cancel_replace">Anuluj zastąpienie</string>
+    <string name="key_delete">Usuń klucz</string>
+    <string name="key_delete_title">Usunąć „%1$s”?</string>
+    <plurals name="key_delete_hosts">
+        <item quantity="one">Połączenie z %1$d hostem używa tego klucza. Po jego usunięciu zmień klucz na tym hoście lub jego hoście przesiadkowym.</item>
+        <item quantity="few">Połączenia z %1$d hostami używają tego klucza. Po jego usunięciu zmień klucz na tych hostach lub ich hostach przesiadkowych.</item>
+        <item quantity="many">Połączenia z %1$d hostami używają tego klucza. Po jego usunięciu zmień klucz na tych hostach lub ich hostach przesiadkowych.</item>
+        <item quantity="other">Połączenia z %1$d hosta używają tego klucza. Po jego usunięciu zmień klucz na tych hostach lub ich hostach przesiadkowych.</item>
+    </plurals>
+    <string name="key_select_placeholder">Wybierz klucz</string>
+    <string name="key_new_generate_item">Wygeneruj nowy klucz…</string>
+    <string name="key_new_import_item">Importuj istniejący klucz…</string>
+    <string name="key_missing_error">Wybrany klucz został usunięty. Wybierz inny.</string>
+    <string name="form_key_required">Wybierz klucz SSH.</string>
+</resources>

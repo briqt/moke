@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="transfer_unverified">このファイルを確認できませんでした。選択し直してください。</string>
+    <string name="transfer_length_mismatch">ファイルサイズが一致しません。予想 %1$d バイト、実際 %2$d バイトです。</string>
+    <string name="transfer_length_grew">ファイルサイズが一致しません。予想 %1$d バイト、実際は %2$d バイト以上です。</string>
+    <string name="transfer_check_failed">転送を再開できませんでした。最初からやり直す必要があります。</string>
+    <string name="transfer_partial">転送に失敗しました。保存先ファイルが不完全な可能性があります。</string>
+    <string name="transfer_unknown">ファイルが完全に書き込まれたか確認できませんでした。保存先ファイルを確認してください。</string>
+    <string name="transfer_other_server">サーバーのホスト鍵がこの転送の記録と異なるため、別のサーバーの可能性があります。ファイルの読み書きは行いませんでした。ファイル一覧を更新してから選び直してください。</string>
+    <string name="transfer_other_folder">アップロード先フォルダが移動したか別の場所を指しているため、アップロードを停止しました。ファイル一覧を更新してから選び直してください。</string>
+    <string name="transfer_restart">転送をやり直す</string>
+    <string name="transfer_restart_upload">最初からやり直しますか？リモートファイルが存在する場合は上書きされます。</string>
+    <string name="transfer_restart_download">新しいファイルとして再ダウンロードしますか？既存のファイルは残ります。</string>
+    <string name="transfer_remove">転送を削除</string>
+    <string name="transfer_remove_delete">未完了のファイルも削除されます。この操作は取り消せません。</string>
+    <string name="transfer_remove_keep">未完了のファイルはフォルダに残ります。</string>
+    <string name="transfer_discard_kept">ダウンロード停止後にファイルが変更されたため、「ダウンロード」に残しました。</string>
+    <string name="transfer_discard_failed">未完了のファイルを削除できませんでした。転送履歴を残しました。</string>
+    <string name="transfer_store_read">転送履歴を読み込めませんでした。</string>
+    <string name="transfer_store_write">転送の進捗を保存できませんでした。再試行しています。</string>
+    <string name="transfer_source_changed">元のファイルが変更されました。選択し直してください。</string>
+    <string name="transfer_store_skipped">破損した転送記録を %1$d 件スキップしました。</string>
+    <string name="transfer_store_reset">転送履歴が破損していたため、バックアップしてリセットしました。</string>
+</resources>

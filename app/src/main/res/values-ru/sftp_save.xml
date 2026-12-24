@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sftp_save_missing">Сервер не сообщил: %1$s — сохранение небезопасно.</string>
+    <string name="sftp_save_separator">", "</string>
+    <string name="sftp_save_size">размер файла</string>
+    <string name="sftp_save_mtime">время изменения</string>
+    <string name="sftp_save_mode">тип и права файла</string>
+    <string name="sftp_save_invalid">Не удалось подтвердить, что это обычный файл.</string>
+    <string name="sftp_save_denied">Доступ запрещён. Файл не сохранён.</string>
+    <string name="sftp_save_owner">Этот файл принадлежит другому пользователю или группе, и сохранение изменит права доступа. Используйте учётную запись с правом записи.</string>
+    <string name="sftp_save_permissions">Не удалось проверить права файла. Файл не сохранён.</string>
+    <string name="sftp_save_failed">Файл не сохранён. Проверьте подключение и повторите.</string>
+    <string name="sftp_save_verify">Не удалось проверить удалённый файл. Файл не сохранён.</string>
+    <string name="sftp_save_replace">Не удалось заменить удалённый файл.</string>
+    <string name="sftp_save_residue">На сервере мог остаться временный файл.</string>
+    <string name="sftp_save_refresh">Сохранено. Обновите перед повторной правкой.</string>
+    <string name="sftp_save_partial">Удалённый файл может быть пустым или неполным. Повторное сохранение сначала проверит его.</string>
+    <string name="sftp_save_unknown">Сервер не подтвердил сохранение, поэтому неизвестно, записан ли файл. Повторное сохранение сначала проверит его.</string>
+    <string name="sftp_save_check">Проверить файл</string>
+    <string name="sftp_save_unanswered">Сервер не подтвердил последнее сохранение.</string>
+    <string name="sftp_save_unread">Последнее сохранение записано, но прочитать файл обратно не удалось.</string>
+    <string name="sftp_save_matches_draft">Удалённый файл совпадает с черновиком. Запишите снова для подтверждения.</string>
+    <string name="sftp_save_matches_sent">Удалённый файл содержит последнее сохранение. Перезаписать его текущим черновиком?</string>
+    <string name="sftp_save_matches_neither">Удалённый файл не совпадает ни с последним сохранением, ни с черновиком. Возможно, его изменил кто-то другой. Перезаписать черновиком?</string>
+    <string name="sftp_save_not_compared">Не удалось сравнить удалённый файл. Перезаписать его черновиком?</string>
+    <string name="sftp_save_rewrite">Записать снова</string>
+    <string name="sftp_save_late">Последнее сохранение может записаться позже и перезаписать этот файл. Проверьте файл снова после сохранения.</string>
+    <string name="sftp_save_missing_prompt">Удалённый файл больше не существует. Создать его снова?</string>
+    <string name="sftp_save_recreate">Создать снова</string>
+    <string name="sftp_save_link">Перезаписать файл, на который сейчас указывает эта ссылка?</string>
+    <string name="sftp_save_elsewhere">Путь теперь ведёт в другую папку — это может быть не тот файл, что вы открывали. Перезаписать его черновиком?</string>
+    <string name="sftp_save_elsewhere_link">Путь теперь ведёт в другую папку, где это имя — символическая ссылка. Перезаписать черновиком файл, на который она указывает?</string>
+    <string name="sftp_save_elsewhere_missing">Путь теперь ведёт в другую папку, где этого файла нет. Создать его там?</string>
+    <string name="sftp_save_again">Не сохранено. Сохраните снова, чтобы проверить удалённый файл.</string>
+    <string name="sftp_save_ahead">Сохранена более ранняя версия, а поздние правки — нет. Повторное сохранение сначала проверит файл.</string>
+    <string name="sftp_save_stopped">Не сохранено. %1$s</string>
+    <string name="sftp_save_other_target">После открытия файла настройки этого хоста изменились или были удалены, поэтому черновик нельзя сохранить в исходное место. Скопируйте нужное и откройте файл заново.</string>
+    <string name="sftp_save_other_key">Ключ хоста отличается от ключа при открытии файла — возможно, это другой сервер. Скопируйте нужное и откройте файл заново.</string>
+    <string name="sftp_save_answer_stale">Черновик или подключение изменились после подтверждения. Сохраните снова.</string>
+    <string name="sftp_save_unchecked">%1$s На этот раз проверить удалённый файл не удалось. %2$s</string>
+    <string name="sftp_save_unwritten">%1$s На этот раз ничего не записано. %2$s</string>
+    <string name="sftp_save_recheck">%1$s Нажмите «Сохранить» снова, чтобы проверить файл.</string>
+    <string name="sftp_save_retry">Ещё не сохранено. Нажмите «Сохранить» снова.</string>
+    <string name="sftp_save_look">Не удалось подтвердить, что последнее сохранение выполнено. Обновите, чтобы посмотреть удалённый файл.</string>
+</resources>

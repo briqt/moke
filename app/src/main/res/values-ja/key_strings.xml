@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="menu_keys">SSH 鍵</string>
+    <string name="menu_keys_empty">鍵を生成またはインポート</string>
+    <plurals name="menu_keys_summary">
+        <item quantity="other">%1$d 個の鍵</item>
+    </plurals>
+    <string name="keys_loading">保存済みの鍵を読み込み中…</string>
+    <string name="keys_unreadable">保存済みの鍵を読み込めませんでした。元のデータは保持されています。</string>
+    <string name="route_unreadable_keys">保存済みの鍵を読み込めませんでした。元のデータは保持されています。再試行してください。</string>
+    <string name="route_missing_key">このホストの SSH 鍵は削除されました。ホストを編集して別の鍵を選んでください。</string>
+    <string name="route_missing_jump_key">踏み台ホストの SSH 鍵は削除されました。踏み台ホストを編集して別の鍵を選んでください。</string>
+    <string name="badge_key_deleted">鍵削除済み</string>
+    <string name="keys_empty_title">SSH 鍵がありません</string>
+    <string name="keys_empty_hint">鍵を生成またはインポートすると、どのホストでも使えます。</string>
+    <string name="key_action_generate">新しい鍵を生成</string>
+    <string name="key_action_import">既存の鍵をインポート</string>
+    <string name="key_copy_public">公開鍵をコピー</string>
+    <string name="key_public_copied">公開鍵をコピーしました</string>
+    <plurals name="key_used_by_hosts">
+        <item quantity="other">%1$d 台のホスト</item>
+    </plurals>
+    <string name="key_generate_title">鍵を生成</string>
+    <string name="key_import_title">鍵をインポート</string>
+    <string name="key_edit_title">鍵を編集</string>
+    <string name="key_generating">生成中…</string>
+    <string name="key_algorithm">アルゴリズム</string>
+    <string name="key_name_generate_hint">空欄にすると %1$s になります</string>
+    <string name="key_name_import_hint">空欄にすると鍵のコメントまたはアルゴリズムを使用</string>
+    <string name="key_name_duplicate">同じ名前の鍵が既に存在します。</string>
+    <string name="key_passphrase_optional">パスフレーズ（任意）</string>
+    <string name="field_key_passphrase">パスフレーズ</string>
+    <string name="key_import_file">ファイルからインポート</string>
+    <string name="key_private_pem_hint">OpenSSH、PEM / PKCS#8、または PPK（.ppk）</string>
+    <string name="form_private_key_invalid">この秘密鍵は認識できないか、形式に対応していません。</string>
+    <string name="form_key_passphrase_required">この鍵は暗号化されています。パスフレーズを入力してください。</string>
+    <string name="form_key_passphrase_wrong">パスフレーズが正しくないか、鍵が破損しています。</string>
+    <string name="key_file_empty">選択したファイルは空です。</string>
+    <string name="key_file_too_large">選択したファイルが大きすぎます。</string>
+    <string name="key_file_read_failed">選択したファイルを読み込めませんでした。</string>
+    <string name="key_label_fingerprint">フィンガープリント</string>
+    <string name="key_label_public">公開鍵（authorized_keys）</string>
+    <string name="key_public_unavailable">この鍵の公開鍵は利用できません。</string>
+    <string name="key_legacy_passphrase_hint">この鍵は暗号化されています。パスフレーズを入力して保存すると、公開鍵とフィンガープリントが表示されます。</string>
+    <string name="key_replace_private">秘密鍵を差し替え</string>
+    <string name="key_cancel_replace">差し替えをキャンセル</string>
+    <string name="key_delete">鍵を削除</string>
+    <string name="key_delete_title">「%1$s」を削除しますか？</string>
+    <plurals name="key_delete_hosts">
+        <item quantity="other">%1$d 台のホストがこの鍵で接続しています。削除後、それらのホストまたは踏み台ホストの鍵を変更してください。</item>
+    </plurals>
+    <string name="key_select_placeholder">鍵を選択</string>
+    <string name="key_new_generate_item">新しい鍵を生成…</string>
+    <string name="key_new_import_item">既存の鍵をインポート…</string>
+    <string name="key_missing_error">選択した鍵は削除されました。別の鍵を選んでください。</string>
+    <string name="form_key_required">SSH 鍵を選択してください。</string>
+</resources>

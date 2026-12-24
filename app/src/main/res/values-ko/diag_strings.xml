@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="diag_title">충돌 보고서</string>
+    <string name="diag_detail_title">보고서 세부정보</string>
+    <string name="diag_subtitle_empty">기록 없음</string>
+    <string name="diag_subtitle_count">최근 %1$d건</string>
+    <string name="diag_empty_title">충돌 보고서 없음</string>
+    <string name="diag_empty_body">앱이 예기치 않게 종료되면 충돌 보고서가 이 기기에 저장됩니다. 자동으로 전송되는 내용은 없습니다.</string>
+    <string name="diag_privacy_note">호스트, 주소, 인증 정보 및 터미널 내용은 제거되었습니다. 자동으로 전송되는 내용은 없습니다.</string>
+    <string name="diag_privacy_note_offline">호스트, 주소, 인증 정보 및 터미널 내용은 제거되었습니다. 보고서는 이 기기에만 보관됩니다.</string>
+    <string name="diag_crash_title">Moke Terminal이 예기치 않게 종료됨</string>
+    <string name="diag_crash_subtitle">호스트, 주소, 키 및 터미널 내용은 제거되었습니다. 자동으로 전송되는 내용은 없습니다. 나중에 설정 → 정보 → 충돌 보고서에서 확인할 수 있습니다.</string>
+    <string name="diag_crash_subtitle_offline">호스트, 주소, 키 및 터미널 내용은 제거되었습니다. 보고서는 이 기기에만 보관됩니다. 나중에 설정 → 정보 → 충돌 보고서에서 확인할 수 있습니다.</string>
+    <string name="diag_report_missing">표시할 보고서가 없습니다.</string>
+    <string name="diag_send_report">충돌 보고서 전송</string>
+    <string name="diag_sending">전송 중…</string>
+    <string name="diag_sent">전송됨</string>
+    <string name="diag_send_retry">전송 다시 시도</string>
+    <string name="diag_report_id_card">보고서 ID: %1$s · 탭하여 복사</string>
+    <string name="diag_id_copied">보고서 ID 복사됨</string>
+    <string name="diag_send_rate_limited">최근에 너무 많은 보고서를 전송했습니다. 나중에 다시 시도하십시오.</string>
+    <string name="diag_send_failed">전송할 수 없음: %1$s\n보고서를 복사하거나 GitHub Issue를 여십시오.</string>
+    <string name="diag_copy">복사</string>
+    <string name="diag_copied">보고서 복사됨</string>
+    <string name="diag_github_issue">GitHub Issue</string>
+    <string name="diag_restart">다시 시작</string>
+    <string name="diag_clear_all">비우기</string>
+    <string name="diag_clear_confirm_title">모든 충돌 보고서를 비우시겠습니까?</string>
+    <string name="diag_clear_confirm_body">이 기기의 모든 충돌 보고서가 삭제됩니다. 이 작업은 되돌릴 수 없습니다.</string>
+    <string name="diag_exit_prompt_title">지난번에 Moke Terminal이 예기치 않게 종료됨</string>
+    <string name="diag_exit_prompt_body">충돌 보고서가 이 기기에 저장되었으며 전송되지 않았습니다. 나중에 설정 → 정보 → 충돌 보고서에서 확인할 수 있습니다.</string>
+    <string name="diag_exit_prompt_view">보고서 검토</string>
+    <string name="diag_exit_prompt_dismiss">닫기</string>
+    <string name="diag_kind_uncaught">충돌</string>
+    <string name="diag_kind_oom">메모리 부족</string>
+    <string name="diag_kind_native">네이티브 충돌</string>
+    <string name="diag_kind_anr">응답 없음</string>
+    <string name="diag_kind_lmk">시스템에 의해 종료됨</string>
+</resources>

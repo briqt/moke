@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="diag_title">クラッシュレポート</string>
+    <string name="diag_detail_title">レポート詳細</string>
+    <string name="diag_subtitle_empty">記録なし</string>
+    <string name="diag_subtitle_count">最近 %1$d 件</string>
+    <string name="diag_empty_title">クラッシュレポートはありません</string>
+    <string name="diag_empty_body">アプリが予期せず終了した場合、クラッシュレポートがこの端末に保存されます。自動送信はされません。</string>
+    <string name="diag_privacy_note">ホスト、アドレス、認証情報、ターミナル内容は削除済みです。自動送信はされません。</string>
+    <string name="diag_privacy_note_offline">ホスト、アドレス、認証情報、ターミナル内容は削除済みです。レポートはこの端末にのみ保存されます。</string>
+    <string name="diag_crash_title">Moke Terminal が予期せず終了しました</string>
+    <string name="diag_crash_subtitle">ホスト、アドレス、鍵、ターミナル内容は削除済みです。自動送信はされません。後で「設定 → このアプリについて → クラッシュレポート」から確認できます。</string>
+    <string name="diag_crash_subtitle_offline">ホスト、アドレス、鍵、ターミナル内容は削除済みです。レポートはこの端末にのみ保存されます。後で「設定 → このアプリについて → クラッシュレポート」から確認できます。</string>
+    <string name="diag_report_missing">表示できるレポートがありません。</string>
+    <string name="diag_send_report">クラッシュレポートを送信</string>
+    <string name="diag_sending">送信中…</string>
+    <string name="diag_sent">送信済み</string>
+    <string name="diag_send_retry">送信を再試行</string>
+    <string name="diag_report_id_card">レポート ID: %1$s · タップしてコピー</string>
+    <string name="diag_id_copied">レポート ID をコピーしました</string>
+    <string name="diag_send_rate_limited">短時間に送信されたレポートが多すぎます。後で再試行してください。</string>
+    <string name="diag_send_failed">送信できませんでした: %1$s\nレポートをコピーするか、GitHub Issue から報告してください。</string>
+    <string name="diag_copy">コピー</string>
+    <string name="diag_copied">レポートをコピーしました</string>
+    <string name="diag_github_issue">GitHub Issue</string>
+    <string name="diag_restart">再起動</string>
+    <string name="diag_clear_all">クリア</string>
+    <string name="diag_clear_confirm_title">すべてのクラッシュレポートをクリアしますか？</string>
+    <string name="diag_clear_confirm_body">この端末上のすべてのクラッシュレポートが削除されます。この操作は取り消せません。</string>
+    <string name="diag_exit_prompt_title">前回 Moke Terminal が予期せず終了しました</string>
+    <string name="diag_exit_prompt_body">クラッシュレポートがこの端末に保存されました。送信はされていません。後で「設定 → このアプリについて → クラッシュレポート」から確認できます。</string>
+    <string name="diag_exit_prompt_view">レポートを確認</string>
+    <string name="diag_exit_prompt_dismiss">閉じる</string>
+    <string name="diag_kind_uncaught">クラッシュ</string>
+    <string name="diag_kind_oom">メモリ不足</string>
+    <string name="diag_kind_native">ネイティブクラッシュ</string>
+    <string name="diag_kind_anr">応答なし</string>
+    <string name="diag_kind_lmk">システムにより終了</string>
+</resources>

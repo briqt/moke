@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tailnet_choose_device">Wybierz urządzenie</string>
+    <string name="tailnet_search_devices">Szukaj urządzeń</string>
+    <string name="tailnet_devices_scope">Urządzenia widoczne w tej sieci</string>
+    <string name="tailnet_devices_loading">Ładowanie urządzeń…</string>
+    <string name="tailnet_devices_empty">Brak widocznych urządzeń. Sprawdź uprawnienia dostępu do urządzeń w tej sieci lub wpisz adres ręcznie.</string>
+    <string name="tailnet_devices_no_matches">Brak pasujących urządzeń</string>
+    <string name="tailnet_devices_error">Nie udało się wczytać urządzeń. Spróbuj ponownie.</string>
+    <string name="tailnet_devices_stale">Odśwież listę przed wyborem urządzenia.</string>
+    <string name="tailnet_device_online">Online</string>
+    <string name="tailnet_device_offline">Offline</string>
+    <string name="tailnet_devices_clear_search">Wyczyść wyszukiwanie</string>
+    <string name="auth_tailscale_ssh">Tailscale SSH</string>
+    <string name="tailnet_ssh_hint">Używa tożsamości Tailscale. Zdalne urządzenie musi zezwalać na tę nazwę użytkownika.</string>
+    <string name="tailnet_ssh_route_hint">Tailscale SSH wymaga sieci Tailscale, portu 22 i braku hosta przesiadkowego.</string>
+    <string name="tailnet_ssh_cancel_connection">Anuluj połączenie</string>
+    <string name="tailnet_ssh_browser_unavailable">Nie udało się otworzyć przeglądarki. Zainstaluj ją lub włącz i spróbuj ponownie.</string>
+</resources>

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="diag_title">當機報告</string>
+    <string name="diag_detail_title">報告詳情</string>
+    <string name="diag_subtitle_empty">無紀錄</string>
+    <string name="diag_subtitle_count">最近 %1$d 筆</string>
+    <string name="diag_empty_title">尚無當機報告</string>
+    <string name="diag_empty_body">若應用程式異常結束，當機報告會儲存在本機。不會自動傳送任何內容。</string>
+    <string name="diag_privacy_note">已移除主機、位址、登入資訊與終端機內容。不會自動傳送任何內容。</string>
+    <string name="diag_privacy_note_offline">已移除主機、位址、登入資訊與終端機內容。報告僅保留在本機。</string>
+    <string name="diag_crash_title">Moke Terminal 異常結束</string>
+    <string name="diag_crash_subtitle">已移除主機、位址、金鑰與終端機內容。不會自動傳送任何內容。稍後可在「設定 → 關於 → 當機報告」中查看。</string>
+    <string name="diag_crash_subtitle_offline">已移除主機、位址、金鑰與終端機內容。報告僅保留在本機。稍後可在「設定 → 關於 → 當機報告」中查看。</string>
+    <string name="diag_report_missing">沒有可顯示的報告。</string>
+    <string name="diag_send_report">傳送當機報告</string>
+    <string name="diag_sending">傳送中…</string>
+    <string name="diag_sent">已傳送</string>
+    <string name="diag_send_retry">重新傳送</string>
+    <string name="diag_report_id_card">報告編號：%1$s · 輕觸以複製</string>
+    <string name="diag_id_copied">已複製報告編號</string>
+    <string name="diag_send_rate_limited">近期傳送的報告過多。稍後再試。</string>
+    <string name="diag_send_failed">傳送失敗：%1$s\n可複製報告，或改在 GitHub 提交 Issue。</string>
+    <string name="diag_copy">複製</string>
+    <string name="diag_copied">已複製報告</string>
+    <string name="diag_github_issue">GitHub Issue</string>
+    <string name="diag_restart">重新啟動</string>
+    <string name="diag_clear_all">清空</string>
+    <string name="diag_clear_confirm_title">要清空所有當機報告嗎？</string>
+    <string name="diag_clear_confirm_body">本機上的所有當機報告將會刪除。此操作無法復原。</string>
+    <string name="diag_exit_prompt_title">Moke Terminal 上次異常結束</string>
+    <string name="diag_exit_prompt_body">當機報告已儲存在本機，未傳送任何內容。稍後可在「設定 → 關於 → 當機報告」中查看。</string>
+    <string name="diag_exit_prompt_view">檢視報告</string>
+    <string name="diag_exit_prompt_dismiss">忽略</string>
+    <string name="diag_kind_uncaught">當機</string>
+    <string name="diag_kind_oom">記憶體不足</string>
+    <string name="diag_kind_native">原生當機</string>
+    <string name="diag_kind_anr">無回應</string>
+    <string name="diag_kind_lmk">遭系統結束</string>
+</resources>

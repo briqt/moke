@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="terminal_input">輸入</string>
+    <string name="scroll_temporary">僅套用於本次連線。輸入文字或離開後會還原為自動。</string>
+    <string name="scroll_wheel_description">向遠端程式傳送滑鼠滾輪事件。</string>
+    <string name="scroll_arrows_description">傳送方向鍵。可能會移動游標、變更選取項目或叫出輸入歷史紀錄。</string>
+    <string name="scroll_temporary_wheel">滾輪</string>
+    <string name="scroll_temporary_arrows">方向鍵</string>
+    <string name="scroll_reset_automatic">還原為自動</string>
+</resources>

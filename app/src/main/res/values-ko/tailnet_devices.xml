@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tailnet_choose_device">기기 선택</string>
+    <string name="tailnet_search_devices">기기 검색</string>
+    <string name="tailnet_devices_scope">이 네트워크에서 표시되는 기기</string>
+    <string name="tailnet_devices_loading">기기 불러오는 중…</string>
+    <string name="tailnet_devices_empty">표시되는 기기가 없습니다. 이 네트워크의 기기 접근 권한을 확인하거나 주소를 직접 입력하십시오.</string>
+    <string name="tailnet_devices_no_matches">일치하는 기기 없음</string>
+    <string name="tailnet_devices_error">기기를 불러올 수 없습니다. 다시 시도하십시오.</string>
+    <string name="tailnet_devices_stale">기기를 선택하기 전에 목록을 새로고침하십시오.</string>
+    <string name="tailnet_device_online">온라인</string>
+    <string name="tailnet_device_offline">오프라인</string>
+    <string name="tailnet_devices_clear_search">검색 지우기</string>
+    <string name="auth_tailscale_ssh">Tailscale SSH</string>
+    <string name="tailnet_ssh_hint">Tailscale 신원을 사용합니다. 원격 기기에서 이 사용자 이름을 허용해야 합니다.</string>
+    <string name="tailnet_ssh_route_hint">Tailscale SSH를 사용하려면 Tailscale 네트워크, 포트 22, 점프 호스트 없음 설정이 필요합니다.</string>
+    <string name="tailnet_ssh_cancel_connection">연결 취소</string>
+    <string name="tailnet_ssh_browser_unavailable">브라우저를 열 수 없습니다. 브라우저를 설치하거나 활성화한 뒤 다시 시도하십시오.</string>
+</resources>

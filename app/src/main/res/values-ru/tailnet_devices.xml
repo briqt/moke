@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tailnet_choose_device">Выбрать устройство</string>
+    <string name="tailnet_search_devices">Поиск устройств</string>
+    <string name="tailnet_devices_scope">Устройства, видимые в этой сети</string>
+    <string name="tailnet_devices_loading">Загрузка устройств…</string>
+    <string name="tailnet_devices_empty">Нет видимых устройств. Проверьте права доступа к устройствам сети или введите адрес вручную.</string>
+    <string name="tailnet_devices_no_matches">Нет подходящих устройств</string>
+    <string name="tailnet_devices_error">Не удалось загрузить устройства. Повторите попытку.</string>
+    <string name="tailnet_devices_stale">Обновите список перед выбором устройства.</string>
+    <string name="tailnet_device_online">В сети</string>
+    <string name="tailnet_device_offline">Не в сети</string>
+    <string name="tailnet_devices_clear_search">Очистить поиск</string>
+    <string name="auth_tailscale_ssh">Tailscale SSH</string>
+    <string name="tailnet_ssh_hint">Использует учётную запись Tailscale. Удалённое устройство должно разрешать это имя пользователя.</string>
+    <string name="tailnet_ssh_route_hint">Для Tailscale SSH нужны сеть Tailscale, порт 22 и отсутствие jump-хоста.</string>
+    <string name="tailnet_ssh_cancel_connection">Отменить подключение</string>
+    <string name="tailnet_ssh_browser_unavailable">Не удалось открыть браузер. Установите или включите его и повторите.</string>
+</resources>

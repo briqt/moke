@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="menu_keys">Ключи SSH</string>
+    <string name="menu_keys_empty">Создать или импортировать ключи</string>
+    <plurals name="menu_keys_summary">
+        <item quantity="one">%1$d ключ</item>
+        <item quantity="few">%1$d ключа</item>
+        <item quantity="many">%1$d ключей</item>
+        <item quantity="other">%1$d ключа</item>
+    </plurals>
+    <string name="keys_loading">Загрузка сохранённых ключей…</string>
+    <string name="keys_unreadable">Не удалось прочитать сохранённые ключи. Данные сохранены.</string>
+    <string name="route_unreadable_keys">Не удалось прочитать сохранённые ключи. Данные сохранены. Повторите попытку.</string>
+    <string name="route_missing_key">Ключ SSH этого хоста удалён. Измените хост и выберите другой.</string>
+    <string name="route_missing_jump_key">Ключ SSH jump-хоста удалён. Измените jump-хост и выберите другой.</string>
+    <string name="badge_key_deleted">Ключ удалён</string>
+    <string name="keys_empty_title">Нет ключей SSH</string>
+    <string name="keys_empty_hint">Создайте или импортируйте ключ и используйте его для любых хостов.</string>
+    <string name="key_action_generate">Создать новый ключ</string>
+    <string name="key_action_import">Импортировать ключ</string>
+    <string name="key_copy_public">Копировать открытый ключ</string>
+    <string name="key_public_copied">Открытый ключ скопирован</string>
+    <plurals name="key_used_by_hosts">
+        <item quantity="one">%1$d хост</item>
+        <item quantity="few">%1$d хоста</item>
+        <item quantity="many">%1$d хостов</item>
+        <item quantity="other">%1$d хоста</item>
+    </plurals>
+    <string name="key_generate_title">Создать ключ</string>
+    <string name="key_import_title">Импорт ключа</string>
+    <string name="key_edit_title">Изменить ключ</string>
+    <string name="key_generating">Создание…</string>
+    <string name="key_algorithm">Алгоритм</string>
+    <string name="key_name_generate_hint">Пусто — использовать %1$s</string>
+    <string name="key_name_import_hint">Пусто — комментарий ключа или алгоритм</string>
+    <string name="key_name_duplicate">Ключ с таким именем уже существует.</string>
+    <string name="key_passphrase_optional">Кодовая фраза (необязательно)</string>
+    <string name="field_key_passphrase">Кодовая фраза</string>
+    <string name="key_import_file">Импорт из файла</string>
+    <string name="key_private_pem_hint">OpenSSH, PEM / PKCS#8 или PPK (.ppk)</string>
+    <string name="form_private_key_invalid">Этот закрытый ключ не распознан или его формат не поддерживается.</string>
+    <string name="form_key_passphrase_required">Этот ключ зашифрован. Введите кодовую фразу.</string>
+    <string name="form_key_passphrase_wrong">Неверная кодовая фраза или ключ повреждён.</string>
+    <string name="key_file_empty">Выбранный файл пуст.</string>
+    <string name="key_file_too_large">Выбранный файл слишком велик.</string>
+    <string name="key_file_read_failed">Не удалось прочитать выбранный файл.</string>
+    <string name="key_label_fingerprint">Отпечаток</string>
+    <string name="key_label_public">Открытый ключ (authorized_keys)</string>
+    <string name="key_public_unavailable">Открытый ключ для этого ключа недоступен.</string>
+    <string name="key_legacy_passphrase_hint">Этот ключ зашифрован. Введите кодовую фразу и сохраните, чтобы увидеть открытый ключ и отпечаток.</string>
+    <string name="key_replace_private">Заменить закрытый ключ</string>
+    <string name="key_cancel_replace">Отменить замену</string>
+    <string name="key_delete">Удалить ключ</string>
+    <string name="key_delete_title">Удалить «%1$s»?</string>
+    <plurals name="key_delete_hosts">
+        <item quantity="one">%1$d хост подключается с этим ключом. После удаления смените ключ в настройках хоста или jump-хоста.</item>
+        <item quantity="few">%1$d хоста подключаются с этим ключом. После удаления смените ключ у этих хостов или их jump-хостов.</item>
+        <item quantity="many">%1$d хостов подключаются с этим ключом. После удаления смените ключ у этих хостов или их jump-хостов.</item>
+        <item quantity="other">%1$d хоста подключаются с этим ключом. После удаления смените ключ у этих хостов или их jump-хостов.</item>
+    </plurals>
+    <string name="key_select_placeholder">Выбрать ключ</string>
+    <string name="key_new_generate_item">Создать новый ключ…</string>
+    <string name="key_new_import_item">Импортировать ключ…</string>
+    <string name="key_missing_error">Выбранный ключ удалён. Выберите другой.</string>
+    <string name="form_key_required">Выберите ключ SSH.</string>
+</resources>

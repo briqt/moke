@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="transfer_unverified">Nie udało się sprawdzić tego pliku. Wybierz go ponownie.</string>
+    <string name="transfer_length_mismatch">Rozmiar pliku się nie zgadza. Oczekiwano %1$d B, znaleziono %2$d.</string>
+    <string name="transfer_length_grew">Rozmiar pliku się nie zgadza. Oczekiwano %1$d B, znaleziono co najmniej %2$d.</string>
+    <string name="transfer_check_failed">Nie udało się wznowić transferu. Trzeba zacząć od nowa.</string>
+    <string name="transfer_partial">Transfer nie powiódł się. Plik docelowy może być niepełny.</string>
+    <string name="transfer_unknown">Nie udało się potwierdzić pełnego zapisu pliku. Sprawdź plik docelowy.</string>
+    <string name="transfer_other_server">Klucz hosta różni się od zapisanego dla tego transferu — to może być inny serwer. Żaden plik nie został odczytany ani zapisany. Odśwież listę i wybierz plik ponownie.</string>
+    <string name="transfer_other_folder">Katalog przesyłania został przeniesiony lub wskazuje inne miejsce, więc zatrzymano przesyłanie. Odśwież listę i wybierz plik ponownie.</string>
+    <string name="transfer_restart">Wznów od nowa</string>
+    <string name="transfer_restart_upload">Zacząć od nowa? Istniejący zdalny plik zostanie nadpisany.</string>
+    <string name="transfer_restart_download">Pobrać ponownie do nowego pliku? Istniejący plik zostanie zachowany.</string>
+    <string name="transfer_remove">Usuń transfer</string>
+    <string name="transfer_remove_delete">Niekompletny plik też zostanie usunięty. Tej operacji nie można cofnąć.</string>
+    <string name="transfer_remove_keep">Niekompletny plik pozostanie w swoim katalogu.</string>
+    <string name="transfer_discard_kept">Plik został zmieniony po zatrzymaniu pobierania, więc zachowano go w Pobranych.</string>
+    <string name="transfer_discard_failed">Nie udało się usunąć niekompletnego pliku. Transfer został zachowany.</string>
+    <string name="transfer_store_read">Nie udało się odczytać historii transferów.</string>
+    <string name="transfer_store_write">Nie zapisano postępu transferu. Ponawianie.</string>
+    <string name="transfer_source_changed">Plik źródłowy się zmienił. Wybierz go ponownie.</string>
+    <string name="transfer_store_skipped">Pominięto uszkodzone wpisy transferów: %1$d.</string>
+    <string name="transfer_store_reset">Historia transferów była uszkodzona. Utworzono jej kopię i zresetowano.</string>
+</resources>

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="transfer_unverified">Bu dosya kontrol edilemedi. Tekrar seçin.</string>
+    <string name="transfer_length_mismatch">Dosya boyutu uyuşmuyor. Beklenen %1$d bayt, bulunan %2$d.</string>
+    <string name="transfer_length_grew">Dosya boyutu uyuşmuyor. Beklenen %1$d bayt, bulunan en az %2$d.</string>
+    <string name="transfer_check_failed">Aktarım sürdürülemedi. Baştan başlaması gerekiyor.</string>
+    <string name="transfer_partial">Aktarım başarısız. Hedef dosya eksik olabilir.</string>
+    <string name="transfer_unknown">Dosyanın tam olarak yazıldığı doğrulanamadı. Hedef dosyayı kontrol edin.</string>
+    <string name="transfer_other_server">Sunucunun anahtarı bu aktarım kaydındaki anahtardan farklı; başka bir sunucu olabilir. Dosya okunmadı veya yazılmadı. Dosya listesini yenileyip dosyayı tekrar seçin.</string>
+    <string name="transfer_other_folder">Yükleme klasörü taşındı veya başka bir yere gidiyor; yükleme durduruldu. Dosya listesini yenileyip dosyayı tekrar seçin.</string>
+    <string name="transfer_restart">Aktarımı yeniden başlat</string>
+    <string name="transfer_restart_upload">Baştan başlansın mı? Varsa uzak dosyanın üzerine yazılır.</string>
+    <string name="transfer_restart_download">Yeni bir dosyaya tekrar indirilsin mi? Mevcut dosya korunur.</string>
+    <string name="transfer_remove">Aktarımı kaldır</string>
+    <string name="transfer_remove_delete">Tamamlanmamış dosya da silinir. Bu işlem geri alınamaz.</string>
+    <string name="transfer_remove_keep">Tamamlanmamış dosya klasöründe kalır.</string>
+    <string name="transfer_discard_kept">İndirme durduktan sonra dosya değiştirildiğinden İndirilenler\'de korundu.</string>
+    <string name="transfer_discard_failed">Tamamlanmamış dosya silinemedi. Aktarım korundu.</string>
+    <string name="transfer_store_read">Aktarım geçmişi okunamadı.</string>
+    <string name="transfer_store_write">Aktarım ilerlemesi kaydedilmedi. Tekrar deneniyor.</string>
+    <string name="transfer_source_changed">Kaynak dosya değişti. Tekrar seçin.</string>
+    <string name="transfer_store_skipped">Atlanan bozuk aktarım kayıtları: %1$d.</string>
+    <string name="transfer_store_reset">Aktarım geçmişi bozuldu. Yedeklenip sıfırlandı.</string>
+</resources>

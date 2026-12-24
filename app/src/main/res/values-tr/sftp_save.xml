@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sftp_save_missing">Sunucu şu bilgileri bildirmedi: %1$s. Bu nedenle kaydetmek güvenli değil.</string>
+    <string name="sftp_save_separator">", "</string>
+    <string name="sftp_save_size">dosya boyutu</string>
+    <string name="sftp_save_mtime">değiştirme zamanı</string>
+    <string name="sftp_save_mode">dosya türü ve izinler</string>
+    <string name="sftp_save_invalid">Bunun normal bir dosya olduğu doğrulanamadı.</string>
+    <string name="sftp_save_denied">İzin reddedildi. Dosya kaydedilmedi.</string>
+    <string name="sftp_save_owner">Bu dosya başka bir kullanıcıya veya gruba ait; kaydetmek erişim izinlerini değiştirir. Yazma izni olan bir hesap kullanın.</string>
+    <string name="sftp_save_permissions">Dosya izinleri kontrol edilemedi. Dosya kaydedilmedi.</string>
+    <string name="sftp_save_failed">Dosya kaydedilmedi. Bağlantıyı kontrol edip tekrar deneyin.</string>
+    <string name="sftp_save_verify">Uzak dosya kontrol edilemedi. Dosya kaydedilmedi.</string>
+    <string name="sftp_save_replace">Uzak dosya değiştirilemedi.</string>
+    <string name="sftp_save_residue">Sunucuda geçici bir dosya kalmış olabilir.</string>
+    <string name="sftp_save_refresh">Kaydedildi. Tekrar düzenlemeden önce yenileyin.</string>
+    <string name="sftp_save_partial">Uzak dosya boş veya eksik olabilir. Tekrar kaydettiğinizde önce kontrol edilir.</string>
+    <string name="sftp_save_unknown">Sunucu kaydetmeyi onaylamadı; dosya yazılmış veya yazılmamış olabilir. Tekrar kaydettiğinizde önce kontrol edilir.</string>
+    <string name="sftp_save_check">Uzak dosyayı kontrol et</string>
+    <string name="sftp_save_unanswered">Sunucu son kaydetmeyi onaylamadı.</string>
+    <string name="sftp_save_unread">Son kaydetme yazıldı ancak dosya geri okunamadı.</string>
+    <string name="sftp_save_matches_draft">Uzak dosya taslağınızla eşleşiyor. Onaylamak için tekrar yazın.</string>
+    <string name="sftp_save_matches_sent">Uzak dosya son kaydettiğiniz sürümdür. Geçerli taslağınızla üzerine yazılsın mı?</string>
+    <string name="sftp_save_matches_neither">Uzak dosya ne son kaydetmenizle ne de taslağınızla eşleşiyor. Başka biri veya bir program değiştirmiş olabilir. Taslağınızla üzerine yazılsın mı?</string>
+    <string name="sftp_save_not_compared">Uzak dosya karşılaştırılamadı. Taslağınızla üzerine yazılsın mı?</string>
+    <string name="sftp_save_rewrite">Tekrar yaz</string>
+    <string name="sftp_save_late">Son kaydetme daha sonra yazılıp bu dosyanın üzerine yazabilir. Kaydettikten sonra dosyayı tekrar kontrol edin.</string>
+    <string name="sftp_save_missing_prompt">Uzak dosya artık mevcut değil. Yeniden oluşturulsun mu?</string>
+    <string name="sftp_save_recreate">Yeniden oluştur</string>
+    <string name="sftp_save_link">Bu bağlantının şu anda işaret ettiği dosyanın üzerine yazılsın mı?</string>
+    <string name="sftp_save_elsewhere">Yol artık başka bir klasöre gidiyor; açtığınız dosya bu olmayabilir. Taslağınızla üzerine yazılsın mı?</string>
+    <string name="sftp_save_elsewhere_link">Yol artık başka bir klasöre gidiyor ve bu ad orada sembolik bağlantı. İşaret ettiği dosyanın üzerine taslağınızla yazılsın mı?</string>
+    <string name="sftp_save_elsewhere_missing">Yol artık bu dosyanın bulunmadığı başka bir klasöre gidiyor. Orada oluşturulsun mu?</string>
+    <string name="sftp_save_again">Kaydedilmedi. Uzak dosyayı kontrol etmek için tekrar kaydedin.</string>
+    <string name="sftp_save_ahead">Daha önceki bir sürüm kaydedildi ancak sonraki düzenlemeleriniz kaydedilmedi. Tekrar kaydettiğinizde dosya önce kontrol edilir.</string>
+    <string name="sftp_save_stopped">Kaydedilmedi. %1$s</string>
+    <string name="sftp_save_other_target">Dosyayı açtıktan sonra bu sunucunun bağlantı ayarları değiştirildi veya kaldırıldı; taslağınız özgün konumuna kaydedilemiyor. Gerekenleri kopyalayıp dosyayı tekrar açın.</string>
+    <string name="sftp_save_other_key">Sunucunun anahtarı dosyayı açtığınızdaki anahtardan farklı; başka bir sunucu olabilir. Gerekenleri kopyalayıp dosyayı tekrar açın.</string>
+    <string name="sftp_save_answer_stale">Onayınızdan sonra taslak veya bağlantı değişti. Tekrar kaydedin.</string>
+    <string name="sftp_save_unchecked">%1$s Bu sefer uzak dosya kontrol edilemedi. %2$s</string>
+    <string name="sftp_save_unwritten">%1$s Bu sefer hiçbir şey yazılmadı. %2$s</string>
+    <string name="sftp_save_recheck">%1$s Kontrol için “Kaydet”e tekrar dokunun.</string>
+    <string name="sftp_save_retry">Henüz kaydedilmedi. “Kaydet”e tekrar dokunun.</string>
+    <string name="sftp_save_look">Son kaydetmenin başarılı olduğu doğrulanamadı. Uzak dosyayı görmek için yenileyin.</string>
+</resources>

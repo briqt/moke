@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tailnet_choose_device">端末を選択</string>
+    <string name="tailnet_search_devices">端末を検索</string>
+    <string name="tailnet_devices_scope">このネットワークで表示可能な端末</string>
+    <string name="tailnet_devices_loading">端末を読み込み中…</string>
+    <string name="tailnet_devices_empty">表示できる端末がありません。このネットワークの端末アクセス権を確認するか、アドレスを手動で入力してください。</string>
+    <string name="tailnet_devices_no_matches">一致する端末がありません</string>
+    <string name="tailnet_devices_error">端末を読み込めませんでした。再試行してください。</string>
+    <string name="tailnet_devices_stale">端末を選択する前に一覧を更新してください。</string>
+    <string name="tailnet_device_online">オンライン</string>
+    <string name="tailnet_device_offline">オフライン</string>
+    <string name="tailnet_devices_clear_search">検索をクリア</string>
+    <string name="auth_tailscale_ssh">Tailscale SSH</string>
+    <string name="tailnet_ssh_hint">Tailscale の認証情報を使用します。リモート端末がこのユーザー名を許可している必要があります。</string>
+    <string name="tailnet_ssh_route_hint">Tailscale SSH には Tailscale ネットワーク、ポート 22、踏み台ホストなしの設定が必要です。</string>
+    <string name="tailnet_ssh_cancel_connection">接続をキャンセル</string>
+    <string name="tailnet_ssh_browser_unavailable">ブラウザを開けませんでした。インストールまたは有効化してから再試行してください。</string>
+</resources>

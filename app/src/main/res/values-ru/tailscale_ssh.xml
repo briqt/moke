@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tailscale_ssh_auth_title">Авторизация Tailscale SSH</string>
+    <string name="tailscale_ssh_auth_open_browser">Открыть ссылку входа</string>
+    <string name="tailscale_ssh_auth_waiting">Завершите авторизацию в браузере. Подключение продолжится после подтверждения сервером.</string>
+    <string name="tailscale_ssh_auth_cancelled">Авторизация Tailscale SSH отменена.</string>
+    <string name="tailscale_ssh_auth_timed_out">Время авторизации Tailscale SSH истекло. Переподключитесь и завершите её в браузере в течение пяти минут.</string>
+    <string name="tailscale_ssh_auth_rejected">Ошибка авторизации Tailscale SSH. Проверьте имя пользователя и политику SSH в tailnet.</string>
+    <string name="tailscale_ssh_auth_rejected_detail">Ошибка авторизации Tailscale SSH: %1$s</string>
+</resources>

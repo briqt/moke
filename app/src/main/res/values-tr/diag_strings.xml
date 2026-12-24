@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="diag_title">Çökme raporları</string>
+    <string name="diag_detail_title">Rapor ayrıntıları</string>
+    <string name="diag_subtitle_empty">Kayıt yok</string>
+    <string name="diag_subtitle_count">Son %1$d kayıt</string>
+    <string name="diag_empty_title">Çökme raporu yok</string>
+    <string name="diag_empty_body">Uygulama beklenmedik şekilde kapanırsa bu cihaza bir çökme raporu kaydedilir. Hiçbir şey otomatik olarak gönderilmez.</string>
+    <string name="diag_privacy_note">Sunucular, adresler, giriş bilgileri ve terminal içeriği kaldırıldı. Hiçbir şey otomatik olarak gönderilmez.</string>
+    <string name="diag_privacy_note_offline">Sunucular, adresler, giriş bilgileri ve terminal içeriği kaldırıldı. Raporlar bu cihazda kalır.</string>
+    <string name="diag_crash_title">Moke Terminal beklenmedik şekilde kapandı</string>
+    <string name="diag_crash_subtitle">Sunucular, adresler, anahtarlar ve terminal içeriği kaldırıldı. Hiçbir şey otomatik gönderilmez. Bu raporu daha sonra Ayarlar → Hakkında → Çökme raporları bölümünde bulabilirsiniz.</string>
+    <string name="diag_crash_subtitle_offline">Sunucular, adresler, anahtarlar ve terminal içeriği kaldırıldı. Rapor bu cihazda kalır. Daha sonra Ayarlar → Hakkında → Çökme raporları bölümünde bulabilirsiniz.</string>
+    <string name="diag_report_missing">Gösterilecek rapor yok.</string>
+    <string name="diag_send_report">Çökme raporunu gönder</string>
+    <string name="diag_sending">Gönderiliyor…</string>
+    <string name="diag_sent">Gönderildi</string>
+    <string name="diag_send_retry">Tekrar gönder</string>
+    <string name="diag_report_id_card">Rapor kimliği: %1$s · Dokunup kopyalayın</string>
+    <string name="diag_id_copied">Rapor kimliği kopyalandı</string>
+    <string name="diag_send_rate_limited">Yakın zamanda çok fazla rapor gönderildi. Daha sonra tekrar deneyin.</string>
+    <string name="diag_send_failed">Gönderilemedi: %1$s\nBunun yerine raporu kopyalayın veya bir GitHub Issue açın.</string>
+    <string name="diag_copy">Kopyala</string>
+    <string name="diag_copied">Rapor kopyalandı</string>
+    <string name="diag_github_issue">GitHub Issue</string>
+    <string name="diag_restart">Yeniden başlat</string>
+    <string name="diag_clear_all">Temizle</string>
+    <string name="diag_clear_confirm_title">Tüm çökme raporları temizlensin mi?</string>
+    <string name="diag_clear_confirm_body">Bu cihazdaki tüm çökme raporları silinecek. Bu işlem geri alınamaz.</string>
+    <string name="diag_exit_prompt_title">Moke Terminal geçen sefer beklenmedik şekilde kapandı</string>
+    <string name="diag_exit_prompt_body">Bu cihaza bir çökme raporu kaydedildi ve hiçbir şey gönderilmedi. Daha sonra Ayarlar → Hakkında → Çökme raporları bölümünde bulabilirsiniz.</string>
+    <string name="diag_exit_prompt_view">Raporu incele</string>
+    <string name="diag_exit_prompt_dismiss">Kapat</string>
+    <string name="diag_kind_uncaught">Çökme</string>
+    <string name="diag_kind_oom">Bellek yetersiz</string>
+    <string name="diag_kind_native">Yerel çökme</string>
+    <string name="diag_kind_anr">Yanıt vermiyor</string>
+    <string name="diag_kind_lmk">Sistem kapattı</string>
+</resources>

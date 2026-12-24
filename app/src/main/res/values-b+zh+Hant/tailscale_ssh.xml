@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tailscale_ssh_auth_title">Tailscale SSH 驗證</string>
+    <string name="tailscale_ssh_auth_open_browser">開啟驗證連結</string>
+    <string name="tailscale_ssh_auth_waiting">在瀏覽器中完成驗證。伺服器確認後便會繼續連線。</string>
+    <string name="tailscale_ssh_auth_cancelled">已取消 Tailscale SSH 驗證。</string>
+    <string name="tailscale_ssh_auth_timed_out">Tailscale SSH 驗證逾時。重新連線，並在五分鐘內於瀏覽器中完成驗證。</string>
+    <string name="tailscale_ssh_auth_rejected">Tailscale SSH 驗證失敗。檢查使用者名稱與 tailnet 的 SSH 原則。</string>
+    <string name="tailscale_ssh_auth_rejected_detail">Tailscale SSH 驗證失敗：%1$s</string>
+</resources>

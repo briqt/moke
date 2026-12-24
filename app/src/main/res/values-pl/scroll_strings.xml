@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="terminal_input">Wprowadzanie</string>
+    <string name="scroll_temporary">Tylko dla tego połączenia. Wraca do auto po wpisaniu tekstu lub wyjściu.</string>
+    <string name="scroll_wheel_description">Wysyła zdarzenia kółka myszy do zdalnego programu.</string>
+    <string name="scroll_arrows_description">Wysyła klawisze strzałek. Może przesuwać kursor, zmieniać zaznaczenie lub przywoływać historię.</string>
+    <string name="scroll_temporary_wheel">Kółko</string>
+    <string name="scroll_temporary_arrows">Strzałki</string>
+    <string name="scroll_reset_automatic">Przywróć auto</string>
+</resources>

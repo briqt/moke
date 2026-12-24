@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tailscale_ssh_auth_title">Tailscale SSH kimlik doğrulaması</string>
+    <string name="tailscale_ssh_auth_open_browser">Doğrulama bağlantısını aç</string>
+    <string name="tailscale_ssh_auth_waiting">Kimlik doğrulamasını tarayıcınızda tamamlayın. Sunucu onaylayınca bağlantı devam eder.</string>
+    <string name="tailscale_ssh_auth_cancelled">Tailscale SSH kimlik doğrulaması iptal edildi.</string>
+    <string name="tailscale_ssh_auth_timed_out">Tailscale SSH kimlik doğrulaması zaman aşımına uğradı. Tekrar bağlanıp beş dakika içinde tarayıcıda tamamlayın.</string>
+    <string name="tailscale_ssh_auth_rejected">Tailscale SSH kimlik doğrulaması başarısız oldu. Kullanıcı adını ve tailnet SSH politikasını kontrol edin.</string>
+    <string name="tailscale_ssh_auth_rejected_detail">Tailscale SSH doğrulaması başarısız: %1$s</string>
+</resources>

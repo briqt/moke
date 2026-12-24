@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="terminal_input">Ввод</string>
+    <string name="scroll_temporary">Только для этого подключения. Сбросится на авто при вводе или выходе.</string>
+    <string name="scroll_wheel_description">Отправляет события колеса мыши удалённой программе.</string>
+    <string name="scroll_arrows_description">Отправляет стрелки. Может перемещать курсор, менять выбор или вызывать историю ввода.</string>
+    <string name="scroll_temporary_wheel">Колесо</string>
+    <string name="scroll_temporary_arrows">Стрелки</string>
+    <string name="scroll_reset_automatic">Вернуть авто</string>
+</resources>

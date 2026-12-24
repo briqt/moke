@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="terminal_input">Giriş</string>
+    <string name="scroll_temporary">Yalnızca bu bağlantı için geçerlidir. Yazdığınızda veya ayrıldığınızda otomatiğe döner.</string>
+    <string name="scroll_wheel_description">Uzak programa fare tekerleği olayları gönderir.</string>
+    <string name="scroll_arrows_description">Ok tuşları gönderir. İmleci oynatabilir, seçimi değiştirebilir veya giriş geçmişini getirebilir.</string>
+    <string name="scroll_temporary_wheel">Tekerlek</string>
+    <string name="scroll_temporary_arrows">Ok tuşları</string>
+    <string name="scroll_reset_automatic">Otomatiğe döndür</string>
+</resources>

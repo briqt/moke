@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="menu_keys">SSH anahtarları</string>
+    <string name="menu_keys_empty">Anahtar oluştur veya içe aktar</string>
+    <plurals name="menu_keys_summary">
+        <item quantity="one">%1$d anahtar</item>
+        <item quantity="other">%1$d anahtar</item>
+    </plurals>
+    <string name="keys_loading">Kayıtlı anahtarlar yükleniyor…</string>
+    <string name="keys_unreadable">Kayıtlı anahtarlar okunamadı. Saklanan veriler korundu.</string>
+    <string name="route_unreadable_keys">Kayıtlı anahtarlar okunamadı. Saklanan veriler korundu. Tekrar deneyin.</string>
+    <string name="route_missing_key">Bu sunucunun SSH anahtarı silindi. Başka bir anahtar seçmek için sunucuyu düzenleyin.</string>
+    <string name="route_missing_jump_key">Atlama sunucusunun SSH anahtarı silindi. Başka bir anahtar seçmek için atlama sunucusunu düzenleyin.</string>
+    <string name="badge_key_deleted">Anahtar silindi</string>
+    <string name="keys_empty_title">SSH anahtarı yok</string>
+    <string name="keys_empty_hint">Bir anahtar oluşturun veya içe aktarın, ardından dilediğiniz sunucuda kullanın.</string>
+    <string name="key_action_generate">Yeni anahtar oluştur</string>
+    <string name="key_action_import">Anahtar içe aktar</string>
+    <string name="key_copy_public">Genel anahtarı kopyala</string>
+    <string name="key_public_copied">Genel anahtar kopyalandı</string>
+    <plurals name="key_used_by_hosts">
+        <item quantity="one">%1$d sunucu</item>
+        <item quantity="other">%1$d sunucu</item>
+    </plurals>
+    <string name="key_generate_title">Anahtar oluştur</string>
+    <string name="key_import_title">Anahtar içe aktar</string>
+    <string name="key_edit_title">Anahtarı düzenle</string>
+    <string name="key_generating">Oluşturuluyor…</string>
+    <string name="key_algorithm">Algoritma</string>
+    <string name="key_name_generate_hint">%1$s kullanmak için boş bırakın</string>
+    <string name="key_name_import_hint">Anahtar yorumu veya algoritma için boş bırakın</string>
+    <string name="key_name_duplicate">Bu adda bir anahtar zaten var.</string>
+    <string name="key_passphrase_optional">Anahtar parolası (isteğe bağlı)</string>
+    <string name="field_key_passphrase">Anahtar parolası</string>
+    <string name="key_import_file">Dosyadan içe aktar</string>
+    <string name="key_private_pem_hint">OpenSSH, PEM / PKCS#8 veya PPK (.ppk)</string>
+    <string name="form_private_key_invalid">Bu özel anahtar tanınmıyor veya biçimi desteklenmiyor.</string>
+    <string name="form_key_passphrase_required">Bu anahtar şifreli. Parolasını girin.</string>
+    <string name="form_key_passphrase_wrong">Parola yanlış veya anahtar bozuk.</string>
+    <string name="key_file_empty">Seçilen dosya boş.</string>
+    <string name="key_file_too_large">Seçilen dosya çok büyük.</string>
+    <string name="key_file_read_failed">Seçilen dosya okunamadı.</string>
+    <string name="key_label_fingerprint">Parmak izi</string>
+    <string name="key_label_public">Genel anahtar (authorized_keys)</string>
+    <string name="key_public_unavailable">Bu anahtar için genel anahtar kullanılamıyor.</string>
+    <string name="key_legacy_passphrase_hint">Bu anahtar şifreli. Genel anahtarını ve parmak izini göstermek için parolasını girip kaydedin.</string>
+    <string name="key_replace_private">Özel anahtarı değiştir</string>
+    <string name="key_cancel_replace">Değişikliği iptal et</string>
+    <string name="key_delete">Anahtarı sil</string>
+    <string name="key_delete_title">“%1$s” silinsin mi?</string>
+    <plurals name="key_delete_hosts">
+        <item quantity="one">%1$d sunucu bağlantısı bu anahtarı kullanıyor. Sildikten sonra bu sunucunun veya atlama sunucusunun anahtarını değiştirin.</item>
+        <item quantity="other">%1$d sunucu bağlantısı bu anahtarı kullanıyor. Sildikten sonra bu sunucuların veya atlama sunucularının anahtarını değiştirin.</item>
+    </plurals>
+    <string name="key_select_placeholder">Anahtar seç</string>
+    <string name="key_new_generate_item">Yeni anahtar oluştur…</string>
+    <string name="key_new_import_item">Mevcut anahtarı içe aktar…</string>
+    <string name="key_missing_error">Seçilen anahtar silindi. Başka bir anahtar seçin.</string>
+    <string name="form_key_required">Bir SSH anahtarı seçin.</string>
+</resources>

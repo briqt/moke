@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tailscale_ssh_auth_title">Tailscale SSH 인증</string>
+    <string name="tailscale_ssh_auth_open_browser">인증 링크 열기</string>
+    <string name="tailscale_ssh_auth_waiting">브라우저에서 인증을 완료하십시오. 서버가 확인하면 연결이 계속됩니다.</string>
+    <string name="tailscale_ssh_auth_cancelled">Tailscale SSH 인증이 취소되었습니다.</string>
+    <string name="tailscale_ssh_auth_timed_out">Tailscale SSH 인증 시간이 초과되었습니다. 다시 연결한 뒤 5분 안에 브라우저에서 인증을 완료하십시오.</string>
+    <string name="tailscale_ssh_auth_rejected">Tailscale SSH 인증에 실패했습니다. 사용자 이름과 tailnet SSH 정책을 확인하십시오.</string>
+    <string name="tailscale_ssh_auth_rejected_detail">Tailscale SSH 인증 실패: %1$s</string>
+</resources>

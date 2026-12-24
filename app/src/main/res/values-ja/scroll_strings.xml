@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="terminal_input">入力</string>
+    <string name="scroll_temporary">この接続のみ有効です。入力するか離れると自動に戻ります。</string>
+    <string name="scroll_wheel_description">リモートプログラムにマウスホイールイベントを送ります。</string>
+    <string name="scroll_arrows_description">方向キーを送ります。カーソル移動、選択変更、入力履歴の呼び出しが行われる場合があります。</string>
+    <string name="scroll_temporary_wheel">ホイール</string>
+    <string name="scroll_temporary_arrows">方向キー</string>
+    <string name="scroll_reset_automatic">自動に戻す</string>
+</resources>
