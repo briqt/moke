@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -285,7 +284,7 @@ internal fun resolveViewerCodePalette(schemeId: String?): ViewerCodePalette? {
     if (schemeId.isNullOrBlank() || schemeId == TerminalThemes.DEFAULT_ID || schemeId == "owl") {
         return null
     }
-    val scheme = TerminalThemes.all.firstOrNull { it.id == schemeId } ?: return null
+    val scheme = TerminalThemes.byId(schemeId)
     if (scheme.ansi.size < 7) return null
     val bg = normalizeHex(scheme.bg)
     val fg = normalizeHex(scheme.fg)
@@ -1012,7 +1011,7 @@ internal fun UntrustedHtmlPreviewWebView(
 @Composable
 private fun PageScriptDialog(request: JsDialogRequest, onDone: () -> Unit) {
     var value by remember(request) { mutableStateOf(request.defaultValue) }
-    AlertDialog(
+    MokeDialog(
         onDismissRequest = { request.cancel(); onDone() },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

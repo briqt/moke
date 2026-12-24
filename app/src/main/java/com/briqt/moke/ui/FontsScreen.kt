@@ -20,7 +20,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -129,8 +128,7 @@ fun FontsScreen(
             item {
                 CenteredItem {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        FilledTonalButton(
-                            onClick = { importLauncher.launch(arrayOf("*/*")) },
+                        MokeButton(tonal = true, onClick = { importLauncher.launch(arrayOf("*/*")) },
                             enabled = !importing,
                             modifier = Modifier.fillMaxWidth(),
                         ) {

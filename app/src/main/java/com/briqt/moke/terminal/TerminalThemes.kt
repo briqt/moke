@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.ui.theme.Tone
 import kotlin.math.sqrt
 
 /**
@@ -123,7 +124,7 @@ data class TermColorScheme(
 object TerminalThemes {
     const val DEFAULT_ID = "default"
     /** 开启「配色随明暗联动」后，浅色模式那一侧的默认方案。 */
-    const val DEFAULT_LIGHT_ID = "solarized_light"
+    const val DEFAULT_LIGHT_ID = "default_light"
 
     val all: List<TermColorScheme> = listOf(
         TermColorScheme("default", "Default (xterm)", true, "#000000", "#FFFFFF", "#7FE3C4",
@@ -157,6 +158,8 @@ object TerminalThemes {
     TermColorScheme("night", "Night", true, "#363B40", "#ffffff", "#82AAFF",
         listOf("#1F2226", "#F07178", "#C3E88D", "#FFCB6B", "#82AAFF", "#C792EA", "#89DDFF", "#BFC7D5", "#676E95", "#FF8B92", "#D2EE9F", "#FFD68A", "#9CBEFF", "#D5A8F0", "#A5E5FF", "#FFFFFF")),
     // ---------------- 浅色方案（白天/强光下使用；ANSI 亮色系压暗，保证在浅底上可读）----------------
+    TermColorScheme(DEFAULT_LIGHT_ID, "Default Light", false, "#FDFDFD", "#2B2C2E", "#1F6674",
+        listOf("#2B2C2E", "#A6244A", "#2F6B3C", "#8A5200", "#2F5FA8", "#6E4A8E", "#1F6674", "#6F6E68", "#5B5B58", "#C22F57", "#2A7A40", "#9A5B00", "#2F6BC4", "#8253AB", "#1C7585", "#2B2C2E")),
     TermColorScheme("solarized_light", "Solarized Light", false, "#FDF6E3", "#657B83", "#2AA198",
         listOf("#EEE8D5", "#DC322F", "#859900", "#B58900", "#268BD2", "#D33682", "#2AA198", "#073642", "#FDF6E3", "#CB4B16", "#93A1A1", "#839496", "#657B83", "#6C71C4", "#586E75", "#002B36")),
     TermColorScheme("github_light", "GitHub Light", false, "#FFFFFF", "#24292F", "#0969DA",
@@ -169,5 +172,12 @@ object TerminalThemes {
         listOf("#FBF1C7", "#9D0006", "#79740E", "#B57614", "#076678", "#8F3F71", "#427B58", "#7C6F64", "#928374", "#9D0006", "#79740E", "#B57614", "#076678", "#8F3F71", "#427B58", "#3C3836")),
     )
 
-    fun byId(id: String?): TermColorScheme = all.firstOrNull { it.id == id } ?: all.first()
+    /** The default light scheme lies on the ground of the interface's tone, which its id then names after a colon. */
+    fun inTone(id: String, tone: String): String = if (id == DEFAULT_LIGHT_ID) "$id:${Tone.of(tone).id}" else id
+
+    fun byId(id: String?): TermColorScheme {
+        val scheme = all.firstOrNull { it.id == id?.substringBefore(':') } ?: all.first()
+        val tone = id?.substringAfter(':', "").orEmpty()
+        return if (tone.isEmpty()) scheme else scheme.copy(bg = Tone.of(tone).terminal)
+    }
 }

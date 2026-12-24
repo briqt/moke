@@ -389,7 +389,6 @@
     <string name="theme_system">跟随系统</string>
     <string name="theme_light">浅色</string>
     <string name="theme_dark">深色</string>
-    <string name="menu_dynamic_color">壁纸取色</string>
     <string name="tag_light_scheme">浅色</string>
 
     <!-- 终端软键盘模式 -->
@@ -838,4 +837,18 @@
     <string name="share_no_files">仅支持分享文件或图片。</string>
     <string name="terminal_engine_error">终端发生内部错误，会话已停止。</string>
     <string name="terminal_copy_label">复制文本</string>
+    <string name="panel_close">收起右栏</string>
+    <string name="list_close">收起列表</string>
+    <string name="list_open">展开列表</string>
+    <string name="panel_forwards">转发</string>
+    <string name="panel_telnet">Telnet 没有文件、tmux 会话和端口转发。</string>
+    <string name="session_switch">切换会话</string>
+    <string name="action_more_of">%1$s 的更多操作</string>
+    <string name="menu_tone">色调</string>
+    <string name="tone_ink">水墨</string>
+    <string name="tone_paper">宣纸</string>
+    <string name="tone_bamboo">竹影</string>
+    <string name="tone_hills">远山</string>
+    <string name="tone_dusk">暮色</string>
+    <string name="tone_wallpaper">跟随壁纸</string>
 </resources>

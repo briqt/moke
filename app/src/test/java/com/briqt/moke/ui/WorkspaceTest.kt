@@ -1,0 +1,169 @@
+package com.briqt.moke.ui
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class WorkspaceTest {
+    private val columns = 80 * 6.9f
+    private fun room(width: Int, height: Int = 800, columns: Float = this.columns) = WorkspaceRoom.of(width, height, columns)
+    private val phone = room(411, 914)
+    private val fold = room(841, 674)
+    private val small = room(1024, 768)
+    private val large = room(1280)
+
+    /** Two sessions, the second in front, on a window of [room]. */
+    private fun open(room: WorkspaceRoom, tab: HomeTab = HomeTab.Sessions) =
+        Workspace().fit(room).copy(tab = tab).show("a").show("b")
+
+    private fun Workspace.places(room: WorkspaceRoom) = arrange(room, wide = true).let { Triple(it.list, it.middle, it.side) }
+
+    @Test
+    fun roomFollowsFromEightyColumns() {
+        assertFalse(phone.panes)
+        assertFalse("a phone on its side", room(914, 411).panes)
+        assertEquals(listOf(false, false, false), listOf(fold.list, fold.side, fold.both))
+        assertEquals(listOf(true, true, false), listOf(small.list, small.side, small.both))
+        assertEquals(listOf(true, true, true), listOf(large.list, large.side, large.both))
+        assertFalse("a larger font needs more", room(1280, columns = 80 * 9f).both)
+    }
+
+    @Test
+    fun aPanelOpensBesideTheListWhereBothFit() {
+        val w = open(large).open(SidePanel.FILES, large)
+        assertEquals(Triple(Place.BESIDE, true, Place.BESIDE), w.places(large))
+        assertEquals(Triple(Place.BESIDE, true, Place.NONE), w.closePanel(large).places(large))
+    }
+
+    @Test
+    fun theListGivesWayToAPanelAndComesBack() {
+        val w = open(small).open(SidePanel.TMUX, small)
+        assertEquals(Triple(Place.NONE, true, Place.BESIDE), w.places(small))
+        assertTrue("still what the user chose", w.list.kept)
+        assertEquals(Place.BESIDE, w.closePanel(small).places(small).first)
+    }
+
+    @Test
+    fun aListTheUserClosedDoesNotComeBackWithThePanel() {
+        val w = open(small).toggleList(small).open(SidePanel.FILES, small).closePanel(small)
+        assertEquals(Place.NONE, w.places(small).first)
+    }
+
+    @Test
+    fun withoutRoomBothAreLaidOverOneAtATime() {
+        val w = open(fold)
+        assertEquals(Triple(Place.NONE, true, Place.NONE), w.places(fold))
+        val list = w.select(HomeTab.Connections, fold)
+        assertEquals(Triple(Place.OVER, true, Place.NONE), list.places(fold))
+        assertEquals("picking puts it away", Place.NONE, list.show("a").places(fold).first)
+        assertEquals("so does the same entry again", Place.NONE, list.select(HomeTab.Connections, fold).places(fold).first)
+        assertEquals("the button keeps it", Place.BESIDE, list.toggleList(fold).places(fold).first)
+        assertEquals(Triple(Place.NONE, true, Place.OVER), list.open(SidePanel.FILES, fold).places(fold))
+    }
+
+    @Test
+    fun navigationTurnsTheListAndLeavesTheMiddle() {
+        val w = open(large).open(SidePanel.FILES, large).select(HomeTab.Connections, large)
+        assertEquals("b", w.screen.sessionId)
+        assertEquals(Triple(Place.BESIDE, true, Place.BESIDE), w.places(large))
+        assertEquals("connecting several hosts in a row", HomeTab.Connections, w.show("c").tab)
+    }
+
+    @Test
+    fun theSettingsPutEverythingBackWhenLeft() {
+        val w = open(small).open(SidePanel.FILES, small)
+        val settings = w.select(HomeTab.Settings, small)
+        assertEquals(Screen.Appearance, settings.screen)
+        assertEquals(Triple(Place.BESIDE, true, Place.NONE), settings.places(small))
+        val left = settings.go(Screen.About).select(HomeTab.Sessions, small)
+        assertEquals(listOf(w.work, w.side, w.list, w.tab), listOf(left.work, left.side, left.list, left.tab))
+        assertEquals(w.places(small), settings.back(small)!!.places(small))
+    }
+
+    @Test
+    fun eachSessionKeepsWhatItShows() {
+        val terminal = Screen.Terminal("b")
+        val document = Screen.FileViewer.FromPanel("host", terminal)
+        val w = open(large).go(document)
+        assertEquals("a", w.show("a").screen.sessionId)
+        assertEquals(document, w.show("a").show("b").screen)
+        assertTrue("left, it is the terminal again", w.back(large)!!.show("a").show("b").screen is Screen.Terminal)
+    }
+
+    @Test
+    fun theLastSessionTakesThePanelWithIt() {
+        val w = open(large).open(SidePanel.FILES, large)
+        val one = w.retain(listOf("a"), large)
+        assertEquals("a", one.screen.sessionId)
+        assertEquals(Place.BESIDE, one.places(large).third)
+        val none = one.retain(emptyList(), large)
+        assertEquals(Triple(Place.WHOLE, false, Place.NONE), none.places(large))
+        assertEquals(HomeTab.Connections, none.tab)
+        assertFalse(none.side.kept)
+    }
+
+    @Test
+    fun aClosedSessionLeadsBackToWhereItWasOpenedFrom() {
+        val fromHosts = Workspace().show("a").show("b").retain(listOf("a"), phone)
+        assertEquals(Screen.Home to HomeTab.Connections, fromHosts.screen to fromHosts.tab)
+        val fromSessions = open(phone).retain(listOf("a"), phone)
+        assertEquals(Screen.Home to HomeTab.Sessions, fromSessions.screen to fromSessions.tab)
+        assertEquals("none left", HomeTab.Connections, fromSessions.show("a").retain(emptyList(), phone).tab)
+    }
+
+    @Test
+    fun backGoesFromTheTopDown() {
+        val document = Screen.FileViewer.FromPanel("host", Screen.Terminal("b"))
+        var w = open(small).open(SidePanel.FILES, small).go(document).select(HomeTab.Connections, small)
+        val steps = generateSequence(w.back(small)) { it.back(small) }.map { it.places(small) to (it.screen is Screen.Terminal) }.toList()
+        assertEquals(listOf(
+            Triple(Place.NONE, true, Place.BESIDE) to false,
+            Triple(Place.NONE, true, Place.BESIDE) to true,
+            Triple(Place.BESIDE, true, Place.NONE) to true,
+        ), steps)
+        w = open(phone).open(SidePanel.FILES, phone).go(document)
+        assertEquals(
+            listOf(Place.WHOLE to true, Place.NONE to true, Place.NONE to false, Place.NONE to false),
+            generateSequence(w.back(phone)) { it.back(phone) }.map { it.places(phone).third to (it.screen is Screen.Terminal) }.toList(),
+        )
+    }
+
+    @Test
+    fun foldingLeavesTheTerminalAndUnfoldingRestoresTheRest() {
+        val w = open(large).open(SidePanel.FILES, large)
+        for (narrow in listOf(phone, room(800, 1280))) {
+            val folded = w.fit(narrow, large)
+            assertEquals(Triple(Place.NONE, true, Place.NONE), folded.places(narrow))
+            assertEquals(w, folded.fit(large, narrow))
+        }
+    }
+
+    @Test
+    fun filesOpenOnAPhoneStayInSightWhenItUnfolds() {
+        val w = open(phone).open(SidePanel.FILES, phone)
+        assertEquals(Place.WHOLE, w.places(phone).third)
+        assertEquals(Place.OVER, w.fit(fold, phone).places(fold).third)
+        assertEquals(Place.BESIDE, w.fit(large, phone).places(large).third)
+        assertEquals("closed, they do not come back", Place.NONE, w.closePanel(phone).fit(large, phone).places(large).third)
+    }
+
+    @Test
+    fun aWiderWindowShowsTheSessionThatWasLeftForTheList() {
+        val home = open(phone).back(phone)!!
+        assertEquals(Screen.Home, home.screen)
+        assertEquals("b", home.fit(large, phone).screen.sessionId)
+        assertEquals(Screen.Home, Workspace().fit(large, phone).screen)
+    }
+
+    @Test
+    fun onAPhoneOnePageShowsAtATime() {
+        assertEquals(Nav.BAR, Workspace().arrange(phone, wide = false).nav)
+        assertEquals(Nav.RAIL, Workspace().arrange(phone, wide = true).nav)
+        assertEquals(Nav.NONE, open(phone).arrange(phone, wide = false).nav)
+        assertNull(Workspace().back(phone))
+        assertEquals(HomeTab.Connections, Workspace(tab = HomeTab.Sessions).back(phone)!!.tab)
+        assertEquals("a sheet over the terminal", Triple(Place.NONE, true, Place.OVER), open(phone).open(SidePanel.TMUX, phone).places(phone))
+    }
+}

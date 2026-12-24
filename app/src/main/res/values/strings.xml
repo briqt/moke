@@ -397,7 +397,6 @@
     <string name="theme_system">Follow system</string>
     <string name="theme_light">Light</string>
     <string name="theme_dark">Dark</string>
-    <string name="menu_dynamic_color">Wallpaper colors</string>
     <string name="tag_light_scheme">Light</string>
 
     <!-- 终端软键盘模式 -->
@@ -858,4 +857,18 @@
     <string name="share_no_files">Only files and images can be shared.</string>
     <string name="terminal_engine_error">The terminal had an internal error. The session has stopped.</string>
     <string name="terminal_copy_label">Copy text</string>
+    <string name="panel_close">Close side panel</string>
+    <string name="list_close">Hide list</string>
+    <string name="list_open">Show list</string>
+    <string name="panel_forwards">Forwards</string>
+    <string name="panel_telnet">Telnet has no files, tmux sessions or port forwards.</string>
+    <string name="session_switch">Switch session</string>
+    <string name="action_more_of">More for %1$s</string>
+    <string name="menu_tone">Tone</string>
+    <string name="tone_ink">Ink</string>
+    <string name="tone_paper">Paper</string>
+    <string name="tone_bamboo">Bamboo</string>
+    <string name="tone_hills">Hills</string>
+    <string name="tone_dusk">Dusk</string>
+    <string name="tone_wallpaper">Match wallpaper</string>
 </resources>

@@ -23,12 +23,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -175,9 +172,8 @@ fun DiagnosticsScreen(
                 }
                 if (uploaderConfigured) {
                     val isUploadingThis = uploadingReportId == selected.reportId
-                    Button(
-                        onClick = {
-                            if (uploadingReportId != null) return@Button
+                    MokeButton(onClick = {
+                            if (uploadingReportId != null) return@MokeButton
                             val targetId = selected.reportId
                             uploadingReportId = targetId
                             uploadResult = null
@@ -270,8 +266,7 @@ fun DiagnosticsScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     val share = if (largeText()) Modifier.fillMaxWidth() else Modifier.weight(1f)
-                    FilledTonalButton(
-                        onClick = {
+                    MokeButton(tonal = true, onClick = {
                             try {
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 cm.setPrimaryClip(ClipData.newPlainText("moke-crash-report", prettyJson))
@@ -285,8 +280,7 @@ fun DiagnosticsScreen(
                         Spacer(Modifier.width(ButtonDefaults.IconSpacing))
                         Text(stringResource(R.string.diag_copy), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    FilledTonalButton(
-                        onClick = {
+                    MokeButton(tonal = true, onClick = {
                             try {
                                 val url = selected.toGitHubIssueUrl(overrideUploadedId = effectiveUploadedId)
                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
@@ -418,7 +412,7 @@ fun DiagnosticsScreen(
     }
 
     if (confirmClear) {
-        AlertDialog(
+        MokeDialog(
             onDismissRequest = { confirmClear = false },
             title = { Text(stringResource(R.string.diag_clear_confirm_title)) },
             text = { Text(stringResource(R.string.diag_clear_confirm_body)) },

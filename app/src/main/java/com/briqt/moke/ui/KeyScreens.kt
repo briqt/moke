@@ -22,11 +22,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
@@ -169,7 +166,6 @@ fun KeysScreen(
                     }
                     Column(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(SegmentGap),
                     ) {
                         entries.forEachIndexed { index, entry ->
                             val used = hostsUsing(entry.id)
@@ -195,7 +191,7 @@ fun KeysScreen(
                             CompositionLocalProvider(LocalRowPosition provides RowPosition(index, entries.size)) {
                                 Box {
                                     ListRow(
-                                        icon = MokeIcons.Key,
+                                        mark = { RowGlyph(MokeIcons.Key) },
                                         title = entry.name,
                                         maxLines = Int.MAX_VALUE,
                                         subtitle = subtitle.takeIf { it.isNotEmpty() },
@@ -235,7 +231,7 @@ fun KeysScreen(
                                                 onOpen(entry)
                                             },
                                         )
-                                        HorizontalDivider()
+                                        MenuGap()
                                         DropdownMenuItem(
                                             text = { Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error) },
                                             leadingIcon = { Icon(MokeIcons.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp)) },
@@ -299,14 +295,12 @@ private fun KeysEmpty(padding: PaddingValues, onAdd: (KeyCreateMode) -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
-            Button(
-                onClick = { onAdd(KeyCreateMode.GENERATE) },
+            MokeButton(onClick = { onAdd(KeyCreateMode.GENERATE) },
                 modifier = Modifier.padding(top = 8.dp).sizeIn(minHeight = 48.dp),
             ) {
                 Text(stringResource(R.string.key_action_generate))
             }
-            FilledTonalButton(
-                onClick = { onAdd(KeyCreateMode.IMPORT) },
+            MokeButton(tonal = true, onClick = { onAdd(KeyCreateMode.IMPORT) },
                 modifier = Modifier.sizeIn(minHeight = 48.dp),
             ) {
                 Text(stringResource(R.string.key_action_import))
@@ -758,8 +752,7 @@ fun KeyEditScreen(
                 }
                 KeyCreateMode.IMPORT -> {
                     Row {
-                        FilledTonalButton(
-                            onClick = { filePicker.launch(arrayOf("*/*")) },
+                        MokeButton(tonal = true, onClick = { filePicker.launch(arrayOf("*/*")) },
                             enabled = !submitting,
                             modifier = Modifier.sizeIn(minHeight = 44.dp),
                         ) {
@@ -891,8 +884,7 @@ private fun KeyMetadataSummary(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                FilledTonalButton(
-                    onClick = onCopyPublic,
+                MokeButton(tonal = true, onClick = onCopyPublic,
                     enabled = enabled,
                     modifier = Modifier.sizeIn(minHeight = 44.dp),
                 ) {

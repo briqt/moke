@@ -87,6 +87,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
@@ -245,8 +247,8 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
      * **全局终端调色板只在这里注入**（含启动首值），避免两处各写一遍打架。
      */
     val effectiveSchemeId: StateFlow<String> =
-        combine(settings.colorSchemeId, settings.lightColorSchemeId, settings.schemeFollowsTheme, _appIsDark) { dark, light, follows, isDark ->
-            if (follows && !isDark) light else dark
+        combine(settings.colorSchemeId, settings.lightColorSchemeId, settings.schemeFollowsTheme, _appIsDark, settings.tone) { dark, light, follows, isDark, tone ->
+            TerminalThemes.inTone(if (follows && !isDark) light else dark, tone)
         }
             .onEach { id -> TerminalThemes.byId(id).applyToTerminal() }
             .stateIn(viewModelScope, SharingStarted.Eagerly, TerminalThemes.DEFAULT_ID)
@@ -282,8 +284,10 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     /** 应用明暗主题 / 动态取色 / 键盘模式 / 关闭会话二次确认。 */
     val themeMode: StateFlow<ThemeMode> = settings.themeMode
         .stateIn(viewModelScope, SharingStarted.Eagerly, ThemeMode.SYSTEM)
-    val dynamicColor: StateFlow<Boolean> = settings.dynamicColor
-        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    val tone: StateFlow<String> = settings.tone
+        .stateIn(viewModelScope, SharingStarted.Eagerly, com.briqt.moke.ui.theme.Tone.INK.id)
+    val listKept: StateFlow<Boolean> = settings.listKept
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
     val keyboardMode: StateFlow<KeyboardMode> = settings.keyboardMode
         .stateIn(viewModelScope, SharingStarted.Eagerly, KeyboardMode.SECURE)
     val tmuxScrollSetup: StateFlow<Boolean> = settings.tmuxScrollSetup
@@ -715,7 +719,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         if (route is Route.Ok) application.connectCheck(hostId, route).failure(hostId) else RouteUnavailable(hostId, route)
 
     /** 旧列表连同还没回答的覆盖确认一起结束。 */
-    private fun keyCleared(id: String) { if (filesController.keyCleared(id)) invalidateUploadSelection() }
+    private fun keyCleared(id: String) = places.value.values.forEach { it.keyCleared(id) }
 
     /** 该主机已记录的指纹（null=还没记录）。 */
     fun savedFingerprint(host: HostSummary): String? =
@@ -937,18 +941,23 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- 文件（SFTP） ----------
 
-    // A page left open when this model goes still gives its root and quota back.
-    private val filesController = FilesController(app, viewModelScope) { _networkNotice.value = str(R.string.files_listing_elsewhere) }.also { files ->
-        addCloseable { files.close() }
-        viewModelScope.launch { application.kernelHost.networkCuts.collect { it?.let(files::cut) } }
-    }
-    val filesState: StateFlow<FilesUiState> = filesController.state
-    val fileViewerState: StateFlow<FileViewerUiState> = filesController.viewerState
-    /** 当前文件页经过的网络。还没连接过的文件页内核不知道，确认提示要另外算上它。 */
-    val filePageNetwork: StateFlow<String?> = filesController.activeNetwork
+    private val places = MutableStateFlow<Map<FilesPlace, FilesModel>>(emptyMap())
 
-    /** The listing is there, but the connection it came over is not. */
-    val filesPaused: Boolean get() = filesController.isPaused
+    /** The files of [place]; asked for the first time, nothing is open there. */
+    fun files(place: FilesPlace): FilesModel = places.value[place]
+        ?: FilesModel(application, viewModelScope, sessions) { _networkNotice.value = it }.also { made -> places.update { it + (place to made) } }
+
+    /** Ends what is open at [place]. */
+    fun closeFiles(place: FilesPlace) {
+        places.value[place]?.close()
+        places.update { it - place }
+    }
+
+    /** 各文件页经过的网络。还没连接过的文件页内核不知道，确认提示要另外算上它们。 */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val filePageNetworks: StateFlow<Set<String>> = places.flatMapLatest { all ->
+        if (all.isEmpty()) flowOf(emptySet()) else combine(all.values.map { it.network }) { it.filterNotNull().toSet() }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
     val downloadTreeUri: StateFlow<String> = settings.downloadTreeUri
         .stateIn(viewModelScope, SharingStarted.Eagerly, "")
@@ -956,28 +965,6 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
     val filesSort: StateFlow<FilesSort> = settings.filesSort
         .stateIn(viewModelScope, SharingStarted.Eagerly, FilesSort.NAME)
-
-    /** 打开文件页；[from] 非空时尝试以该会话当前目录为起点。 */
-    fun openFiles(host: HostSummary, from: TermSession? = null) = openFilePage(host, from, false)
-
-    private var openingFiles: kotlinx.coroutines.Job? = null
-
-    private fun openFilePage(host: HostSummary, from: TermSession?, selectRecent: Boolean) {
-        if (host.isTelnet) return
-        closeFiles()
-        openingFiles = viewModelScope.launch {
-            val saved = application.fileRoute(host.id)
-            currentCoroutineContext().ensureActive()
-            val route = saved.route
-            val ok = route as? Route.Ok
-            val source = if (selectRecent && ok != null) {
-                val stamp = com.briqt.moke.data.TmuxTargetStamp.of(ok.host, ok.jump, ok.network)
-                selectHostCwdSession(sessions.sessions.value, stamp, saved.epoch)
-            } else from
-            filesController.open(ok?.host ?: host, ok?.jump, ok?.network, source, route.refusalText(getApplication()),
-                route.recovery, saved.epoch, saved.root)
-        }
-    }
 
     internal fun canPreviewPath(ts: TermSession): Boolean = sessions.previewRoute(ts, routeOf(ts.host.id)) != null
 
@@ -1015,238 +1002,11 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         return tmuxTargetLabel("SFTP", route.host.username, route.host.host, route.host.port, via)
     }
 
-    internal suspend fun openTerminalPreview(
-        ts: TermSession, path: String, retry: Boolean = false, stillVisible: () -> Boolean,
-    ): Boolean {
-        if (!path.startsWith('/') || path.startsWith("//")) return false
-        // A path is opened where it was seen, whoever is at the address by now.
-        val server = ts.transport.server() ?: return false
-        val saved = application.fileRoute(ts.host.id)
-        val route = sessions.previewRoute(ts, saved.route, saved.epoch) ?: return false
-        if (!stillVisible() || route.network != null && ts.fileBinding != saved.root) return false
-        if (retry) {
-            val viewer = fileViewerState.value
-            if (!viewer.active || viewer.path != path || viewer.loading || viewer.saving ||
-                filesController.terminalPreviewSessionId != ts.id) return false
-            filesController.resume(route.host, route.jump, route.network, networkEpoch = saved.epoch, binding = saved.root)
-            filesController.retryViewer()
-        } else {
-            invalidateUploadSelection()
-            openingFiles?.cancel()
-            filesController.openTerminalViewer(ts, route, path, server)
-        }
-        return true
-    }
-
-    /** 从连接列表打开文件页：自动从同目标存活会话选取最近活动目录提示，不绑定终端回写入口。 */
-    fun openHostFiles(host: HostSummary) = openFilePage(host, null, true)
-
-    private fun invalidateUploadSelection() {
-        pendingUploadTarget = null
-        _uploadConflict.value = null
-    }
-    fun closeFiles() {
-        openingFiles?.cancel()
-        openingFiles = null
-        invalidateUploadSelection()
-        filesController.close()
-    }
-    suspend fun filesPauseForRecovery(networkId: String? = null): Boolean {
-        invalidateUploadSelection()
-        openingFiles?.cancel()
-        val ready = filesController.pauseForRecovery(networkId = networkId)
-        if (!ready) _networkNotice.value = str(R.string.files_recovery_pending)
-        return ready
-    }
-    fun filesNavigate(path: String, origin: FileOrigin?) { invalidateUploadSelection(); filesController.navigate(path, origin) }
-    fun filesRefresh() { invalidateUploadSelection(); refreshFiles(auto = false) }
-
-    private fun refreshFiles(auto: Boolean) = viewModelScope.launch {
-        val before = filesState.value
-        val host = before.host ?: return@launch
-        if (auto && !filesController.canAutoRefresh) return@launch
-        val target = if (auto) filesController.captureUploadTarget(before.path, before.origin) else null
-        val saved = application.fileRoute(host.id)
-        val route = saved.route
-        if (filesState.value !== before) return@launch
-        if (auto && (target == null || route !is Route.Ok || !target.destination.matches(route))) return@launch
-        val ok = route as? Route.Ok
-        val epoch = saved.epoch
-        filesController.retry(ok?.host ?: host, ok?.jump, ok?.network, route.refusalText(getApplication()), route.recovery, epoch, saved.root)
-    }
-
-    suspend fun filesResumeForRecovery(hostId: String, forDocument: Boolean = false): Boolean {
-        if (filesController.terminalPreviewSessionId != null) return false
-        val before = filesState.value
-        val host = before.host?.takeIf { it.id == hostId } ?: return false
-        val saved = application.fileRoute(hostId)
-        val route = saved.route
-        currentCoroutineContext().ensureActive()
-        if (filesState.value !== before) return false
-        val ok = route as? Route.Ok
-        val epoch = saved.epoch
-        filesController.resume(ok?.host ?: host, ok?.jump, ok?.network, route.refusalText(getApplication()), route.recovery, epoch, saved.root, forDocument)
-        return true
-    }
-
-    suspend fun filesGoto(path: String, origin: FileOrigin?): Boolean { invalidateUploadSelection(); return filesController.goto(path, origin) }
-    suspend fun filesMkdir(name: String, origin: FileOrigin?): Boolean { invalidateUploadSelection(); return filesController.mkdir(name, origin) }
-    suspend fun filesCreateFile(name: String, origin: FileOrigin?): Boolean {
-        invalidateUploadSelection()
-        return filesController.createFile(name, origin)
-    }
-    suspend fun filesRename(entry: com.briqt.moke.terminal.sftp.RemoteEntry, newName: String): Boolean {
-        invalidateUploadSelection()
-        return filesController.rename(entry, newName)
-    }
-    suspend fun filesDelete(entry: com.briqt.moke.terminal.sftp.RemoteEntry): Boolean {
-        invalidateUploadSelection()
-        return filesController.delete(entry)
-    }
-    fun openFileViewer(entry: com.briqt.moke.terminal.sftp.RemoteEntry) {
-        invalidateUploadSelection()
-        filesController.openViewer(entry)
-    }
-    fun closeFileViewer() = filesController.closeViewer()
-    suspend fun retryFileViewer(hostId: String) {
-        val viewer = fileViewerState.value
-        if (!viewer.active || viewer.loading || viewer.saving || filesController.terminalPreviewSessionId != null) return
-        if (filesResumeForRecovery(hostId, forDocument = filesController.documentHasServer) && fileViewerState.value === viewer) filesController.retryViewer()
-    }
-
-    fun refreshFileViewer() = filesController.refreshViewer()
-    fun continueFileViewerPreview() = filesController.continueLargePreview()
-    fun cancelFileViewerLargePreview(): Boolean = filesController.cancelLargePreview()
-    fun loadFileViewerTail() = filesController.loadViewerTail()
-    fun setFileViewerDocMode(mode: DocViewMode) = filesController.setViewerDocMode(mode)
-    fun fileViewerSavedShown(savedCount: Int) = filesController.viewerSavedShown(savedCount)
-    fun fileViewerEditorLost() = filesController.viewerEditorLost()
-    fun toggleFileViewerWrap() = filesController.toggleViewerWrap()
-    fun updateFileViewerEditorState(savedCount: Int, dirty: Boolean, canUndo: Boolean, canRedo: Boolean) =
-        filesController.updateViewerEditorState(savedCount, dirty, canUndo, canRedo)
-    fun saveFileViewerText(content: String) = filesController.saveViewerText(content)
-    fun confirmFileViewerConflictOverwrite(requestId: Long) = filesController.confirmViewerConflictOverwrite(requestId)
-    fun dismissFileViewerConflict(requestId: Long) = filesController.dismissViewerConflict(requestId)
-    fun clearFileViewerSaveError() = filesController.clearViewerSaveError()
-    fun fileViewerRecoveryClosed() = filesController.viewerRecoveryClosed()
-    suspend fun downloadFileForExternalApp(remotePath: String, fileName: String, origin: FileOrigin?): java.io.File? =
-        filesController.downloadForExternalApp(remotePath, fileName, origin)
-    fun filesClearError() = filesController.clearError()
     fun setFilesSort(s: FilesSort) = viewModelScope.launch { settings.setFilesSort(s) }
     fun setFilesShowHidden(on: Boolean) = viewModelScope.launch { settings.setFilesShowHidden(on) }
 
     /** 记住下载目录（已在 UI 侧取得持久化读写授权）。 */
     fun setDownloadTree(uri: String) = viewModelScope.launch { settings.setDownloadTreeUri(uri) }
-
-    /** 待确认覆盖的上传（非空=显示确认弹窗）。 */
-    private val _uploadConflict = MutableStateFlow<UploadConflict?>(null)
-    val uploadConflict: StateFlow<UploadConflict?> = _uploadConflict.asStateFlow()
-
-    private var pendingUploadTarget: UploadTarget? = null
-
-    /** Capture before the document picker: its result cannot choose a different page or directory. */
-    fun prepareUpload(directory: String, origin: FileOrigin?): Boolean {
-        _uploadConflict.value = null
-        pendingUploadTarget = filesController.captureUploadTarget(directory, origin)
-        return pendingUploadTarget != null
-    }
-
-    fun uploadHere(uris: List<android.net.Uri>) {
-        val target = pendingUploadTarget
-        pendingUploadTarget = null
-        if (uris.isEmpty() || target == null) return
-        viewModelScope.launch {
-            val names = withContext(Dispatchers.IO) { uris.map { displayNameOfUri(it) } }
-            if (!filesController.isUploadTargetCurrent(target)) {
-                _networkNotice.value = str(R.string.files_upload_location_changed)
-                return@launch
-            }
-            if (names.distinct().size != names.size) {
-                _networkNotice.value = str(R.string.files_upload_duplicate_name)
-                return@launch
-            }
-            val inspection = filesController.inspectUpload(target, names) ?: return@launch
-            if (inspection.clashes.isEmpty()) startUpload(uris, inspection, confirmed = false)
-            else _uploadConflict.value = UploadConflict(uris, inspection.clashes, inspection)
-        }
-    }
-
-    fun confirmUploadOverwrite(pending: UploadConflict) {
-        if (!_uploadConflict.compareAndSet(pending, null)) return
-        val inspection = pending.inspection ?: return
-        viewModelScope.launch { startUpload(pending.uris, inspection, confirmed = true) }
-    }
-
-    fun dismissUploadConflict(pending: UploadConflict) { _uploadConflict.compareAndSet(pending, null) }
-
-    private suspend fun startUpload(uris: List<android.net.Uri>, inspection: UploadInspection, confirmed: Boolean) {
-        val target = inspection.target
-        val saved = sessions.storedRouteOf(target.hostId)
-        val route = saved.route
-        if (route is Route.InvalidNetwork) {
-            if (filesState.value.host?.id == target.hostId) refreshFiles(auto = false)
-            return
-        }
-        if (!filesController.isUploadTargetCurrent(target) || route !is Route.Ok || !target.destination.matches(route)) {
-            _networkNotice.value = str(R.string.files_upload_location_changed)
-            return
-        }
-        val added = transfers.enqueueUpload(
-            route.host, uris, target.place, names = inspection.names, destination = target.destination, server = target.origin.server,
-            confirmed = if (confirmed) inspection.confirmedTargets else emptyMap(), folder = target.folder,
-            current = { filesController.isUploadTargetCurrent(target) },
-        )
-        handleEnqueue(target.hostId, added)
-    }
-
-    private fun handleEnqueue(hostId: String, result: EnqueueResult) {
-        when (result) {
-            EnqueueResult.Added -> Unit
-            EnqueueResult.InvalidNames -> _networkNotice.value = str(R.string.files_upload_name_invalid)
-            EnqueueResult.TargetChanged -> _networkNotice.value = str(R.string.files_upload_location_changed)
-            is EnqueueResult.Refused -> {
-                if (filesState.value.host?.id == hostId) refreshFiles(auto = false)
-            }
-        }
-    }
-
-    /** SAF URI 的显示名（拿不到就退回最后一段路径，与传输层同一口径）。 */
-    private fun displayNameOfUri(uri: android.net.Uri): String {
-        val ctx = getApplication<Application>()
-        val fromCursor = runCatching {
-            ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null }
-        }.getOrNull()
-        return fromCursor ?: uri.lastPathSegment?.substringAfterLast('/') ?: "file"
-    }
-
-    /**
-     * The file whose [content] was on show, from the server that was read from. The viewer may show something newer by now,
-     * so nothing of this is looked up there.
-     */
-    fun downloadViewed(content: com.briqt.moke.terminal.sftp.RemoteFileContent, treeUri: android.net.Uri?) {
-        val file = content.snapshot
-        download(com.briqt.moke.terminal.sftp.RemoteEntry(
-            name = file.name, path = file.path, isDir = false, isLink = file.isSymlink, size = file.size, mtime = file.mtime,
-            permissions = file.permissions, origin = content.origin,
-        ), treeUri)
-    }
-
-    /** [treeUri] 为 null=用默认落点（下载/Moke Terminal）。 */
-    fun download(entry: com.briqt.moke.terminal.sftp.RemoteEntry, treeUri: android.net.Uri?) {
-        val host = filesState.value.host ?: return
-        val destination = filesController.captureDownloadTarget(entry.origin?.target) ?: return
-        viewModelScope.launch {
-            val result = transfers.enqueueDownload(host, entry, treeUri, destination)
-            when {
-                result == EnqueueResult.TargetChanged -> _networkNotice.value = str(R.string.route_changed)
-                // The listing under an open document is not where to say it.
-                result is EnqueueResult.Refused && fileViewerState.value.active ->
-                    _networkNotice.value = result.route.refusalText(getApplication())
-                else -> handleEnqueue(host.id, result)
-            }
-        }
-    }
 
     fun resumeTransfer(id: String, restartId: Long?) {
         viewModelScope.launch { transfers.retry(id, restartId) }
@@ -1299,7 +1059,8 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setThemeMode(m: ThemeMode) = viewModelScope.launch { settings.setThemeMode(m) }
 
-    fun setDynamicColor(on: Boolean) = viewModelScope.launch { settings.setDynamicColor(on) }
+    fun setTone(id: String) = viewModelScope.launch { settings.setTone(id) }
+    fun setListKept(kept: Boolean) = viewModelScope.launch { settings.setListKept(kept) }
 
     fun setKeyboardMode(m: KeyboardMode) = viewModelScope.launch { settings.setKeyboardMode(m) }
 
@@ -1373,22 +1134,21 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         if (fallbackFontId.value == id) settings.setFallbackFont("")
     }
 
-    // 放在类末尾：init 里要用到上面声明的 settings / appVersion / filesController，Kotlin 按声明顺序初始化，提前放会 NPE。
+    // 放在类末尾：init 里要用到上面声明的 settings / appVersion / places，Kotlin 按声明顺序初始化，提前放会 NPE。
     init {
         application.kernelHost.networkActions.register(viewModelScope) { id ->
             networks.value.firstOrNull { it.id == id }?.let {
                 _networkNotice.value = str(R.string.network_logout_offline, it.name)
             }
         }
-        transfers.uploadCompletions.onEach { (hostId, dir) ->
-            val state = filesState.value
-            // The files went to the listed directory itself, which may be shown by a path through a link.
-            val shown = state.path == dir || state.origin?.directory?.own == dir
-            if ((hostId.isEmpty() || state.host?.id == hostId && shown) && filesController.canAutoRefresh &&
-                pendingUploadTarget == null && _uploadConflict.value == null) refreshFiles(auto = true)
-        }.launchIn(viewModelScope)
+        // A page left open when this model goes still gives its root and quota back.
+        addCloseable { places.value.values.forEach { it.close() } }
+        viewModelScope.launch { application.kernelHost.networkCuts.collect { cuts -> cuts?.let { places.value.values.forEach { files -> files.cut(it) } } } }
+        transfers.uploadCompletions.onEach { (hostId, dir) -> places.value.values.forEach { it.uploaded(hostId, dir) } }.launchIn(viewModelScope)
         sessions.sessions.onEach { current ->
             val ids = current.map { it.id }.toSet()
+            places.value.keys.filter { it is FilesPlace.OfSession && it.sessionId !in ids || it is FilesPlace.FromTerminal && it.sessionId !in ids }
+                .forEach(::closeFiles)
             sheetEndJobs.keys.filterNot { it in ids }.forEach { sheetEndJobs.remove(it)?.cancel() }
             tmuxSheets.retainSources(current.map { it.scopeKey }.toSet())
             for (ts in current) {

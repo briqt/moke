@@ -65,3 +65,9 @@ fun openReadOnlyExternalFile(context: Context, localFile: File, displayName: Str
         Toast.makeText(context, context.getString(R.string.files_open_external_failed), Toast.LENGTH_SHORT).show()
     }
 }
+
+fun copyToClipboard(context: Context, text: String) {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Moke Terminal", text))
+    android.widget.Toast.makeText(context, context.getString(R.string.link_copied), android.widget.Toast.LENGTH_SHORT).show()
+}

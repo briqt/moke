@@ -8,8 +8,8 @@ import androidx.compose.ui.unit.dp
  * 收敛成一套有语义的档位，让同类元素同档。数值本身仍可调，但只改这一处。
  */
 object MokeShapes {
-    /** 附加键键帽：刻意近乎平直，贴合终端观感。 */
-    val keycap = RoundedCornerShape(3.dp)
+    /** 附加键键帽。 */
+    val keycap = RoundedCornerShape(8.dp)
 
     /** 全键盘面板：浮在终端之上的一块面，只圆上边两角（下边贴着常驻附加键行）。 */
     val keyPanel = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)
@@ -23,9 +23,12 @@ object MokeShapes {
     /** 可点的轻量面：标题栏下拉胶囊、分组头、弹窗选项行。 */
     val control = RoundedCornerShape(8.dp)
 
-    /** 卡片、分段列表一组的外沿、预览框（Android 16 系统设置的分组圆角）。 */
-    val cardRadius = 16.dp
+    /** 卡片、分段列表一组的外沿、预览框。 */
+    val cardRadius = 12.dp
     val card = RoundedCornerShape(cardRadius)
+
+    /** 按钮、分段选择的外沿。 */
+    val button = RoundedCornerShape(10.dp)
 
     /** 朱砂小印（角标、更新提示）：实心方块，圆角很小，与启动图标的印同形。 */
     val seal = RoundedCornerShape(2.dp)

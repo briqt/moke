@@ -54,6 +54,9 @@ import com.briqt.moke.terminal.TermColorScheme
 import com.briqt.moke.terminal.TerminalController
 import com.briqt.moke.terminal.TerminalThemes
 import com.briqt.moke.ui.theme.MokeDimens
+import com.briqt.moke.ui.theme.Tone
+import com.briqt.moke.ui.theme.hasWallpaperColors
+import androidx.compose.foundation.layout.PaddingValues
 import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeShapes
 import com.termux.view.TerminalView
@@ -64,9 +67,10 @@ private fun hex(s: String): Color = Color(android.graphics.Color.parseColor(s))
 @Composable
 fun AppearanceScreen(
     themeMode: com.briqt.moke.data.ThemeMode,
-    dynamicColor: Boolean,
+    /** A [Tone]'s id, or [Tone.WALLPAPER]. */
+    tone: String,
     onThemeMode: (com.briqt.moke.data.ThemeMode) -> Unit,
-    onDynamicColor: (Boolean) -> Unit,
+    onTone: (String) -> Unit,
     schemeId: String,
     lightSchemeId: String,
     schemeFollowsTheme: Boolean,
@@ -135,7 +139,7 @@ fun AppearanceScreen(
     val schemeOptions = TerminalThemes.all.map { s ->
         DropdownOption(
             id = s.id,
-            title = if (s.id == TerminalThemes.DEFAULT_ID) defaultSchemeTitle else s.name,
+            title = if (s.id == TerminalThemes.DEFAULT_ID || s.id == TerminalThemes.DEFAULT_LIGHT_ID) defaultSchemeTitle else s.name,
             tags = if (!s.isDark) listOf(BadgeSpec(tagLight, cSecondary)) else emptyList(),
             leading = { SchemeSwatches(s) },
         )
@@ -195,14 +199,16 @@ fun AppearanceScreen(
             )
         },
     ) { padding ->
-        val windowSpec = rememberWindowAdaptiveSpec()
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+        val beside = maxWidth >= 720.dp && maxHeight >= 360.dp
         // 控制区分组：字体 → 排版 → 配色 → 光标。恢复默认收进顶栏 ⋮。
         // 用 bodyMedium 收敛正文/输入框字号，与外层列表页一致（进设置页不再明显变大）；间距/内边距也向列表页看齐。
         val controls: @Composable (Modifier) -> Unit = { controlsModifier ->
             CompositionLocalProvider(LocalTextStyle provides MaterialTheme.typography.bodyMedium) {
                 CenteredScrollColumn(
                     modifier = controlsModifier,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(0.dp),
+                    innerPadding = PaddingValues(start = RowSide, end = RowSide, bottom = 24.dp),
                 ) {
                 // 「界面」= 应用自身的明暗与取色；与下方「配色」（终端调色板）分成两个分区，避免混淆。
                 SectionHeader(stringResource(R.string.section_ui))
@@ -217,14 +223,14 @@ fun AppearanceScreen(
                         selectedId = themeMode.name,
                         onSelect = { onThemeMode(com.briqt.moke.data.ThemeMode.valueOf(it)) },
                     )
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                        SwitchRow(
-                            icon = MokeIcons.Colorize,
-                            title = stringResource(R.string.menu_dynamic_color),
-                            checked = dynamicColor,
-                            onCheckedChange = onDynamicColor,
-                        )
-                    }
+                    DropdownSettingRow(
+                        icon = MokeIcons.Colorize,
+                        title = stringResource(R.string.menu_tone),
+                        options = Tone.entries.map { t -> DropdownOption(t.id, stringResource(toneLabel(t)), leading = { ToneSample(t.sample) }) } +
+                            if (hasWallpaperColors) listOf(DropdownOption(Tone.WALLPAPER, stringResource(R.string.tone_wallpaper), leading = { RowGlyph(MokeIcons.Image) })) else emptyList(),
+                        selectedId = if (tone == Tone.WALLPAPER && hasWallpaperColors) tone else Tone.of(tone).id,
+                        onSelect = onTone,
+                    )
                 }
 
                 SectionHeader(stringResource(R.string.section_font))
@@ -339,7 +345,7 @@ fun AppearanceScreen(
         }
         }
 
-        if (windowSpec.twoPaneAppearance) {
+        if (beside) {
             Box(
                 modifier = Modifier.fillMaxSize().padding(padding),
                 contentAlignment = Alignment.TopCenter,
@@ -395,7 +401,21 @@ fun AppearanceScreen(
                 controls(Modifier.weight(1f))
             }
         }
+        }
     }
+}
+
+private fun toneLabel(tone: Tone): Int = when (tone) {
+    Tone.INK -> R.string.tone_ink
+    Tone.PAPER -> R.string.tone_paper
+    Tone.BAMBOO -> R.string.tone_bamboo
+    Tone.HILLS -> R.string.tone_hills
+    Tone.DUSK -> R.string.tone_dusk
+}
+
+@Composable
+private fun ToneSample(color: Color) {
+    Box(Modifier.size(20.dp).background(color, androidx.compose.foundation.shape.CircleShape))
 }
 
 /** 配色前导：5 个小色块（背景 / 红 / 绿 / 蓝 / 前景）。 */

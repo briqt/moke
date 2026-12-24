@@ -46,7 +46,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val vm: MokeViewModel = viewModel()
             val themeMode by vm.themeMode.collectAsState()
-            val dynamicColor by vm.dynamicColor.collectAsState()
+            val tone by vm.tone.collectAsState()
             val systemDark = isSystemInDarkTheme()
             val dark = when (themeMode) {
                 ThemeMode.SYSTEM -> systemDark
@@ -73,7 +73,7 @@ class MainActivity : ComponentActivity() {
                     ).reset()
                 }
             }
-            MokeTheme(darkTheme = dark, dynamicColor = dynamicColor) {
+            MokeTheme(darkTheme = dark, tone = tone) {
                 MokeApp(vm)
             }
         }

@@ -1,5 +1,7 @@
 package com.briqt.moke.ui
 
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,13 +16,11 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.input.ImeAction
 import kotlinx.coroutines.CancellationException
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -57,6 +57,9 @@ import kotlinx.coroutines.withContext
 @Composable
 fun ForwardPanel(
     forwards: PortForwards,
+    hostLabel: String,
+    /** Without it the list fills the side of the window, which names it already. */
+    sheet: Boolean,
     onOpen: (String) -> Unit,
     onCopy: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -76,26 +79,8 @@ fun ForwardPanel(
         }
     }
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
-        Column(modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, bottom = 24.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    stringResource(R.string.fwd_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f).semantics { heading() },
-                )
-                TextButton(onClick = { adding = true }) {
-                    Icon(MokeIcons.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Text("  " + stringResource(R.string.fwd_add))
-                }
-            }
-            HorizontalDivider()
-            LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f, fill = false)) {
+    val list: @Composable (Modifier) -> Unit = { modifier ->
+        LazyColumn(modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 20.dp)) {
                 if (entries.isEmpty() && pending.isEmpty()) {
                     item("empty") {
                         Text(
@@ -126,8 +111,20 @@ fun ForwardPanel(
                         onStop = { scope.launch(Dispatchers.IO) { forwards.stop(e.target) } },
                     )
                 }
-            }
         }
+    }
+    val add: @Composable () -> Unit = { PanelFoot { PanelAction(MokeIcons.Add, stringResource(R.string.fwd_add)) { adding = true } } }
+    if (sheet) MokeSheet(onDismissRequest = onDismiss) {
+        Text(
+            stringResource(R.string.fwd_title), style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.padding(start = 20.dp, top = 8.dp, bottom = 8.dp).semantics { heading() },
+        )
+        list(Modifier.weight(1f, fill = false))
+        add()
+    } else Column(Modifier.fillMaxSize()) {
+        PanelLine(hostLabel)
+        list(Modifier.weight(1f))
+        add()
     }
 
     if (adding) {
@@ -217,7 +214,7 @@ private fun AddForwardDialog(onConfirm: suspend (Int, Int?) -> Boolean, elsewher
             } finally { submitting = false }
         }
     }
-    AlertDialog(
+    MokeDialog(
         onDismissRequest = { if (!submitting) onDismiss() },
         title = { Text(stringResource(R.string.fwd_add_title)) },
         text = {

@@ -16,12 +16,10 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -140,12 +138,9 @@ internal fun AttachmentSheet(
     titleRes: Int = R.string.share_target_label,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    ModalBottomSheet(
+    MokeSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        sheetMaxWidth = MokeDimens.contentMaxWidth,
     ) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp),
@@ -223,7 +218,7 @@ internal fun ShareTargetSheet(
         if (targets.isEmpty()) {
             error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
             Text(stringResource(R.string.share_no_session))
-            Button(onClick = onConnect, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.share_connect)) }
+            MokeButton(onClick = onConnect, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.share_connect)) }
         } else {
             val list = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
             SettingsGroup(if (single) list else list.selectableGroup()) {
@@ -237,11 +232,11 @@ internal fun ShareTargetSheet(
                 }
             }
             error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
-            Button(
+            MokeButton(
                 enabled = selected != null && !submitting,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
-                    if (selected == null || submitting || !isCurrent()) return@Button
+                    if (selected == null || submitting || !isCurrent()) return@MokeButton
                     submitting = true
                     scope.launch {
                         try {

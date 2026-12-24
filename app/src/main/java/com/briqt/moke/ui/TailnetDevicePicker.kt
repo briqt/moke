@@ -18,7 +18,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -100,7 +99,7 @@ internal fun TailnetDevicePicker(
         val shown = list.layoutInfo.visibleItemsInfo.any { it.key == "state" && it.offset + it.size <= list.layoutInfo.viewportEndOffset }
         if (!shown) list.scrollToItem(2)
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    MokeSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         // All of it scrolls: with large text or a keyboard there may be no room for anything fixed above the devices.
         LazyColumn(
             modifier = Modifier.fillMaxWidth().imePadding().heightIn(max = (LocalConfiguration.current.screenHeightDp * .82f).dp)

@@ -1,5 +1,8 @@
 package com.briqt.moke.ui
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.background
+import androidx.compose.ui.unit.Dp
 import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
@@ -32,8 +35,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -320,12 +321,26 @@ internal fun panelSections(config: ExtraKeyConfig): List<KeySection> {
     ) + baseSections
 }
 
+/** From this width the keys keep their size and stand at both edges, where the thumbs are, like a tablet's keyboard. */
+private const val SPLIT_FROM = 720
+private const val SPLIT_KEY = 76
+
+/** One row takes the place of all, the first keys of each row side by side, if they stay wide enough to hit. */
+internal fun oneRow(rows: List<List<ExtraKey>>, widthDp: Float): List<List<ExtraKey>> {
+    val columns = rows.maxOfOrNull { it.size } ?: return rows
+    if (rows.sumOf { it.size } * 44 > widthDp) return rows
+    return listOf((0 until columns).flatMap { column -> rows.mapNotNull { it.getOrNull(column) } })
+}
+
 @Composable
 fun ExtraKeys(
     rows: List<List<ExtraKey>>,
     mods: Modifiers,
     panelOpen: Boolean = false,
     keyHeight: ExtraKeyHeight = ExtraKeyHeight.STANDARD,
+    ground: Color = MaterialTheme.colorScheme.surface,
+    /** On a phone on its side. */
+    low: Boolean = false,
     onKey: (KeyId) -> Unit,
     onSecondaryKey: ((KeyId) -> Unit)? = null,
     onToggleMod: (ModKind) -> Unit,
@@ -333,21 +348,24 @@ fun ExtraKeys(
     onAction: (String) -> Unit,
     onSecondaryAction: ((String) -> Unit)? = null,
 ) {
-    Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
-        CenteredItem(
-            maxWidth = MokeDimens.terminalControlsMaxWidth,
-            modifier = Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
-        ) {
+    Surface(color = ground, modifier = Modifier.fillMaxWidth()) {
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))) {
+            val width = maxWidth.value
+            val shown = if (low) oneRow(rows, width - 16) else rows
+            val split = !low && width >= SPLIT_FROM && (rows.maxOfOrNull { it.size } ?: 0) * (SPLIT_KEY + 8) + 24 <= width
+            val gap = if (split) 8.dp else 5.dp
             Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 5.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = if (split) 12.dp else 5.dp, vertical = if (split) 8.dp else 5.dp),
+                verticalArrangement = Arrangement.spacedBy(gap),
             ) {
-                rows.forEach { row ->
+                shown.forEach { row ->
                     KeyRow(
                         row = row,
                         mods = mods,
                         panelOpen = panelOpen,
-                        keyHeight = keyHeight,
+                        keyHeight = if (split && keyHeight == ExtraKeyHeight.STANDARD) ExtraKeyHeight.COMFORTABLE else keyHeight,
+                        gap = gap,
+                        split = split,
                         onKey = onKey,
                         onSecondaryKey = onSecondaryKey,
                         onToggleMod = onToggleMod,
@@ -374,10 +392,14 @@ private fun KeyRow(
     onAction: (String) -> Unit,
     onSecondaryAction: ((String) -> Unit)? = null,
     slots: Int = 0,
+    gap: Dp = 4.dp,
+    /** Two keys at the start and the others at the end, all of one size. */
+    split: Boolean = false,
 ) {
-    val denseColumns = maxOf(row.size, slots) >= 8
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        row.forEach { key ->
+    val denseColumns = !split && maxOf(row.size, slots) >= 8
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+        row.forEachIndexed { index, key ->
+            if (split && index == 2) Spacer(Modifier.weight(1f))
             val state = if (key is ExtraKey.Mod) mods.state(key.kind) else ModState.Off
             val isComposer = key is ExtraKey.Action && key.id == ACTION_COMPOSER
             val isPanel = key is ExtraKey.Action && key.id == ACTION_PANEL
@@ -453,7 +475,7 @@ private fun KeyRow(
                 secondaryLabel = secLabel,
                 secondaryHint = secHint,
                 secondaryIcon = secIcon,
-                modifier = Modifier.weight(1f),
+                modifier = if (split) Modifier.width(SPLIT_KEY.dp) else Modifier.weight(1f),
                 onClick = {
                     when (key) {
                         is ExtraKey.Key -> onKey(key.key)
@@ -877,7 +899,7 @@ internal fun KeyCap(
                 }
             },
         shape = MokeShapes.keycap,
-        color = if (locked) MaterialTheme.colorScheme.inverseSurface else MaterialTheme.colorScheme.surfaceContainerHighest,
+        color = if (locked) MaterialTheme.colorScheme.inverseSurface else MaterialTheme.extra.key,
         contentColor = if (locked) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.onSurface,
         border = if (active && !locked) BorderStroke(1.5.dp, MaterialTheme.colorScheme.onSurface) else null,
     ) {
@@ -1008,75 +1030,64 @@ fun TextBlockComposer(
     onDismiss: () -> Unit,
     onSend: (text: String, appendEnter: Boolean) -> Unit,
     onKeyboardRequest: () -> Boolean = { true },
+    ground: Color = MaterialTheme.colorScheme.surface,
+    /** On a phone on its side the text and its buttons share one line. */
+    low: Boolean = false,
 ) {
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val requestKeyboard by rememberUpdatedState(onKeyboardRequest)
-    val rowHeight = 36.dp.fitting(MaterialTheme.typography.labelLarge, around = 12.dp)
-    // In a low window a long text leaves room for both rows of buttons, the bars and a few lines of the terminal.
+    val rowHeight = 40.dp.fitting(MaterialTheme.typography.labelLarge, around = 12.dp)
+    // In a low window a long text leaves room for the row of buttons, the bars and a few lines of the terminal.
     // Without it the send buttons end up below the edge.
-    val tallest = (LocalWindowInfo.current.containerDpSize.height - rowHeight * 2 - 160.dp).coerceIn(40.dp, 120.dp)
-    Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth().topHairline()) {
-        CenteredItem(
-            maxWidth = MokeDimens.terminalControlsMaxWidth,
-            modifier = Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        stringResource(R.string.composer_title),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(
-                        onClick = { onValueChange("") },
-                        modifier = Modifier.height(rowHeight),
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                    ) { Text(stringResource(R.string.composer_clear)) }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
-                        Icon(MokeIcons.Close, contentDescription = stringResource(R.string.action_close), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    val tallest = if (low) rowHeight else (LocalWindowInfo.current.containerDpSize.height - rowHeight - 200.dp).coerceIn(40.dp, 120.dp)
+    val field: @Composable (Modifier) -> Unit = { modifier ->
+        val scroll = rememberScrollState()
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = modifier
+                .heightIn(min = 40.dp, max = tallest)
+                .focusRequester(focusRequester)
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        if (!requestKeyboard()) down.consume()
                     }
                 }
-                val scroll = rememberScrollState()
-                BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 40.dp, max = tallest)
-                        .focusRequester(focusRequester)
-                        .pointerInput(Unit) {
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                if (!requestKeyboard()) down.consume()
-                            }
-                        }
-                        .border(1.dp, MaterialTheme.colorScheme.outline, MokeShapes.control)
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                        .verticalScroll(scroll),
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                        fontFamily = MokeMono,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    ),
-                    cursorBrush = SolidColor(MaterialTheme.extra.seal),
-                )
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Spacer(Modifier.weight(1f))
-                    FilledTonalButton(
-                        onClick = { onSend(value, false) },
-                        modifier = Modifier.height(rowHeight),
-                        contentPadding = PaddingValues(horizontal = 12.dp),
-                    ) { Text(stringResource(R.string.composer_send)) }
-                    Button(
-                        onClick = { onSend(value, true) },
-                        modifier = Modifier.height(rowHeight),
-                        contentPadding = PaddingValues(horizontal = 12.dp),
-                    ) { Text(stringResource(R.string.composer_send_enter)) }
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest, MokeShapes.button)
+                .padding(horizontal = 12.dp, vertical = 9.dp)
+                .verticalScroll(scroll),
+            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                fontFamily = MokeMono,
+                color = MaterialTheme.colorScheme.onSurface,
+            ),
+            cursorBrush = SolidColor(MaterialTheme.extra.seal),
+        )
+    }
+    val button = Modifier.height(rowHeight)
+    val narrow = PaddingValues(horizontal = 12.dp)
+    val close: @Composable () -> Unit = {
+        IconButton(onClick = onDismiss, modifier = Modifier.size(44.dp, rowHeight)) {
+            Icon(MokeIcons.Close, contentDescription = stringResource(R.string.action_close), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    val buttons: @Composable () -> Unit = {
+        TextButton(onClick = { onValueChange("") }, button, shape = MokeShapes.button, contentPadding = narrow) { Text(stringResource(R.string.composer_clear)) }
+    }
+    val send: @Composable () -> Unit = {
+        TextButton(onClick = { onSend(value, false) }, button, shape = MokeShapes.button, contentPadding = narrow) { Text(stringResource(R.string.composer_send)) }
+        MokeButton(onClick = { onSend(value, true) }, button) { Text(stringResource(R.string.composer_send_enter)) }
+    }
+    Surface(color = ground, modifier = Modifier.fillMaxWidth()) {
+        val cutout = Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+        if (low) Row(cutout.padding(horizontal = 4.dp, vertical = 5.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+            close(); field(Modifier.weight(1f)); buttons(); send()
+        } else CenteredItem(maxWidth = MokeDimens.terminalControlsMaxWidth, modifier = cutout) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                field(Modifier.fillMaxWidth())
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    close(); buttons(); Spacer(Modifier.weight(1f)); send()
                 }
             }
         }

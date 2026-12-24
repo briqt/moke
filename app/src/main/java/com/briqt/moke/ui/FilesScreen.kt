@@ -1,5 +1,12 @@
 package com.briqt.moke.ui
 
+import com.briqt.moke.ui.theme.extra
+import com.briqt.moke.ui.theme.MokeShapes
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.RowScope
 import android.content.ClipData
 import android.net.Uri
 import android.widget.Toast
@@ -32,7 +39,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -99,7 +105,6 @@ import com.briqt.moke.terminal.sftp.isValidEntryName
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeMono
-import com.briqt.moke.ui.theme.fitting
 import java.text.SimpleDateFormat
 import java.util.Date
 import kotlinx.coroutines.CancellationException
@@ -107,7 +112,18 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.briqt.moke.ui.theme.mokeTextFieldColors
 import androidx.compose.material3.FloatingActionButtonDefaults
-import androidx.compose.material3.TopAppBarDefaults
+
+/** Where the files are shown. */
+enum class FilesForm {
+    /** By themselves on a phone. */
+    PAGE,
+    /** By themselves where there is room for more: size and time have a column each. */
+    WIDE,
+    /** Beside the document that was opened from them. */
+    LIST,
+    /** Beside the terminal, under a tab that names them already. */
+    PANEL,
+}
 
 /**
  * 远端文件页：面包屑 + 按需本地筛选 + 列表 + 传输回执条。
@@ -122,6 +138,9 @@ fun FilesScreen(
     tasks: List<TransferTask>,
     sort: FilesSort,
     showHidden: Boolean,
+    form: FilesForm = FilesForm.PAGE,
+    /** The document shown beside them. */
+    openPath: String? = null,
     /** Each path and name goes with where it was shown, since another place may be listed when it arrives. */
     onNavigate: (String, FileOrigin?) -> Unit,
     onRefresh: () -> Unit,
@@ -192,7 +211,7 @@ fun FilesScreen(
     var entriesBottom by remember { mutableStateOf(0f) }
     val density = LocalDensity.current
     // Measure overlap after Scaffold insets and the transfer bar have been consumed.
-    val tailPadding = if (state.canUpload) uploadFabTop?.let { top ->
+    val tailPadding = if (state.canUpload && form == FilesForm.PAGE) uploadFabTop?.let { top ->
         with(density) { (entriesBottom - top).coerceAtLeast(0f).toDp() } + 12.dp
     } ?: 0.dp else 0.dp
 
@@ -239,28 +258,130 @@ fun FilesScreen(
         }
     }
 
+    val pickUpload = { if (onBeforePickUpload(state.path, origin)) uploadLauncher.launch(arrayOf("*/*")) }
+    val ground = if (form == FilesForm.LIST || form == FilesForm.PANEL) MaterialTheme.extra.ground else MaterialTheme.colorScheme.background
+    val floating = form == FilesForm.PAGE && state.canUpload
+    val actions: @Composable RowScope.() -> Unit = {
+                IconButton(
+                    onClick = {
+                        if (filterOpen) {
+                            keyboard?.hide()
+                            filterOpen = false
+                            filterQuery = ""
+                        } else {
+                            filterOpen = true
+                        }
+                    },
+                    enabled = state.browsingActive && state.path.isNotBlank(),
+                ) {
+                    Icon(MokeIcons.Search, contentDescription = stringResource(R.string.files_filter_action))
+                }
+                IconButton(onClick = onRefresh) {
+                    Icon(MokeIcons.Refresh, contentDescription = stringResource(R.string.files_refresh))
+                }
+                Box {
+                    IconButton(onClick = { menuOpen = true }) {
+                        Icon(MokeIcons.MoreVert, contentDescription = stringResource(R.string.action_more))
+                    }
+                    MokeDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.files_new_file)) },
+                            leadingIcon = { Icon(MokeIcons.NoteAdd, null, Modifier.size(20.dp)) },
+                            enabled = state.canUpload,
+                            onClick = { menuOpen = false; newFileOpen = true },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.files_new_folder)) },
+                            leadingIcon = { Icon(MokeIcons.CreateNewFolder, null, Modifier.size(20.dp)) },
+                            enabled = state.canUpload,
+                            onClick = { menuOpen = false; mkdirOpen = true },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.files_goto)) },
+                            leadingIcon = { Icon(MokeIcons.FolderOpen, null, Modifier.size(20.dp)) },
+                            enabled = state.browsingActive && !state.loading,
+                            onClick = { menuOpen = false; gotoOpen = true },
+                        )
+                        if (state.terminalPath.isNotBlank()) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.files_from_terminal)) },
+                                leadingIcon = { Icon(MokeIcons.Terminal, null, Modifier.size(20.dp)) },
+                                enabled = state.browsingActive && !state.loading,
+                                onClick = { menuOpen = false; onNavigate(state.terminalPath, origin) },
+                            )
+                        }
+                        MenuGap()
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.files_show_hidden)) },
+                            leadingIcon = { Icon(MokeIcons.Visibility, null, Modifier.size(20.dp)) },
+                            trailingIcon = if (showHidden) {
+                                { Icon(MokeIcons.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                            } else null,
+                            onClick = { menuOpen = false; onShowHidden(!showHidden) },
+                        )
+                        MenuGap()
+                        listOf(
+                            Triple(FilesSort.NAME, R.string.files_sort_name, MokeIcons.SortByAlpha),
+                            Triple(FilesSort.TIME, R.string.files_sort_time, MokeIcons.Schedule),
+                            Triple(FilesSort.SIZE, R.string.files_sort_size, MokeIcons.Sort),
+                        ).forEach { (s, label, icon) ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        stringResource(label),
+                                        fontWeight = if (s == sort) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                },
+                                leadingIcon = { Icon(icon, null, Modifier.size(20.dp)) },
+                                trailingIcon = if (s == sort) {
+                                    { Icon(MokeIcons.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                                } else null,
+                                onClick = { menuOpen = false; onSort(s) },
+                            )
+                        }
+                        MenuGap()
+                        if (tasks.isNotEmpty()) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.files_transfers)) },
+                                leadingIcon = { Icon(MokeIcons.SwapVert, null, Modifier.size(20.dp)) },
+                                onClick = { menuOpen = false; showQueue = true },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.files_change_download_dir)) },
+                            leadingIcon = { Icon(MokeIcons.Download, null, Modifier.size(20.dp)) },
+                            onClick = { menuOpen = false; onPickDownloadDir() },
+                        )
+                    }
+                }
+    }
+
     Scaffold(
+        containerColor = ground,
         topBar = {
-            TopAppBar(
+            if (form == FilesForm.PANEL) PanelLine(
+                listOf(state.host?.displayName.orEmpty(), if (state.path == RemotePath.ROOT) "/" else state.path.substringAfterLast('/')).filter { it.isNotBlank() }.joinToString("  ·  "),
+                Modifier.semantics { if (state.path.isNotBlank()) contentDescription = state.path },
+                actions,
+            ) else TopAppBar(
                 title = {
                     Column {
                         Text(
                             state.host?.displayName?.ifBlank { stringResource(R.string.unnamed) }
                                 ?: stringResource(R.string.files_title),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Medium,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.semantics { heading() },
                         )
-                        if (state.path.isNotBlank() || state.loading) {
+                        if (state.loading && state.path.isBlank()) {
                             Text(
-                                state.path.ifBlank { stringResource(R.string.files_connecting) },
+                                stringResource(R.string.files_connecting),
                                 style = MaterialTheme.typography.bodySmall,
-                                fontFamily = MokeMono,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
-                                overflow = TextOverflow.MiddleEllipsis,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -271,123 +392,40 @@ fun FilesScreen(
                     }
                 },
                 actions = {
-                    IconButton(
-                        onClick = {
-                            if (filterOpen) {
-                                keyboard?.hide()
-                                filterOpen = false
-                                filterQuery = ""
-                            } else {
-                                filterOpen = true
-                            }
-                        },
-                        enabled = state.browsingActive && state.path.isNotBlank(),
-                    ) {
-                        Icon(MokeIcons.Search, contentDescription = stringResource(R.string.files_filter_action))
-                    }
-                    IconButton(onClick = onRefresh) {
-                        Icon(MokeIcons.Refresh, contentDescription = stringResource(R.string.files_refresh))
-                    }
-                    Box {
-                        IconButton(onClick = { menuOpen = true }) {
-                            Icon(MokeIcons.MoreVert, contentDescription = stringResource(R.string.action_more))
-                        }
-                        MokeDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.files_new_file)) },
-                                leadingIcon = { Icon(MokeIcons.NoteAdd, null, Modifier.size(20.dp)) },
-                                enabled = state.canUpload,
-                                onClick = { menuOpen = false; newFileOpen = true },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.files_new_folder)) },
-                                leadingIcon = { Icon(MokeIcons.CreateNewFolder, null, Modifier.size(20.dp)) },
-                                enabled = state.canUpload,
-                                onClick = { menuOpen = false; mkdirOpen = true },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.files_goto)) },
-                                leadingIcon = { Icon(MokeIcons.FolderOpen, null, Modifier.size(20.dp)) },
-                                enabled = state.browsingActive && !state.loading,
-                                onClick = { menuOpen = false; gotoOpen = true },
-                            )
-                            if (state.terminalPath.isNotBlank()) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.files_from_terminal)) },
-                                    leadingIcon = { Icon(MokeIcons.Terminal, null, Modifier.size(20.dp)) },
-                                    enabled = state.browsingActive && !state.loading,
-                                    onClick = { menuOpen = false; onNavigate(state.terminalPath, origin) },
-                                )
-                            }
-                            HorizontalDivider()
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.files_show_hidden)) },
-                                leadingIcon = { Icon(MokeIcons.Visibility, null, Modifier.size(20.dp)) },
-                                trailingIcon = if (showHidden) {
-                                    { Icon(MokeIcons.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                                } else null,
-                                onClick = { menuOpen = false; onShowHidden(!showHidden) },
-                            )
-                            HorizontalDivider()
-                            listOf(
-                                Triple(FilesSort.NAME, R.string.files_sort_name, MokeIcons.SortByAlpha),
-                                Triple(FilesSort.TIME, R.string.files_sort_time, MokeIcons.Schedule),
-                                Triple(FilesSort.SIZE, R.string.files_sort_size, MokeIcons.Sort),
-                            ).forEach { (s, label, icon) ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            stringResource(label),
-                                            fontWeight = if (s == sort) FontWeight.SemiBold else FontWeight.Normal,
-                                        )
-                                    },
-                                    leadingIcon = { Icon(icon, null, Modifier.size(20.dp)) },
-                                    trailingIcon = if (s == sort) {
-                                        { Icon(MokeIcons.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                                    } else null,
-                                    onClick = { menuOpen = false; onSort(s) },
-                                )
-                            }
-                            HorizontalDivider()
-                            if (tasks.isNotEmpty()) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.files_transfers)) },
-                                    leadingIcon = { Icon(MokeIcons.SwapVert, null, Modifier.size(20.dp)) },
-                                    onClick = { menuOpen = false; showQueue = true },
-                                )
-                            }
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.files_change_download_dir)) },
-                                leadingIcon = { Icon(MokeIcons.Download, null, Modifier.size(20.dp)) },
-                                onClick = { menuOpen = false; onPickDownloadDir() },
-                            )
-                        }
+                    actions()
+                    if (form == FilesForm.WIDE && state.canUpload) MokeButton(onClick = pickUpload, tonal = true, modifier = Modifier.padding(start = 8.dp, end = 8.dp)) {
+                        Icon(MokeIcons.Upload, contentDescription = null, Modifier.size(18.dp))
+                        Text(stringResource(R.string.files_upload_here), Modifier.padding(start = 6.dp))
                     }
                 },
-                expandedHeight = TopAppBarDefaults.TopAppBarExpandedHeight.fitting(
-                    MaterialTheme.typography.titleSmall, MaterialTheme.typography.bodySmall, around = 4.dp),
-                colors = mokeTopBarColors(),
+                expandedHeight = MokeDimens.topBarHeight,
+                colors = mokeTopBarColors(ground),
             )
         },
         // 队列条走 bottomBar：放在内容 Column 末尾会被上传 FAB 压住右半边（真机实测「已完成」被挡）。
         bottomBar = {
-            if (barTask != null) {
-                TransferBar(
+            Column {
+                if (barTask != null) TransferBar(
                     task = barTask,
                     activeCount = activeTasks.size,
                     onExpand = { showQueue = true },
                     onDismiss = if (activeTasks.isEmpty()) {
                         { transferBarVisit.dismiss(tasks.filter { !it.active }.map { it.id }) }
                     } else null,
+                    atFoot = form == FilesForm.PAGE || form == FilesForm.WIDE,
                 )
+                if (form == FilesForm.LIST || form == FilesForm.PANEL) PanelFoot {
+                    PanelAction(MokeIcons.Upload, stringResource(R.string.files_upload_here), enabled = state.canUpload, onClick = pickUpload)
+                }
             }
         },
         floatingActionButton = {
-            if (state.canUpload) {
+            if (floating) {
                 ExtendedFloatingActionButton(
                     text = { Text(stringResource(R.string.files_upload_here)) },
                     icon = { Icon(MokeIcons.Upload, contentDescription = null) },
-                    onClick = { if (onBeforePickUpload(state.path, origin)) uploadLauncher.launch(arrayOf("*/*")) },
+                    onClick = pickUpload,
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
                     modifier = Modifier.onGloballyPositioned { uploadFabTop = it.boundsInRoot().top },
                     // 与首页添加主机同款：一屏唯一的实心按钮，墨色反白，不用阴影。
                     containerColor = MaterialTheme.colorScheme.inverseSurface,
@@ -398,8 +436,10 @@ fun FilesScreen(
         },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            Crumbs(path = state.path, onNavigate = { onNavigate(it, origin) })
-            HorizontalDivider()
+            if (form != FilesForm.PANEL) {
+                Crumbs(path = state.path, onNavigate = { onNavigate(it, origin) })
+                HorizontalDivider()
+            }
             if (filterOpen) {
                 FilesFilterBar(
                     query = filterQuery,
@@ -459,11 +499,12 @@ fun FilesScreen(
                     ) {
                         if (trimmedFilter.isEmpty() && state.path != RemotePath.ROOT && state.path.isNotBlank()) {
                             item {
-                                CenteredItem {
+                                EntryItem(form) {
                                     EntryRow(
                                         icon = MokeIcons.ArrowUpward,
                                         title = "..",
-                                        subtitle = stringResource(R.string.files_parent),
+                                        subtitle = if (form == FilesForm.WIDE) "" else stringResource(R.string.files_parent),
+                                        data = false,
                                         onClick = { onNavigate(RemotePath.parent(state.path), origin) },
                                         onLongClick = null,
                                     )
@@ -471,11 +512,13 @@ fun FilesScreen(
                             }
                         }
                         items(visible, key = { it.path }) { e ->
-                            CenteredItem {
+                            EntryItem(form) {
                                 EntryRow(
                                     icon = if (e.isDir) MokeIcons.Folder else MokeIcons.InsertDriveFile,
                                     title = e.name,
-                                    subtitle = subtitleOf(e),
+                                    subtitle = if (form == FilesForm.WIDE) "" else subtitleOf(e),
+                                    columns = if (form == FilesForm.WIDE) sizeOf(e) to timeOf(e) else null,
+                                    current = e.path == openPath,
                                     titleDescription = stringResource(
                                         if (e.isDir) R.string.files_folder_description else R.string.files_file_description,
                                         e.name,
@@ -615,7 +658,7 @@ fun FilesScreen(
 
     // 覆盖远端文件必须问一次：被覆盖的是服务器上的东西，误操作代价比本地大。
     overwrite?.let { conflict ->
-        AlertDialog(
+        MokeDialog(
             onDismissRequest = { onOverwriteCancel(conflict) },
             title = { Text(pluralStringResource(R.plurals.files_overwrite_title, conflict.names.size)) },
             text = {
@@ -884,13 +927,20 @@ private fun FilesFilterBar(
 }
 
 @Composable
+private fun timeOf(e: RemoteEntry): String =
+    if (e.mtime > 0) SimpleDateFormat("MM-dd HH:mm", LocalLocale.current.platformLocale).format(Date(e.mtime * 1000)) else ""
+
+private fun sizeOf(e: RemoteEntry): String = if (e.isDir) "" else RemotePath.formatSize(e.size)
+
+@Composable
 private fun subtitleOf(e: RemoteEntry): String {
-    val time = if (e.mtime > 0) {
-        SimpleDateFormat("MM-dd HH:mm", LocalLocale.current.platformLocale).format(Date(e.mtime * 1000))
-    } else ""
-    val size = if (e.isDir) "" else RemotePath.formatSize(e.size)
     val link = if (e.isLink) stringResource(R.string.files_link) else ""
-    return listOf(size, time, link).filter { it.isNotBlank() }.joinToString(" · ")
+    return listOf(sizeOf(e), timeOf(e), link).filter { it.isNotBlank() }.joinToString(" · ")
+}
+
+@Composable
+private fun EntryItem(form: FilesForm, content: @Composable () -> Unit) {
+    if (form == FilesForm.PAGE) CenteredItem { content() } else content()
 }
 
 @Composable
@@ -902,7 +952,7 @@ private fun Crumbs(path: String, onNavigate: (String) -> Unit) {
                 .widthIn(max = MokeDimens.contentMaxWidth)
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(start = 18.dp, end = 12.dp, top = 4.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             RemotePath.crumbs(path).forEachIndexed { i, (label, target) ->
@@ -931,7 +981,6 @@ private fun Crumbs(path: String, onNavigate: (String) -> Unit) {
     }
 }
 
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun EntryRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -940,24 +989,28 @@ private fun EntryRow(
     titleDescription: String = title,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)?,
+    /** Whether [subtitle] is what the machine said of it. */
+    data: Boolean = true,
+    /** Size and time in columns of their own, instead of under the name. */
+    columns: Pair<String, String>? = null,
+    current: Boolean = false,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = RowSide)
+            .clip(MokeShapes.card)
+            .current(current)
             .combinedClickableCompat(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .heightIn(min = if (columns != null) 44.dp else 52.dp)
+            .padding(horizontal = RowPad, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(22.dp),
-        )
+        RowGlyph(icon)
         Column(modifier = Modifier.weight(1f).padding(start = 14.dp)) {
             Text(
                 title,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodyLarge,
                 maxLines = 1,
                 overflow = TextOverflow.MiddleEllipsis,
                 // Replace only the spoken title; the row still merges its metadata and click actions.
@@ -965,13 +1018,20 @@ private fun EntryRow(
             )
             if (subtitle.isNotBlank()) {
                 Text(
-                    subtitle,
+                    if (data) dataText(subtitle) else AnnotatedString(subtitle),
                     style = MaterialTheme.typography.bodySmall,
+                    lineHeight = 17.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        columns?.toList()?.forEach { text ->
+            Text(
+                dataText(text), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = androidx.compose.ui.text.style.TextAlign.End, maxLines = 1, modifier = Modifier.width(110.dp),
+            )
         }
     }
 }
@@ -999,7 +1059,7 @@ private fun EntryActions(
     onDelete: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    MokeSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             Text(
                 entry.name,
@@ -1070,13 +1130,15 @@ private fun TransferBar(
     activeCount: Int,
     onExpand: () -> Unit,
     onDismiss: (() -> Unit)? = null,
+    /** Lowest on the page, so that it keeps clear of the gesture bar itself. */
+    atFoot: Boolean = true,
 ) {
     Surface(
         onClick = onExpand,
         color = MaterialTheme.colorScheme.surfaceVariant,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        CenteredItem(modifier = Modifier.navigationBarsPadding()) {
+        CenteredItem(modifier = if (atFoot) Modifier.navigationBarsPadding() else Modifier) {
             Column(
                 modifier = Modifier
                     .sizeIn(minHeight = 48.dp)
@@ -1141,7 +1203,7 @@ private fun TransferQueueSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    MokeSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
@@ -1284,7 +1346,7 @@ private fun TextPrompt(
             finally { busy = false }
         }
     }
-    AlertDialog(
+    MokeDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = { Text(title) },
         text = {

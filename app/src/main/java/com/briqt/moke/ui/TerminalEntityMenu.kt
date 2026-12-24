@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -323,14 +322,7 @@ internal fun EntityActionMenu(
                                 action == TextAction.FORWARD_OPEN ||
                                 action == TextAction.PREVIEW
                             if (isPrimary) {
-                                FilledTonalButton(
-                                    onClick = { onAction(action, 0) },
-                                    shape = MokeShapes.control,
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                    colors = ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    ),
+                                MokeButton(tonal = true, onClick = { onAction(action, 0) },
                                     modifier = Modifier
                                         .padding(start = 2.dp)
                                         .testTag("entity_menu_action_${action.name}"),

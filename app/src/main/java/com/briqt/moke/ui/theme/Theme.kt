@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Shapes
@@ -19,108 +20,38 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-// 全量映射 M3 角色：凡组件会用到的 container/tertiary/surfaceContainer* 都显式给值，
-// 否则未定义角色会回退到 Material3 默认紫。
-// 主色 = 正文墨色：按钮、开关、单选、滑块、进度条都是墨，靠字重与填充区分层次，不靠色相。
-private val InkScheme = darkColorScheme(
-    primary = InkText,
-    onPrimary = InkBg,
-    primaryContainer = InkLifted,
-    onPrimaryContainer = InkText,
-    inversePrimary = InkControl,
-
-    secondary = InkText,
-    onSecondary = InkBg,
-    secondaryContainer = InkLifted,
-    onSecondaryContainer = InkText,
-
-    tertiary = InkText,
-    onTertiary = InkBg,
-    tertiaryContainer = InkControl,
-    onTertiaryContainer = InkText,
-
-    background = InkBg,
-    onBackground = InkText,
-    surface = InkSurface,
-    onSurface = InkText,
-    surfaceVariant = InkControl,
-    onSurfaceVariant = InkMuted,
-    // 不取主色：M3 会按层级把 surfaceTint 叠到表面上，墨色叠上去只会把表面染灰；浮层靠下方 surfaceContainer* 明度递增分层。
-    surfaceTint = InkSurface,
-
-    surfaceContainerLowest = InkBg,
-    surfaceContainerLow = InkSurfaceLow,
-    surfaceContainer = InkMenu,
-    surfaceContainerHigh = InkDialog,
-    surfaceContainerHighest = InkControl,
-    surfaceBright = InkLifted,
-    surfaceDim = InkBg,
-
-    inverseSurface = InkText,
-    inverseOnSurface = InkBg,
-
-    error = InkDanger,
-    onError = InkOnDanger,
-    errorContainer = InkDangerContainer,
-    onErrorContainer = InkOnDangerContainer,
-
-    outline = InkOutline,
-    outlineVariant = InkHairline,
-    scrim = Color(0xFF000000),
-)
-
-private val PaperScheme = lightColorScheme(
-    primary = PaperText,
-    onPrimary = PaperDialog,
-    primaryContainer = PaperLifted,
-    onPrimaryContainer = PaperText,
-    inversePrimary = PaperControl,
-
-    secondary = PaperText,
-    onSecondary = PaperDialog,
-    secondaryContainer = PaperLifted,
-    onSecondaryContainer = PaperText,
-
-    tertiary = PaperText,
-    onTertiary = PaperDialog,
-    tertiaryContainer = PaperControl,
-    onTertiaryContainer = PaperText,
-
-    background = PaperBg,
-    onBackground = PaperText,
-    surface = PaperSurface,
-    onSurface = PaperText,
-    surfaceVariant = PaperControl,
-    onSurfaceVariant = PaperMuted,
-    surfaceTint = PaperSurface,
-
-    surfaceContainerLowest = PaperBg,
-    surfaceContainerLow = PaperSurfaceLow,
-    surfaceContainer = PaperDialog,
-    surfaceContainerHigh = PaperDialog,
-    surfaceContainerHighest = PaperControl,
-    surfaceBright = PaperDialog,
-    surfaceDim = PaperLifted,
-
-    inverseSurface = PaperText,
-    inverseOnSurface = PaperDialog,
-
-    error = PaperDanger,
-    onError = PaperOnDanger,
-    errorContainer = PaperDangerContainer,
-    onErrorContainer = PaperOnDangerContainer,
-
-    outline = PaperOutline,
-    outlineVariant = PaperHairline,
-    scrim = Color(0xFF000000),
-)
+/** Every role a component may ask for is given, or it would fall back to Material's own violet. */
+private fun scheme(c: Palette, dark: Boolean): ColorScheme {
+    val on = if (dark) c.page else c.dialog
+    val base = if (dark) darkColorScheme() else lightColorScheme()
+    return base.copy(
+        primary = c.text, onPrimary = on, primaryContainer = c.lifted, onPrimaryContainer = c.text, inversePrimary = c.control,
+        secondary = c.text, onSecondary = on, secondaryContainer = c.lifted, onSecondaryContainer = c.text,
+        tertiary = c.text, onTertiary = on, tertiaryContainer = c.control, onTertiaryContainer = c.text,
+        background = c.page, onBackground = c.text, surface = c.pane, onSurface = c.text,
+        surfaceVariant = c.control, onSurfaceVariant = c.muted,
+        // 不取主色：M3 会按层级把 surfaceTint 叠到表面上，墨色叠上去只会把表面染灰。
+        surfaceTint = c.pane,
+        surfaceContainerLowest = c.page, surfaceContainerLow = c.sheet, surfaceContainer = c.menu,
+        surfaceContainerHigh = c.dialog, surfaceContainerHighest = c.control,
+        surfaceBright = if (dark) c.lifted else c.dialog, surfaceDim = if (dark) c.page else c.lifted,
+        inverseSurface = c.text, inverseOnSurface = on,
+        error = if (dark) InkDanger else PaperDanger, onError = if (dark) InkOnDanger else PaperOnDanger,
+        errorContainer = if (dark) InkDangerContainer else PaperDangerContainer,
+        onErrorContainer = if (dark) InkOnDangerContainer else PaperOnDangerContainer,
+        outline = c.outline, outlineVariant = c.hairline, scrim = Color(0xFF000000),
+    )
+}
 
 /**
  * M3 之外的品牌色。三种彩色各管一件事，互不借用：
@@ -134,48 +65,48 @@ data class MokeExtraColors(
     val sealFill: Color,
     val onSealFill: Color,
     val ok: Color,
+    /** Under the list and the side of a wide window. */
+    val ground: Color,
+    val key: Color,
 )
 
-private val InkExtra = MokeExtraColors(seal = InkSeal, sealFill = SealFill, onSealFill = OnSealFill, ok = InkOk)
-private val PaperExtra = MokeExtraColors(seal = PaperSeal, sealFill = SealFill, onSealFill = OnSealFill, ok = PaperOk)
+private fun extras(dark: Boolean, ground: Color, key: Color) =
+    if (dark) MokeExtraColors(InkSeal, SealFill, OnSealFill, InkOk, ground, key)
+    else MokeExtraColors(PaperSeal, SealFill, OnSealFill, PaperOk, ground, key)
 
-private val LocalMokeColors = staticCompositionLocalOf { InkExtra }
+private val LocalMokeColors = staticCompositionLocalOf { extras(true, Tone.INK.dark.pane, Tone.INK.dark.key) }
 
 /** 品牌扩展色：`MaterialTheme.extra.ok` 等。 */
 val MaterialTheme.extra: MokeExtraColors
     @Composable get() = LocalMokeColors.current
 
-/**
- * 圆角阶梯与一级分段卡片（16dp）保持同族同心：
- * - extraSmall (12dp)：OutlinedTextField、DropdownMenu、ExposedDropdownMenu、Snackbar 等控件与浮层菜单；
- * - small (8dp)：小型芯片与菜单内选中块；
- * - medium (12dp) / large (16dp)：中等容器与分段卡片；
- * - extraLarge (24dp)：AlertDialog 与 ModalBottomSheet 顶部圆角。
- */
+/** Four steps: 4 for a label, 8 for keys, 12 for rows, fields and menus, 20 for what lies over the page. */
 private val MokeMaterialShapes = Shapes(
     extraSmall = RoundedCornerShape(12.dp),
     small = RoundedCornerShape(8.dp),
     medium = RoundedCornerShape(12.dp),
-    large = RoundedCornerShape(16.dp),
-    extraLarge = RoundedCornerShape(24.dp),
+    large = RoundedCornerShape(12.dp),
+    extraLarge = RoundedCornerShape(20.dp),
 )
 
 /**
- * 字阶：标题用半粗，说明字常规，labelLarge 保持 M3 标准 Medium（避免全局菜单项与芯片被动变半粗）；
- * 字距比 M3 默认收紧（默认值按拉丁字母定，中文会显得松散）。
+ * One size below Material's own, which suits a tool more than a reading app: a row is 15 with 13 under it, a page's
+ * title 18, a dialog's 17. Letters stand closer than by default, which is set for Latin and too loose for Chinese.
  */
 private val MokeTypography: Typography = Typography().let { t ->
+    fun TextStyle.set(size: Int, line: Int, weight: FontWeight = FontWeight.Normal) =
+        copy(fontSize = size.sp, lineHeight = line.sp, fontWeight = weight, letterSpacing = 0.1.sp)
     t.copy(
-        headlineSmall = t.headlineSmall.copy(fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold),
-        titleLarge = t.titleLarge.copy(fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold),
-        titleMedium = t.titleMedium.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.1.sp),
-        titleSmall = t.titleSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.1.sp),
-        bodyLarge = t.bodyLarge.copy(letterSpacing = 0.15.sp),
-        bodyMedium = t.bodyMedium.copy(letterSpacing = 0.1.sp),
-        bodySmall = t.bodySmall.copy(letterSpacing = 0.2.sp),
-        labelLarge = t.labelLarge.copy(letterSpacing = 0.1.sp),
-        labelMedium = t.labelMedium.copy(letterSpacing = 0.2.sp),
-        labelSmall = t.labelSmall.copy(letterSpacing = 0.2.sp),
+        headlineSmall = t.headlineSmall.set(20, 28, FontWeight.SemiBold),
+        titleLarge = t.titleLarge.set(18, 24, FontWeight.SemiBold),
+        titleMedium = t.titleMedium.set(17, 24, FontWeight.SemiBold),
+        titleSmall = t.titleSmall.set(16, 22, FontWeight.SemiBold),
+        bodyLarge = t.bodyLarge.set(15, 22),
+        bodyMedium = t.bodyMedium.set(14, 21),
+        bodySmall = t.bodySmall.set(13, 19),
+        labelLarge = t.labelLarge.set(14, 20, FontWeight.Medium),
+        labelMedium = t.labelMedium.set(12, 16, FontWeight.Medium),
+        labelSmall = t.labelSmall.set(11, 15, FontWeight.Medium),
     )
 }
 
@@ -218,24 +149,27 @@ fun mokeSwitchColors(): SwitchColors = SwitchDefaults.colors(
 @Composable
 fun mokeMenuBorder(): BorderStroke = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
 
-/**
- * 应用主题。[darkTheme] 由调用方按「跟随系统 / 浅色 / 深色」解析后传入；
- * [dynamicColor] 为真且系统支持（Android 12+）时中性色取自壁纸，朱砂与状态绿不变。
- */
+/** Whether [Tone.WALLPAPER] can be had. */
+val hasWallpaperColors: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+/** [darkTheme] is worked out by the caller; [tone] is the id of a [Tone], or [Tone.WALLPAPER]. */
 @Composable
 fun MokeTheme(
     darkTheme: Boolean = true,
-    dynamicColor: Boolean = false,
+    tone: String = Tone.INK.id,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
-    val scheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        darkTheme -> InkScheme
-        else -> PaperScheme
+    val dynamic = tone == Tone.WALLPAPER && hasWallpaperColors
+    val palette = Tone.of(tone).let { if (darkTheme) it.dark else it.light }
+    val scheme = remember(darkTheme, tone, context, LocalConfiguration.current) {
+        if (dynamic) (if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)).let {
+            // A chosen row is filled like in the other tones, and the page is the lowest level.
+            it.copy(surface = it.surfaceContainerLow, background = it.surface, primary = it.onSurface, onPrimary = it.surface)
+        } else scheme(palette, darkTheme)
     }
-    val extra = if (darkTheme) InkExtra else PaperExtra
+    val ground = if (darkTheme) scheme.surface else scheme.background
+    val extra = extras(darkTheme, ground, if (dynamic) scheme.surfaceContainer else palette.key)
     MaterialTheme(
         colorScheme = scheme,
         shapes = MokeMaterialShapes,

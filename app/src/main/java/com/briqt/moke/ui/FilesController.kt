@@ -217,6 +217,7 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
     /** Whether the listing has no page, or one that leads elsewhere, as after a login a save went through. */
     val isPaused: Boolean get() = _state.value.host != null && (!work.isAttached() || configuration?.let(::moves) == true)
     val canAutoRefresh: Boolean get() = work.isAttached() && _state.value.canUpload && !_viewerState.value.active
+    val attached: Boolean get() = work.isAttached()
     private val _activeNetwork = MutableStateFlow<String?>(null)
     /** The network the attached page goes through, connected or not. */
     internal val activeNetwork: StateFlow<String?> = _activeNetwork.asStateFlow()
@@ -243,6 +244,26 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
         val retryFrom = if (preserve && _state.value.path.isBlank()) cwdSource else null
         disconnect()
         connect(Configuration(host, jumpHost, network, refusal, refusalRecovery, networkEpoch, binding), retryFrom, preserve)
+    }
+
+    /** Gives the connection back and keeps what is shown, for [revisit]. */
+    fun leave() {
+        if (disconnect() == null) return
+        _state.update { it.copy(loading = false, browsingActive = false) }
+    }
+
+    /**
+     * Back after [leave]: a document is left as it is, and a listing is read again, in the directory [from] is in by now
+     * if that is another one than it was.
+     */
+    fun revisit(
+        host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?, from: TermSession?, refusal: String? = null,
+        refusalRecovery: NetworkRecovery? = null, networkEpoch: Long = 0L, binding: OperationId? = null,
+    ) {
+        if (_viewerState.value.active) return resume(host, jumpHost, network, refusal, refusalRecovery, networkEpoch, binding, forDocument = true)
+        disconnect()
+        cwdSource = from
+        connect(Configuration(host, jumpHost, network, refusal, refusalRecovery, networkEpoch, binding), from, preserve = true)
     }
 
     private fun same(a: EffectiveTarget?, b: EffectiveTarget?) = if (a == null || b == null) a == b else sameConnectionTarget(a, b)
@@ -1375,22 +1396,22 @@ internal suspend fun <L> resolveInitialDirectory(
     resolveHint: suspend () -> Pair<String, () -> Boolean>?,
 ): InitialDirectoryResult<L> {
     ops.ensureConnected()
-    if (previousPath.isNotBlank()) {
-        return InitialDirectoryResult(previousPath, ops.list(previousPath), previousTerminalPath)
-    }
-    val candidate = resolveHint()
+    val stays = previousPath.isNotBlank()
+    // Without knowing where the terminal was there is no telling whether it has moved.
+    val candidate = if (stays && previousTerminalPath.isBlank()) null else resolveHint()
     val hintPath = candidate?.first?.takeIf { it.isNotBlank() }
     if (hintPath != null) {
         val stillCurrent = candidate.second
         try {
             val canonical = ops.canonicalize(hintPath)
-            if (stillCurrent()) {
+            if (stillCurrent() && !(stays && canonical == previousTerminalPath)) {
                 return InitialDirectoryResult(canonical, ops.list(canonical), canonical)
             }
         } catch (t: Throwable) {
             if (!isLiveServerSftpStatus(t)) throw t
         }
     }
+    if (stays) return InitialDirectoryResult(previousPath, ops.list(previousPath), previousTerminalPath)
     val home = ops.homePath()
     return InitialDirectoryResult(home, ops.list(home), "")
 }

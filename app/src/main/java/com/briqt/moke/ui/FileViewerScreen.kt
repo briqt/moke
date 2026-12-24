@@ -17,11 +17,9 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -209,6 +207,14 @@ fun FileViewerScreen(
     }
 
     BackHandler(onBack = ::requestBack)
+    LeaveGuard { then ->
+        when {
+            // Its outcome is still to be told.
+            state.saving -> Unit
+            isEditing && state.unsaved -> pendingDiscardTarget = DiscardTarget.Leave(then)
+            else -> { keyboard?.hide(); then() }
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -218,7 +224,6 @@ fun FileViewerScreen(
                         Text(
                             state.name.ifBlank { RemotePath.name(state.path) },
                             style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.semantics { heading() },
@@ -343,11 +348,11 @@ fun FileViewerScreen(
                                             enabled = !state.loading && !state.refreshing && !state.saving,
                                             onClick = { menuOpen = false; onRefresh() },
                                         )
-                                        HorizontalDivider()
+                                        MenuGap()
                                     }
                                     if (supportsJump) {
                                         JumpMenuItems(onJump = { toEnd -> menuOpen = false; jumpTo(toEnd) })
-                                        HorizontalDivider()
+                                        MenuGap()
                                     }
                                     if (supportsWrap) {
                                         DropdownMenuItem(
@@ -358,7 +363,7 @@ fun FileViewerScreen(
                                             } else null,
                                             onClick = { menuOpen = false; onToggleWrap() },
                                         )
-                                        HorizontalDivider()
+                                        MenuGap()
                                     }
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.files_download)) },
@@ -691,6 +696,11 @@ fun FileViewerScreen(
                         if (content is RemoteFileContent.Text) trustedHandle.discardEdits(jsModeOf(content, target.mode))
                         onSetDocMode(target.mode)
                     }
+                    is DiscardTarget.Leave -> {
+                        if (content is RemoteFileContent.Text) trustedHandle.discardEdits(jsModeOf(content, state.modeBeforeEdit))
+                        onSetDocMode(state.modeBeforeEdit)
+                        target.then()
+                    }
                 }
             },
             onDismiss = { pendingDiscardTarget = null },
@@ -753,6 +763,8 @@ private fun jsModeOf(content: RemoteFileContent.Text, mode: DocViewMode) = when 
 
 private sealed interface DiscardTarget {
     data class SwitchMode(val mode: DocViewMode) : DiscardTarget
+    /** Something beside the document was chosen. */
+    data class Leave(val then: () -> Unit) : DiscardTarget
 }
 
 private fun charsetLabel(charset: TextCharset, bom: Boolean = false): String = when {
@@ -907,7 +919,7 @@ internal fun ViewerErrorState(
                             Text(stringResource(recoveryActionLabel(recovery, hostId)))
                         }
                     }
-                    FilledTonalButton(onClick = onRetry) {
+                    MokeButton(tonal = true, onClick = onRetry) {
                         Text(stringResource(R.string.action_retry))
                     }
                 }
@@ -1027,16 +1039,14 @@ private fun FileMetadataInfoCard(
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
                 )
-                Button(
-                    onClick = primary.onClick,
+                MokeButton(onClick = primary.onClick,
                     enabled = primary.enabled,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
                 ) {
                     Text(primary.label)
                 }
                 if (secondary != null) {
-                    FilledTonalButton(
-                        onClick = secondary.onClick,
+                    MokeButton(tonal = true, onClick = secondary.onClick,
                         enabled = secondary.enabled,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
                     ) {

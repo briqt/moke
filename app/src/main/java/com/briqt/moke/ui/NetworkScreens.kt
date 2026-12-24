@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -26,7 +25,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -564,7 +562,7 @@ private fun TailnetLoginPanel(
                             hint = stringResource(R.string.auth_key_hint), enabled = enabled, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                             visualTransformation = PasswordVisualTransformation(), modifier = Modifier.editorTarget(authTarget))
                     }
-                    Button(onClick = { onLogin(loginWithKey) }, enabled = enabled, modifier = Modifier.sizeIn(minHeight = 48.dp)) {
+                    MokeButton(onClick = { onLogin(loginWithKey) }, enabled = enabled, modifier = Modifier.sizeIn(minHeight = 48.dp)) {
                         Text(stringResource(if (saveBeforeLogin) R.string.action_save_and_login else R.string.action_login))
                     }
                 }
@@ -574,7 +572,7 @@ private fun TailnetLoginPanel(
                 }
                 TailnetPhase.WAITING_BROWSER -> {
                     InfoNote(stringResource(R.string.net_return_after_login))
-                    FilledTonalButton(onClick = onReopen, enabled = enabled) { Text(stringResource(R.string.action_reopen_login)) }
+                    MokeButton(tonal = true, onClick = onReopen, enabled = enabled) { Text(stringResource(R.string.action_reopen_login)) }
                     TextButton(onClick = onCancel, enabled = enabled) { Text(stringResource(R.string.action_cancel_login)) }
                 }
                 TailnetPhase.LOGGED_IN, TailnetPhase.ACTIVE -> {

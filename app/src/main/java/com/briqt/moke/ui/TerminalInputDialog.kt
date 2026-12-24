@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
@@ -43,7 +42,7 @@ internal fun TerminalInputDialog(
     onTelnetBackspace: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
+    MokeDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.terminal_input), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
         text = {
@@ -116,7 +115,7 @@ internal fun TelnetCharsetDialog(
     onPick: (TelnetCharset) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
+    MokeDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.field_telnet_charset), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
         text = {
@@ -151,7 +150,7 @@ internal fun TelnetBackspaceDialog(
     onPick: (TelnetBackspace) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
+    MokeDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.field_telnet_backspace), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
         text = {

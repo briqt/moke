@@ -1,0 +1,206 @@
+package com.briqt.moke.ui
+
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import com.briqt.moke.R
+import com.briqt.moke.data.HostSummary
+import com.briqt.moke.data.ListState
+import com.briqt.moke.data.NetworkKind
+import com.briqt.moke.data.summary
+import com.briqt.moke.net.NetworkRecovery
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+
+/** What the pages have in common: the model, where the user is, and how a session is opened from there. */
+@Stable
+internal class AppPages(val vm: MokeViewModel, val nav: Navigator, private val scope: CoroutineScope, private val lifecycle: LifecycleOwner) {
+    var pending by mutableStateOf<Set<String>>(emptySet())
+        private set
+
+    /** The visit of a terminal whose keyboard was put away for something that covers it, and comes back after that. */
+    var keyboardAway by mutableStateOf<Any?>(null)
+
+    /** Opens a session and shows it, unless the user went on meanwhile. Returns whether there is one. */
+    suspend fun requestSession(key: String, source: Screen, open: suspend () -> String?): Boolean {
+        if (key in pending || nav.screen !== source) return false
+        val visit = nav.visit
+        pending = pending + key
+        return try {
+            val id = open()?.takeIf { it.isNotBlank() } ?: return false
+            var shown = false
+            try {
+                currentCoroutineContext().ensureActive()
+                // A completed connection may remain in the background; neither navigation nor its
+                // automatic tmux sheet may replay when the user later visits that connection.
+                if (nav.screen === source && nav.visit === visit) {
+                    val target = Screen.Terminal(id)
+                    vm.tmuxSessionOpened(id, target.visit.takeIf { lifecycle.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) })
+                    nav.go(target)
+                    shown = true
+                }
+            } finally {
+                if (!shown) vm.tmuxSessionOpened(id, null)
+            }
+            true
+        } finally {
+            pending = pending - key
+        }
+    }
+
+    fun launchSessionRequest(key: String, source: Screen, context: Context, open: suspend () -> String?) {
+        if (key in pending || nav.screen !== source) return
+        val visit = nav.visit
+        fun failed() {
+            if (nav.screen === source && nav.visit === visit) Toast.makeText(context, R.string.session_connect_failed, Toast.LENGTH_LONG).show()
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                if (!requestSession(key, source, open)) failed()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                failed()
+            }
+        }
+    }
+
+    /** Leaves [page] for where it was opened from, if it is still the one shown. */
+    fun leave(page: Screen, back: Screen) {
+        if (nav.screen !== page) return
+        val session = back.sessionId
+        if (session != null && vm.sessions.get(session) == null) nav.change { go(Screen.Home).retain(vm.sessions.sessions.value.map { it.id }, nav.room) }
+        else nav.go(back)
+    }
+
+    fun editHost(host: HostSummary, back: Screen = nav.screen) = nav.go(Screen.Edit(host.id, back))
+
+    fun recoveryHost(fallback: HostSummary, recovery: NetworkRecovery): HostSummary =
+        recovery.targetHostId?.let { id -> ((vm.hostsState.value as? ListState.Ready)?.items ?: vm.hosts.value).firstOrNull { it.id == id } } ?: fallback
+
+    fun editNetwork(recovery: NetworkRecovery, back: Screen = nav.screen) {
+        recovery.network?.let { nav.go(Screen.NetworkEdit(it.kind, it.id, back)) }
+    }
+}
+
+/** 绑定好 ViewModel 的网络表单：网络页路由与主机编辑的全屏层共用。 */
+@Composable
+internal fun NetworkEditor(vm: MokeViewModel, kind: NetworkKind, id: String?, onClose: (String?) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val networks by vm.networks.collectAsState()
+    val live by vm.networkLive.collectAsState()
+    val loginFlows by vm.loginFlows.collectAsState()
+    val networksState by vm.networksState.collectAsState()
+    val title = if (kind == NetworkKind.TAILSCALE) R.string.network_edit_tailnet else R.string.network_edit_proxy
+    EditorRecord(id, title, vm::networkForEditing, { onClose(null) }) { entry ->
+        NetworkEditScreen(
+            kind = kind,
+            initial = entry,
+            networks = networks,
+            live = live,
+            loginFlows = loginFlows,
+            hostsUsing = vm::hostsUsing,
+            moshHostsUsing = vm::moshHostsUsing,
+            liveSessionsUsing = vm::liveSessionsUsing,
+            fileNetworks = fileNetworks(vm),
+            onWatch = vm::watchNetworks,
+            onSave = vm::saveNetwork,
+            onLogin = vm::loginTailnet,
+            onReopenLogin = { flow -> scope.launch { vm.loginUrlAgain(flow)?.let { openLoginPage(context, it) } } },
+            onCancelLogin = vm::cancelLogin,
+            onLogout = vm::logoutTailnet,
+            onDelete = vm::deleteNetwork,
+            onClose = onClose,
+            networkState = networksState,
+            onRetryNetworks = vm::retryNetworkReads,
+        )
+    }
+}
+
+@Composable
+internal fun KeyEditor(vm: MokeViewModel, id: String?, mode: KeyCreateMode, onClose: (String?) -> Unit) {
+    val keys by vm.keys.collectAsState()
+    val keysState by vm.keysState.collectAsState()
+    EditorRecord(id, R.string.key_edit_title, vm::keyForEditing, { onClose(null) }) { entry ->
+        KeyEditScreen(
+            initial = entry,
+            createMode = mode,
+            keys = keys,
+            keyState = keysState,
+            hostsUsing = vm::hostsUsingKey,
+            onSave = { draft, editing -> vm.saveKey(draft, editing, entry) },
+            onDelete = vm::deleteKey,
+            onRetryKeys = vm::retryNetworkReads,
+            onClose = onClose,
+        )
+    }
+}
+
+/** 退出、删除、恢复的确认提示据此判断。附件上传没有任务行，只体现在传输的集合里，所以两边都要算。 */
+@Composable
+internal fun fileNetworks(vm: MokeViewModel): Set<String> {
+    val transfers by vm.transfers.networks.collectAsState()
+    val pages by vm.filePageNetworks.collectAsState()
+    return remember(transfers, pages) { transfers + pages }
+}
+
+/** The pages with a draft, which are the same wherever they are opened from. */
+@Composable
+internal fun EditPage(app: AppPages, page: Screen) {
+    val vm = app.vm
+    when (page) {
+        is Screen.Edit -> key(page.hostId ?: "new-host") {
+            val hosts by vm.hosts.collectAsState()
+            val hostsState by vm.hostsState.collectAsState()
+            val networks by vm.networks.collectAsState()
+            val networkLive by vm.networkLive.collectAsState()
+            val networksState by vm.networksState.collectAsState()
+            val keys by vm.keys.collectAsState()
+            val keysState by vm.keysState.collectAsState()
+            EditorRecord(page.hostId, R.string.host_edit_title, vm::hostForEditing, { app.leave(page, page.back) }) { initial ->
+                HostEditScreen(
+                    initial = initial,
+                    allHosts = hosts,
+                    onSave = { vm.saveHost(it, editing = initial != null, original = initial) },
+                    onSaved = { app.leave(page, page.back) },
+                    onCancel = { app.leave(page, page.back) },
+                    savedFingerprint = { vm.savedFingerprint(it.summary()) },
+                    onClearFingerprint = { host, expected -> vm.clearFingerprint(host.summary(), expected) },
+                    networks = networks,
+                    networkLive = networkLive,
+                    networkState = networksState,
+                    hostStoreState = hostsState,
+                    onRetryNetworks = vm::retryNetworkReads,
+                    networkEditor = { kind, entry, onClose -> NetworkEditor(vm, kind, entry?.id, onClose) },
+                    keys = keys,
+                    keyState = keysState,
+                    keyEditor = { entry, mode, onClose -> KeyEditor(vm, entry?.id, mode, onClose) },
+                    loadDevices = vm::tailnetDevices,
+                )
+            }
+        }
+        is Screen.NetworkEdit -> key(page.entryId ?: page.kind.name) {
+            NetworkEditor(vm, page.kind, page.entryId) { app.leave(page, page.back) }
+        }
+        is Screen.KeyEdit -> key(page.entryId ?: "new-key-${page.createMode.name}") {
+            KeyEditor(vm, page.entryId, page.createMode) { app.leave(page, page.back) }
+        }
+        else -> Unit
+    }
+}

@@ -52,8 +52,11 @@ internal fun EditorScaffold(
     var stopping by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val held = submitting && (onStop == null || stopping)
-    val leave = {
-        fun ask() { if (dirty || unconfirmed != null) confirmLeave = true else onLeave() }
+    /** Where to instead of back, when something beside the page was chosen. */
+    var elsewhere by remember { mutableStateOf<(() -> Unit)?>(null) }
+    fun leave(to: (() -> Unit)?) {
+        elsewhere = to
+        fun ask() { if (dirty || unconfirmed != null) confirmLeave = true else (to ?: onLeave)() }
         if (!submitting) ask()
         else if (onStop != null && !stopping) {
             stopping = true
@@ -62,13 +65,14 @@ internal fun EditorScaffold(
             }
         }
     }
-    BackHandler(onBack = leave)
+    BackHandler { leave(null) }
+    LeaveGuard { leave(it) }
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { TopBarTitle(title) },
                 navigationIcon = {
-                    IconButton(onClick = leave, enabled = !held) {
+                    IconButton(onClick = { leave(null) }, enabled = !held) {
                         Icon(MokeIcons.ArrowBack, contentDescription = stringResource(R.string.action_back))
                     }
                 },
@@ -90,7 +94,7 @@ internal fun EditorScaffold(
             confirmLabel = stringResource(if (unconfirmed == null) R.string.action_discard_changes else R.string.action_leave_page),
             dismissLabel = stringResource(R.string.action_keep_editing),
             destructive = true,
-            onConfirm = { confirmLeave = false; onLeave() },
+            onConfirm = { confirmLeave = false; (elsewhere ?: onLeave)() },
             onDismiss = { confirmLeave = false },
         )
     }

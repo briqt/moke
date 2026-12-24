@@ -1,5 +1,7 @@
 package com.briqt.moke.ui
 
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.foundation.layout.heightIn
 
 import android.app.Activity
@@ -34,7 +36,6 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Card
@@ -43,25 +44,23 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.RadioButton
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ShortNavigationBar
+import androidx.compose.material3.ShortNavigationBarItem
+import androidx.compose.material3.ShortNavigationBarItemDefaults
+import com.briqt.moke.ui.theme.extra
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.WideNavigationRail
-import androidx.compose.material3.WideNavigationRailDefaults
-import androidx.compose.material3.WideNavigationRailItem
-import androidx.compose.material3.WideNavigationRailItemDefaults
-import androidx.compose.material3.WideNavigationRailValue
-import androidx.compose.material3.rememberWideNavigationRailState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -119,8 +118,8 @@ import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.update.UpdateInfo
 
 /**
- * 主界面：通过底部导航或侧边导航在「连接 · 会话 · 设置」三分区间点击切换。
- * 终端本体是独立全屏页（不带底栏），由 MokeApp 在此之上导航打开。会话对象常驻 ViewModel，切分区不销毁。
+ * The hosts, the sessions or the menu of the settings: the whole page, with the navigation at its foot on a phone, or a
+ * column beside or over what is open. Sessions live in the ViewModel and do not depend on what is shown.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -128,6 +127,12 @@ fun HomeScreen(
     tab: HomeTab,
     onTab: (HomeTab) -> Unit,
     hosts: List<HostSummary>,
+    place: Place = Place.WHOLE,
+    /** Whether several pages show at once; then the navigation is elsewhere and there is no floating button. */
+    panes: Boolean = false,
+    bar: Boolean = true,
+    /** The page in the middle, whose entry is marked. */
+    shown: Screen = Screen.Home,
     /** 存量凭据解不开（Keystore 密钥失效）：连接页要说明原因，而不是显示成空列表。 */
     credentialsUnreadable: Boolean,
     sessions: List<TermSession>,
@@ -199,24 +204,11 @@ fun HomeScreen(
     // 检查和提示只属于发起点击的这次「连接」页：离开就作废，切回来也不重放。
     val switchTab: (HomeTab) -> Unit = { connector.cancel(); onTab(it) }
     LaunchedEffect(tab) { if (tab != HomeTab.Connections) connector.cancel() }
-    // Capture the actual current client/session at the request, not a later title or selection.
-    val closeResources = LocalResources.current
-    var pendingClose by remember { mutableStateOf<Pair<String, SessionCloseTarget>?>(null) }
-    val closeRequest: (String) -> Unit = { id ->
-        sessions.firstOrNull { it.id == id }?.let { session ->
-            val state = session.tmuxState.value
-            val observeCurrent = observesCurrentTmux(session.usesMosh,
-                session.host.persistence == SessionPersistence.TMUX, session.tmuxIntent)
-            if (requiresSessionCloseChoice(state, confirmClose, observeCurrent, session.alive.value)) {
-                val viaJump = session.jumpHost?.let { closeResources.getString(R.string.tmux_via_jump, it.displayName) }.orEmpty()
-                val label = tmuxTargetLabel(session.protocol, session.host.username, session.host.host, session.host.port, viaJump)
-                pendingClose = id to freezeSessionCloseTarget(state, session.displayTitle.value, label, observeCurrent)
-            } else onCloseSession(id)
-        }
-    }
+    val closeRequest = rememberSessionCloser(sessions, confirmClose, onCloseSession, onEndTmux, onTmuxRefresh)
     // 删除主机无法恢复：一律二次确认（危险操作不走"撤销"），连带删掉的东西见 [removedWithHost]。
     var pendingDeleteHost by remember { mutableStateOf<HostSummary?>(null) }
-    val showAddHostFab = tab == HomeTab.Connections && hostsState is ListState.Ready
+    val canAddHost = tab == HomeTab.Connections && hostsState is ListState.Ready
+    val showAddHostFab = canAddHost && bar
     var addHostFabTop by remember { mutableStateOf<Float?>(null) }
     LaunchedEffect(showAddHostFab) {
         if (!showAddHostFab) addHostFabTop = null
@@ -225,7 +217,7 @@ fun HomeScreen(
     if (tab == HomeTab.Sessions) {
         sessions.forEach { session ->
             key(session.id) {
-                TmuxVisibility(session, unknown = pendingClose?.let { it.first == session.id && it.second.unknown } == true)
+                TmuxVisibility(session)
             }
         }
     }
@@ -234,56 +226,16 @@ fun HomeScreen(
     val endedCount = sessions.map { s -> key(s.id) { s.alive.collectAsState().value } }.count { !it }
     var confirmClearEnded by remember { mutableStateOf(false) }
 
-    // 三维自适应导航：窄屏用矮底栏；平板竖屏/手机横屏用顶置折叠侧栏；大屏横屏展开侧栏。
-    val windowSpec = rememberWindowAdaptiveSpec()
-    val useRail = windowSpec.homeNavMode != HomeNavMode.Bottom
-    val targetRailValue = if (windowSpec.homeNavMode == HomeNavMode.ExpandedRail) {
-        WideNavigationRailValue.Expanded
-    } else {
-        WideNavigationRailValue.Collapsed
-    }
-    val railState = rememberWideNavigationRailState(initialValue = targetRailValue)
-    LaunchedEffect(targetRailValue) {
-        railState.snapTo(targetRailValue)
-    }
-    val navTabs = listOf(
-        NavSpec(HomeTab.Connections, MokeIcons.Dns, stringResource(R.string.nav_connections)),
-        NavSpec(HomeTab.Sessions, MokeIcons.Terminal, stringResource(R.string.nav_sessions), sessions.size.takeIf { it > 0 }),
-        // 有新版时给「设置」tab 点一方朱砂小印（顺着分组一路指到「关于」）。
-        NavSpec(HomeTab.Settings, MokeIcons.Settings, stringResource(R.string.nav_settings),
-            news = updateInfo?.let { stringResource(R.string.update_found, it.tag) }),
-    )
-    Row(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-    if (useRail) {
-        val railExpanded = targetRailValue == WideNavigationRailValue.Expanded
-        WideNavigationRail(
-            modifier = Modifier.endHairline(),
-            state = railState,
-            colors = WideNavigationRailDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-        ) {
-            navTabs.forEach { spec ->
-                WideNavigationRailItem(
-                    selected = tab == spec.tab,
-                    onClick = { switchTab(spec.tab) },
-                    icon = { NavIcon(spec) },
-                    modifier = Modifier.describeNews(spec),
-                    label = { Text(spec.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    railExpanded = railExpanded,
-                    iconPosition = WideNavigationRailItemDefaults.iconPositionFor(railExpanded),
-                )
-            }
-        }
-    }
+    val ground = if (panes) MaterialTheme.extra.ground else MaterialTheme.colorScheme.background
+    val navTabs = navEntries(sessions.size, updateInfo)
     Scaffold(
-        modifier = Modifier.weight(1f).then(
-            if (useRail) Modifier.consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Start)) else Modifier
-        ),
+        containerColor = ground,
         topBar = {
             TopAppBar(
                 title = {
                     TopBarTitle(
                         when (tab) {
-                            HomeTab.Connections -> stringResource(R.string.app_name)
+                            HomeTab.Connections -> stringResource(if (panes) R.string.nav_connections else R.string.app_name)
                             HomeTab.Sessions -> stringResource(R.string.nav_sessions)
                             HomeTab.Settings -> stringResource(R.string.nav_settings)
                         },
@@ -292,6 +244,12 @@ fun HomeScreen(
                 // 会话页：有已结束会话时出现「清理已结束」图标，多于一个会话时出现 ⋮（分组 / 排序单选）。
                 // 连接页固定按项目分组、手动排序，没有可选项，不放按钮。
                 actions = {
+                    if (canAddHost && !bar) {
+                        if (panes && place == Place.WHOLE) MokeButton(onClick = onAddHost, tonal = true) {
+                            Icon(MokeIcons.Add, contentDescription = null, Modifier.size(18.dp))
+                            Text(stringResource(R.string.add_host), Modifier.padding(start = 6.dp))
+                        } else IconButton(onClick = onAddHost) { Icon(MokeIcons.Add, contentDescription = stringResource(R.string.add_host)) }
+                    }
                     if (tab == HomeTab.Sessions) {
                         if (endedCount > 0) {
                             IconButton(onClick = { confirmClearEnded = true }) {
@@ -310,24 +268,27 @@ fun HomeScreen(
                         )
                     }
                 },
-                // 44dp（与 iOS 导航栏同高）：一行标题加 48dp 触控按钮已够；标题在栏内垂直居中。
                 expandedHeight = MokeDimens.topBarHeight,
-                colors = mokeTopBarColors(),
+                colors = mokeTopBarColors(ground),
             )
         },
         bottomBar = {
-            // Material 3 的矮版底栏（64dp，标准 80dp 的上下留白对三个入口是浪费）；仍是官方组件与选中药丸。
-            if (!useRail) androidx.compose.material3.ShortNavigationBar(
+            if (bar) ShortNavigationBar(
                 modifier = Modifier.topHairline(),
                 containerColor = MaterialTheme.colorScheme.background,
             ) {
-                navTabs.forEach { spec ->
-                    androidx.compose.material3.ShortNavigationBarItem(
-                        selected = tab == spec.tab,
-                        onClick = { switchTab(spec.tab) },
-                        icon = { NavIcon(spec) },
-                        modifier = Modifier.describeNews(spec),
-                        label = { Text(spec.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                navTabs.forEach { entry ->
+                    ShortNavigationBarItem(
+                        selected = tab == entry.tab,
+                        onClick = { switchTab(entry.tab) },
+                        icon = { NavIcon(entry, tab == entry.tab) },
+                        modifier = Modifier.describeNews(entry),
+                        label = { Text(entry.label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium) },
+                        colors = ShortNavigationBarItemDefaults.colors().copy(
+                            selectedIconColor = MaterialTheme.colorScheme.onSurface,
+                            selectedTextColorTopIconPosition = MaterialTheme.colorScheme.onSurface,
+                            selectedIndicatorColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        ),
                     )
                 }
             }
@@ -341,6 +302,7 @@ fun HomeScreen(
                     containerColor = MaterialTheme.colorScheme.inverseSurface,
                     contentColor = MaterialTheme.colorScheme.inverseOnSurface,
                     elevation = FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp),
+                    shape = RoundedCornerShape(16.dp),
                 ) {
                     Icon(MokeIcons.Add, contentDescription = stringResource(R.string.add_host))
                 }
@@ -354,16 +316,15 @@ fun HomeScreen(
             label = "homeTab",
         ) { currentTab ->
             when (currentTab) {
-                HomeTab.Connections -> ConnectionsContent(padding, (hostsState as? ListState.Ready)?.items ?: hosts, hostGroupOrder, hostCollapsedGroups, onToggleHostGroupCollapse, onReorderHostGroups, onReorderHosts, onEditHost, onOpenHostFiles, onDuplicateHost, { pendingDeleteHost = it }, connect, networks, networkLive, hostsState, networkState, keys, keyState, onRetryReads, addHostFabTop.takeIf { showAddHostFab })
-                HomeTab.Sessions -> SessionsContent(padding, sessions, sessionGroupBy, sessionSortBy, onSessionSortBy, sessionGroupOrder, sessionCollapsedGroups, onToggleSessionGroupCollapse, onReorderSessionGroups, onOpenSession, onOpenSessionFiles, closeRequest, onDuplicateSession, onReorderSessions)
+                HomeTab.Connections -> ConnectionsContent(padding, (hostsState as? ListState.Ready)?.items ?: hosts, hostGroupOrder, hostCollapsedGroups, onToggleHostGroupCollapse, onReorderHostGroups, onReorderHosts, onEditHost, onOpenHostFiles, onDuplicateHost, { pendingDeleteHost = it }, connect, networks, networkLive, hostsState, networkState, keys, keyState, onRetryReads, addHostFabTop.takeIf { showAddHostFab }, sessions, shown.takeIf { place != Place.WHOLE })
+                HomeTab.Sessions -> SessionsContent(padding, sessions, sessionGroupBy, sessionSortBy, onSessionSortBy, sessionGroupOrder, sessionCollapsedGroups, onToggleSessionGroupCollapse, onReorderSessionGroups, onOpenSession, onOpenSessionFiles, closeRequest, onDuplicateSession, onReorderSessions, shown.sessionId.takeIf { place != Place.WHOLE })
                 HomeTab.Settings -> SettingsMenuContent(
                     padding, keyboardMode, updateInfo, onOpenAppearance, onOpenTerminalSettings, onOpenAbout,
                     networks, networkLive, onOpenNetworks, networkState, keys, keyState, onOpenKeys, onOpenSync, syncSubtitle,
-                    settingsStartedOver, onConfirmStartedOver,
+                    settingsStartedOver, onConfirmStartedOver, settingsEntry(shown),
                 )
             }
         }
-    }
     }
 
     if (confirmClearEnded && endedCount > 0) {
@@ -414,20 +375,41 @@ fun HomeScreen(
             MokeViewModel.Preflight.Ok -> Unit
         }
     }
+}
 
-    pendingClose?.let { (id, target) ->
+/** Closes a session, after asking about what would go on without it or, if the user wants that, always. */
+@Composable
+private fun rememberSessionCloser(
+    sessions: List<TermSession>, confirmClose: Boolean, onClose: (String) -> Unit,
+    onEndTmux: suspend (String, TmuxSelection) -> Boolean, onTmuxRefresh: (String) -> Unit,
+): (String) -> Unit {
+    // Capture the actual current client/session at the request, not a later title or selection.
+    val resources = LocalResources.current
+    var pending by remember { mutableStateOf<Pair<String, SessionCloseTarget>?>(null) }
+    fun observes(session: TermSession) =
+        observesCurrentTmux(session.usesMosh, session.host.persistence == SessionPersistence.TMUX, session.tmuxIntent)
+    pending?.let { (id, target) ->
         sessions.firstOrNull { it.id == id }?.let { session ->
+            TmuxVisibility(session, unknown = target.unknown)
             val state by session.tmuxState.collectAsState()
-            val observeCurrent = observesCurrentTmux(session.usesMosh,
-                session.host.persistence == SessionPersistence.TMUX, session.tmuxIntent)
             SessionCloseDialog(
                 target = target,
-                state = sessionClosePresentationState(state, target, observeCurrent),
-                onDisconnect = { pendingClose = null; onCloseSession(id) },
+                state = sessionClosePresentationState(state, target, observes(session)),
+                onDisconnect = { pending = null; onClose(id) },
                 onEnd = { selection -> onEndTmux(id, selection) },
-                onDismiss = { pendingClose = null },
+                onDismiss = { pending = null },
                 onRefresh = { onTmuxRefresh(id) },
             )
+        }
+    }
+    return { id ->
+        sessions.firstOrNull { it.id == id }?.let { session ->
+            val state = session.tmuxState.value
+            if (requiresSessionCloseChoice(state, confirmClose, observes(session), session.alive.value)) {
+                val viaJump = session.jumpHost?.let { resources.getString(R.string.tmux_via_jump, it.displayName) }.orEmpty()
+                val label = tmuxTargetLabel(session.protocol, session.host.username, session.host.host, session.host.port, viaJump)
+                pending = id to freezeSessionCloseTarget(state, session.displayTitle.value, label, observes(session))
+            } else onClose(id)
         }
     }
 }
@@ -439,19 +421,20 @@ internal fun removedWithHost(host: HostSummary): List<Int> = buildList {
     if (host.hasInlineKey && host.keyId.isBlank()) add(R.string.host_delete_private_key)
 }
 
-private data class NavSpec(val tab: HomeTab, val icon: ImageVector, val label: String, val count: Int? = null,
-    /** What the dot on the icon stands for; no dot without it. */
-    val news: String? = null)
-
-private fun Modifier.describeNews(spec: NavSpec): Modifier =
-    if (spec.news == null) this else semantics { stateDescription = spec.news }
+@Composable
+internal fun navEntries(sessions: Int, update: UpdateInfo?): List<NavEntry> = listOf(
+    NavEntry(HomeTab.Connections, MokeIcons.Dns, MokeIcons.DnsFill, stringResource(R.string.nav_connections)),
+    NavEntry(HomeTab.Sessions, MokeIcons.Terminal, MokeIcons.TerminalFill, stringResource(R.string.nav_sessions), sessions.takeIf { it > 0 }),
+    // 有新版时给「设置」点一方朱砂小印（顺着分组一路指到「关于」）。
+    NavEntry(HomeTab.Settings, MokeIcons.Settings, MokeIcons.SettingsFill, stringResource(R.string.nav_settings),
+        news = update?.let { stringResource(R.string.update_found, it.tag) }),
+)
 
 /** The label under the icon names it, so that a screen reader does not say it twice. */
 @Composable
-private fun NavIcon(spec: NavSpec) {
-    // 计数用中性小方块；「有新版」用 M3 官方 6dp 朱砂圆点（宽度须 <= 6dp 以锚定图标右上角外缘）。
-    BadgedBox(badge = { if (spec.count != null) CountBadge(spec.count.toString()) else if (spec.news != null) Dot() }) {
-        Icon(spec.icon, contentDescription = null, modifier = Modifier.size(24.dp))
+internal fun NavIcon(entry: NavEntry, selected: Boolean) {
+    BadgedBox(badge = { if (entry.count != null) CountBadge(entry.count.toString()) else if (entry.news != null) Dot() }) {
+        Icon(if (selected) entry.iconSelected else entry.icon, contentDescription = null, modifier = Modifier.size(22.dp))
     }
 }
 
@@ -479,7 +462,13 @@ private fun ConnectionsContent(
     keyState: ListState<KeySummary>,
     onRetryReads: () -> Unit,
     fabTop: Float?,
+    sessions: List<TermSession>,
+    /** The page beside the list, whose host is marked. */
+    beside: Screen?,
 ) {
+    // Its dot says that something is open there.
+    val online = sessions.filter { key(it.id) { it.alive.collectAsState().value } }.map { it.host.id }.toSet()
+    val marked = (beside as? Screen.Edit)?.hostId ?: beside?.sessionId?.let { id -> sessions.firstOrNull { it.id == id }?.host?.id }
     // 主机卡片上的路由徽标：选了网络显示网络名；本地就能知道的问题（引用已删除、tailnet 从没登录）用错误色。
     val availableNetworks = (networkState as? ListState.Ready)?.items ?: networks
     val availableKeys = (keyState as? ListState.Ready)?.items ?: keys
@@ -556,7 +545,7 @@ private fun ConnectionsContent(
     var menuFor by remember { mutableStateOf<String?>(null) }
     val listModifier = Modifier.fillMaxSize().onGloballyPositioned { listBottom = it.boundsInRoot().bottom }
 
-    Column(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = RowSide)) {
         if (!projection.grouped) {
             // 一台主机都没设分组 → 退化成无分组头的平铺列表，仍可长按拖动重排。
             ReorderableColumn(
@@ -564,12 +553,12 @@ private fun ConnectionsContent(
                 key = { it.id },
                 onReorder = onReorderHosts,
                 modifier = listModifier,
-                contentPadding = PaddingValues(top = 12.dp, bottom = 12.dp + fabOverlap),
-                spacing = SegmentGap,
+                contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp + fabOverlap),
+                spacing = 0.dp,
                 onItemHold = { menuFor = it.id },
             ) { host, dragging, handle ->
                 CenteredItem {
-                    HostCard(host, { onConnect(host) }, { onEdit(host) }, { onFiles(host) }, { onDuplicate(host) }, { onDelete(host) }, dragHandle = handle, dragging = dragging, routeBadge = routeBadge(host),
+                    HostCard(host, { onConnect(host) }, { onEdit(host) }, { onFiles(host) }, { onDuplicate(host) }, { onDelete(host) }, dragHandle = handle, dragging = dragging, routeBadge = routeBadge(host), online = host.id in online, current = host.id == marked,
                         menuOpen = menuFor == host.id, onMenu = { menuFor = if (it) host.id else null })
                 }
             }
@@ -587,7 +576,7 @@ private fun ConnectionsContent(
                 },
                 modifier = listModifier,
                 contentPadding = listPadding,
-                spacing = SegmentGap,
+                spacing = 0.dp,
                 onItemHold = { menuFor = it.id },
                 header = { group, dragging, handle ->
                     val key = group.key
@@ -605,7 +594,7 @@ private fun ConnectionsContent(
             ) { host, dragging, handle ->
                 // 已按项目分组，分组头展示组名 → 卡片副标题尾部不再重复。
                 CenteredItem {
-                    HostCard(host, { onConnect(host) }, { onEdit(host) }, { onFiles(host) }, { onDuplicate(host) }, { onDelete(host) }, showGroup = false, dragHandle = handle, dragging = dragging, routeBadge = routeBadge(host),
+                    HostCard(host, { onConnect(host) }, { onEdit(host) }, { onFiles(host) }, { onDuplicate(host) }, { onDelete(host) }, showGroup = false, dragHandle = handle, dragging = dragging, routeBadge = routeBadge(host), online = host.id in online, current = host.id == marked,
                         menuOpen = menuFor == host.id, onMenu = { menuFor = if (it) host.id else null })
                 }
             }
@@ -631,7 +620,7 @@ private fun SessionListMenu(
             listOf(GroupBy.PROJECT, GroupBy.HOST, GroupBy.CONNECTION, GroupBy.NONE).forEach { option ->
                 CheckedMenuItem(stringResource(option.labelRes), option == groupBy) { open = false; onGroupBy(option) }
             }
-            HorizontalDivider()
+            MenuGap()
             MenuSectionLabel(stringResource(R.string.sort_menu_hint))
             listOf(SortBy.CREATED, SortBy.UPDATED, SortBy.MANUAL).forEach { option ->
                 CheckedMenuItem(stringResource(option.labelRes), option == sortBy) { open = false; onSortBy(option) }
@@ -684,7 +673,7 @@ internal fun GroupHeaderRow(
 ) {
     Row(
         modifier = Modifier
-            .padding(top = 12.dp, bottom = 4.dp)
+            .padding(top = 8.dp)
             .fillMaxWidth()
             .clip(MokeShapes.control)
             .background(if (dragging) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent)
@@ -692,7 +681,7 @@ internal fun GroupHeaderRow(
             .combinedClickable(onClick = onToggle, onLongClick = {})
             .then(dragHandle)
             .heightIn(min = 36.dp)
-            .padding(start = 16.dp, end = 12.dp),
+            .padding(start = RowPad, end = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -704,14 +693,15 @@ internal fun GroupHeaderRow(
             Text(
                 name,
                 modifier = Modifier.weight(1f, fill = false).semantics { heading() },
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 count.toString(),
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Normal,
                 color = MaterialTheme.colorScheme.outline,
                 maxLines = 1,
             )
@@ -719,8 +709,8 @@ internal fun GroupHeaderRow(
         Icon(
             if (collapsed) MokeIcons.KeyboardArrowDown else MokeIcons.KeyboardArrowUp,
             contentDescription = stringResource(if (collapsed) R.string.group_expand else R.string.group_collapse),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(20.dp),
+            tint = MaterialTheme.colorScheme.outline,
+            modifier = Modifier.size(18.dp),
         )
     }
 }
@@ -742,13 +732,16 @@ private fun HostCard(
     /** 主机菜单（行尾 ⋮ 与长按原地松手打开的是同一个）。 */
     menuOpen: Boolean,
     onMenu: (Boolean) -> Unit,
+    online: Boolean = false,
+    current: Boolean = false,
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
     // 副标题一行说清「怎么连」：地址 · 分组 · 协议（SSH 是默认，不标；标 mosh 或 Telnet）· 网络（本地可知的问题用错误色）。
     val subtitle = androidx.compose.ui.text.buildAnnotatedString {
-        if (!host.isTelnet && host.username.isNotBlank()) append("${host.username}@")
-        append("${host.host}:${host.port}")
+        // The port says something only where it is not the usual one.
+        val usual = if (host.isTelnet) 23 else 22
+        append(dataText((if (!host.isTelnet && host.username.isNotBlank()) "${host.username}@" else "") + host.host + if (host.port == usual) "" else ":${host.port}"))
         if (host.group.isNotBlank() && showGroup) append(" · ${host.group}")
         if (host.isTelnet) append(" · Telnet") else if (host.useMosh) append(" · mosh")
         routeBadge?.let { route ->
@@ -756,8 +749,10 @@ private fun HostCard(
             pushStyle(androidx.compose.ui.text.SpanStyle(color = route.color)); append(route.text); pop()
         }
     }
+    val moreOf = stringResource(R.string.action_more_of, host.displayName)
     ListRow(
-        icon = MokeIcons.Dns,
+        mark = { StateDot(online) },
+        current = current,
         title = host.displayName.ifBlank { stringResource(R.string.unnamed) },
         subtitle = subtitle,
         onClick = onConnect,
@@ -767,7 +762,7 @@ private fun HostCard(
     ) {
             Box {
                 IconButton(onClick = { onMenu(true) }) {
-                    Icon(MokeIcons.MoreVert, contentDescription = stringResource(R.string.action_more), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(MokeIcons.MoreVert, contentDescription = moreOf, tint = MaterialTheme.colorScheme.outline)
                 }
                 MokeDropdownMenu(expanded = menuOpen, onDismissRequest = { onMenu(false) }) {
                     DropdownMenuItem(
@@ -798,7 +793,7 @@ private fun HostCard(
                             Toast.makeText(context, resources.getString(R.string.host_copied, host.connectCommand), Toast.LENGTH_SHORT).show()
                         },
                     )
-                    HorizontalDivider()
+                    MenuGap()
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error) },
                         leadingIcon = { Icon(MokeIcons.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp)) },
@@ -841,6 +836,47 @@ fun ProtocolBadge(protocol: String) {
 
 // ---------- 会话 ----------
 
+/** The sessions, over the terminal of one of them. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun SessionSwitcher(app: AppPages, onDismiss: () -> Unit) {
+    val vm = app.vm
+    val nav = app.nav
+    val context = LocalContext.current
+    val sessions by vm.sessions.sessions.collectAsState()
+    val groupBy by vm.sessionGroupBy.collectAsState()
+    val sortBy by vm.sessionSortBy.collectAsState()
+    val groupOrder by vm.sessionGroupOrder.collectAsState()
+    val collapsed by vm.sessionCollapsedGroups.collectAsState()
+    val confirmClose by vm.confirmCloseSession.collectAsState()
+    val close = rememberSessionCloser(sessions, confirmClose, { vm.closeSession(it) },
+        { id, selection -> vm.sessions.get(id)?.let { vm.tmuxEndCurrent(it, selection) } ?: false }, { id -> vm.sessions.get(id)?.let { vm.refreshTmux(it) } })
+    val here = nav.screen.sessionId
+    val tallest = LocalWindowInfo.current.containerDpSize.height * 0.6f
+    MokeSheet(onDismissRequest = onDismiss) {
+        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.nav_sessions), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).semantics { heading() })
+            TextButton(onClick = { onDismiss(); nav.change { select(HomeTab.Connections, nav.room).go(Screen.Home) } }) {
+                Icon(MokeIcons.Dns, contentDescription = null, Modifier.size(20.dp))
+                Text(stringResource(R.string.nav_connections), Modifier.padding(start = 6.dp))
+            }
+        }
+        // As high as its rows, which a list that can be reordered does not tell by itself.
+        Box(Modifier.fillMaxWidth().height((sessions.size * 56 + 72 + if (groupBy == GroupBy.NONE) 0 else sessions.size.coerceAtMost(4) * 40).dp.coerceAtMost(tallest))) {
+            SessionsContent(
+                PaddingValues(), sessions, groupBy, sortBy, { vm.setSessionSortBy(it) }, groupOrder, collapsed,
+                { vm.toggleSessionGroupCollapsed(it) }, { vm.setSessionGroupOrder(it) },
+                onOpen = { id -> onDismiss(); if (id != here) nav.change { show(id) } },
+                onOpenFiles = { ts -> onDismiss(); nav.change { (if (ts.id == here) this else show(ts.id)).open(SidePanel.FILES, nav.room) } },
+                onClose = close,
+                onDuplicate = { id -> onDismiss(); app.launchSessionRequest("duplicate:$id", nav.screen, context) { vm.duplicateSession(id) } },
+                onReorder = { vm.reorderSessions(it) },
+                marked = here,
+            )
+        }
+    }
+}
+
 @Composable
 private fun SessionsContent(
     padding: PaddingValues,
@@ -857,6 +893,7 @@ private fun SessionsContent(
     onClose: (String) -> Unit,
     onDuplicate: (String) -> Unit,
     onReorder: (List<String>) -> Unit,
+    marked: String?,
 ) {
     if (sessions.isEmpty()) {
         EmptyState(
@@ -901,12 +938,12 @@ private fun SessionsContent(
                 ts, onOpen = { onOpen(ts.id) }, onOpenFiles = { onOpenFiles(ts) }, onClose = { onClose(ts.id) },
                 onDuplicate = { onDuplicate(ts.id) }, onTitle = { editingTitleId = ts.id },
                 menuOpen = menuFor == ts.id, onMenu = { menuFor = if (it) ts.id else null },
-                dragHandle = handle, dragging = dragging,
+                dragHandle = handle, dragging = dragging, current = ts.id == marked,
             )
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = RowSide)) {
         if (!projection.grouped) {
             val ordered = groups.single().items
             ReorderableColumn(
@@ -914,8 +951,8 @@ private fun SessionsContent(
                 key = { it.id },
                 onReorder = { list -> commitOrder(list.map { it.id }, ordered.map { it.id }) },
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(vertical = 12.dp),
-                spacing = SegmentGap,
+                contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp),
+                spacing = 0.dp,
                 onItemHold = { menuFor = it.id },
             ) { ts, dragging, handle -> card(ts, dragging, handle) }
         } else {
@@ -931,7 +968,7 @@ private fun SessionsContent(
                 },
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp),
-                spacing = SegmentGap,
+                spacing = 0.dp,
                 onItemHold = { menuFor = it.id },
                 header = { group, dragging, handle ->
                     val key = group.key
@@ -980,6 +1017,7 @@ private fun SessionCard(
     onMenu: (Boolean) -> Unit,
     dragHandle: Modifier? = null,
     dragging: Boolean = false,
+    current: Boolean = false,
 ) {
     val title by ts.displayTitle.collectAsState()
     val alive by ts.alive.collectAsState()
@@ -991,10 +1029,10 @@ private fun SessionCard(
         if (!alive) append(" · ").append(ended)
     })
     // 行尾与主机行一致用 ⋮：点按与长按打开同一份菜单（锚定行尾），破坏性的「关闭会话」放在分隔线后。
+    val moreOf = stringResource(R.string.action_more_of, title)
     ListRow(
-        icon = MokeIcons.Terminal,
-        // 已结束的会话图标退成淡色，一眼区分还连着的。
-        iconTint = if (alive) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.outline,
+        mark = { StateDot(alive) },
+        current = current,
         title = title,
         subtitle = subtitle,
         onClick = onOpen,
@@ -1004,7 +1042,7 @@ private fun SessionCard(
     ) {
         Box {
             IconButton(onClick = { onMenu(true) }) {
-                Icon(MokeIcons.MoreVert, contentDescription = stringResource(R.string.action_more), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(MokeIcons.MoreVert, contentDescription = moreOf, tint = MaterialTheme.colorScheme.outline)
             }
             MokeDropdownMenu(expanded = menuOpen, onDismissRequest = { onMenu(false) }) {
                 DropdownMenuItem(
@@ -1025,7 +1063,7 @@ private fun SessionCard(
                     leadingIcon = { Icon(MokeIcons.FileCopy, contentDescription = null, modifier = Modifier.size(20.dp)) },
                     onClick = { onMenu(false); onDuplicate() },
                 )
-                HorizontalDivider()
+                MenuGap()
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.close_session), color = MaterialTheme.colorScheme.error) },
                     leadingIcon = { Icon(MokeIcons.Close, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp)) },
@@ -1057,6 +1095,7 @@ private fun SettingsMenuContent(
     syncSubtitle: String,
     startedOver: Boolean,
     onConfirmStartedOver: () -> Unit,
+    entry: Screen,
 ) {
     val context = LocalContext.current
     var langDialog by remember { mutableStateOf(false) }
@@ -1084,7 +1123,7 @@ private fun SettingsMenuContent(
         LocaleManager.EN -> stringResource(R.string.lang_en)
         else -> stringResource(R.string.lang_system)
     }
-    CenteredScrollColumn(contentPadding = padding, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    CenteredScrollColumn(contentPadding = padding, innerPadding = PaddingValues(start = RowSide, end = RowSide, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
         if (startedOver) {
             Column(horizontalAlignment = Alignment.End) {
                 InfoNote(stringResource(R.string.settings_started_over), Modifier.fillMaxWidth(), error = true)
@@ -1098,26 +1137,29 @@ private fun SettingsMenuContent(
                 stringResource(R.string.menu_appearance),
                 stringResource(R.string.menu_appearance_subtitle),
                 onClick = onOpenAppearance,
+                current = entry == Screen.Appearance,
             )
             NavRow(
                 MokeIcons.Terminal,
                 stringResource(R.string.menu_terminal_input),
                 stringResource(R.string.menu_terminal_input_subtitle),
                 onClick = onOpenTerminalSettings,
+                current = entry == Screen.TerminalSettings,
             )
             NavRow(MokeIcons.Language, stringResource(R.string.menu_language), langLabel, onClick = { langDialog = true })
         }
         SectionHeader(stringResource(R.string.section_connections_data))
         SettingsGroup {
-            NavRow(MokeIcons.Hub, stringResource(R.string.menu_network), networkSubtitle, onClick = onOpenNetworks, showDot = needsLogin != null)
-            NavRow(MokeIcons.Key, stringResource(R.string.menu_keys), keysSubtitle, onClick = onOpenKeys)
-            NavRow(MokeIcons.CloudSync, stringResource(R.string.menu_sync), syncSubtitle, onClick = onOpenSync)
+            NavRow(MokeIcons.Hub, stringResource(R.string.menu_network), networkSubtitle, onClick = onOpenNetworks, showDot = needsLogin != null, current = entry == Screen.Networks)
+            NavRow(MokeIcons.Key, stringResource(R.string.menu_keys), keysSubtitle, onClick = onOpenKeys, current = entry == Screen.Keys)
+            NavRow(MokeIcons.CloudSync, stringResource(R.string.menu_sync), syncSubtitle, onClick = onOpenSync, current = entry == Screen.Sync)
         }
         // 有新版时在「关于」上点一方朱砂小印（静默检查的唯一提示）。
         NavRow(
             MokeIcons.Info,
             stringResource(R.string.menu_about),
-            modifier = Modifier.padding(top = 6.dp),
+            modifier = Modifier.padding(top = 16.dp),
+            current = entry == Screen.About,
             subtitle = updateInfo?.let { stringResource(R.string.update_found, it.tag) }.orEmpty(),
             onClick = onOpenAbout,
             showDot = updateInfo != null,
@@ -1148,7 +1190,7 @@ private fun LanguageDialog(current: String, onDismiss: () -> Unit, onPick: (Stri
         LocaleManager.ZH to stringResource(R.string.lang_zh),
         LocaleManager.EN to stringResource(R.string.lang_en),
     )
-    AlertDialog(
+    MokeDialog(
         onDismissRequest = onDismiss,
         // 标题收小（默认 headlineSmall 偏大、留白多），选项占满宽度、字号提到 bodyLarge，减少空旷感。
         title = { Text(stringResource(R.string.menu_language), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },

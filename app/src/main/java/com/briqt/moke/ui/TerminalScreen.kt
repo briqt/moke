@@ -1,5 +1,10 @@
 package com.briqt.moke.ui
 
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.clickable
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -59,7 +64,6 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -189,11 +193,22 @@ fun TerminalScreen(
     onFontSize: (Float) -> Unit,
     onKeyboardMode: (KeyboardMode) -> Unit,
     onToggleExtraKeys: () -> Unit,
-    tmuxSheetVisible: Boolean,
-    onOpenTmux: () -> Unit,
+    /** Whether other pages show beside this one; then nothing leads back, and what is beside has its place in the bar. */
+    panes: Boolean = false,
+    /** Whether files, tmux and forwards are open beside the terminal. */
+    panelOpen: Boolean = false,
+    /** Whether they open beside it, and so leave the keyboard alone. */
+    panelDocks: Boolean = false,
+    /** Whether something lies over the terminal. */
+    covered: Boolean = false,
+    /** Offers the other sessions, from the title. */
+    onSwitchSession: (() -> Unit)? = null,
+    onOpenPanel: (SidePanel) -> Unit,
+    /** Whether the keyboard was put away for something else and comes back after it. */
+    keyboardAway: Boolean = false,
+    onKeyboardAway: (Boolean) -> Unit = {},
     onTmuxRefresh: () -> Unit,
     onTmuxNew: suspend (String) -> Boolean,
-    onOpenFiles: () -> Unit,
     canPreviewPath: Boolean,
     /**
      * Absolute file and, for a relative spelling, the directory evidence it was resolved against with a check
@@ -239,9 +254,7 @@ fun TerminalScreen(
         ""
     }
     val tmuxTargetLabel = tmuxTargetLabel(ts.protocol, ts.host.username, ts.host.host, ts.host.port, tmuxRoute)
-    val showTmux = tmuxSheetVisible
     var showAttachmentSources by remember(ts) { mutableStateOf(false) }
-    var showForwards by remember(ts.id) { mutableStateOf(false) }
     val forwardEntries by (ts.forwards?.entries ?: NO_FORWARDS).collectAsState()
     // 键盘模式选择弹窗 / 关闭会话二次确认弹窗。
     var showKeyboardModeDialog by remember(ts.id) { mutableStateOf(false) }
@@ -279,14 +292,14 @@ fun TerminalScreen(
             ts.controller.notePaneDirectory(pane?.key, pane?.ready == true, pane?.observed?.generation ?: 0L)
         }
     }
-    TmuxVisibility(ts, panel = showTmux, unknown = closeTarget?.unknown == true)
+    TmuxVisibility(ts, unknown = closeTarget?.unknown == true)
     // 修饰键三态（一次性/锁定/关）：附加键与面板共用一份状态，并同步给 controller 供 IME 输入使用。
     var mods by remember(ts.id) { mutableStateOf(Modifiers()) }
     val extraKeyConfig = remember(extraKeysLayout) { ExtraKeyLayout.parseConfig(extraKeysLayout) }
     val panelKeys = remember(extraKeyConfig) { panelSections(extraKeyConfig) }
     val extraKeyRows = remember(extraKeyConfig) { ExtraKeyLayout.rows(extraKeyConfig) }
     // 全键盘面板是否展开（浮在终端之上，不挤压终端 → 不触发远端 resize）。
-    var panelOpen by remember(ts.id) { mutableStateOf(false) }
+    var keysOpen by remember(ts.id) { mutableStateOf(false) }
 
     var showComposer by remember(ts.id) { mutableStateOf(false) }
     // 终端本地滚屏文本查找（浮在画布顶部，零 SIGWINCH）。
@@ -345,9 +358,21 @@ fun TerminalScreen(
     val imeVisible = WindowInsets.isImeVisible
     val imeInset = (WindowInsets.ime.getBottom(LocalDensity.current) -
         WindowInsets.navigationBars.getBottom(LocalDensity.current)).coerceAtLeast(0)
-    val dialogOpen = showTmux || showForwards || showTitleDialog || showKeyboardModeDialog ||
+    val dialogOpen = covered || showTitleDialog || showKeyboardModeDialog ||
         showInputDialog || showSwipeDialog || showTelnetCharsetDialog || showTelnetBackspaceDialog ||
         closeTarget != null || showNewTmux
+    fun putKeyboardAway() {
+        if (imeVisible) onKeyboardAway(true)
+        keyboard?.hide()
+    }
+    LaunchedEffect(covered) { if (covered) putKeyboardAway() }
+    val alone = !dialogOpen && !showAttachmentSources && windowFocused
+    LaunchedEffect(ts.id, alone, keyboardAway) {
+        if (alone && keyboardAway) {
+            onKeyboardAway(false)
+            controller.showKeyboard()
+        }
+    }
     val ownsInputWindow = !dialogOpen && view.isAttachedToWindow
     // A system picker temporarily takes window focus without changing the terminal's input target.
     val nonSelectionInputBlocked by rememberUpdatedState(dialogOpen || showComposer || searchOpen)
@@ -420,7 +445,7 @@ fun TerminalScreen(
         controller.directoryEvidence = { currentDirectory() }
         // A tap during a selection only ends the selection (the view does not report it as a tap).
         controller.onLinkTapped = { link ->
-            panelOpen = false
+            keysOpen = false
             entityMenu = EntityMenuState(
                 selection = link,
                 bound = false,
@@ -429,7 +454,7 @@ fun TerminalScreen(
             linkTapAt = android.os.SystemClock.elapsedRealtime()
         }
         controller.onEntitySelected = { selected ->
-            panelOpen = false
+            keysOpen = false
             boundSelectionOwner = selected
             entityMenu = EntityMenuState(
                 selection = selected,
@@ -571,8 +596,8 @@ fun TerminalScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(ts.id, windowFocused, alive, showTmux, showForwards, showTitleDialog, closeTarget, showNewTmux) {
-        if (!windowFocused || !alive || showTmux || showForwards || showTitleDialog || closeTarget != null || showNewTmux) {
+    LaunchedEffect(ts.id, windowFocused, alive, covered, showTitleDialog, closeTarget, showNewTmux) {
+        if (!windowFocused || !alive || covered || showTitleDialog || closeTarget != null || showNewTmux) {
             view.mokeCancelScroll()
         }
         if (!alive) swipeMode = ScrollMode.SMART
@@ -598,7 +623,7 @@ fun TerminalScreen(
     // 附加键收起后修饰键就看不见了，不能让它继续作用在输入法打的字上。
     LaunchedEffect(ts.id, extraKeysVisible) {
         if (!extraKeysVisible) {
-            panelOpen = false
+            keysOpen = false
             if (mods != Modifiers()) {
                 mods = Modifiers()
                 syncMods(controller, mods)
@@ -612,8 +637,8 @@ fun TerminalScreen(
             (key is ExtraKey.Action && key.id == ACTION_PANEL) ||
                 (key.secondaryOrNull() as? ExtraKeySecondary.TriggerAction)?.id == ACTION_PANEL
         }
-        if (!hasPanelTrigger && panelOpen) {
-            panelOpen = false
+        if (!hasPanelTrigger && keysOpen) {
+            keysOpen = false
         }
         val reachableMods = buildSet {
             flat.filterIsInstance<ExtraKey.Mod>().forEach { add(it.kind) }
@@ -682,14 +707,14 @@ fun TerminalScreen(
         }
     }
     // 返回键先收起浮在终端上的东西，再离开终端页。
-    BackHandler(enabled = selectingText || entityMenu != null || panelOpen || searchOpen) {
+    BackHandler(enabled = selectingText || entityMenu != null || keysOpen || searchOpen) {
         when {
             selectingText -> {
                 view.dismissTextSelectionMode()
                 selectingText = view.isSelectingText
             }
             entityMenu != null -> dropCard()
-            panelOpen -> panelOpen = false
+            keysOpen -> keysOpen = false
             searchOpen -> closeSearch()
         }
     }
@@ -705,11 +730,17 @@ fun TerminalScreen(
         )
     }
 
+    // A phone on its side: the text gets what the bars can spare, and with the keyboard up all but one row of keys.
+    val window = LocalWindowInfo.current.containerDpSize
+    val low = window.height < 480.dp && window.width > window.height
+    HideStatusBar(low)
+    val ground = terminalGround(schemeId)
+    val openPanel = { panel: SidePanel -> if (!panelDocks) putKeyboardAway(); onOpenPanel(panel) }
     Scaffold(
         contentWindowInsets = WindowInsets.systemBars,
+        containerColor = ground,
         topBar = {
-            // 单行顶栏：会话名、协议、延迟排在同一行。状态栏保持可见。
-            TerminalTopBar(
+            if (!(low && imeVisible)) TerminalTopBar(
                 sessionKey = ts.id,
                 controller = controller,
                 canSendPaste = alive && !connectFailed && !dialogOpen && !showComposer && !searchOpen &&
@@ -721,9 +752,12 @@ fun TerminalScreen(
                 fontSizeSp = fontSizeSp,
                 extraKeysVisible = extraKeysVisible,
                 tmuxCount = tmuxCount,
-                onOpenTmux = { keyboard?.hide(); onOpenTmux() },
                 forwardCount = forwardEntries.size,
-                onOpenForwards = { keyboard?.hide(); showForwards = true },
+                ground = ground,
+                panes = panes,
+                panelOpen = panelOpen,
+                onSwitch = onSwitchSession?.let { switch -> { putKeyboardAway(); switch() } },
+                onOpenPanel = openPanel,
                 onPaste = { expectedUpload, token ->
                     if (alive && !connectFailed && !nonSelectionInputBlocked &&
                         controller.view === view && view.currentSession === ts.session
@@ -736,9 +770,9 @@ fun TerminalScreen(
                         controller.pasteFromMenu(ts.session, expectedUpload, token)
                     }
                 },
-                onUpload = if (ts.keepAliveEligible) ({ keyboard?.hide(); showAttachmentSources = true }) else null,
+                onUpload = if (ts.keepAliveEligible) ({ putKeyboardAway(); showAttachmentSources = true }) else null,
                 onOpenSearch = {
-                    panelOpen = false
+                    keysOpen = false
                     showComposer = false
                     dropCard()
                     searchOpen = true
@@ -748,7 +782,6 @@ fun TerminalScreen(
                 onInput = { view.mokeCancelScroll(); showInputDialog = true },
                 onToggleExtraKeys = onToggleExtraKeys,
                 onSetTitle = { showTitleDialog = true },
-                onOpenFiles = { keyboard?.hide(); onOpenFiles() },
                 // 离开终端页前先收起软键盘（否则返回列表页键盘残留）。
                 onClose = { requestClose() },
                 onBack = { keyboard?.hide(); onBack() },
@@ -782,7 +815,7 @@ fun TerminalScreen(
                 val attachmentIsAtTop = attachment?.let { status ->
                     attachmentAtTop(
                         status = status,
-                        bottomOccupied = panelOpen,
+                        bottomOccupied = keysOpen,
                         topRow = topRow,
                         cursorAtBottom = view.mEmulator?.let { it.cursorRow == it.rows - 1 } == true,
                         entityAnchorsTop = entityAnchorsTop,
@@ -814,8 +847,8 @@ fun TerminalScreen(
                         } else null
                         TerminalHints(
                             health = health,
-                            swipe = if (hints && !panelOpen && !showComposer) swipeMode else ScrollMode.SMART,
-                            jump = topRow < 0 && !panelOpen && !showComposer && entityMenu == null,
+                            swipe = if (hints && !keysOpen && !showComposer) swipeMode else ScrollMode.SMART,
+                            jump = topRow < 0 && !keysOpen && !showComposer && entityMenu == null,
                             onJump = { controller.scrollToBottom() },
                             onAutomatic = {
                                 swipeMode = ScrollMode.SMART
@@ -922,7 +955,7 @@ fun TerminalScreen(
                     // 只对"整块从下方滑入/滑出"做动画：面板自身高度恒定，动画期间没有内容重排，
                     // 因此不会出现 rc.2 那种边框与内容各走各的。
                     KeyboardPanelOverlay(
-                        visible = panelOpen && extraKeysVisible && !showComposer,
+                        visible = keysOpen && extraKeysVisible && !showComposer,
                         sections = panelKeys,
                         mods = mods,
                         keyHeight = extraKeyConfig.height,
@@ -931,18 +964,18 @@ fun TerminalScreen(
                         onHoldMod = { kind -> mods = applyMod(controller, mods, kind, hold = true) },
                         onAction = { id ->
                             if (id == ACTION_COMPOSER) {
-                                panelOpen = false
+                                keysOpen = false
                                 showComposer = true
                             }
                         },
-                        onDismiss = { panelOpen = false },
+                        onDismiss = { keysOpen = false },
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )
                 }
             }
 
             if (endNotice != null) {
-                Surface(color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
+                Surface(color = MaterialTheme.colorScheme.surfaceContainerHighest, modifier = Modifier.fillMaxWidth()) {
                     CenteredItem(
                         maxWidth = MokeDimens.terminalControlsMaxWidth,
                         modifier = Modifier.windowInsetsPadding(horizontalCutout),
@@ -969,7 +1002,7 @@ fun TerminalScreen(
                                 ?: if (connectFailed) NetworkRecovery(RecoveryKind.EDIT_HOST) else null
                             if (endNotice == TerminalEndNotice.TARGET_CHANGED) {
                                 TextButton(onClick = onEditHost) { Text(stringResource(R.string.action_edit_host)) }
-                                TextButton(onClick = { keyboard?.hide(); onOpenTmux() }) {
+                                TextButton(onClick = { openPanel(SidePanel.TMUX) }) {
                                     Text(stringResource(R.string.tmux_select_session))
                                 }
                             } else if (endNotice == TerminalEndNotice.REMOTE_ENDED) {
@@ -1004,6 +1037,8 @@ fun TerminalScreen(
             // 底部：文本段展开时就地替换附加键行（同窗口，软键盘不收起再弹起）；否则显示附加键。
             when {
                 showComposer -> TextBlockComposer(
+                    ground = ground,
+                    low = low,
                     onKeyboardRequest = requestKeyboard,
                     value = composerText,
                     onValueChange = { composerText = it },
@@ -1018,8 +1053,10 @@ fun TerminalScreen(
                 )
                 extraKeysVisible -> ExtraKeys(
                     rows = extraKeyRows,
+                    ground = ground,
+                    low = low,
                     mods = mods,
-                    panelOpen = panelOpen,
+                    panelOpen = keysOpen,
                     keyHeight = extraKeyConfig.height,
                     onKey = { key -> mods = sendKey(ts.transport, controller, { mods }, key) },
                     onToggleMod = { kind -> mods = applyMod(controller, mods, kind, hold = false) },
@@ -1027,10 +1064,10 @@ fun TerminalScreen(
                     onAction = { id ->
                         when (id) {
                             ACTION_COMPOSER -> {
-                                panelOpen = false
+                                keysOpen = false
                                 showComposer = true
                             }
-                            ACTION_PANEL -> panelOpen = !panelOpen
+                            ACTION_PANEL -> keysOpen = !keysOpen
                         }
                     },
                 )
@@ -1126,17 +1163,6 @@ fun TerminalScreen(
             )
         }
     }
-
-    if (showForwards) {
-        ts.forwards?.let { forwards ->
-            ForwardPanel(
-                forwards = forwards,
-                onOpen = { openUrl(context, it) },
-                onCopy = { copyText(context, it) },
-                onDismiss = { showForwards = false },
-            )
-        }
-    }
 }
 
 /** 每次读取都会变的完整状态，只让 [content] 跟着重组。 */
@@ -1228,6 +1254,31 @@ private fun syncMods(controller: TerminalController, mods: Modifiers) {
 }
 
 /** 配色方案 id → 终端底色（ARGB int）。方案里存的是 #rrggbb 字符串，解析失败兜底纯黑。 */
+/** What surrounds the terminal is one with it, as long as its own text can be read there. */
+@Composable
+private fun terminalGround(schemeId: String): Color {
+    val ground = Color(schemeBgColor(schemeId))
+    return if (contrast(MaterialTheme.colorScheme.onSurfaceVariant, ground) >= 4.5f) ground else MaterialTheme.colorScheme.surface
+}
+
+internal fun contrast(a: Color, b: Color): Float {
+    val (low, high) = listOf(a.luminance(), b.luminance()).sorted()
+    return (high + 0.05f) / (low + 0.05f)
+}
+
+@Composable
+private fun HideStatusBar(hide: Boolean) {
+    val view = LocalView.current
+    if (hide) DisposableEffect(view) {
+        val window = generateSequence(view.context) { (it as? android.content.ContextWrapper)?.baseContext }
+            .filterIsInstance<android.app.Activity>().firstOrNull()?.window
+        val bars = window?.let { androidx.core.view.WindowInsetsControllerCompat(it, view) }
+        bars?.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        bars?.hide(androidx.core.view.WindowInsetsCompat.Type.statusBars())
+        onDispose { bars?.show(androidx.core.view.WindowInsetsCompat.Type.statusBars()) }
+    }
+}
+
 private fun schemeBgColor(schemeId: String): Int =
     runCatching { android.graphics.Color.parseColor(TerminalThemes.byId(schemeId).bg) }
         .getOrDefault(android.graphics.Color.BLACK)
@@ -1255,9 +1306,12 @@ private fun TerminalTopBar(
     fontSizeSp: Float,
     extraKeysVisible: Boolean,
     tmuxCount: Int,
-    onOpenTmux: () -> Unit,
     forwardCount: Int,
-    onOpenForwards: () -> Unit,
+    ground: Color,
+    panes: Boolean,
+    panelOpen: Boolean,
+    onSwitch: (() -> Unit)?,
+    onOpenPanel: (SidePanel) -> Unit,
     onPaste: (Boolean, TerminalController.PasteConsentToken?) -> Unit,
     onOpenSearch: () -> Unit,
     onUpload: (() -> Unit)?,
@@ -1265,11 +1319,40 @@ private fun TerminalTopBar(
     onInput: () -> Unit,
     onToggleExtraKeys: () -> Unit,
     onSetTitle: () -> Unit,
-    onOpenFiles: () -> Unit,
     onClose: () -> Unit,
     onBack: () -> Unit,
 ) {
-    Surface(color = MaterialTheme.colorScheme.surface) {
+    val menu: @Composable () -> Unit = {
+        // 会话工具 · 视图与输入 · 关闭连接（交互原则 P5）。
+        TerminalTopBarOverflowMenu(
+            sessionKey = sessionKey,
+            controller = controller,
+            canSendPaste = canSendPaste,
+            isTelnet = isTelnet,
+            fontSizeSp = fontSizeSp,
+            extraKeysVisible = extraKeysVisible,
+            onPaste = onPaste,
+            onOpenSearch = onOpenSearch,
+            onUpload = onUpload,
+            onOpenForwards = { onOpenPanel(SidePanel.FORWARDS) },
+            onSetTitle = onSetTitle,
+            onFontSize = onFontSize,
+            onInput = onInput,
+            onToggleExtraKeys = onToggleExtraKeys,
+            onClose = onClose,
+        )
+    }
+    // Open, they are the tabs of the panel instead.
+    val tools: @Composable () -> Unit = {
+        // 端口转发在手机上只在有转发时出现（交互原则 P1），角标是转发条数。
+        if (!panes && forwardCount > 0) BarTool(MokeIcons.SwapHoriz, stringResource(R.string.menu_port_forward), forwardCount) { onOpenPanel(SidePanel.FORWARDS) }
+        BarTool(MokeIcons.Folder, stringResource(R.string.files_open)) { onOpenPanel(SidePanel.FILES) }
+        // Keep discovery/retry and the known list count stable. Read feedback belongs to the
+        // sheet, and the count is never proof of this terminal's current attachment.
+        BarTool(MokeIcons.Dashboard, stringResource(R.string.tmux_open), tmuxCount) { onOpenPanel(SidePanel.TMUX) }
+        if (panes) BarTool(MokeIcons.SwapHoriz, stringResource(R.string.menu_port_forward), forwardCount) { onOpenPanel(SidePanel.FORWARDS) }
+    }
+    Surface(color = ground) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1282,84 +1365,59 @@ private fun TerminalTopBar(
                 .padding(start = 4.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack) {
+            if (!panes) IconButton(onClick = onBack) {
                 Icon(MokeIcons.ArrowBack, contentDescription = stringResource(R.string.action_back))
             }
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false).semantics { heading() },
-                )
-                Box(Modifier.padding(start = 6.dp)) { ProtocolBadge(protocol) }
-                if (!alive) Text(
-                    "· " + stringResource(R.string.offline),
-                    fontFamily = MokeMono,
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    modifier = Modifier.padding(start = 4.dp),
-                )
-            }
-            // 端口转发：只在有转发时出现（交互原则 P1），角标 = 转发条数；点开即转发面板。
-            if (!isTelnet && forwardCount > 0) {
-                IconButton(onClick = onOpenForwards) {
-                    BadgedBox(
-                        badge = {
-                            CountBadge(forwardCount.toString())
-                        },
-                    ) {
-                        Icon(MokeIcons.SwapHoriz, contentDescription = stringResource(R.string.menu_port_forward), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-            if (!isTelnet) {
-                IconButton(onClick = onOpenFiles) {
-                    Icon(
-                        MokeIcons.Folder,
-                        contentDescription = stringResource(R.string.files_open),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            Box(Modifier.weight(1f)) {
+                val switchLabel = stringResource(R.string.session_switch)
+                Row(
+                    modifier = Modifier
+                        .clip(MokeShapes.card)
+                        .then(if (onSwitch != null) Modifier.clickable(onClickLabel = switchLabel, role = androidx.compose.ui.semantics.Role.Button, onClick = onSwitch) else Modifier)
+                        .fillMaxHeight()
+                        .padding(start = if (panes) 14.dp else 4.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false).semantics { heading() },
                     )
-                }
-                // Keep discovery/retry and the known list count stable. Read feedback belongs to the
-                // sheet, and the count is never proof of this terminal's current attachment.
-                IconButton(onClick = onOpenTmux) {
-                    BadgedBox(
-                        badge = {
-                            if (tmuxCount > 0) {
-                                CountBadge(tmuxCount.toString())
-                            }
-                        },
-                    ) {
-                        Icon(MokeIcons.Dashboard, contentDescription = stringResource(R.string.tmux_open), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                    Box(Modifier.padding(start = 8.dp)) { ProtocolBadge(protocol) }
+                    if (!alive) Text(
+                        "· " + stringResource(R.string.offline),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Normal,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        modifier = Modifier.padding(start = 6.dp),
+                    )
+                    if (onSwitch != null) Icon(MokeIcons.KeyboardArrowDown, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 4.dp).size(18.dp))
                 }
             }
-            // 右上角折叠菜单：会话工具 · 视图与输入 · 关闭连接（三组两分隔线，交互原则 P5）。
-            TerminalTopBarOverflowMenu(
-                sessionKey = sessionKey,
-                controller = controller,
-                canSendPaste = canSendPaste,
-                isTelnet = isTelnet,
-                fontSizeSp = fontSizeSp,
-                extraKeysVisible = extraKeysVisible,
-                onPaste = onPaste,
-                onOpenSearch = onOpenSearch,
-                onUpload = onUpload,
-                onOpenForwards = onOpenForwards,
-                onSetTitle = onSetTitle,
-                onFontSize = onFontSize,
-                onInput = onInput,
-                onToggleExtraKeys = onToggleExtraKeys,
-                onClose = onClose,
-            )
+            if (panes) {
+                menu()
+                if (!isTelnet && !panelOpen) {
+                    Box(Modifier.padding(horizontal = 4.dp).size(1.dp, 20.dp).background(MaterialTheme.colorScheme.outlineVariant))
+                    tools()
+                }
+            } else {
+                if (!isTelnet) tools()
+                menu()
+            }
+        }
+    }
+}
+
+@Composable
+private fun BarTool(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, count: Int = 0, onClick: () -> Unit) {
+    IconButton(onClick = onClick) {
+        BadgedBox(badge = { if (count > 0) CountBadge(count.toString()) }) {
+            Icon(icon, contentDescription = label, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -1521,7 +1579,7 @@ internal fun TerminalTopBarOverflowMenu(
                 leadingIcon = { Icon(MokeIcons.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
                 onClick = { closeMenu(); onSetTitle() },
             )
-            HorizontalDivider()
+            MenuGap()
             // 字号步进（点 ± 不关闭菜单，便于连续调整；带 20dp 前置图标与下方菜单项像素级左对齐）。
             Row(
                 modifier = Modifier
@@ -1576,7 +1634,7 @@ internal fun TerminalTopBarOverflowMenu(
                 },
                 onClick = { closeMenu(); onToggleExtraKeys() },
             )
-            HorizontalDivider()
+            MenuGap()
             // The shared close layer separates disconnecting from ending the verified remote session.
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.close_connection), color = MaterialTheme.colorScheme.error) },
@@ -1599,11 +1657,6 @@ private class EntityMenuState(
     val session: EntityMenuSession = EntityMenuSession(selection.hit),
 )
 
-private fun copyText(context: Context, text: String) {
-    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    cm.setPrimaryClip(ClipData.newPlainText("Moke Terminal", text))
-    Toast.makeText(context, context.getString(R.string.link_copied), Toast.LENGTH_SHORT).show()
-}
 
 /** 单击弹出的链接菜单从未被触碰时的自动收起时长。 */
 private const val LINK_BAR_VISIBLE_MS = 8000L

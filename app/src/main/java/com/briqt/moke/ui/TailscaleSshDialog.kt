@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -26,7 +25,7 @@ import com.briqt.moke.terminal.TailscaleSshAuth
 internal fun TailscaleSshDialog(request: TailscaleSshAuth.Request) {
     val context = LocalContext.current
     var browserFailed by remember(request.id) { mutableStateOf(false) }
-    AlertDialog(
+    MokeDialog(
         onDismissRequest = { TailscaleSshAuth.cancel(request.id) },
         title = { Text(stringResource(R.string.tailscale_ssh_auth_title)) },
         text = {

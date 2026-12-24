@@ -13,13 +13,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -144,7 +142,7 @@ fun AboutScreen(
                     }) { Text(stringResource(R.string.check_update)) }
                     UpdateStatus.Checking -> CircularProgressIndicator(modifier = Modifier.padding(end = 8.dp), strokeWidth = 2.dp)
                     is UpdateStatus.UpToDate -> Text(stringResource(R.string.up_to_date), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-                    is UpdateStatus.Available -> Button(onClick = {
+                    is UpdateStatus.Available -> MokeButton(onClick = {
                         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u.url))) }
                     }) { Text(stringResource(R.string.new_version, u.latest)) }
                     is UpdateStatus.Failed -> TextButton(onClick = {
@@ -254,10 +252,10 @@ private fun PitchCard(onFeedback: () -> Unit, onShare: () -> Unit, modifier: Mod
                 modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
             ) {
                 val share = if (largeText()) Modifier.fillMaxWidth() else Modifier.weight(1f)
-                FilledTonalButton(onClick = onFeedback, modifier = share) {
+                MokeButton(tonal = true, onClick = onFeedback, modifier = share) {
                     ButtonLabel(MokeIcons.RateReview, stringResource(R.string.about_feedback))
                 }
-                FilledTonalButton(onClick = onShare, modifier = share) {
+                MokeButton(tonal = true, onClick = onShare, modifier = share) {
                     ButtonLabel(MokeIcons.Share, stringResource(R.string.about_share))
                 }
             }

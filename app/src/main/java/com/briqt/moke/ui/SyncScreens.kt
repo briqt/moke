@@ -19,14 +19,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -233,8 +231,7 @@ fun SyncScreen(
                 NavRow(MokeIcons.Cloud, "WebDAV",
                     listOfNotNull(settings.webDav.username.takeIf { it.isNotBlank() }, settings.webDav.url.toHttpUrlOrNull()?.host).joinToString(" · "),
                     onClick = onSetup)
-                Button(
-                    onClick = {
+                MokeButton(onClick = {
                         uploading = true
                         uploadNote = null
                         uploadError = null
@@ -274,14 +271,14 @@ fun SyncScreen(
                         Text(stringResource(R.string.sync_no_backups), style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
                     } else {
-                        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(SegmentGap)) {
+                        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                             l.items.forEachIndexed { i, b ->
                                 CompositionLocalProvider(LocalRowPosition provides RowPosition(i, l.items.size)) {
                                     ListRow(
-                                        icon = MokeIcons.PhoneAndroid,
+                                        mark = { RowGlyph(MokeIcons.PhoneAndroid) },
                                         title = b.parsed?.device ?: b.name,
                                         maxLines = Int.MAX_VALUE,
-                                        subtitle = backupSubtitle(b)?.let(::AnnotatedString),
+                                        subtitle = backupSubtitle(b)?.let { dataText(it) },
                                         onClick = { onOpen(b) },
                                     )
                                 }
@@ -312,7 +309,7 @@ private fun SyncEmpty(
             Text(stringResource(title), fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
             Text(stringResource(hint), style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-            Button(onClick = onRetry ?: onSetup, modifier = Modifier.padding(top = 8.dp).sizeIn(minHeight = 48.dp)) {
+            MokeButton(onClick = onRetry ?: onSetup, modifier = Modifier.padding(top = 8.dp).sizeIn(minHeight = 48.dp)) {
                 Text(stringResource(if (onRetry != null) R.string.action_retry else R.string.sync_setup_webdav))
             }
             // Connecting again replaces what is stored, so it comes second while that may still open.
@@ -629,7 +626,7 @@ private fun PasswordPrompt(wrong: Boolean, onUnlock: (String) -> Unit) {
         hint = stringResource(R.string.sync_backup_password_hint),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
         visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-    Button(onClick = { onUnlock(value) }, enabled = value.isNotEmpty(), modifier = Modifier.sizeIn(minHeight = 48.dp)) {
+    MokeButton(onClick = { onUnlock(value) }, enabled = value.isNotEmpty(), modifier = Modifier.sizeIn(minHeight = 48.dp)) {
         Text(stringResource(R.string.sync_backup_unlock))
     }
 }
@@ -711,7 +708,7 @@ private fun RestoreForm(
     SectionHeader(stringResource(R.string.sync_preview))
     PlanPreview(plan)
 
-    Button(onClick = { confirm = true }, enabled = plan.hasChanges && !applying, modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 48.dp)) {
+    MokeButton(onClick = { confirm = true }, enabled = plan.hasChanges && !applying, modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 48.dp)) {
         if (applying) {
             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
             Text(stringResource(R.string.sync_restoring), modifier = Modifier.padding(start = 8.dp))
@@ -873,7 +870,7 @@ private fun RestoreResultView(
         }
     }
     if (result.stale || result.abortedAt != null || result.networkListCommitConfirmed == false || StepOutcome.NotStarted in result.outcomes.values) {
-        OutlinedButton(onClick = onRepreview, modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 48.dp)) {
+        MokeButton(tonal = true, onClick = onRepreview, modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 48.dp)) {
             Text(stringResource(R.string.sync_result_repreview))
         }
     }
@@ -892,12 +889,12 @@ private fun RestoreResultView(
                         Text(tailnetPhaseLabel(phase), style = MaterialTheme.typography.bodyMedium, color = tailnetPhaseColor(phase))
                     }
                     if (phase != TailnetPhase.ACTIVE && phase != TailnetPhase.LOGGED_IN) {
-                        OutlinedButton(onClick = { onLogin(e) }, modifier = Modifier.sizeIn(minHeight = 40.dp)) { Text(stringResource(R.string.action_login)) }
+                        MokeButton(tonal = true, onClick = { onLogin(e) }, modifier = Modifier.sizeIn(minHeight = 40.dp)) { Text(stringResource(R.string.action_login)) }
                     }
                 }
             }
         }
         InfoNote(stringResource(R.string.sync_result_login_hint))
     }
-    Button(onClick = onDone, modifier = Modifier.fillMaxWidth().padding(top = 8.dp).sizeIn(minHeight = 48.dp)) { Text(stringResource(R.string.sync_done)) }
+    MokeButton(onClick = onDone, modifier = Modifier.fillMaxWidth().padding(top = 8.dp).sizeIn(minHeight = 48.dp)) { Text(stringResource(R.string.sync_done)) }
 }

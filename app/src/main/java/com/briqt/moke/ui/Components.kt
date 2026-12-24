@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.TextButton
@@ -49,9 +48,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.MenuDefaults
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.DpOffset
 import com.briqt.moke.ui.theme.mokeFieldBorderColor
@@ -68,6 +67,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -143,78 +143,89 @@ fun fontCapabilityBadges(
     if (spec.ligature) add(BadgeSpec(ligature, secondary))
 }
 
-/**
- * 分段列表的尺寸（Android 16 系统设置同款）：同组的行各是一块表面色，行间留 [SegmentGap] 露出页面底色当分隔，
- * 整组外沿是 [MokeShapes.card] 的大圆角、组内拐角是直角；没有描边、没有分隔线。
- * 设置、主机、会话三处列表都用这一套，行的版式也一致：左图标 + 标题（16sp 常规）/副标题（14sp 说明色）+ 行尾控件。
+/*
+ * A list is rows on the page, without a ground or lines of their own; room above a heading sets groups apart. What is
+ * marked starts at 20 from the edge and what is said at 54, on every page. The padding of the row is part of that, so
+ * that the ground of the current row reaches out around both.
  */
-val SegmentGap = 2.dp
-private val RowIconTextGap = 16.dp
-private val RowMinHeight = 56.dp
+internal val RowSide = 6.dp
+internal val RowPad = 14.dp
+internal val RowIcon = 20.dp
+private val RowIconTextGap = 14.dp
+private val RowOneLine = 48.dp
+private val RowTwoLines = 56.dp
 
 @Composable
 internal fun SectionHeader(
     text: String,
     modifier: Modifier = Modifier,
-    startPadding: Dp = 16.dp,
-    topPadding: Dp = 6.dp,
+    startPadding: Dp = RowPad,
+    topPadding: Dp = 12.dp,
 ) {
     Text(
         text,
-        style = MaterialTheme.typography.titleSmall,
+        style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = modifier.padding(start = startPadding, top = topPadding).semantics { heading() },
+        modifier = modifier.padding(start = startPadding, top = topPadding, bottom = 4.dp).semantics { heading() },
     )
 }
 
-/** 设置分组：把相邻的 [NavRow] / [SwitchRow] 收成一组分段列表（见 [SegmentGap]）。 */
+/** 设置分组：相邻的 [NavRow] / [SwitchRow]。 */
 @Composable
 fun SettingsGroup(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    CompositionLocalProvider(LocalInSettingsGroup provides true) {
-        Column(
-            modifier = modifier.fillMaxWidth().clip(MokeShapes.card),
-            verticalArrangement = Arrangement.spacedBy(SegmentGap),
-            content = content,
-        )
-    }
+    Column(modifier = modifier.fillMaxWidth(), content = content)
 }
 
-private val LocalInSettingsGroup = staticCompositionLocalOf { false }
+/** The ground of a row that is shown in the middle, or was picked: filled, with a short bar at its start. */
+@Composable
+internal fun Modifier.current(on: Boolean): Modifier {
+    if (!on) return this
+    val bar = MaterialTheme.colorScheme.onSurface
+    return background(MaterialTheme.colorScheme.surfaceContainerHighest).drawBehind {
+        val height = 18.dp.toPx(); val width = 3.dp.toPx()
+        val x = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl) size.width - 5.dp.toPx() - width else 5.dp.toPx()
+        drawRoundRect(bar, Offset(x, (size.height - height) / 2), androidx.compose.ui.geometry.Size(width, height), androidx.compose.ui.geometry.CornerRadius(width / 2))
+    }.semantics { selected = true }
+}
 
-/** 设置行外壳：在 [SettingsGroup] 里是一段，单独使用时自成一块圆角面。两种情况行高、内边距一致。 */
+/** 设置行外壳。 */
 @Composable
 private fun SettingsRowShell(
     onClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    current: Boolean = false,
+    lines: Int = 1,
     content: @Composable RowScope.() -> Unit,
 ) {
-    val shape = if (LocalInSettingsGroup.current) androidx.compose.ui.graphics.RectangleShape else MokeShapes.card
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surface)
+            .clip(MokeShapes.card)
+            .current(current)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .heightIn(min = RowMinHeight)
-            .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
+            .heightIn(min = if (lines > 1) RowTwoLines else RowOneLine)
+            .padding(horizontal = RowPad, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         content = content,
     )
 }
 
 @Composable
+internal fun RowGlyph(icon: ImageVector, tint: Color = MaterialTheme.colorScheme.onSurfaceVariant) =
+    Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(RowIcon))
+
+@Composable
 private fun RowScope.SettingsRowText(title: String, subtitle: String) {
     Column(modifier = Modifier.weight(1f).padding(start = RowIconTextGap, end = 8.dp)) {
         Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
         if (subtitle.isNotEmpty()) {
-            Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
 
 /**
  * 统一「设置入口行」：图标 + 标题 + 副标题，整行可点。与系统设置一样不画行尾箭头。
- * 放进 [SettingsGroup] 时是组里的一段。
  */
 @Composable
 fun NavRow(
@@ -225,9 +236,11 @@ fun NavRow(
     modifier: Modifier = Modifier,
     /** 行尾点一枚 6dp 朱砂圆点（用于"远端有更新"、"网络待登录"等无打扰提示）。 */
     showDot: Boolean = false,
+    /** Its page is shown beside the menu. */
+    current: Boolean = false,
 ) {
-    SettingsRowShell(onClick = onClick, modifier = modifier) {
-        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    SettingsRowShell(onClick = onClick, modifier = modifier, current = current, lines = if (subtitle.isEmpty()) 1 else 2) {
+        RowGlyph(icon)
         SettingsRowText(title, subtitle)
         if (showDot) Dot()
     }
@@ -257,7 +270,7 @@ fun ScrollModeDialog(
     onPick: (ScrollMode) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
+    MokeDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.scroll_mode), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
         text = {
@@ -305,7 +318,7 @@ fun KeyboardModeDialog(
     onPick: (KeyboardMode) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
+    MokeDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.keyboard_mode), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
         text = {
@@ -344,7 +357,7 @@ fun ConfirmDialog(
     destructive: Boolean = false,
     dismissLabel: String = stringResource(R.string.action_cancel),
 ) {
-    AlertDialog(
+    MokeDialog(
         onDismissRequest = onDismiss,
         title = { Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
         text = { Text(message, Modifier.verticalScroll(rememberScrollState()), style = MaterialTheme.typography.bodyMedium) },
@@ -449,11 +462,7 @@ fun MokeDropdownMenu(
     )
 }
 
-/**
- * 表单内 2～4 项单选切换条：基于官方 [SingleChoiceSegmentedButtonRow] 与 [SegmentedButton]，
- * 统一 12dp 外圆角、卡片底色与柔和细线描边，不画位移勾号图标，保持标签严格居中对齐。
- */
-@OptIn(ExperimentalMaterial3Api::class)
+/** 表单内 2～4 项单选：每段一块底，选中的浮起一档，不描边、不打勾。 */
 @Composable
 fun MokeSegmentedChoices(
     options: List<String>,
@@ -462,38 +471,28 @@ fun MokeSegmentedChoices(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
-    val baseShape = RoundedCornerShape(12.dp)
-    // 有一段折成两行时，其余各段跟着等高；都是一行时不动，否则会被最小触控高度撑高。
-    var wrapped by remember(options, LocalWindowInfo.current.containerSize.width) { mutableStateOf(false) }
     // 三段以上每段只有约 80dp，字再大就会从词中间断开。
     val density = LocalDensity.current
     val labelDensity = if (options.size > 2) Density(density.density, density.fontScale.coerceAtMost(1.3f)) else density
-    SingleChoiceSegmentedButtonRow(modifier = modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+    Row(modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         options.forEachIndexed { index, text ->
-            SegmentedButton(
-                modifier = if (wrapped) Modifier.fillMaxHeight() else Modifier,
-                selected = selectedIndex == index,
-                onClick = { onSelect(index) },
-                enabled = enabled,
-                shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size, baseShape = baseShape),
-                icon = {},
-                border = SegmentedButtonDefaults.borderStroke(
-                    color = mokeFieldBorderColor(),
-                ),
-                colors = SegmentedButtonDefaults.colors(
-                    activeContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    activeContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    inactiveContainerColor = MaterialTheme.colorScheme.surface,
-                    inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    disabledActiveContainerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
-                    disabledActiveContentColor = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.38f),
-                    disabledInactiveContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
-                    disabledInactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
-                ),
+            val chosen = selectedIndex == index
+            val start = if (index == 0) 10.dp else 4.dp
+            val end = if (index == options.lastIndex) 10.dp else 4.dp
+            Box(
+                Modifier.weight(1f).fillMaxHeight()
+                    .clip(RoundedCornerShape(start, end, end, start))
+                    .background(if (chosen) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface)
+                    .selectable(chosen, enabled, androidx.compose.ui.semantics.Role.RadioButton) { onSelect(index) }
+                    .heightIn(min = 40.dp).padding(horizontal = 6.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 CompositionLocalProvider(LocalDensity provides labelDensity) {
-                    Text(text, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                        onTextLayout = { if (it.lineCount > 1) wrapped = true })
+                    Text(
+                        text, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        style = MaterialTheme.typography.labelLarge, fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Medium,
+                        color = (if (chosen) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = if (enabled) 1f else 0.38f),
+                    )
                 }
             }
         }
@@ -503,7 +502,7 @@ fun MokeSegmentedChoices(
 /** 配置表单分组小标题（与设置页分组头字阶一致，贴合表单水平节奏）。 */
 @Composable
 fun FormSectionHeader(text: String, modifier: Modifier = Modifier) {
-    SectionHeader(text, modifier, startPadding = 4.dp)
+    SectionHeader(text, modifier)
 }
 
 /** 开关行：与 [NavRow] 同款外壳，右侧是无粗框色阶 Switch（整行可点即切换）。 */
@@ -515,8 +514,8 @@ fun SwitchRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
-    SettingsRowShell(onClick = { onCheckedChange(!checked) }) {
-        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    SettingsRowShell(onClick = { onCheckedChange(!checked) }, lines = if (subtitle.isEmpty()) 1 else 2) {
+        RowGlyph(icon)
         SettingsRowText(title, subtitle)
         // 整行就是触控区，Switch 不再另撑 48dp 最小触控高度——否则开关行比箭头行高一截。
         CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
@@ -586,20 +585,28 @@ fun CountBadge(text: String, modifier: Modifier = Modifier) {
 internal fun TopBarTitle(text: String) {
     Text(
         text,
-        style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.SemiBold,
+        style = MaterialTheme.typography.titleLarge,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier.semantics { heading() },
     )
 }
 
-/** 各页顶栏统一配色：与页面同底，滚动后浮起到栏色。 */
+/** The one thing to do on a page, or with [tonal] something beside it: as wide as its text. */
+@Composable
+fun MokeButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, tonal: Boolean = false, content: @Composable RowScope.() -> Unit) {
+    val colors = if (tonal) androidx.compose.material3.ButtonDefaults.buttonColors(
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest, contentColor = MaterialTheme.colorScheme.onSurface,
+    ) else androidx.compose.material3.ButtonDefaults.buttonColors()
+    androidx.compose.material3.Button(onClick, modifier, enabled, MokeShapes.button, colors, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 8.dp), content = content)
+}
+
+/** 各页顶栏统一配色：与页面同底。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun mokeTopBarColors(): TopAppBarColors = TopAppBarDefaults.topAppBarColors(
-    containerColor = MaterialTheme.colorScheme.background,
-    scrolledContainerColor = MaterialTheme.colorScheme.surface,
+fun mokeTopBarColors(ground: Color = MaterialTheme.colorScheme.background): TopAppBarColors = TopAppBarDefaults.topAppBarColors(
+    containerColor = ground,
+    scrolledContainerColor = ground,
     titleContentColor = MaterialTheme.colorScheme.onSurface,
     navigationIconContentColor = MaterialTheme.colorScheme.onSurface,
     actionIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -622,20 +629,8 @@ fun Modifier.bottomHairline(): Modifier {
     }
 }
 
-/** 分段列表里一行的外形：组的首行圆上角、末行圆下角、只有一行四角全圆，中间行直角；拖起来的行四角全圆。 */
-@Composable
-fun segmentShape(pos: RowPosition, lifted: Boolean = false): androidx.compose.ui.graphics.Shape {
-    val r = MokeShapes.cardRadius
-    return when {
-        lifted || (pos.first && pos.last) -> MokeShapes.card
-        pos.first -> androidx.compose.foundation.shape.RoundedCornerShape(topStart = r, topEnd = r)
-        pos.last -> androidx.compose.foundation.shape.RoundedCornerShape(bottomStart = r, bottomEnd = r)
-        else -> androidx.compose.ui.graphics.RectangleShape
-    }
-}
-
 /**
- * 主机、会话列表的一行：与设置行同一版式（见 [SegmentGap]）。行在组内的位置由 [LocalRowPosition] 给出。
+ * 主机、会话这类列表的一行：与设置行同一版式。
  *
  * 可拖动时（[dragHandle] 非空）整行就是拖动区：长按后移动是拖动排序，长按后原地松手由列表回调弹出菜单；
  * 这时行自己的长按只用来吞掉长按后的单击。不可拖时长按直接调 [onLongClick]。
@@ -643,50 +638,52 @@ fun segmentShape(pos: RowPosition, lifted: Boolean = false): androidx.compose.ui
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun ListRow(
-    icon: ImageVector,
+    /** An icon or a [StateDot], centred on the line all marks stand on. */
+    mark: @Composable () -> Unit,
     title: String,
     subtitle: androidx.compose.ui.text.AnnotatedString?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    iconTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     onLongClick: (() -> Unit)? = null,
     dragHandle: Modifier? = null,
     dragging: Boolean = false,
     maxLines: Int = 1,
+    /** What is shown in the middle, or in front. */
+    current: Boolean = false,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
-    val shape = segmentShape(LocalRowPosition.current, lifted = dragging)
     val longClick: (() -> Unit)? = if (dragHandle != null) ({}) else onLongClick
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .then(if (dragging) Modifier.shadow(6.dp, shape) else Modifier)
-            .clip(shape)
-            .background(if (dragging) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface)
+            .then(if (dragging) Modifier.shadow(6.dp, MokeShapes.card) else Modifier)
+            .clip(MokeShapes.card)
+            .then(if (dragging) Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh) else Modifier.current(current))
             .then(
                 if (longClick != null) Modifier.combinedClickable(onClick = onClick, onLongClick = longClick)
                 else Modifier.clickable(onClick = onClick)
             )
             // 拖动检测要排在点击之后（更靠内，先拿到事件）：点击的长按判定一触发就吞掉后续事件，排在前面拖动就收不到。
             .then(dragHandle ?: Modifier)
-            .heightIn(min = RowMinHeight)
-            .padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+            .heightIn(min = if (subtitle == null) RowOneLine else RowTwoLines)
+            .padding(start = RowPad, end = 2.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, contentDescription = null, tint = iconTint)
+        Box(Modifier.size(RowIcon), contentAlignment = Alignment.Center) { mark() }
         Column(
             modifier = Modifier.weight(1f).padding(start = RowIconTextGap, end = 4.dp),
         ) {
             Text(
                 title,
                 style = MaterialTheme.typography.bodyLarge,
+                fontWeight = if (subtitle == null) FontWeight.Normal else FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = maxLines,
                 overflow = TextOverflow.Ellipsis,
             )
             if (subtitle != null) Text(
                 subtitle,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = maxLines,
                 overflow = TextOverflow.Ellipsis,
@@ -694,6 +691,27 @@ fun ListRow(
         }
         trailing()
     }
+}
+
+/** Filled while there is a connection, hollow without one, so that it does not say so by its colour alone. */
+@Composable
+fun StateDot(on: Boolean) {
+    val color = if (on) MaterialTheme.extra.ok else MaterialTheme.colorScheme.outline
+    Box(Modifier.size(if (on) 8.dp else 9.dp).then(
+        if (on) Modifier.background(color, androidx.compose.foundation.shape.CircleShape)
+        else Modifier.border(1.5.dp, color, androidx.compose.foundation.shape.CircleShape)))
+}
+
+/** What a machine said, in a line of the interface: an address, a path, a time, a size. */
+@Composable
+fun dataText(text: String): androidx.compose.ui.text.AnnotatedString =
+    androidx.compose.ui.text.AnnotatedString(text, androidx.compose.ui.text.SpanStyle(fontFamily = com.briqt.moke.ui.theme.MokeMono, fontSize = 12.sp))
+
+/** 左沿 1px 细线（右侧栏与内容分界）。 */
+@Composable
+fun Modifier.startHairline(): Modifier {
+    val color = MaterialTheme.colorScheme.outlineVariant
+    return drawBehind { drawLine(color, Offset(0.5.dp.toPx(), 0f), Offset(0.5.dp.toPx(), size.height), strokeWidth = 1.dp.toPx()) }
 }
 
 /** 右沿 1px 细线（侧边导航栏与内容分界）。 */
@@ -725,7 +743,7 @@ fun DropdownSettingRow(
     // 大字号下名称和当前值并排会互相挤碎：当前值改放名称下面。
     val valueBelow = largeText()
     SettingsRowShell(onClick = { open = true }) {
-        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        RowGlyph(icon)
         SettingsRowText(title, if (valueBelow) selected?.title ?: missingTitle else "")
         Box {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -817,7 +835,7 @@ fun SliderSettingRow(
         }
     }
     SettingsRowShell(onClick = null) {
-        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        RowGlyph(icon)
         if (largeText()) {
             // 大字号下名称和数值会把滑块挤没：滑块另起一行。
             Column(Modifier.weight(1f).padding(start = RowIconTextGap)) {

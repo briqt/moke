@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.briqt.moke.ui.theme.Tone
 import com.briqt.moke.terminal.FontCatalog
 import com.briqt.moke.terminal.TerminalThemes
 import kotlinx.coroutines.CancellationException
@@ -61,7 +62,11 @@ class SettingsStore internal constructor(
     private val extraKeysLayoutKey = stringPreferencesKey("extra_keys_layout")
     // 外观（应用层，与终端配色相互独立）：明暗模式 + 是否取系统壁纸动态色（Android 12+）。
     private val themeModeKey = stringPreferencesKey("theme_mode")
+    private val toneKey = stringPreferencesKey("tone")
+    // Read where no tone was chosen yet, and kept up to date for a backup that goes to an older version.
     private val dynamicColorKey = booleanPreferencesKey("dynamic_color")
+    // Whether the list stays open beside a terminal in a wide window. Not part of a backup: it is about this device.
+    private val listKeptKey = booleanPreferencesKey("list_kept")
     // 终端软键盘模式（厂商安全键盘/中文输入的逃生口，见 KeyboardMode）。
     private val keyboardModeKey = stringPreferencesKey("keyboard_mode")
     // 旧全局滑动值仍可解码，但终端不再应用；每个连接从自动开始。
@@ -207,8 +212,10 @@ class SettingsStore internal constructor(
     }
 
     /** 是否使用系统壁纸动态取色（Android 12+ 才生效；默认关，保留墨客品牌色）。 */
-    val dynamicColor: Flow<Boolean> = safeData.map { prefs ->
-        prefs[dynamicColorKey] ?: false
+    val listKept: Flow<Boolean> = safeData.map { it[listKeptKey] ?: true }
+
+    val tone: Flow<String> = safeData.map { prefs ->
+        prefs[toneKey] ?: if (prefs[dynamicColorKey] == true) Tone.WALLPAPER else Tone.INK.id
     }
 
     /** 终端软键盘模式（默认字符模式，与历史行为一致）。 */
@@ -384,8 +391,15 @@ class SettingsStore internal constructor(
         preferencesStore.edit { it[themeModeKey] = m.name }
     }
 
-    suspend fun setDynamicColor(on: Boolean) {
-        preferencesStore.edit { it[dynamicColorKey] = on }
+    suspend fun setListKept(kept: Boolean) {
+        preferencesStore.edit { it[listKeptKey] = kept }
+    }
+
+    suspend fun setTone(id: String) {
+        preferencesStore.edit {
+            it[toneKey] = id
+            it[dynamicColorKey] = id == Tone.WALLPAPER
+        }
     }
 
     suspend fun setKeyboardMode(m: KeyboardMode) {
@@ -462,7 +476,7 @@ class SettingsStore internal constructor(
      * 防止设备专属状态（下载目录授权、更新检查记录、导入字体清单、迁移标记、已废弃的滚动键）被误带走。
      */
     private val syncableStrings = listOf(colorSchemeKey, lightColorSchemeKey, primaryFontKey, fallbackFontKey,
-        sessionGroupByKey, sessionSortByKey, extraKeysLayoutKey, themeModeKey, keyboardModeKey, filesSortKey)
+        sessionGroupByKey, sessionSortByKey, extraKeysLayoutKey, themeModeKey, toneKey, keyboardModeKey, filesSortKey)
     private val syncableBooleans = listOf(schemeFollowsThemeKey, cursorBlinkKey, extraKeysVisibleKey, dynamicColorKey,
         tmuxScrollSetupKey, confirmCloseKey, keepScreenOnKey, backgroundWakeLockKey, autoTrustNewHostKeyKey, terminalAlertsKey,
         includePrereleaseKey, filesShowHiddenKey)

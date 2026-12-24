@@ -130,7 +130,6 @@ fun LicensesScreen(onBack: () -> Unit) {
                 modifier,
                 state = listState,
                 contentPadding = contentPadding,
-                verticalArrangement = Arrangement.spacedBy(SegmentGap),
             ) {
                 item {
                     CenteredItem {
@@ -151,7 +150,7 @@ fun LicensesScreen(onBack: () -> Unit) {
                     itemsIndexed(notices) { i, row ->
                         CenteredItem {
                             CompositionLocalProvider(LocalRowPosition provides RowPosition(i, notices.size)) {
-                                ListRow(MokeIcons.Description, row.names, subtitle = null, onClick = { selected = row }, maxLines = 2)
+                                ListRow({ RowGlyph(MokeIcons.Description) }, row.names, subtitle = null, onClick = { selected = row }, maxLines = 2)
                             }
                         }
                     }

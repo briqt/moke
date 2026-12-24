@@ -1,5 +1,9 @@
 package com.briqt.moke.ui
 
+import com.briqt.moke.ui.theme.MokeShapes
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,11 +23,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -77,7 +79,11 @@ internal fun tmuxPanelFallback(state: TmuxUiState): Int? = when {
 fun TmuxPanel(
     state: TmuxUiState,
     targetLabel: String,
+    hostLabel: String,
+    sheet: Boolean,
     onDismiss: () -> Unit,
+    /** After a choice that leads back to the terminal. */
+    onDone: () -> Unit,
     onRefresh: () -> Unit,
     onAttach: suspend (TmuxSelection) -> Boolean,
     onTakeOver: suspend (TmuxSelection) -> Boolean,
@@ -90,12 +96,14 @@ fun TmuxPanel(
     TmuxSessionSheet(
         state = state,
         targetLabel = targetLabel,
+        hostLabel = hostLabel,
+        sheet = sheet,
         defaultName = "",
         onDismiss = onDismiss,
         onRefresh = onRefresh,
         onOpen = onAttach,
-        onOpened = onDismiss,
-        onReturnCurrent = onDismiss,
+        onOpened = onDone,
+        onReturnCurrent = onDone,
         onNew = onNew,
         management = TmuxManagement(onTakeOver, onRename, onDetach, onKill),
         onPresented = onPresented,
@@ -121,6 +129,9 @@ internal fun TmuxSessionSheet(
     state: TmuxUiState,
     targetLabel: String,
     defaultName: String,
+    hostLabel: String = "",
+    /** Without it the list fills the side of the window, which names it already. */
+    sheet: Boolean = true,
     onDismiss: () -> Unit,
     onOpen: suspend (TmuxSelection) -> Boolean,
     onOpened: () -> Unit,
@@ -139,32 +150,7 @@ internal fun TmuxSessionSheet(
     val opening = openingKey != null
     var openFailed by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    // confirmValueChange 是面板状态的记忆键：lambda 只能读 State，不能捕获会变的普通值——
-    // 否则一点行（opening 变化）就换成新 lambda、新建一个隐藏态的面板状态，面板先缩下去再滑上来。
-    val busy by androidx.compose.runtime.rememberUpdatedState(state.busy)
-    val openingNow by androidx.compose.runtime.rememberUpdatedState(opening)
-    val sheetState = rememberModalBottomSheetState(
-        skipPartiallyExpanded = true,
-        confirmValueChange = { value -> value != SheetValue.Hidden || (!openingNow && !busy) },
-    )
-    LaunchedEffect(sheetState, onPresented) {
-        val report = onPresented ?: return@LaunchedEffect
-        reportTmuxSheetPresented(snapshotFlow { sheetState.isVisible }, report)
-    }
-    ModalBottomSheet(
-        onDismissRequest = { if (!opening && !state.busy) onDismiss() },
-        sheetState = sheetState,
-    ) {
-        // The sheet supplies bounded window/IME constraints. Only the list takes remaining space;
-        // it wraps short lists instead of reserving a fixed-height empty region.
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    stringResource(R.string.tmux_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f).semantics { heading() },
-                )
+    val refreshAction: @Composable () -> Unit = {
                 // 不属于某一行的操作（新建、改名、结束等对话框之后的收尾）在标题栏右侧固定位置转圈，同样不改面板高度。
                 val sheetBusy = state.busy && !opening
                 val workingDescription = stringResource(R.string.action_working)
@@ -191,20 +177,10 @@ internal fun TmuxSessionSheet(
                         CircularProgressIndicator(modifier = Modifier.size(24.dp).clearAndSetSemantics {}, strokeWidth = 2.dp)
                     }
                 }
-            }
-            val targetDescription = stringResource(R.string.tmux_target, targetLabel)
-            Text(
-                targetDescription,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.MiddleEllipsis,
-                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
-                    .clearAndSetSemantics { contentDescription = targetDescription },
-            )
-            HorizontalDivider()
+    }
+    val list: @Composable ColumnScope.() -> Unit = {
             LazyColumn(
-                modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                modifier = Modifier.fillMaxWidth().weight(1f, fill = !sheet),
                 contentPadding = PaddingValues(bottom = 8.dp),
             ) {
                 if (openFailed || state.message != null) {
@@ -269,20 +245,50 @@ internal fun TmuxSessionSheet(
                     }
                 }
             }
-            HorizontalDivider()
-            Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-                TextButton(onClick = { creating = true }, enabled = canCreateTmuxFromEndNotice(state) && !opening,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                    Icon(MokeIcons.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Text(stringResource(R.string.tmux_new), modifier = Modifier.padding(start = 8.dp))
+    }
+    val foot: @Composable () -> Unit = {
+        PanelAction(MokeIcons.Add, stringResource(R.string.tmux_new), enabled = canCreateTmuxFromEndNotice(state) && !opening) { creating = true }
+        if (onPlainShell != null) TextButton(onClick = onPlainShell, enabled = !opening && !state.busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+            Text(stringResource(R.string.tmux_plain_shell))
+        }
+    }
+    val targetDescription = stringResource(R.string.tmux_target, targetLabel)
+    if (!sheet) {
+        LaunchedEffect(onPresented) { onPresented?.invoke() }
+        Column(Modifier.fillMaxSize()) {
+            PanelLine(hostLabel, Modifier.semantics { contentDescription = targetDescription }) { refreshAction() }
+            Column(Modifier.weight(1f).padding(horizontal = RowSide)) { list() }
+            PanelFoot { foot() }
+        }
+    } else {
+        // confirmValueChange 是面板状态的记忆键：lambda 只能读 State，不能捕获会变的普通值——
+        // 否则一点行（opening 变化）就换成新 lambda、新建一个隐藏态的面板状态，面板先缩下去再滑上来。
+        val busy by androidx.compose.runtime.rememberUpdatedState(state.busy)
+        val openingNow by androidx.compose.runtime.rememberUpdatedState(opening)
+        val sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { value -> value != SheetValue.Hidden || (!openingNow && !busy) },
+        )
+        LaunchedEffect(sheetState, onPresented) {
+            val report = onPresented ?: return@LaunchedEffect
+            reportTmuxSheetPresented(snapshotFlow { sheetState.isVisible }, report)
+        }
+        MokeSheet(onDismissRequest = { if (!opening && !state.busy) onDismiss() }, sheetState = sheetState) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.tmux_title), style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+                    Text(
+                        dataText(targetLabel), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.MiddleEllipsis,
+                        modifier = Modifier.clearAndSetSemantics { contentDescription = targetDescription },
+                    )
                 }
-                if (onPlainShell != null) {
-                    TextButton(onClick = onPlainShell, enabled = !opening && !state.busy,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                        Text(stringResource(R.string.tmux_plain_shell))
-                    }
-                }
+                refreshAction()
             }
+            // The sheet supplies bounded window/IME constraints. Only the list takes remaining space;
+            // it wraps short lists instead of reserving a fixed-height empty region.
+            Column(Modifier.fillMaxWidth().weight(1f, fill = false).padding(horizontal = RowSide)) { list() }
+            PanelFoot { foot() }
         }
     }
     if (creating) {
@@ -366,13 +372,14 @@ private fun TmuxSessionRow(
     var menuTarget by remember { mutableStateOf<TmuxRowTarget?>(null) }
     val openLabel = stringResource(if (current) R.string.tmux_return else R.string.tmux_attach)
     val workingDescription = stringResource(R.string.action_working)
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().clip(MokeShapes.card).current(current).padding(start = RowPad), verticalAlignment = Alignment.CenterVertically) {
+        RowGlyph(MokeIcons.Dashboard)
         Column(
-            Modifier.weight(1f).heightIn(min = 72.dp)
+            Modifier.weight(1f).heightIn(min = 56.dp)
                 .clickable(enabled = enabled, onClickLabel = openLabel, onClick = onOpen)
                 .semantics { if (loading) stateDescription = workingDescription }
-                .padding(vertical = 12.dp, horizontal = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+                .padding(vertical = 6.dp, horizontal = 14.dp),
+            verticalArrangement = Arrangement.Center,
         ) {
             Text(
                 session.name,
@@ -401,7 +408,7 @@ private fun TmuxSessionRow(
                 }
             }, enabled = managementEnabled,
                 modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
-                Icon(MokeIcons.MoreVert, contentDescription = stringResource(R.string.tmux_more_for, session.name))
+                Icon(MokeIcons.MoreVert, contentDescription = stringResource(R.string.tmux_more_for, session.name), tint = MaterialTheme.colorScheme.outline)
             }
             // Keep the captured content through the row menu's fade-only exit transition.
             TmuxRowDropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
@@ -415,7 +422,7 @@ private fun TmuxSessionRow(
                     }
                     Text(frozen.selection.session.name, style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-                    HorizontalDivider()
+                    MenuGap()
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.tmux_rename)) },
                         leadingIcon = { Icon(MokeIcons.Edit, contentDescription = null) },
@@ -482,7 +489,7 @@ internal fun TmuxNameDialog(
             } finally { submitting = false }
         }
     }
-    AlertDialog(
+    MokeDialog(
         onDismissRequest = { if (!submitting) onDismiss() },
         title = { Text(stringResource(if (originalName == null) R.string.tmux_new else R.string.tmux_rename_title), style = MaterialTheme.typography.titleMedium) },
         text = {
@@ -523,7 +530,7 @@ private fun AsyncTmuxConfirmDialog(
     var submitting by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    AlertDialog(
+    MokeDialog(
         onDismissRequest = { if (!submitting) onDismiss() },
         title = { Text(title, style = MaterialTheme.typography.titleMedium) },
         text = {

@@ -1,0 +1,204 @@
+package com.briqt.moke.ui
+
+import android.content.Context
+import android.os.Build
+import android.view.WindowManager
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import com.briqt.moke.ui.theme.MokeIcons
+import com.briqt.moke.ui.theme.MokeShapes
+import com.briqt.moke.ui.theme.extra
+
+/** The side of a wide window: its tabs, then the page of the chosen one. */
+@Composable
+internal fun PanelFrame(content: @Composable ColumnScope.() -> Unit) {
+    Surface(color = MaterialTheme.extra.ground, modifier = Modifier.fillMaxSize()) {
+        Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End)), content = content)
+    }
+}
+
+@Composable
+internal fun <T> PanelTabs(labels: List<Triple<T, String, Int>>, selected: T, onSelect: (T) -> Unit, modifier: Modifier = Modifier) {
+    Row(modifier.height(40.dp).background(MaterialTheme.colorScheme.surfaceContainerHighest, MokeShapes.button).padding(3.dp).selectableGroup()) {
+        labels.forEach { (tab, label, count) ->
+            val on = tab == selected
+            Row(
+                Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(8.dp))
+                    .then(if (on) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier)
+                    .selectable(on, role = Role.Tab) { onSelect(tab) }.padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+            ) {
+                Text(
+                    label, style = MaterialTheme.typography.labelLarge, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (on) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+                )
+                if (count > 0) Text(
+                    count.toString(), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Normal,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 5.dp),
+                )
+            }
+        }
+    }
+}
+
+/** What the panel is about, and what can be done with all of it. */
+@Composable
+internal fun PanelLine(label: String, modifier: Modifier = Modifier, actions: @Composable RowScope.() -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 20.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            label, modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant) { actions() }
+    }
+}
+
+/** Keeps clear of the lowest 32, where a swipe leads home. */
+@Composable
+internal fun PanelFoot(content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)).padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), content = content)
+}
+
+/** The one thing a panel lets one add, across its foot. */
+@Composable
+internal fun PanelAction(icon: ImageVector, text: String, enabled: Boolean = true, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick, enabled = enabled, shape = MokeShapes.card, color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        contentColor = MaterialTheme.colorScheme.onSurface, modifier = Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.5f),
+    ) {
+        Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            RowGlyph(icon)
+            Text(text, Modifier.padding(start = 12.dp), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** Comes up from the foot over a page that is blurred behind it. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun MokeSheet(
+    onDismissRequest: () -> Unit,
+    sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    contentWindowInsets: @Composable () -> WindowInsets = { BottomSheetDefaults.modalWindowInsets },
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismissRequest,
+        sheetState = sheetState,
+        contentWindowInsets = contentWindowInsets,
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        scrimColor = MaterialTheme.colorScheme.scrim.copy(alpha = SCRIM),
+        dragHandle = {
+            Box(Modifier.padding(vertical = 8.dp).size(32.dp, 4.dp).background(MaterialTheme.colorScheme.outline, RoundedCornerShape(2.dp)))
+        },
+    ) {
+        BlurBehind(dim = false)
+        content()
+    }
+}
+
+/** A question over a page that is blurred behind it. */
+@Composable
+internal fun MokeDialog(
+    onDismissRequest: () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    dismissButton: @Composable (() -> Unit)? = null,
+    title: @Composable (() -> Unit)? = null,
+    text: @Composable (() -> Unit)? = null,
+    properties: DialogProperties = DialogProperties(),
+) {
+    AlertDialog(
+        onDismissRequest = onDismissRequest,
+        confirmButton = { BlurBehind(); confirmButton() },
+        modifier = modifier,
+        dismissButton = dismissButton,
+        title = title?.let { { androidx.compose.material3.ProvideTextStyle(MaterialTheme.typography.titleMedium, it) } },
+        text = text,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        properties = properties,
+    )
+}
+
+private const val SCRIM = 0.44f
+
+/**
+ * Blurs what is behind the window this is shown in, from Android 12 and only while the system allows it: it does not when
+ * saving power. Without it the page is just dimmed.
+ */
+@Composable
+internal fun BlurBehind(dim: Boolean = true) {
+    val view = LocalView.current
+    val radius = with(LocalDensity.current) { 14.dp.roundToPx() }
+    DisposableEffect(view) {
+        val window = generateSequence(view.parent) { it.parent }.filterIsInstance<DialogWindowProvider>().firstOrNull()?.window
+            ?: (view as? DialogWindowProvider)?.window
+        if (window != null) {
+            if (dim) window.setDimAmount(SCRIM)
+            val manager = view.context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && manager.isCrossWindowBlurEnabled) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                window.attributes = window.attributes.apply { blurBehindRadius = radius }
+            }
+        }
+        onDispose { }
+    }
+}
+
+/** Sets the groups of a menu apart. */
+@Composable
+internal fun MenuGap() {
+    Box(Modifier.padding(vertical = 4.dp).fillMaxWidth().height(2.dp).background(MaterialTheme.colorScheme.background))
+}

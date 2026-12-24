@@ -12,6 +12,8 @@ import androidx.compose.ui.unit.dp
  * Vector paths are taken from https://github.com/google/material-design-icons (Apache-2.0).
  */
 object MokeIcons {
+    private const val MARGIN = 44f
+
     private fun symbol(
         name: String,
         pathData: String,
@@ -20,10 +22,12 @@ object MokeIcons {
         name = name,
         defaultWidth = 24.dp,
         defaultHeight = 24.dp,
-        viewportWidth = 960f,
-        viewportHeight = 960f,
+        // The drawing keeps clear of its edges for a size of 24; at 20 it can fill more of them.
+        viewportWidth = 960f - 2 * MARGIN,
+        viewportHeight = 960f - 2 * MARGIN,
         autoMirror = autoMirror,
     ).apply {
+        addGroup(translationX = -MARGIN, translationY = -MARGIN)
         addPath(
             pathData = PathParser().parsePathString(pathData).toNodes(),
             fill = SolidColor(Color.Black),
