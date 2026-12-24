@@ -290,6 +290,14 @@
    "retry": true
   },
   {
+   "stage": "connect",
+   "error": {
+    "kind": "NoSftp"
+   },
+   "host": null,
+   "retry": false
+  },
+  {
    "stage": "operation",
    "error": {
     "kind": "Sftp",

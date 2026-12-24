@@ -628,7 +628,7 @@ impl SshSession {
                 // The server ended the channel, as when it has no program to
                 // serve it. A lost connection is known before its channels end.
                 Err(SshError::Io { kind: IoKind::Reset }) if self.alive() => {
-                    Err(SshError::protocol("SFTP subsystem ended"))
+                    Err(SshError::NoSftp)
                 }
                 result => result,
             },

@@ -151,7 +151,7 @@ impl SftpClient {
             match channel.wait().await {
                 Some(ChannelMsg::Success) => break,
                 Some(ChannelMsg::WindowAdjusted { .. }) => continue,
-                Some(_) => return Err(SshError::protocol("SFTP subsystem unavailable")),
+                Some(_) => return Err(SshError::NoSftp),
                 // Without an answer, the connection ended.
                 None => {
                     return Err(SshError::Io {
@@ -163,9 +163,17 @@ impl SftpClient {
         let (stream, transport) = SftpTransport::new(channel.into_stream());
         let mut raw = RawSftpSession::new(stream);
         raw.set_timeout(TIMEOUT_SECS);
-        let version = raw.init().await.map_err(|e| transport.classify(e.into()))?;
+        // A login that shows a menu answers with its text, and one without the
+        // program that serves files with nothing.
+        let version = raw
+            .init()
+            .await
+            .map_err(|e| match transport.classify(e.into()) {
+                SshError::Protocol { .. } => SshError::NoSftp,
+                error => error,
+            })?;
         if version.version != VERSION {
-            return Err(SshError::protocol("unsupported SFTP version"));
+            return Err(SshError::NoSftp);
         }
         let supports = |name: &str| version.extensions.get(name).is_some_and(|v| v == "1");
         let limits = if supports(extensions::LIMITS) {

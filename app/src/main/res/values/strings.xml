@@ -347,6 +347,7 @@
     <!-- 传输层（终端内提示，换行 \r\n 由代码补） -->
     <string name="ssh_via_jump">[moke] Connecting via jump host %1$s…</string>
     <string name="sftp_permission_denied">Permission denied by the server.</string>
+    <string name="sftp_missing">File transfer (SFTP) cannot be used on this server.</string>
     <string name="sftp_unsupported">The server does not support this file operation.</string>
     <string name="viewer_is_directory">Can\'t preview a folder.</string>
     <string name="files_recovery_pending">The previous file connection hasn\'t closed yet. Try again.</string>

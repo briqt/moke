@@ -51,6 +51,10 @@ pub enum SshError {
     },
     /// The SFTP server answered with a non-OK status code.
     Sftp { status: u32 },
+    /// The server lets this user in but serves no files that this client could
+    /// read: it refuses SFTP, something else answers in its place, or it speaks
+    /// another version. Another connection changes nothing.
+    NoSftp,
     /// The operation was cancelled by the caller.
     Cancelled,
     /// A host callback failed; the host keeps its own exception and rethrows it.
@@ -70,6 +74,7 @@ impl fmt::Display for SshError {
             Self::AuthFailed => f.write_str("authentication failed"),
             Self::TailscaleAuth { kind, .. } => write!(f, "approval authentication: {kind:?}"),
             Self::Sftp { status } => write!(f, "SFTP status {status}"),
+            Self::NoSftp => f.write_str("no usable SFTP on this server"),
             Self::Cancelled => f.write_str("cancelled"),
             Self::Callback => f.write_str("host callback failed"),
             Self::Protocol { reason } => write!(f, "SSH protocol error: {reason}"),

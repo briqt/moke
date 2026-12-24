@@ -67,8 +67,9 @@ const NO_CONNECTION: u32 = 6;
 const CONNECTION_LOST: u32 = 7;
 
 /// Whether a failed browse may reconnect once. A rejected identity or
-/// approval, a refused route, a network that needs the user, a cancellation
-/// and a status a live server sent all need explicit recovery instead.
+/// approval, a server without SFTP, a refused route, a network that needs the
+/// user, a cancellation and a status a live server sent all need explicit
+/// recovery instead.
 /// `host_reported` says the host failed the dial with a reason of its own:
 /// a refused route, a rejected identity or approval.
 pub fn browse_retry(error: &SshError, host_reported: bool) -> bool {
@@ -78,6 +79,7 @@ pub fn browse_retry(error: &SshError, host_reported: bool) -> bool {
         | SshError::HostKeyChanged
         | SshError::OtherHostKey
         | SshError::AuthFailed
+        | SshError::NoSftp
         | SshError::TailscaleAuth { .. } => false,
         SshError::Dial { code } => NetCode::parse(code).retryable(),
         SshError::Callback => !host_reported,
@@ -105,6 +107,7 @@ pub fn network_lost(error: &SshError) -> bool {
         | SshError::HostKeyChanged
         | SshError::OtherHostKey
         | SshError::AuthFailed
+        | SshError::NoSftp
         | SshError::TailscaleAuth { .. }
         | SshError::Callback
         | SshError::Protocol { .. } => false,
@@ -165,6 +168,7 @@ mod tests {
             "HostKeyRejected" => SshError::HostKeyRejected,
             "HostKeyChanged" => SshError::HostKeyChanged,
             "AuthFailed" => SshError::AuthFailed,
+            "NoSftp" => SshError::NoSftp,
             "TailscaleAuth" => SshError::TailscaleAuth {
                 kind: match value["approval"].as_str().unwrap() {
                     "Cancelled" => TailscaleAuthKind::Cancelled,
@@ -224,8 +228,9 @@ mod tests {
             },
             SshError::Callback,
             SshError::Cancelled,
+            SshError::NoSftp,
             SshError::Protocol {
-                reason: "SFTP subsystem unavailable".into(),
+                reason: "unexpected packet".into(),
             },
         ] {
             assert!(!network_lost(&kept), "{kept:?}");

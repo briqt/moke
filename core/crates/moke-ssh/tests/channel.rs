@@ -90,6 +90,10 @@ struct Server {
     unanswered: Vec<server::ChannelOpenHandle>,
     /// How each request for a subsystem ends, the last one first.
     subsystems: Vec<Subsystem>,
+    /// The channel whose menu waits for a choice, whatever is typed.
+    menu: Option<ChannelId>,
+    /// The channel that is served by version 2.
+    old: Option<ChannelId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,6 +101,10 @@ enum Subsystem {
     Refused,
     /// The program that should serve it ends at once.
     Ended,
+    /// The login shows its menu instead and waits for a choice.
+    Menu,
+    /// It speaks version 2.
+    Old,
     Lost,
     /// The connection is lost at the first byte.
     LostLater,
@@ -206,6 +214,15 @@ impl server::Handler for Server {
                 session.eof(id)?;
                 session.close(id)
             }
+            Subsystem::Menu => {
+                self.menu = Some(id);
+                session.channel_success(id)?;
+                session.data(id, b"\r\n 1) web-01\r\n 2) quit\r\nSelect: ".as_slice())
+            }
+            Subsystem::Old => {
+                self.old = Some(id);
+                session.channel_success(id)
+            }
             Subsystem::Lost => session.disconnect(russh::Disconnect::ByApplication, "", "en"),
             Subsystem::LostLater => session.channel_success(id),
         }
@@ -219,6 +236,10 @@ impl server::Handler for Server {
     ) -> Result<(), Self::Error> {
         const SFTP_INIT: &[u8] = &[0, 0, 0, 5, 1, 0, 0, 0, 3];
         match data {
+            _ if self.menu == Some(id) => Ok(()),
+            SFTP_INIT if self.old == Some(id) => {
+                session.data(id, [0, 0, 0, 5, 2, 0, 0, 0, 2].as_slice())
+            }
             SFTP_INIT => session.disconnect(russh::Disconnect::ByApplication, "", "en"),
             b"pause" => {
                 tokio::time::sleep(Duration::from_secs(11)).await;
@@ -405,16 +426,24 @@ fn transport_loss_is_not_channel_eof() {
 fn a_server_without_sftp_is_not_a_lost_connection() {
     for lost in [Subsystem::Lost, Subsystem::LostLater] {
         let server = Server {
-            subsystems: vec![lost, Subsystem::Ended, Subsystem::Refused],
+            subsystems: vec![
+                lost,
+                Subsystem::Old,
+                Subsystem::Menu,
+                Subsystem::Ended,
+                Subsystem::Refused,
+            ],
             ..Default::default()
         };
         with_server(server, async |session| {
-            for case in [Subsystem::Refused, Subsystem::Ended] {
+            for case in [
+                Subsystem::Refused,
+                Subsystem::Ended,
+                Subsystem::Menu,
+                Subsystem::Old,
+            ] {
                 let error = session.open_sftp().await.err().unwrap();
-                assert!(
-                    matches!(error, SshError::Protocol { .. }),
-                    "{case:?} {error:?}"
-                );
+                assert_eq!(error, SshError::NoSftp, "{case:?}");
                 assert!(session.alive());
             }
             let reset = SshError::Io {

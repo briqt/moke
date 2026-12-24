@@ -339,6 +339,7 @@
     <!-- 传输层（终端内提示，换行 \r\n 由代码补） -->
     <string name="ssh_via_jump">[moke] 经跳板机 %1$s 连接…</string>
     <string name="sftp_permission_denied">服务器拒绝访问。</string>
+    <string name="sftp_missing">无法在这台服务器上使用文件传输（SFTP）。</string>
     <string name="sftp_unsupported">服务器不支持此文件操作。</string>
     <string name="viewer_is_directory">这是目录，无法预览</string>
     <string name="files_recovery_pending">上一个文件连接尚未关闭，请重试。</string>

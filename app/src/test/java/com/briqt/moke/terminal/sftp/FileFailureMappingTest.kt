@@ -45,6 +45,7 @@ class FileFailureMappingTest {
         "Cancelled" -> SshException.Cancelled()
         "Callback" -> SshException.Callback()
         "Protocol" -> SshException.Protocol("x")
+        "NoSftp" -> SshException.NoSftp()
         else -> error("unknown error $kind")
     }
 

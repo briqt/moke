@@ -56,6 +56,7 @@ class SshFailureTest {
             assertEquals(code, error.statusCode)
             assertEquals(code !in setOf(SftpStatus.NO_CONNECTION, SftpStatus.CONNECTION_LOST), isLiveServerSftpStatus(error))
         }
+        assertEquals(context.localized(R.string.sftp_missing), translate(SshException.NoSftp()).message)
         assertEquals(context.localized(R.string.sftp_permission_denied),
             translate(SshException.Sftp(SftpStatus.PERMISSION_DENIED)).message)
     }

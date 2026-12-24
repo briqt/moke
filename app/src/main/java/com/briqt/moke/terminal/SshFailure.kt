@@ -56,6 +56,8 @@ internal fun Context.sshFailure(error: SshException, network: NetworkSummary?): 
             }
             SftpStatusException(error.status, localized(message))
         }
+        // The server answered: it serves no files, so another connection would not help.
+        is SshException.NoSftp -> SftpStatusException(SftpStatus.OP_UNSUPPORTED, localized(R.string.sftp_missing))
         is SshException.Cancelled -> CancellationException()
         is SshException.Protocol -> IOException(localized(R.string.ssh_protocol_error))
     }
