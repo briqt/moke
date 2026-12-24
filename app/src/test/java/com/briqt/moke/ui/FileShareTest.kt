@@ -113,7 +113,7 @@ class FileShareTest {
         suspend fun opened(): HeldShare {
             controller.open(FilesConfig(Host().summary()))
             until { controller.state.value.path.isNotEmpty() }
-            controller.openViewerPath("/report", "report", controller.state.value.origin?.target)
+            controller.openDocument("/report", "report", controller.state.value.origin?.let { FileOrigin(it.target) })
             until { viewer.value.content != null }
             return Shadow.extract(checkNotNull(work.snapshot()).page.connection)
         }

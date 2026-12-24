@@ -147,6 +147,8 @@ data class FileViewerUiState(
     val name: String = "",
     /** Where [path] was found. Once it was read this names its server, and it is read again from there only. */
     val origin: FileOrigin? = null,
+    /** The server that listed it. Read at once it comes from wherever the page is; read later, only from there. */
+    internal val listedBy: HostKeys? = null,
     val loading: Boolean = false,
     val refreshing: Boolean = false,
     val error: String = "",
@@ -278,12 +280,9 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
         if (_viewerState.value.active) {
             resume(config, forDocument = true)
             if (unread) {
-                // Read later, it has to come from the server that listed it.
-                val listed = _state.value.origin
                 _viewerState.update {
-                    val origin = it.origin
-                    if (origin == null || origin.hasServer() || listed == null || !same(listed.target, origin.target)) it
-                    else it.copy(origin = FileOrigin(origin.target, listed.server))
+                    if (it.origin == null || it.origin.hasServer() || it.listedBy == null) it
+                    else it.copy(origin = FileOrigin(it.origin.target, it.listedBy))
                 }
                 retryViewer()
             }
@@ -549,11 +548,10 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
         catch (t: Throwable) { fail(ticket, t); false }
     }
 
-    fun openViewer(entry: RemoteEntry) = openViewerPath(entry.path, entry.name, entry.origin?.target)
+    fun openViewer(entry: RemoteEntry) =
+        openDocument(entry.path, entry.name, entry.origin?.let { FileOrigin(it.target) }, entry.origin?.server)
 
-    fun openViewerPath(path: String, name: String, origin: EffectiveTarget?) = openDocument(path, name, origin?.let { FileOrigin(it) })
-
-    private fun openDocument(path: String, name: String, origin: FileOrigin?) {
+    internal fun openDocument(path: String, name: String, origin: FileOrigin?, listedBy: HostKeys? = null) {
         viewerJob?.cancel()
         cleanupViewerContent(_viewerState.value.content)
         _viewerState.value = FileViewerUiState(
@@ -562,6 +560,7 @@ class FilesController(context: Context, private val scope: CoroutineScope, priva
             path = path,
             name = name,
             origin = origin,
+            listedBy = listedBy,
             loading = true,
         )
         loadViewerCurrentPath()

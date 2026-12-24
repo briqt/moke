@@ -67,7 +67,7 @@ class FilesModel internal constructor(
 
     /**
      * Where [host] leads by now. The files of a session stay on its server, whatever its host was changed to and whoever
-     * is at the address since. They wait until the session is there.
+     * is at the address since. Before the session is there it has none.
      */
     private suspend fun configOf(host: HostSummary): FilesConfig {
         val saved = application.fileRoute(host.id)
@@ -78,7 +78,7 @@ class FilesModel internal constructor(
         val here = ok == null || place !is FilesPlace.OfSession || session != null && leadsTo(session, saved)
         return FilesConfig(
             ok?.host ?: host, ok?.jump, ok?.network, if (here) route.refusalText(application) else str(R.string.route_changed),
-            route.recovery, saved.epoch, saved.root, if (here) session?.transport?.server() else null,
+            route.recovery, saved.epoch, saved.root, if (here && session?.dataReady?.value == true) session.transport.server() else null,
         )
     }
 
@@ -183,6 +183,9 @@ class FilesModel internal constructor(
         }
         return true
     }
+
+    /** Whether what is listed is on the server [ts] is on, so that a path means the same there. */
+    internal suspend fun listsFor(ts: TermSession): Boolean = state.value.origin?.server.let { it != null && it == ts.transport.server() }
 
     /** Starts in the directory of the session with this host that was last active, if there is one. */
     fun openRecent(host: HostSummary) = openPage(host, null, true)

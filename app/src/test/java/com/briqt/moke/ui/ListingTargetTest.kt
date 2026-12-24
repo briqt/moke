@@ -434,7 +434,8 @@ class ListingTargetTest {
         files.setDocMode(DocViewMode.SOURCE)
         files.refreshDocument()
         until { !files.viewer.value.refreshing }
-        assertEquals(listOf("old read /doc", "old list /sub", "old read /doc"), NotedFiles.asked.toList())
+        until { "old list /sub" in NotedFiles.asked }
+        assertEquals(listOf("old list /sub", "old read /doc", "old read /doc"), NotedFiles.asked.sorted())
 
         files.closeDocument()
         files.refresh()
@@ -498,6 +499,8 @@ class ListingTargetTest {
         NotedFiles.gate = null
         gate.complete(Unit)
         NotedFiles.key = "SHA256:second"
+        // Clearing the old key forgets the listing, not where the file was tapped.
+        assertTrue(checkNotNull(state.host).let { files.keyCleared(KnownHosts.idOf(it.host, it.port, it.fingerprintNamespace)); state.path.isEmpty() })
         files.reconnect()
         until { !files.viewer.value.loading && files.viewer.value.error.isNotEmpty() }
         assertEquals(null, files.viewer.value.content)

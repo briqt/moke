@@ -202,7 +202,7 @@ class EditorDraftTest {
             val route = saved.route as Route.Ok
             controller.open(FilesConfig(route.host, route.jump, route.network, networkEpoch = saved.epoch - behind, binding = saved.root))
             until { controller.state.value.path.isNotEmpty() }
-            controller.openViewerPath("/doc", "doc", controller.state.value.origin?.target)
+            controller.openDocument("/doc", "doc", controller.state.value.origin?.let { FileOrigin(it.target) })
             until { state.content != null }
             controller.setViewerDocMode(DocViewMode.EDIT)
             test()
@@ -440,7 +440,7 @@ class EditorDraftTest {
             assertFalse(controller.keyCleared(id))
         }
         for (read in listOf<() -> Unit>(
-            { controller.closeViewer(); controller.openViewerPath("/doc", "doc", controller.state.value.origin?.target) },
+            { controller.closeViewer(); controller.openDocument("/doc", "doc", controller.state.value.origin?.let { FileOrigin(it.target) }) },
             { controller.loadViewerTail() }, { controller.refreshViewer() },
         )) document {
             controller.setViewerDocMode(DocViewMode.SOURCE)
@@ -501,7 +501,7 @@ class EditorDraftTest {
         assertTrue(state.content is RemoteFileContent.Text)
         // Opened again, it is whose it is by now.
         HeldSave.key = "SHA256:second"
-        controller.openViewerPath("/doc", "doc", controller.state.value.origin?.target)
+        controller.openDocument("/doc", "doc", controller.state.value.origin?.let { FileOrigin(it.target) })
         until { !state.loading }
         assertEquals("SHA256:second", state.content?.origin?.server?.target)
     }
@@ -590,7 +590,7 @@ class EditorDraftTest {
     fun theSamePathOpenedAgainTakesNothingFromTheOldSave() = document {
         controller.updateViewerEditorState(state.savedCount, true, true, false)
         val old = save("B\n")
-        controller.openViewerPath("/doc", "doc", controller.state.value.origin?.target)
+        controller.openDocument("/doc", "doc", controller.state.value.origin?.let { FileOrigin(it.target) })
         until { state.content != null }
         assertTrue("nobody waits for the old save any more", withTimeout(10_000) { old.left.await() } is CancellationException)
         assertEquals(0, state.savedCount)

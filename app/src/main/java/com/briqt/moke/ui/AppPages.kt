@@ -170,8 +170,9 @@ internal fun fileNetworks(vm: MokeViewModel): Set<String> {
 @Composable
 internal fun EditPage(app: AppPages, page: Screen) {
     val vm = app.vm
-    when (page) {
-        is Screen.Edit -> key(page.hostId ?: "new-host") {
+    // Another visit is another draft, also of the same page.
+    key(app.nav.visit) { when (page) {
+        is Screen.Edit -> {
             val hosts by vm.hosts.collectAsState()
             val hostsState by vm.hostsState.collectAsState()
             val networks by vm.networks.collectAsState()
@@ -201,12 +202,8 @@ internal fun EditPage(app: AppPages, page: Screen) {
                 )
             }
         }
-        is Screen.NetworkEdit -> key(page.entryId ?: page.kind.name) {
-            NetworkEditor(vm, page.kind, page.entryId) { app.leave(page, page.back) }
-        }
-        is Screen.KeyEdit -> key(page.entryId ?: "new-key-${page.createMode.name}") {
-            KeyEditor(vm, page.entryId, page.createMode) { app.leave(page, page.back) }
-        }
+        is Screen.NetworkEdit -> NetworkEditor(vm, page.kind, page.entryId) { app.leave(page, page.back) }
+        is Screen.KeyEdit -> KeyEditor(vm, page.entryId, page.createMode) { app.leave(page, page.back) }
         else -> Unit
-    }
+    } }
 }

@@ -121,7 +121,10 @@ internal fun FilesPage(
         onDownload = { entry -> files.download(entry, treeUri.takeIf { it.isNotBlank() }?.toUri()) },
         onPickDownloadDir = { treePicker.launch(null) },
         onSendToTerminal = if (canSend && ts != null) {
-            { path: String -> nav.ask { vm.sendToTerminal(ts.id, path); onSentToTerminal() } }
+            { path: String -> scope.launch {
+                if (files.listsFor(ts)) nav.ask { vm.sendToTerminal(ts.id, path); onSentToTerminal() }
+                else Toast.makeText(context, R.string.session_other_server, Toast.LENGTH_LONG).show()
+            } }
         } else null,
         onClearError = { files.clearError() },
         onRecover = recover,
