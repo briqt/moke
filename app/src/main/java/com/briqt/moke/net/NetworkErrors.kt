@@ -63,7 +63,7 @@ fun Route.refusalText(context: Context): String? = when (this) {
         MissingKind.JUMP_HOST -> R.string.route_missing_jump
         MissingKind.NETWORK -> R.string.route_missing_network
         MissingKind.JUMP_CHAIN -> R.string.route_jump_chain
-        MissingKind.KEY -> R.string.route_missing_key
-        MissingKind.JUMP_KEY -> R.string.route_missing_jump_key
+        MissingKind.KEY, MissingKind.KEY_UNSET -> R.string.route_missing_key
+        MissingKind.JUMP_KEY, MissingKind.JUMP_KEY_UNSET -> R.string.route_missing_jump_key
     })
 }

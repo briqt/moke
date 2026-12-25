@@ -137,6 +137,37 @@ fn inline_key_does_not_require_an_available_key_store() {
 }
 
 #[test]
+fn a_key_that_was_never_chosen_is_told_from_one_that_is_gone() {
+    use MissingReference::*;
+    let key = |id: &str| RouteAuth::Key {
+        id: id.into(),
+        inline_available: false,
+    };
+    let missing = |auth: RouteAuth, jump: Option<RouteAuth>| {
+        let mut hosts = vec![host("target")];
+        hosts[0].auth = auth;
+        if let Some(auth) = jump {
+            hosts[0].jump_id = "jump".into();
+            hosts.push(host("jump"));
+            hosts[1].auth = auth;
+        }
+        let ready = CatalogState::Ready;
+        match resolve_host_route("target", ready, &hosts, ready, &[], ready, &[]) {
+            RouteDecision::Missing {
+                kind,
+                target_host_id,
+            } => (kind, target_host_id),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(missing(key(""), None), (KeyUnset, None));
+    assert_eq!(missing(key("gone"), None), (Key, None));
+    let jump = || Some("jump".to_owned());
+    assert_eq!(missing(key(""), Some(key(""))), (JumpKeyUnset, jump()));
+    assert_eq!(missing(key(""), Some(key("gone"))), (JumpKey, jump()));
+}
+
+#[test]
 fn persisted_identity_vectors() {
     let target = host("target");
     let mut routed = target.clone();

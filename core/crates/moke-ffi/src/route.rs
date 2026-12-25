@@ -77,6 +77,8 @@ pub enum MissingReference {
     Network,
     Key,
     JumpKey,
+    KeyUnset,
+    JumpKeyUnset,
 }
 
 #[uniffi::remote(Record)]

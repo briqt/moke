@@ -63,11 +63,13 @@ fn check_key(
     {
         return Ok(());
     }
-    Err(if jump {
-        Blocked::Missing(MissingReference::JumpKey, Some(host.id.clone()))
-    } else {
-        Blocked::Missing(MissingReference::Key, None)
-    })
+    let kind = match (blank(id), jump) {
+        (false, false) => MissingReference::Key,
+        (false, true) => MissingReference::JumpKey,
+        (true, false) => MissingReference::KeyUnset,
+        (true, true) => MissingReference::JumpKeyUnset,
+    };
+    Err(Blocked::Missing(kind, jump.then(|| host.id.clone())))
 }
 
 fn effective_jump<'a>(
