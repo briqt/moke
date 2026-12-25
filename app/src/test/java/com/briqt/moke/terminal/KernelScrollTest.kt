@@ -1046,16 +1046,24 @@ class KernelScrollTest {
             return frame.line(view.frameRowAt(frame, view.framePointY(0.0, row) + 5f)).text()
         }
         fun height(rows: Int) = view.layout(0, 0, 600, view.getHeightForTerminalRows(rows) + 1)
+        private var held = false
         /** No frame is asked for until [release]. The engine goes on. */
         fun hold() {
             check(hand.settled())
             FETCHING.set(hand.screen, true)
+            held = true
         }
+        /**
+         * Changes nothing without [hold]. A frame may be on its way then, and the screen reads only one at a time: with
+         * another beside it both can break, which ends the session.
+         */
         fun release() {
+            if (!held) return
+            held = false
             FETCHING.set(hand.screen, false)
             hand.screen.scroll(view.bindingGeneration, 0, 0f)
         }
-        /** The frame that was held back is drawn, without much time gone by. */
+        /** The frame that was held back or is on its way is drawn, without much time gone by. */
         suspend fun arrive() {
             release()
             soon("the present grid", 2) { draw(); hand.settled() && hand.screen.isGridDrawn() }
