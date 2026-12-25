@@ -193,4 +193,16 @@ class WorkspaceTest {
         for (page in listOf(terminal, files, document, Screen.Edit("b", document))) assertEquals(terminal, behindFiles(page))
         assertEquals(Screen.Home, behindFiles(Screen.Files("a")))
     }
+
+    @Test
+    fun hostsAreImportedFromTheFormAndShownInTheListAfterwards() {
+        val form = Screen.Edit(null, landing(open(phone).work))
+        val from = open(phone).go(form).go(Screen.SshImport(form))
+        assertEquals("back to an empty form", form, from.back(phone)?.work)
+        val keys = from.go(Screen.SshImportKeys(1, emptyList()))
+        for (room in listOf(phone, large)) {
+            val after = checkNotNull(keys.back(room))
+            assertEquals(HomeTab.Connections to (Screen.Home as Screen), after.tab to after.work)
+        }
+    }
 }

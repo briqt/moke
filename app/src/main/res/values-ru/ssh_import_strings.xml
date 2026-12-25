@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ssh_import_title">Импорт конфигурации SSH</string>
+    <string name="ssh_import_hint">Выберите файлы конфигурации SSH или вставьте их содержимое. На компьютере это обычно ~/.ssh/config.</string>
+    <string name="ssh_import_choose">Выбрать файлы</string>
+    <string name="ssh_import_choose_hint">Можно выбрать сразу несколько</string>
+    <string name="ssh_import_paste">Вставить содержимое</string>
+    <string name="ssh_import_read">Прочитать</string>
+    <string name="ssh_import_pasted">Вставленный текст</string>
+    <string name="ssh_import_none">Хосты для импорта не найдены.</string>
+    <string name="ssh_import_unreadable">Не удалось прочитать %1$s.</string>
+    <string name="ssh_import_add_files">Добавить файлы</string>
+    <string name="ssh_import_action">Импорт: %1$d</string>
+    <string name="ssh_import_save_new">Сохранить как новый хост</string>
+    <string name="ssh_import_update">Обновить</string>
+    <string name="ssh_import_via">через %1$s</string>
+    <string name="ssh_import_imported">Уже импортирован</string>
+    <string name="ssh_import_same">Совпадает с сохранённым хостом «%1$s»</string>
+    <string name="ssh_import_changed">Обновить «%1$s»: %2$s</string>
+    <string name="ssh_import_changed_here">Этот хост также изменён в приложении.</string>
+    <string name="ssh_import_same_name">То же имя, что у «%1$s», отличается: %2$s (%3$s)</string>
+    <string name="ssh_import_jump_same_name">У jump-хоста то же имя, что у «%1$s», отличается: %2$s</string>
+    <string name="ssh_import_direct">напрямую</string>
+    <string name="ssh_import_address">адрес</string>
+    <string name="ssh_import_port">порт</string>
+    <string name="ssh_import_username">пользователь</string>
+    <string name="ssh_import_route">маршрут</string>
+    <string name="ssh_import_setting">Использует %1$s, импорт невозможен</string>
+    <string name="ssh_import_line">Недопустимое значение %2$s в строке %1$d, импорт невозможен</string>
+    <string name="ssh_import_jump_loop">Jump-хосты ссылаются друг на друга, импорт невозможен</string>
+    <string name="ssh_import_refused">Конфигурация запрещает это подключение (%1$s), импорт невозможен</string>
+    <string name="ssh_import_jump_problem">Импорт jump-хоста %1$s невозможен</string>
+    <string name="ssh_import_username_title">Введите имя пользователя</string>
+    <string name="ssh_import_username_field">Имя пользователя</string>
+    <string name="ssh_import_username_ask">Для %1$s не указано имя пользователя. Для входа будет использовано это.</string>
+    <string name="ssh_import_username_used">Для %1$s не указано имя пользователя. Используется %2$s.</string>
+    <string name="ssh_import_unused">Неиспользуемые параметры: %1$s.</string>
+    <string name="ssh_import_skipped">Нераспознанные строки пропущены: %1$s.</string>
+    <string name="ssh_import_outdated">Сохранённые хосты изменились. Список обновлён, проверьте его перед импортом.</string>
+    <string name="ssh_import_keys_title">Выбор закрытых ключей</string>
+    <string name="ssh_import_key_none">Не выбран</string>
+    <plurals name="ssh_import_found">
+        <item quantity="one">Прочитан %2$d хост из %1$s.</item>
+        <item quantity="few">Прочитано %2$d хоста из %1$s.</item>
+        <item quantity="many">Прочитано %2$d хостов из %1$s.</item>
+        <item quantity="other">Прочитано %2$d хоста из %1$s.</item>
+    </plurals>
+    <plurals name="ssh_import_found_pasted">
+        <item quantity="one">Прочитан %1$d хост из вставленного текста.</item>
+        <item quantity="few">Прочитано %1$d хоста из вставленного текста.</item>
+        <item quantity="many">Прочитано %1$d хостов из вставленного текста.</item>
+        <item quantity="other">Прочитано %1$d хоста из вставленного текста.</item>
+    </plurals>
+    <plurals name="ssh_import_found_all">
+        <item quantity="one">Прочитан %1$d хост.</item>
+        <item quantity="few">Прочитано %1$d хоста.</item>
+        <item quantity="many">Прочитано %1$d хостов.</item>
+        <item quantity="other">Прочитано %1$d хоста.</item>
+    </plurals>
+    <plurals name="ssh_import_code_hosts">
+        <item quantity="one">Скрыт %1$d хост для работы с кодом.</item>
+        <item quantity="few">Скрыто %1$d хоста для работы с кодом.</item>
+        <item quantity="many">Скрыто %1$d хостов для работы с кодом.</item>
+        <item quantity="other">Скрыто %1$d хоста для работы с кодом.</item>
+    </plurals>
+    <plurals name="ssh_import_missing">
+        <item quantity="one">Не прочитана %1$d ссылка на другие файлы.</item>
+        <item quantity="few">Не прочитаны %1$d ссылки на другие файлы.</item>
+        <item quantity="many">Не прочитано %1$d ссылок на другие файлы.</item>
+        <item quantity="other">Не прочитано %1$d ссылки на другие файлы.</item>
+    </plurals>
+    <plurals name="ssh_import_jump_chain">
+        <item quantity="one">Проходит через %1$d jump-хост, импорт невозможен</item>
+        <item quantity="few">Проходит через %1$d jump-хоста, импорт невозможен</item>
+        <item quantity="many">Проходит через %1$d jump-хостов, импорт невозможен</item>
+        <item quantity="other">Проходит через %1$d jump-хоста, импорт невозможен</item>
+    </plurals>
+    <plurals name="ssh_import_username_ask_many">
+        <item quantity="one">Имя пользователя не указано для %2$d хоста, включая %1$s. Для входа будет использовано это.</item>
+        <item quantity="few">Имя пользователя не указано для %2$d хостов, включая %1$s. Для входа будет использовано это.</item>
+        <item quantity="many">Имя пользователя не указано для %2$d хостов, включая %1$s. Для входа будет использовано это.</item>
+        <item quantity="other">Имя пользователя не указано для %2$d хоста, включая %1$s. Для входа будет использовано это.</item>
+    </plurals>
+    <plurals name="ssh_import_username_used_by">
+        <item quantity="one">Имя пользователя не указано для %1$d хоста. Используется %2$s.</item>
+        <item quantity="few">Имя пользователя не указано для %1$d хостов. Используется %2$s.</item>
+        <item quantity="many">Имя пользователя не указано для %1$d хостов. Используется %2$s.</item>
+        <item quantity="other">Имя пользователя не указано для %1$d хоста. Используется %2$s.</item>
+    </plurals>
+    <plurals name="ssh_import_key_used">
+        <item quantity="one">%1$d хост использует закрытый ключ %2$s. Выберите его после импорта.</item>
+        <item quantity="few">%1$d хоста используют закрытый ключ %2$s. Выберите его после импорта.</item>
+        <item quantity="many">%1$d хостов используют закрытый ключ %2$s. Выберите его после импорта.</item>
+        <item quantity="other">%1$d хоста используют закрытый ключ %2$s. Выберите его после импорта.</item>
+    </plurals>
+    <plurals name="ssh_import_keys_hint">
+        <item quantity="one">Импортирован %1$d хост. Выберите ключ для каждого закрытого ключа из конфигурации.</item>
+        <item quantity="few">Импортировано %1$d хоста. Выберите ключ для каждого закрытого ключа из конфигурации.</item>
+        <item quantity="many">Импортировано %1$d хостов. Выберите ключ для каждого закрытого ключа из конфигурации.</item>
+        <item quantity="other">Импортировано %1$d хоста. Выберите ключ для каждого закрытого ключа из конфигурации.</item>
+    </plurals>
+</resources>

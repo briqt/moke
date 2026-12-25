@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ssh_import_title">SSH yapılandırmasını içe aktar</string>
+    <string name="ssh_import_hint">SSH yapılandırma dosyalarını seçin veya içeriğini yapıştırın. Bilgisayarda genellikle ~/.ssh/config dosyasıdır.</string>
+    <string name="ssh_import_choose">Dosya seç</string>
+    <string name="ssh_import_choose_hint">Aynı anda birden fazla dosya seçilebilir</string>
+    <string name="ssh_import_paste">İçeriği yapıştır</string>
+    <string name="ssh_import_read">Oku</string>
+    <string name="ssh_import_pasted">Yapıştırılan metin</string>
+    <string name="ssh_import_none">İçe aktarılacak sunucu bulunamadı.</string>
+    <string name="ssh_import_unreadable">%1$s okunamadı.</string>
+    <string name="ssh_import_add_files">Dosya ekle</string>
+    <string name="ssh_import_action">%1$d sunucuyu aktar</string>
+    <string name="ssh_import_save_new">Yeni sunucu olarak kaydet</string>
+    <string name="ssh_import_update">Güncelle</string>
+    <string name="ssh_import_via">%1$s üzerinden</string>
+    <string name="ssh_import_imported">Zaten içe aktarıldı</string>
+    <string name="ssh_import_same">Kayıtlı “%1$s” ile aynı</string>
+    <string name="ssh_import_changed">“%1$s” güncellenecek: %2$s</string>
+    <string name="ssh_import_changed_here">Bu sunucu uygulamada da değiştirildi.</string>
+    <string name="ssh_import_same_name">Adı “%1$s” ile aynı, farklı olan: %2$s (%3$s)</string>
+    <string name="ssh_import_jump_same_name">Atlama sunucusunun adı “%1$s” ile aynı, farklı olan: %2$s</string>
+    <string name="ssh_import_direct">doğrudan</string>
+    <string name="ssh_import_address">adres</string>
+    <string name="ssh_import_port">port</string>
+    <string name="ssh_import_username">kullanıcı adı</string>
+    <string name="ssh_import_route">bağlantı yolu</string>
+    <string name="ssh_import_setting">%1$s kullanıyor, içe aktarılamaz</string>
+    <string name="ssh_import_line">%1$d. satırdaki %2$s geçersiz, içe aktarılamaz</string>
+    <string name="ssh_import_jump_loop">Atlama sunucuları birbirine başvuruyor, içe aktarılamaz</string>
+    <string name="ssh_import_refused">Yapılandırma bu bağlantıyı reddediyor (%1$s), içe aktarılamaz</string>
+    <string name="ssh_import_jump_problem">Atlama sunucusu %1$s içe aktarılamaz</string>
+    <string name="ssh_import_username_title">Kullanıcı adı girin</string>
+    <string name="ssh_import_username_field">Kullanıcı adı</string>
+    <string name="ssh_import_username_ask">%1$s için kullanıcı adı belirtilmemiş. Oturum açmak için bu ad kullanılır.</string>
+    <string name="ssh_import_username_used">%1$s için kullanıcı adı belirtilmemiş. %2$s kullanılıyor.</string>
+    <string name="ssh_import_unused">Kullanılmayan ayarlar: %1$s.</string>
+    <string name="ssh_import_skipped">Tanınmayan ve atlanan satırlar: %1$s.</string>
+    <string name="ssh_import_outdated">Kayıtlı sunucular değişti. Liste güncellendi, içe aktarmadan önce kontrol edin.</string>
+    <string name="ssh_import_keys_title">Özel anahtarları seç</string>
+    <string name="ssh_import_key_none">Seçilmedi</string>
+    <plurals name="ssh_import_found">
+        <item quantity="one">%1$s dosyasından %2$d sunucu okundu.</item>
+        <item quantity="other">%1$s dosyasından %2$d sunucu okundu.</item>
+    </plurals>
+    <plurals name="ssh_import_found_pasted">
+        <item quantity="one">Yapıştırılan metinden %1$d sunucu okundu.</item>
+        <item quantity="other">Yapıştırılan metinden %1$d sunucu okundu.</item>
+    </plurals>
+    <plurals name="ssh_import_found_all">
+        <item quantity="one">%1$d sunucu okundu.</item>
+        <item quantity="other">%1$d sunucu okundu.</item>
+    </plurals>
+    <plurals name="ssh_import_code_hosts">
+        <item quantity="one">%1$d kod barındırma sunucusu gizlendi.</item>
+        <item quantity="other">%1$d kod barındırma sunucusu gizlendi.</item>
+    </plurals>
+    <plurals name="ssh_import_missing">
+        <item quantity="one">Başka dosyalara %1$d başvuru okunmadı.</item>
+        <item quantity="other">Başka dosyalara %1$d başvuru okunmadı.</item>
+    </plurals>
+    <plurals name="ssh_import_jump_chain">
+        <item quantity="one">%1$d atlama sunucusundan geçiyor, içe aktarılamaz</item>
+        <item quantity="other">%1$d atlama sunucusundan geçiyor, içe aktarılamaz</item>
+    </plurals>
+    <plurals name="ssh_import_username_ask_many">
+        <item quantity="one">%1$s dahil %2$d sunucu için kullanıcı adı belirtilmemiş. Oturum açmak için bu ad kullanılır.</item>
+        <item quantity="other">%1$s dahil %2$d sunucu için kullanıcı adı belirtilmemiş. Oturum açmak için bu ad kullanılır.</item>
+    </plurals>
+    <plurals name="ssh_import_username_used_by">
+        <item quantity="one">%1$d sunucu için kullanıcı adı belirtilmemiş. %2$s kullanılıyor.</item>
+        <item quantity="other">%1$d sunucu için kullanıcı adı belirtilmemiş. %2$s kullanılıyor.</item>
+    </plurals>
+    <plurals name="ssh_import_key_used">
+        <item quantity="one">%1$d sunucu %2$s özel anahtarını kullanıyor. İçe aktardıktan sonra anahtarı seçin.</item>
+        <item quantity="other">%1$d sunucu %2$s özel anahtarını kullanıyor. İçe aktardıktan sonra anahtarı seçin.</item>
+    </plurals>
+    <plurals name="ssh_import_keys_hint">
+        <item quantity="one">%1$d sunucu içe aktarıldı. Yapılandırmadaki her özel anahtar için bir anahtar seçin.</item>
+        <item quantity="other">%1$d sunucu içe aktarıldı. Yapılandırmadaki her özel anahtar için bir anahtar seçin.</item>
+    </plurals>
+</resources>

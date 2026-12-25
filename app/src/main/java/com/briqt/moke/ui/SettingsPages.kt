@@ -13,7 +13,7 @@ internal fun SettingsPage(app: AppPages, page: Screen, onBack: () -> Unit) {
     // Next to the menu that opened it there is nothing to go back to.
     val back = onBack.takeUnless { nav.room.panes && nav.room.menu && settingsParent(page) == null }
     when (page) {
-        is Screen.Edit, is Screen.NetworkEdit, is Screen.KeyEdit -> EditPage(app, page)
+        is Screen.Edit, is Screen.NetworkEdit, is Screen.KeyEdit, is Screen.SshImport, is Screen.SshImportKeys -> EditPage(app, page)
         is Screen.Appearance -> {
             val themeMode by vm.themeMode.collectAsState()
             val tone by vm.tone.collectAsState()

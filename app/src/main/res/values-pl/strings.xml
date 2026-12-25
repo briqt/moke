@@ -654,6 +654,9 @@
     <string name="action_create">Utwórz</string>
     <string name="action_rename">Zmień nazwę</string>
     <string name="action_add">Dodaj</string>
+    <string name="action_continue">Kontynuuj</string>
+    <string name="action_change">Zmień</string>
+    <string name="action_done">Gotowe</string>
     <string name="action_go">Przejdź</string>
     <string name="action_edit_network">Edytuj sieć</string>
     <string name="action_view_network">Pokaż sieć</string>

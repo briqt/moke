@@ -642,6 +642,9 @@
     <string name="action_create">Crear</string>
     <string name="action_rename">Renombrar</string>
     <string name="action_add">Añadir</string>
+    <string name="action_continue">Continuar</string>
+    <string name="action_change">Cambiar</string>
+    <string name="action_done">Listo</string>
     <string name="action_go">Ir</string>
     <string name="action_edit_network">Editar red</string>
     <string name="action_view_network">Ver red</string>

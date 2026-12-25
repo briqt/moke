@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ssh_import_title">Importuj konfigurację SSH</string>
+    <string name="ssh_import_hint">Wybierz pliki konfiguracji SSH lub wklej ich zawartość. Na komputerze jest to zwykle ~/.ssh/config.</string>
+    <string name="ssh_import_choose">Wybierz pliki</string>
+    <string name="ssh_import_choose_hint">Można wybrać kilka naraz</string>
+    <string name="ssh_import_paste">Wklej zawartość</string>
+    <string name="ssh_import_read">Odczytaj</string>
+    <string name="ssh_import_pasted">Wklejony tekst</string>
+    <string name="ssh_import_none">Nie znaleziono hostów do zaimportowania.</string>
+    <string name="ssh_import_unreadable">Nie można odczytać %1$s.</string>
+    <string name="ssh_import_add_files">Dodaj pliki</string>
+    <string name="ssh_import_action">Importuj: %1$d</string>
+    <string name="ssh_import_save_new">Zapisz jako nowy host</string>
+    <string name="ssh_import_update">Aktualizuj</string>
+    <string name="ssh_import_via">przez %1$s</string>
+    <string name="ssh_import_imported">Już zaimportowany</string>
+    <string name="ssh_import_same">Taki sam jak zapisany host „%1$s”</string>
+    <string name="ssh_import_changed">Aktualizuj „%1$s”: %2$s</string>
+    <string name="ssh_import_changed_here">Ten host zmieniono też w aplikacji.</string>
+    <string name="ssh_import_same_name">Ta sama nazwa co „%1$s”, różnice: %2$s (%3$s)</string>
+    <string name="ssh_import_jump_same_name">Host przesiadkowy ma tę samą nazwę co „%1$s”, różnice: %2$s</string>
+    <string name="ssh_import_direct">bezpośrednio</string>
+    <string name="ssh_import_address">adres</string>
+    <string name="ssh_import_port">port</string>
+    <string name="ssh_import_username">użytkownik</string>
+    <string name="ssh_import_route">trasa</string>
+    <string name="ssh_import_setting">Używa %1$s, nie można zaimportować</string>
+    <string name="ssh_import_line">Nieprawidłowe %2$s w wierszu %1$d, nie można zaimportować</string>
+    <string name="ssh_import_jump_loop">Hosty przesiadkowe wskazują na siebie nawzajem, nie można zaimportować</string>
+    <string name="ssh_import_refused">Konfiguracja odrzuca to połączenie (%1$s), nie można zaimportować</string>
+    <string name="ssh_import_jump_problem">Nie można zaimportować hosta przesiadkowego %1$s</string>
+    <string name="ssh_import_username_title">Podaj nazwę użytkownika</string>
+    <string name="ssh_import_username_field">Użytkownik</string>
+    <string name="ssh_import_username_ask">Nie podano użytkownika dla %1$s. Do logowania posłuży ten.</string>
+    <string name="ssh_import_username_used">Nie podano użytkownika dla %1$s. Używany jest %2$s.</string>
+    <string name="ssh_import_unused">Nieużywane ustawienia: %1$s.</string>
+    <string name="ssh_import_skipped">Nierozpoznane i pominięte wiersze: %1$s.</string>
+    <string name="ssh_import_outdated">Zapisane hosty uległy zmianie. Lista została zaktualizowana, sprawdź ją przed importem.</string>
+    <string name="ssh_import_keys_title">Wybierz klucze prywatne</string>
+    <string name="ssh_import_key_none">Nie wybrano</string>
+    <plurals name="ssh_import_found">
+        <item quantity="one">Odczytano %2$d host z %1$s.</item>
+        <item quantity="few">Odczytano %2$d hosty z %1$s.</item>
+        <item quantity="many">Odczytano %2$d hostów z %1$s.</item>
+        <item quantity="other">Odczytano %2$d hosta z %1$s.</item>
+    </plurals>
+    <plurals name="ssh_import_found_pasted">
+        <item quantity="one">Odczytano %1$d host z wklejonego tekstu.</item>
+        <item quantity="few">Odczytano %1$d hosty z wklejonego tekstu.</item>
+        <item quantity="many">Odczytano %1$d hostów z wklejonego tekstu.</item>
+        <item quantity="other">Odczytano %1$d hosta z wklejonego tekstu.</item>
+    </plurals>
+    <plurals name="ssh_import_found_all">
+        <item quantity="one">Odczytano %1$d host.</item>
+        <item quantity="few">Odczytano %1$d hosty.</item>
+        <item quantity="many">Odczytano %1$d hostów.</item>
+        <item quantity="other">Odczytano %1$d hosta.</item>
+    </plurals>
+    <plurals name="ssh_import_code_hosts">
+        <item quantity="one">Ukryto %1$d host z repozytoriami kodu.</item>
+        <item quantity="few">Ukryto %1$d hosty z repozytoriami kodu.</item>
+        <item quantity="many">Ukryto %1$d hostów z repozytoriami kodu.</item>
+        <item quantity="other">Ukryto %1$d hosta z repozytoriami kodu.</item>
+    </plurals>
+    <plurals name="ssh_import_missing">
+        <item quantity="one">Nie odczytano %1$d odwołania do innych plików.</item>
+        <item quantity="few">Nie odczytano %1$d odwołań do innych plików.</item>
+        <item quantity="many">Nie odczytano %1$d odwołań do innych plików.</item>
+        <item quantity="other">Nie odczytano %1$d odwołania do innych plików.</item>
+    </plurals>
+    <plurals name="ssh_import_jump_chain">
+        <item quantity="one">Prowadzi przez %1$d host przesiadkowy, nie można zaimportować</item>
+        <item quantity="few">Prowadzi przez %1$d hosty przesiadkowe, nie można zaimportować</item>
+        <item quantity="many">Prowadzi przez %1$d hostów przesiadkowych, nie można zaimportować</item>
+        <item quantity="other">Prowadzi przez %1$d hosta przesiadkowego, nie można zaimportować</item>
+    </plurals>
+    <plurals name="ssh_import_username_ask_many">
+        <item quantity="one">Nie podano użytkownika dla %2$d hosta, w tym %1$s. Do logowania posłuży ten.</item>
+        <item quantity="few">Nie podano użytkownika dla %2$d hostów, w tym %1$s. Do logowania posłuży ten.</item>
+        <item quantity="many">Nie podano użytkownika dla %2$d hostów, w tym %1$s. Do logowania posłuży ten.</item>
+        <item quantity="other">Nie podano użytkownika dla %2$d hosta, w tym %1$s. Do logowania posłuży ten.</item>
+    </plurals>
+    <plurals name="ssh_import_username_used_by">
+        <item quantity="one">Nie podano użytkownika dla %1$d hosta. Używany jest %2$s.</item>
+        <item quantity="few">Nie podano użytkownika dla %1$d hostów. Używany jest %2$s.</item>
+        <item quantity="many">Nie podano użytkownika dla %1$d hostów. Używany jest %2$s.</item>
+        <item quantity="other">Nie podano użytkownika dla %1$d hosta. Używany jest %2$s.</item>
+    </plurals>
+    <plurals name="ssh_import_key_used">
+        <item quantity="one">%1$d host używa klucza prywatnego %2$s. Wybierz go po imporcie.</item>
+        <item quantity="few">%1$d hosty używają klucza prywatnego %2$s. Wybierz go po imporcie.</item>
+        <item quantity="many">%1$d hostów używa klucza prywatnego %2$s. Wybierz go po imporcie.</item>
+        <item quantity="other">%1$d hosta używa klucza prywatnego %2$s. Wybierz go po imporcie.</item>
+    </plurals>
+    <plurals name="ssh_import_keys_hint">
+        <item quantity="one">Zaimportowano %1$d host. Wybierz klucz dla każdego klucza prywatnego z konfiguracji.</item>
+        <item quantity="few">Zaimportowano %1$d hosty. Wybierz klucz dla każdego klucza prywatnego z konfiguracji.</item>
+        <item quantity="many">Zaimportowano %1$d hostów. Wybierz klucz dla każdego klucza prywatnego z konfiguracji.</item>
+        <item quantity="other">Zaimportowano %1$d hosta. Wybierz klucz dla każdego klucza prywatnego z konfiguracji.</item>
+    </plurals>
+</resources>

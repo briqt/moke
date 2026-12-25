@@ -618,6 +618,9 @@
     <string name="action_create">만들기</string>
     <string name="action_rename">이름 변경</string>
     <string name="action_add">추가</string>
+    <string name="action_continue">계속</string>
+    <string name="action_change">변경</string>
+    <string name="action_done">완료</string>
     <string name="action_go">이동</string>
     <string name="action_edit_network">네트워크 편집</string>
     <string name="action_view_network">네트워크 보기</string>

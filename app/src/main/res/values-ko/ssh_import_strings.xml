@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ssh_import_title">SSH 설정 가져오기</string>
+    <string name="ssh_import_hint">SSH 설정 파일을 선택하거나 내용을 붙여넣으십시오. 컴퓨터에서는 보통 ~/.ssh/config입니다.</string>
+    <string name="ssh_import_choose">파일 선택</string>
+    <string name="ssh_import_choose_hint">한 번에 여러 파일을 선택할 수 있습니다</string>
+    <string name="ssh_import_paste">내용 붙여넣기</string>
+    <string name="ssh_import_read">읽기</string>
+    <string name="ssh_import_pasted">붙여넣은 내용</string>
+    <string name="ssh_import_none">가져올 호스트를 찾을 수 없습니다.</string>
+    <string name="ssh_import_unreadable">%1$s 파일을 읽을 수 없습니다.</string>
+    <string name="ssh_import_add_files">파일 추가</string>
+    <string name="ssh_import_action">%1$d개 가져오기</string>
+    <string name="ssh_import_save_new">새 호스트로 저장</string>
+    <string name="ssh_import_update">업데이트</string>
+    <string name="ssh_import_via">%1$s 경유</string>
+    <string name="ssh_import_imported">가져옴</string>
+    <string name="ssh_import_same">저장된 “%1$s”와(과) 같음</string>
+    <string name="ssh_import_changed">“%1$s” 업데이트: %2$s</string>
+    <string name="ssh_import_changed_here">이 호스트는 앱에서도 변경되었습니다.</string>
+    <string name="ssh_import_same_name">“%1$s”와(과) 이름은 같지만 다름: %2$s (%3$s)</string>
+    <string name="ssh_import_jump_same_name">점프 호스트가 “%1$s”와(과) 이름은 같지만 다름: %2$s</string>
+    <string name="ssh_import_direct">직접 연결</string>
+    <string name="ssh_import_address">주소</string>
+    <string name="ssh_import_port">포트</string>
+    <string name="ssh_import_username">사용자 이름</string>
+    <string name="ssh_import_route">경로</string>
+    <string name="ssh_import_setting">%1$s을(를) 사용하여 가져올 수 없음</string>
+    <string name="ssh_import_line">%1$d행의 %2$s이(가) 잘못되어 가져올 수 없음</string>
+    <string name="ssh_import_jump_loop">점프 호스트가 서로를 참조하여 가져올 수 없음</string>
+    <string name="ssh_import_refused">설정에서 이 연결을 거부하여 가져올 수 없음(%1$s)</string>
+    <string name="ssh_import_jump_problem">점프 호스트 %1$s을(를) 가져올 수 없음</string>
+    <string name="ssh_import_username_title">사용자 이름 입력</string>
+    <string name="ssh_import_username_field">사용자 이름</string>
+    <string name="ssh_import_username_ask">%1$s에 사용자 이름이 지정되지 않았습니다. 이 이름으로 로그인합니다.</string>
+    <string name="ssh_import_username_used">%1$s에 사용자 이름이 지정되지 않아 %2$s을(를) 사용합니다.</string>
+    <string name="ssh_import_unused">사용하지 않는 설정: %1$s.</string>
+    <string name="ssh_import_skipped">인식할 수 없어 건너뛴 행: %1$s.</string>
+    <string name="ssh_import_outdated">저장된 호스트가 변경되어 목록을 업데이트했습니다. 확인한 후 가져오십시오.</string>
+    <string name="ssh_import_keys_title">개인 키 선택</string>
+    <string name="ssh_import_key_none">선택 안 됨</string>
+    <plurals name="ssh_import_found">
+        <item quantity="other">%1$s에서 호스트 %2$d개를 읽었습니다.</item>
+    </plurals>
+    <plurals name="ssh_import_found_pasted">
+        <item quantity="other">붙여넣은 내용에서 호스트 %1$d개를 읽었습니다.</item>
+    </plurals>
+    <plurals name="ssh_import_found_all">
+        <item quantity="other">호스트 %1$d개를 읽었습니다.</item>
+    </plurals>
+    <plurals name="ssh_import_code_hosts">
+        <item quantity="other">코드 호스팅 호스트 %1$d개를 숨겼습니다.</item>
+    </plurals>
+    <plurals name="ssh_import_missing">
+        <item quantity="other">참조된 파일 %1$d건을 읽지 않았습니다.</item>
+    </plurals>
+    <plurals name="ssh_import_jump_chain">
+        <item quantity="other">점프 호스트 %1$d개를 거치므로 가져올 수 없음</item>
+    </plurals>
+    <plurals name="ssh_import_username_ask_many">
+        <item quantity="other">%1$s 등 호스트 %2$d개에 사용자 이름이 지정되지 않았습니다. 이 이름으로 로그인합니다.</item>
+    </plurals>
+    <plurals name="ssh_import_username_used_by">
+        <item quantity="other">호스트 %1$d개에 사용자 이름이 지정되지 않아 %2$s을(를) 사용합니다.</item>
+    </plurals>
+    <plurals name="ssh_import_key_used">
+        <item quantity="other">호스트 %1$d개가 개인 키 %2$s을(를) 사용합니다. 가져온 후 키를 선택하십시오.</item>
+    </plurals>
+    <plurals name="ssh_import_keys_hint">
+        <item quantity="other">호스트 %1$d개를 가져왔습니다. 설정에 있는 개인 키마다 키를 선택하십시오.</item>
+    </plurals>
+</resources>

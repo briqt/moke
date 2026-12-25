@@ -642,6 +642,9 @@
     <string name="action_create">Crea</string>
     <string name="action_rename">Rinomina</string>
     <string name="action_add">Aggiungi</string>
+    <string name="action_continue">Continua</string>
+    <string name="action_change">Cambia</string>
+    <string name="action_done">Fine</string>
     <string name="action_go">Vai</string>
     <string name="action_edit_network">Modifica rete</string>
     <string name="action_view_network">Visualizza rete</string>

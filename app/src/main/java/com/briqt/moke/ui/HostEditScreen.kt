@@ -95,6 +95,8 @@ fun HostEditScreen(
     networkState: ListState<NetworkSummary> = ListState.Ready(networks),
     hostStoreState: ListState<HostSummary> = ListState.Ready(allHosts),
     onRetryNetworks: () -> Unit = {},
+    /** Leads to where hosts are taken from an SSH configuration instead of being filled in. */
+    onImport: () -> Unit = {},
 ) {
     val context = LocalContext.current
     // In-memory only: stable IDs survive recomposition, not process recreation or saved-state serialization.
@@ -287,6 +289,9 @@ fun HostEditScreen(
                 failure?.takeUnless { it == StoreFailure.UNREADABLE && hostStoreState == ListState.Unreadable }
                     ?.let { FormNote(stringResource(storeFailureMessage(it)), error = true) }
                 if (hostStoreState == ListState.Unreadable) FormNote(stringResource(R.string.hosts_unreadable_title), error = true)
+            }
+            if (initial == null) SettingsGroup {
+                NavRow(MokeIcons.Download, stringResource(R.string.ssh_import_title), onClick = onImport, enabled = !submitting)
             }
             val main: @Composable ColumnScope.() -> Unit = {
             FormSectionHeader(stringResource(R.string.host_section_connection))

@@ -686,6 +686,9 @@
     <string name="action_create">新建</string>
     <string name="action_rename">重命名</string>
     <string name="action_add">添加</string>
+    <string name="action_continue">继续</string>
+    <string name="action_change">更改</string>
+    <string name="action_done">完成</string>
     <string name="action_go">跳转</string>
     <string name="action_edit_network">编辑网络</string>
     <string name="action_view_network">查看网络</string>

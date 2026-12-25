@@ -199,11 +199,38 @@ internal fun EditPage(app: AppPages, page: Screen) {
                     keyState = keysState,
                     keyEditor = { entry, mode, onClose -> KeyEditor(vm, entry?.id, mode, onClose) },
                     loadDevices = vm::tailnetDevices,
+                    // What was filled in is asked for first. Coming back leads to an empty form.
+                    onImport = { app.nav.ask { app.nav.go(Screen.SshImport(page)) } },
                 )
             }
         }
         is Screen.NetworkEdit -> NetworkEditor(vm, page.kind, page.entryId) { app.leave(page, page.back) }
         is Screen.KeyEdit -> KeyEditor(vm, page.entryId, page.createMode) { app.leave(page, page.back) }
+        is Screen.SshImport -> SshImportScreen(
+            read = vm::previewSshConfig,
+            onImport = vm::importSshConfig,
+            onImported = { done ->
+                if (done.keys.isEmpty()) app.nav.change { showHosts(app.nav.room) }
+                else app.nav.go(Screen.SshImportKeys(done.added.size + done.updated.size, done.keys))
+            },
+            onLeave = { app.leave(page, page.back) },
+        )
+        is Screen.SshImportKeys -> {
+            val hosts by vm.hosts.collectAsState()
+            val keys by vm.keys.collectAsState()
+            val keysState by vm.keysState.collectAsState()
+            SshImportKeysScreen(
+                count = page.count,
+                uses = page.keys,
+                hosts = hosts,
+                keys = keys,
+                keyState = keysState,
+                onUse = vm::useKey,
+                keyEditor = { mode, onClose -> KeyEditor(vm, null, mode, onClose) },
+                onRetryKeys = vm::retryNetworkReads,
+                onLeave = { app.nav.change { showHosts(app.nav.room) } },
+            )
+        }
         else -> Unit
     } }
 }

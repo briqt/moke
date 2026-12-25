@@ -1,6 +1,7 @@
 package com.briqt.moke.ui
 
 import androidx.compose.runtime.Immutable
+import com.briqt.moke.core.uniffi.SshConfigKeyUse
 import com.briqt.moke.data.NetworkKind
 
 /** What the list shows, and the entries of the navigation. */
@@ -32,6 +33,12 @@ sealed interface Screen {
     /** Resolve the saved row only inside the editor. */
     data class NetworkEdit(val kind: NetworkKind, val entryId: String?, val back: Screen) : Screen
     data class KeyEdit(val entryId: String?, val createMode: KeyCreateMode = KeyCreateMode.GENERATE, val back: Screen = Keys) : Screen
+
+    /** Hosts from an SSH configuration. */
+    data class SshImport(val back: Screen) : Screen
+
+    /** The private keys that the [count] hosts just imported still need. */
+    data class SshImportKeys(val count: Int, val keys: List<SshConfigKeyUse>) : Screen
 
     /** The files of a host, looked at without a session. Those of a session are in its [SidePanel]. */
     data class Files(val hostId: String, val back: Screen = Home) : Screen
@@ -195,6 +202,9 @@ data class Workspace(
         )
     }
 
+    /** The list of hosts, with nothing else open. */
+    fun showHosts(room: WorkspaceRoom): Workspace = select(HomeTab.Connections, room).go(Screen.Home)
+
     /** The button that keeps the list open or closes it. Without room for it, it is only laid over. */
     fun toggleList(room: WorkspaceRoom): Workspace = copy(list = when {
         list.docked -> Edge(kept = false)
@@ -270,6 +280,8 @@ data class Workspace(
             is Screen.Edit -> go(page.back)
             is Screen.NetworkEdit -> go(page.back)
             is Screen.KeyEdit -> go(page.back)
+            is Screen.SshImport -> go(page.back)
+            is Screen.SshImportKeys -> showHosts(room)
             is Screen.Diagnostics -> go(page.back)
             is Screen.Terminal -> when {
                 side.over || room.panes && side.docked -> closePanel(room)
@@ -319,6 +331,7 @@ internal fun openedFrom(page: Screen): Screen? = when (page) {
     is Screen.Edit -> page.back
     is Screen.NetworkEdit -> page.back
     is Screen.KeyEdit -> page.back
+    is Screen.SshImport -> page.back
     else -> null
 }
 

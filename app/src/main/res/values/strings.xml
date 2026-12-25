@@ -698,6 +698,9 @@
     <string name="action_create">Create</string>
     <string name="action_rename">Rename</string>
     <string name="action_add">Add</string>
+    <string name="action_continue">Continue</string>
+    <string name="action_change">Change</string>
+    <string name="action_done">Done</string>
     <string name="action_go">Go</string>
     <string name="action_edit_network">Edit network</string>
     <string name="action_view_network">View network</string>

@@ -736,15 +736,22 @@ fun DropdownSettingRow(
     selectedId: String,
     onSelect: (String) -> Unit,
     missingTitle: String = "—",
+    subtitle: String = "",
+    enabled: Boolean = true,
+    /** Before each option that is not chosen. */
+    optionIcon: ImageVector? = null,
+    /** What else can be done, below the options. */
+    footer: (@Composable (dismiss: () -> Unit) -> Unit)? = null,
 ) {
     var open by remember { mutableStateOf(false) }
     val selected = options.firstOrNull { it.id == selectedId }
     val valueMaxWidth = if (rememberWindowAdaptiveSpec().constrainReadableWidth) 280.dp else 168.dp
     // 大字号下名称和当前值并排会互相挤碎：当前值改放名称下面。
     val valueBelow = largeText()
-    SettingsRowShell(onClick = { open = true }) {
+    val below = listOf(subtitle, if (valueBelow) selected?.title ?: missingTitle else "").filter { it.isNotEmpty() }
+    SettingsRowShell(onClick = { open = true }.takeIf { enabled }, lines = below.size + 1) {
         RowGlyph(icon)
-        SettingsRowText(title, if (valueBelow) selected?.title ?: missingTitle else "")
+        SettingsRowText(title, below.joinToString("\n"))
         Box {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (!valueBelow) Text(
@@ -758,8 +765,9 @@ fun DropdownSettingRow(
             }
             MokeDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 options.forEach { opt ->
-                    MenuChoice(opt.id == selectedId, onClick = { onSelect(opt.id); open = false }) { OptionRow(opt, selected = opt.id == selectedId) }
+                    MenuChoice(opt.id == selectedId, onClick = { onSelect(opt.id); open = false }, optionIcon) { OptionRow(opt, selected = opt.id == selectedId) }
                 }
+                footer?.invoke { open = false }
             }
         }
     }

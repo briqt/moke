@@ -618,6 +618,9 @@
     <string name="action_create">Buat</string>
     <string name="action_rename">Ganti nama</string>
     <string name="action_add">Tambah</string>
+    <string name="action_continue">Lanjutkan</string>
+    <string name="action_change">Ubah</string>
+    <string name="action_done">Selesai</string>
     <string name="action_go">Buka</string>
     <string name="action_edit_network">Edit jaringan</string>
     <string name="action_view_network">Lihat jaringan</string>

@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ssh_import_title">SSH-Konfiguration importieren</string>
+    <string name="ssh_import_hint">SSH-Konfigurationsdateien auswählen oder ihren Inhalt einfügen. Auf dem Computer ist das meist ~/.ssh/config.</string>
+    <string name="ssh_import_choose">Dateien auswählen</string>
+    <string name="ssh_import_choose_hint">Mehrere Dateien auf einmal möglich</string>
+    <string name="ssh_import_paste">Inhalt einfügen</string>
+    <string name="ssh_import_read">Einlesen</string>
+    <string name="ssh_import_pasted">Eingefügter Text</string>
+    <string name="ssh_import_none">Keine importierbaren Hosts gefunden.</string>
+    <string name="ssh_import_unreadable">%1$s konnte nicht gelesen werden.</string>
+    <string name="ssh_import_add_files">Dateien hinzufügen</string>
+    <string name="ssh_import_action">%1$d importieren</string>
+    <string name="ssh_import_save_new">Als neuen Host speichern</string>
+    <string name="ssh_import_update">Aktualisieren</string>
+    <string name="ssh_import_via">über %1$s</string>
+    <string name="ssh_import_imported">Bereits importiert</string>
+    <string name="ssh_import_same">Identisch mit gespeichertem Host „%1$s“</string>
+    <string name="ssh_import_changed">„%1$s“ aktualisieren: %2$s</string>
+    <string name="ssh_import_changed_here">Dieser Host wurde auch in der App geändert.</string>
+    <string name="ssh_import_same_name">Gleicher Name wie „%1$s“, abweichend: %2$s (%3$s)</string>
+    <string name="ssh_import_jump_same_name">Jump-Host hat den gleichen Namen wie „%1$s“, abweichend: %2$s</string>
+    <string name="ssh_import_direct">direkt</string>
+    <string name="ssh_import_address">Adresse</string>
+    <string name="ssh_import_port">Port</string>
+    <string name="ssh_import_username">Benutzername</string>
+    <string name="ssh_import_route">Verbindungsweg</string>
+    <string name="ssh_import_setting">Verwendet %1$s, kein Import möglich</string>
+    <string name="ssh_import_line">%2$s in Zeile %1$d ist ungültig, kein Import möglich</string>
+    <string name="ssh_import_jump_loop">Jump-Hosts verweisen aufeinander, kein Import möglich</string>
+    <string name="ssh_import_refused">Die Konfiguration lehnt diese Verbindung ab (%1$s), kein Import möglich</string>
+    <string name="ssh_import_jump_problem">Jump-Host %1$s kann nicht importiert werden</string>
+    <string name="ssh_import_username_title">Benutzernamen eingeben</string>
+    <string name="ssh_import_username_field">Benutzername</string>
+    <string name="ssh_import_username_ask">Für %1$s ist kein Benutzername angegeben. Die Anmeldung erfolgt mit diesem.</string>
+    <string name="ssh_import_username_used">Für %1$s ist kein Benutzername angegeben. Verwendet wird %2$s.</string>
+    <string name="ssh_import_unused">Nicht übernommene Einstellungen: %1$s.</string>
+    <string name="ssh_import_skipped">Nicht erkannte, übersprungene Zeilen: %1$s.</string>
+    <string name="ssh_import_outdated">Gespeicherte Hosts wurden geändert. Die Liste wurde aktualisiert. Vor dem Import prüfen.</string>
+    <string name="ssh_import_keys_title">Private Schlüssel auswählen</string>
+    <string name="ssh_import_key_none">Nicht ausgewählt</string>
+    <plurals name="ssh_import_found">
+        <item quantity="one">%2$d Host aus %1$s gelesen.</item>
+        <item quantity="other">%2$d Hosts aus %1$s gelesen.</item>
+    </plurals>
+    <plurals name="ssh_import_found_pasted">
+        <item quantity="one">%1$d Host aus dem eingefügten Text gelesen.</item>
+        <item quantity="other">%1$d Hosts aus dem eingefügten Text gelesen.</item>
+    </plurals>
+    <plurals name="ssh_import_found_all">
+        <item quantity="one">%1$d Host gelesen.</item>
+        <item quantity="other">%1$d Hosts gelesen.</item>
+    </plurals>
+    <plurals name="ssh_import_code_hosts">
+        <item quantity="one">%1$d Code-Hosting-Eintrag ausgeblendet.</item>
+        <item quantity="other">%1$d Code-Hosting-Einträge ausgeblendet.</item>
+    </plurals>
+    <plurals name="ssh_import_missing">
+        <item quantity="one">%1$d Verweis auf andere Dateien wurde nicht gelesen.</item>
+        <item quantity="other">%1$d Verweise auf andere Dateien wurden nicht gelesen.</item>
+    </plurals>
+    <plurals name="ssh_import_jump_chain">
+        <item quantity="one">Läuft über %1$d Jump-Host, kein Import möglich</item>
+        <item quantity="other">Läuft über %1$d Jump-Hosts, kein Import möglich</item>
+    </plurals>
+    <plurals name="ssh_import_username_ask_many">
+        <item quantity="one">Für %2$d Host, darunter %1$s, ist kein Benutzername angegeben. Die Anmeldung erfolgt mit diesem.</item>
+        <item quantity="other">Für %2$d Hosts, darunter %1$s, ist kein Benutzername angegeben. Die Anmeldung erfolgt mit diesem.</item>
+    </plurals>
+    <plurals name="ssh_import_username_used_by">
+        <item quantity="one">Für %1$d Host ist kein Benutzername angegeben. Verwendet wird %2$s.</item>
+        <item quantity="other">Für %1$d Hosts ist kein Benutzername angegeben. Verwendet wird %2$s.</item>
+    </plurals>
+    <plurals name="ssh_import_key_used">
+        <item quantity="one">%1$d Host verwendet den privaten Schlüssel %2$s. Nach dem Import auswählen.</item>
+        <item quantity="other">%1$d Hosts verwenden den privaten Schlüssel %2$s. Nach dem Import auswählen.</item>
+    </plurals>
+    <plurals name="ssh_import_keys_hint">
+        <item quantity="one">%1$d Host importiert. Für jeden privaten Schlüssel der Konfiguration einen Schlüssel auswählen.</item>
+        <item quantity="other">%1$d Hosts importiert. Für jeden privaten Schlüssel der Konfiguration einen Schlüssel auswählen.</item>
+    </plurals>
+</resources>

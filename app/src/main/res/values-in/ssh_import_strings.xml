@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ssh_import_title">Impor konfigurasi SSH</string>
+    <string name="ssh_import_hint">Pilih file konfigurasi SSH, atau tempelkan isinya. Di komputer biasanya ~/.ssh/config.</string>
+    <string name="ssh_import_choose">Pilih file</string>
+    <string name="ssh_import_choose_hint">Beberapa file dapat dipilih sekaligus</string>
+    <string name="ssh_import_paste">Tempel isi</string>
+    <string name="ssh_import_read">Baca</string>
+    <string name="ssh_import_pasted">Teks yang ditempel</string>
+    <string name="ssh_import_none">Tidak ada host yang dapat diimpor.</string>
+    <string name="ssh_import_unreadable">Tidak dapat membaca %1$s.</string>
+    <string name="ssh_import_add_files">Tambah file</string>
+    <string name="ssh_import_action">Impor %1$d</string>
+    <string name="ssh_import_save_new">Simpan sebagai host baru</string>
+    <string name="ssh_import_update">Perbarui</string>
+    <string name="ssh_import_via">melalui %1$s</string>
+    <string name="ssh_import_imported">Sudah diimpor</string>
+    <string name="ssh_import_same">Sama dengan host tersimpan “%1$s”</string>
+    <string name="ssh_import_changed">Perbarui “%1$s”: %2$s</string>
+    <string name="ssh_import_changed_here">Host ini juga telah diubah di aplikasi.</string>
+    <string name="ssh_import_same_name">Nama sama dengan “%1$s”, %2$s berbeda: %3$s</string>
+    <string name="ssh_import_jump_same_name">Host perantara bernama sama dengan “%1$s”, %2$s berbeda</string>
+    <string name="ssh_import_direct">langsung</string>
+    <string name="ssh_import_address">alamat</string>
+    <string name="ssh_import_port">port</string>
+    <string name="ssh_import_username">nama pengguna</string>
+    <string name="ssh_import_route">rute</string>
+    <string name="ssh_import_setting">Menggunakan %1$s, tidak dapat diimpor</string>
+    <string name="ssh_import_line">%2$s di baris %1$d tidak valid, tidak dapat diimpor</string>
+    <string name="ssh_import_jump_loop">Host perantara saling merujuk, tidak dapat diimpor</string>
+    <string name="ssh_import_refused">Konfigurasi menolak koneksi ini (%1$s), tidak dapat diimpor</string>
+    <string name="ssh_import_jump_problem">Host perantara %1$s tidak dapat diimpor</string>
+    <string name="ssh_import_username_title">Masukkan nama pengguna</string>
+    <string name="ssh_import_username_field">Nama pengguna</string>
+    <string name="ssh_import_username_ask">%1$s tidak memiliki nama pengguna. Nama ini akan dipakai untuk masuk.</string>
+    <string name="ssh_import_username_used">%1$s tidak memiliki nama pengguna. Memakai %2$s.</string>
+    <string name="ssh_import_unused">Pengaturan yang tidak dipakai: %1$s.</string>
+    <string name="ssh_import_skipped">Baris yang tidak dikenali dan dilewati: %1$s.</string>
+    <string name="ssh_import_outdated">Host tersimpan telah berubah. Daftar sudah diperbarui, periksa sebelum mengimpor.</string>
+    <string name="ssh_import_keys_title">Pilih kunci privat</string>
+    <string name="ssh_import_key_none">Belum dipilih</string>
+    <plurals name="ssh_import_found">
+        <item quantity="other">%2$d host dibaca dari %1$s.</item>
+    </plurals>
+    <plurals name="ssh_import_found_pasted">
+        <item quantity="other">%1$d host dibaca dari teks yang ditempel.</item>
+    </plurals>
+    <plurals name="ssh_import_found_all">
+        <item quantity="other">%1$d host dibaca.</item>
+    </plurals>
+    <plurals name="ssh_import_code_hosts">
+        <item quantity="other">%1$d host layanan kode disembunyikan.</item>
+    </plurals>
+    <plurals name="ssh_import_missing">
+        <item quantity="other">%1$d rujukan ke file lain belum dibaca.</item>
+    </plurals>
+    <plurals name="ssh_import_jump_chain">
+        <item quantity="other">Melewati %1$d host perantara, tidak dapat diimpor</item>
+    </plurals>
+    <plurals name="ssh_import_username_ask_many">
+        <item quantity="other">%2$d host, termasuk %1$s, tidak memiliki nama pengguna. Nama ini akan dipakai untuk masuk.</item>
+    </plurals>
+    <plurals name="ssh_import_username_used_by">
+        <item quantity="other">%1$d host tidak memiliki nama pengguna. Memakai %2$s.</item>
+    </plurals>
+    <plurals name="ssh_import_key_used">
+        <item quantity="other">%1$d host memakai kunci privat %2$s. Pilih kuncinya setelah mengimpor.</item>
+    </plurals>
+    <plurals name="ssh_import_keys_hint">
+        <item quantity="other">%1$d host diimpor. Pilih kunci untuk setiap kunci privat dalam konfigurasi.</item>
+    </plurals>
+</resources>

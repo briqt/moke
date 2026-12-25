@@ -618,6 +618,9 @@
     <string name="action_create">作成</string>
     <string name="action_rename">名前を変更</string>
     <string name="action_add">追加</string>
+    <string name="action_continue">続ける</string>
+    <string name="action_change">変更</string>
+    <string name="action_done">完了</string>
     <string name="action_go">移動</string>
     <string name="action_edit_network">ネットワークを編集</string>
     <string name="action_view_network">ネットワークを表示</string>

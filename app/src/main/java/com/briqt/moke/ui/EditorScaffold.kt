@@ -29,7 +29,7 @@ import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeIcons
 import kotlinx.coroutines.launch
 
-/** Only draft pages use this shell; immediate settings and read-only panels do not. */
+/** Only pages that end in saving something use this shell; immediate settings and read-only panels do not. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun EditorScaffold(
@@ -39,6 +39,8 @@ internal fun EditorScaffold(
     submitting: Boolean,
     onLeave: () -> Unit,
     onSave: (() -> Unit)? = null,
+    saveLabel: String = stringResource(R.string.action_save),
+    canSave: Boolean = true,
     submittingLabel: Int = R.string.action_saving,
     /**
      * Asks the submission under way to stop and tells whether nothing came of it, so that the page may be left.
@@ -88,8 +90,8 @@ internal fun EditorScaffold(
                     }
                 },
                 actions = {
-                    if (onSave != null) TextButton(onClick = onSave, enabled = !submitting, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
-                        Text(stringResource(if (submitting) submittingLabel else R.string.action_save))
+                    if (onSave != null) TextButton(onClick = onSave, enabled = canSave && !submitting, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
+                        Text(if (submitting) stringResource(submittingLabel) else saveLabel)
                     }
                 },
                 expandedHeight = MokeDimens.topBarHeight,

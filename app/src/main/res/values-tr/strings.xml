@@ -630,6 +630,9 @@
     <string name="action_create">Oluştur</string>
     <string name="action_rename">Yeniden adlandır</string>
     <string name="action_add">Ekle</string>
+    <string name="action_continue">Devam</string>
+    <string name="action_change">Değiştir</string>
+    <string name="action_done">Bitti</string>
     <string name="action_go">Git</string>
     <string name="action_edit_network">Ağı düzenle</string>
     <string name="action_view_network">Ağı görüntüle</string>

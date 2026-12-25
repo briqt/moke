@@ -1,6 +1,10 @@
 package com.briqt.moke.ui
 
 import com.briqt.moke.core.uniffi.Prepared
+import com.briqt.moke.core.uniffi.SshConfigFile
+import com.briqt.moke.core.uniffi.SshConfigImport
+import com.briqt.moke.core.uniffi.SshConfigImported
+import com.briqt.moke.core.uniffi.SshConfigReply
 import com.briqt.moke.core.uniffi.TransferDiscard
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
@@ -379,6 +383,10 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     suspend fun saveKey(entry: KeyEntry, editing: Boolean, original: KeyEntry? = null): StoreResult<KeyEntry> =
         writes.putKey(entry, editing, original)
+
+    internal suspend fun previewSshConfig(files: List<SshConfigFile>, username: String): SshConfigReply = writes.previewSshConfig(files, username)
+    internal suspend fun importSshConfig(request: SshConfigImport): StoreResult<SshConfigImported> = writes.importSshConfig(request)
+    internal suspend fun useKey(hosts: List<String>, key: String): StoreResult<Unit> = writes.useKey(hosts, key)
 
     suspend fun deleteKey(entry: KeySummary): StoreResult<Unit> = writes.removeKey(entry.id)
 

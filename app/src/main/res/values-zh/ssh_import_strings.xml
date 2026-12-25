@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ssh_import_title">导入 SSH 配置</string>
+    <string name="ssh_import_hint">选择 SSH 配置文件，或粘贴其内容。电脑上通常是 ~/.ssh/config。</string>
+    <string name="ssh_import_choose">选择文件</string>
+    <string name="ssh_import_choose_hint">可一次选择多个文件</string>
+    <string name="ssh_import_paste">粘贴内容</string>
+    <string name="ssh_import_read">读取</string>
+    <string name="ssh_import_pasted">粘贴的内容</string>
+    <string name="ssh_import_none">未找到可导入的主机。</string>
+    <string name="ssh_import_unreadable">无法读取 %1$s。</string>
+    <string name="ssh_import_add_files">添加文件</string>
+    <string name="ssh_import_action">导入 %1$d 台</string>
+    <string name="ssh_import_save_new">另存为新主机</string>
+    <string name="ssh_import_update">更新</string>
+    <string name="ssh_import_via">经 %1$s</string>
+    <string name="ssh_import_imported">已导入</string>
+    <string name="ssh_import_same">与已保存的「%1$s」相同</string>
+    <string name="ssh_import_changed">更新「%1$s」：%2$s</string>
+    <string name="ssh_import_changed_here">此主机已在应用中修改。</string>
+    <string name="ssh_import_same_name">与「%1$s」同名，%2$s不同：%3$s</string>
+    <string name="ssh_import_jump_same_name">跳板机与「%1$s」同名，%2$s不同</string>
+    <string name="ssh_import_direct">直连</string>
+    <string name="ssh_import_address">地址</string>
+    <string name="ssh_import_port">端口</string>
+    <string name="ssh_import_username">用户名</string>
+    <string name="ssh_import_route">网络与跳板机</string>
+    <string name="ssh_import_setting">使用 %1$s，无法导入</string>
+    <string name="ssh_import_line">第 %1$d 行的 %2$s 无效，无法导入</string>
+    <string name="ssh_import_jump_loop">跳板机相互引用，无法导入</string>
+    <string name="ssh_import_refused">配置拒绝此连接（%1$s），无法导入</string>
+    <string name="ssh_import_jump_problem">跳板机 %1$s 无法导入</string>
+    <string name="ssh_import_username_title">填写用户名</string>
+    <string name="ssh_import_username_field">用户名</string>
+    <string name="ssh_import_username_ask">%1$s 未指定用户名，导入后以此用户名登录。</string>
+    <string name="ssh_import_username_used">%1$s 未指定用户名，使用 %2$s。</string>
+    <string name="ssh_import_unused">未采用的设置：%1$s。</string>
+    <string name="ssh_import_skipped">第 %1$s 行无法识别，已跳过。</string>
+    <string name="ssh_import_outdated">已保存的主机有变动，清单已更新，请确认后再导入。</string>
+    <string name="ssh_import_keys_title">选择私钥</string>
+    <string name="ssh_import_key_none">未选择</string>
+    <plurals name="ssh_import_found">
+        <item quantity="other">已读取 %1$s 中的 %2$d 台主机。</item>
+    </plurals>
+    <plurals name="ssh_import_found_pasted">
+        <item quantity="other">已读取粘贴内容中的 %1$d 台主机。</item>
+    </plurals>
+    <plurals name="ssh_import_found_all">
+        <item quantity="other">已读取 %1$d 台主机。</item>
+    </plurals>
+    <plurals name="ssh_import_code_hosts">
+        <item quantity="other">已隐藏 %1$d 台代码托管主机。</item>
+    </plurals>
+    <plurals name="ssh_import_missing">
+        <item quantity="other">另有 %1$d 处引用的文件未读取。</item>
+    </plurals>
+    <plurals name="ssh_import_jump_chain">
+        <item quantity="other">经过 %1$d 台跳板机，无法导入</item>
+    </plurals>
+    <plurals name="ssh_import_username_ask_many">
+        <item quantity="other">%1$s 等 %2$d 台主机未指定用户名，导入后以此用户名登录。</item>
+    </plurals>
+    <plurals name="ssh_import_username_used_by">
+        <item quantity="other">%1$d 台主机未指定用户名，使用 %2$s。</item>
+    </plurals>
+    <plurals name="ssh_import_key_used">
+        <item quantity="other">%1$d 台主机使用私钥 %2$s，导入后需选择私钥。</item>
+    </plurals>
+    <plurals name="ssh_import_keys_hint">
+        <item quantity="other">已导入 %1$d 台主机。请为配置中的私钥选择密钥。</item>
+    </plurals>
+</resources>

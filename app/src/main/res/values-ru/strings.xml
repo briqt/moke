@@ -654,6 +654,9 @@
     <string name="action_create">Создать</string>
     <string name="action_rename">Переименовать</string>
     <string name="action_add">Добавить</string>
+    <string name="action_continue">Продолжить</string>
+    <string name="action_change">Изменить</string>
+    <string name="action_done">Готово</string>
     <string name="action_go">Перейти</string>
     <string name="action_edit_network">Изменить сеть</string>
     <string name="action_view_network">Открыть сеть</string>

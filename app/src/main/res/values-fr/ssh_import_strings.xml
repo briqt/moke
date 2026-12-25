@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ssh_import_title">Importer une configuration SSH</string>
+    <string name="ssh_import_hint">Choisissez des fichiers de configuration SSH ou collez leur contenu. Sur un ordinateur, il s’agit en général de ~/.ssh/config.</string>
+    <string name="ssh_import_choose">Choisir des fichiers</string>
+    <string name="ssh_import_choose_hint">Plusieurs fichiers possibles à la fois</string>
+    <string name="ssh_import_paste">Coller le contenu</string>
+    <string name="ssh_import_read">Lire</string>
+    <string name="ssh_import_pasted">Texte collé</string>
+    <string name="ssh_import_none">Aucun hôte à importer trouvé.</string>
+    <string name="ssh_import_unreadable">Impossible de lire %1$s.</string>
+    <string name="ssh_import_add_files">Ajouter des fichiers</string>
+    <string name="ssh_import_action">Importer %1$d</string>
+    <string name="ssh_import_save_new">Enregistrer comme nouvel hôte</string>
+    <string name="ssh_import_update">Mettre à jour</string>
+    <string name="ssh_import_via">via %1$s</string>
+    <string name="ssh_import_imported">Déjà importé</string>
+    <string name="ssh_import_same">Identique à l’hôte enregistré « %1$s »</string>
+    <string name="ssh_import_changed">Mettre à jour « %1$s » : %2$s</string>
+    <string name="ssh_import_changed_here">Cet hôte a aussi été modifié dans l’application.</string>
+    <string name="ssh_import_same_name">Même nom que « %1$s », différences : %2$s (%3$s)</string>
+    <string name="ssh_import_jump_same_name">L’hôte de rebond porte le même nom que « %1$s », différences : %2$s</string>
+    <string name="ssh_import_direct">direct</string>
+    <string name="ssh_import_address">adresse</string>
+    <string name="ssh_import_port">port</string>
+    <string name="ssh_import_username">nom d’utilisateur</string>
+    <string name="ssh_import_route">itinéraire</string>
+    <string name="ssh_import_setting">Utilise %1$s, importation impossible</string>
+    <string name="ssh_import_line">%2$s non valide à la ligne %1$d, importation impossible</string>
+    <string name="ssh_import_jump_loop">Les hôtes de rebond se renvoient l’un à l’autre, importation impossible</string>
+    <string name="ssh_import_refused">La configuration refuse cette connexion (%1$s), importation impossible</string>
+    <string name="ssh_import_jump_problem">Impossible d’importer l’hôte de rebond %1$s</string>
+    <string name="ssh_import_username_title">Saisir un nom d’utilisateur</string>
+    <string name="ssh_import_username_field">Nom d’utilisateur</string>
+    <string name="ssh_import_username_ask">Aucun nom d’utilisateur indiqué pour %1$s. Celui-ci servira à la connexion.</string>
+    <string name="ssh_import_username_used">Aucun nom d’utilisateur indiqué pour %1$s. Utilisation de %2$s.</string>
+    <string name="ssh_import_unused">Réglages non repris : %1$s.</string>
+    <string name="ssh_import_skipped">Lignes non reconnues et ignorées : %1$s.</string>
+    <string name="ssh_import_outdated">Les hôtes enregistrés ont changé. La liste a été mise à jour, vérifiez-la avant d’importer.</string>
+    <string name="ssh_import_keys_title">Choisir les clés privées</string>
+    <string name="ssh_import_key_none">Non sélectionnée</string>
+    <plurals name="ssh_import_found">
+        <item quantity="one">%2$d hôte lu dans %1$s.</item>
+        <item quantity="many">%2$d hôtes lus dans %1$s.</item>
+        <item quantity="other">%2$d hôtes lus dans %1$s.</item>
+    </plurals>
+    <plurals name="ssh_import_found_pasted">
+        <item quantity="one">%1$d hôte lu dans le texte collé.</item>
+        <item quantity="many">%1$d hôtes lus dans le texte collé.</item>
+        <item quantity="other">%1$d hôtes lus dans le texte collé.</item>
+    </plurals>
+    <plurals name="ssh_import_found_all">
+        <item quantity="one">%1$d hôte lu.</item>
+        <item quantity="many">%1$d hôtes lus.</item>
+        <item quantity="other">%1$d hôtes lus.</item>
+    </plurals>
+    <plurals name="ssh_import_code_hosts">
+        <item quantity="one">%1$d hôte d’hébergement de code masqué.</item>
+        <item quantity="many">%1$d hôtes d’hébergement de code masqués.</item>
+        <item quantity="other">%1$d hôtes d’hébergement de code masqués.</item>
+    </plurals>
+    <plurals name="ssh_import_missing">
+        <item quantity="one">%1$d référence à d’autres fichiers n’a pas été lue.</item>
+        <item quantity="many">%1$d références à d’autres fichiers n’ont pas été lues.</item>
+        <item quantity="other">%1$d références à d’autres fichiers n’ont pas été lues.</item>
+    </plurals>
+    <plurals name="ssh_import_jump_chain">
+        <item quantity="one">Passe par %1$d hôte de rebond, importation impossible</item>
+        <item quantity="many">Passe par %1$d hôtes de rebond, importation impossible</item>
+        <item quantity="other">Passe par %1$d hôtes de rebond, importation impossible</item>
+    </plurals>
+    <plurals name="ssh_import_username_ask_many">
+        <item quantity="one">Aucun nom d’utilisateur indiqué pour %2$d hôte, dont %1$s. Celui-ci servira à la connexion.</item>
+        <item quantity="many">Aucun nom d’utilisateur indiqué pour %2$d hôtes, dont %1$s. Celui-ci servira à la connexion.</item>
+        <item quantity="other">Aucun nom d’utilisateur indiqué pour %2$d hôtes, dont %1$s. Celui-ci servira à la connexion.</item>
+    </plurals>
+    <plurals name="ssh_import_username_used_by">
+        <item quantity="one">Aucun nom d’utilisateur indiqué pour %1$d hôte. Utilisation de %2$s.</item>
+        <item quantity="many">Aucun nom d’utilisateur indiqué pour %1$d hôtes. Utilisation de %2$s.</item>
+        <item quantity="other">Aucun nom d’utilisateur indiqué pour %1$d hôtes. Utilisation de %2$s.</item>
+    </plurals>
+    <plurals name="ssh_import_key_used">
+        <item quantity="one">%1$d hôte utilise la clé privée %2$s. Sélectionnez-la après l’importation.</item>
+        <item quantity="many">%1$d hôtes utilisent la clé privée %2$s. Sélectionnez-la après l’importation.</item>
+        <item quantity="other">%1$d hôtes utilisent la clé privée %2$s. Sélectionnez-la après l’importation.</item>
+    </plurals>
+    <plurals name="ssh_import_keys_hint">
+        <item quantity="one">%1$d hôte importé. Sélectionnez une clé pour chaque clé privée de la configuration.</item>
+        <item quantity="many">%1$d hôtes importés. Sélectionnez une clé pour chaque clé privée de la configuration.</item>
+        <item quantity="other">%1$d hôtes importés. Sélectionnez une clé pour chaque clé privée de la configuration.</item>
+    </plurals>
+</resources>

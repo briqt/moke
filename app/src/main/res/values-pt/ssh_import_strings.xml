@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ssh_import_title">Importar configuração SSH</string>
+    <string name="ssh_import_hint">Escolha arquivos de configuração SSH ou cole o conteúdo. No computador, normalmente é ~/.ssh/config.</string>
+    <string name="ssh_import_choose">Escolher arquivos</string>
+    <string name="ssh_import_choose_hint">É possível escolher vários de uma vez</string>
+    <string name="ssh_import_paste">Colar conteúdo</string>
+    <string name="ssh_import_read">Ler</string>
+    <string name="ssh_import_pasted">Texto colado</string>
+    <string name="ssh_import_none">Nenhum host para importar foi encontrado.</string>
+    <string name="ssh_import_unreadable">Não foi possível ler %1$s.</string>
+    <string name="ssh_import_add_files">Adicionar arquivos</string>
+    <string name="ssh_import_action">Importar %1$d</string>
+    <string name="ssh_import_save_new">Salvar como novo host</string>
+    <string name="ssh_import_update">Atualizar</string>
+    <string name="ssh_import_via">via %1$s</string>
+    <string name="ssh_import_imported">Já importado</string>
+    <string name="ssh_import_same">Igual ao host salvo “%1$s”</string>
+    <string name="ssh_import_changed">Atualizar “%1$s”: %2$s</string>
+    <string name="ssh_import_changed_here">Este host também foi alterado no aplicativo.</string>
+    <string name="ssh_import_same_name">Mesmo nome de “%1$s”, diferenças: %2$s (%3$s)</string>
+    <string name="ssh_import_jump_same_name">O host de salto tem o mesmo nome de “%1$s”, diferenças: %2$s</string>
+    <string name="ssh_import_direct">direto</string>
+    <string name="ssh_import_address">endereço</string>
+    <string name="ssh_import_port">porta</string>
+    <string name="ssh_import_username">usuário</string>
+    <string name="ssh_import_route">rota</string>
+    <string name="ssh_import_setting">Usa %1$s, não pode ser importado</string>
+    <string name="ssh_import_line">%2$s é inválido na linha %1$d, não pode ser importado</string>
+    <string name="ssh_import_jump_loop">Os hosts de salto apontam uns para os outros, não pode ser importado</string>
+    <string name="ssh_import_refused">A configuração recusa esta conexão (%1$s), não pode ser importado</string>
+    <string name="ssh_import_jump_problem">O host de salto %1$s não pode ser importado</string>
+    <string name="ssh_import_username_title">Informe um usuário</string>
+    <string name="ssh_import_username_field">Usuário</string>
+    <string name="ssh_import_username_ask">Nenhum usuário definido para %1$s. Este será usado para entrar.</string>
+    <string name="ssh_import_username_used">Nenhum usuário definido para %1$s. Usando %2$s.</string>
+    <string name="ssh_import_unused">Configurações não usadas: %1$s.</string>
+    <string name="ssh_import_skipped">Linhas não reconhecidas e ignoradas: %1$s.</string>
+    <string name="ssh_import_outdated">Os hosts salvos mudaram. A lista foi atualizada; confira antes de importar.</string>
+    <string name="ssh_import_keys_title">Selecionar chaves privadas</string>
+    <string name="ssh_import_key_none">Não selecionada</string>
+    <plurals name="ssh_import_found">
+        <item quantity="one">%2$d host lido de %1$s.</item>
+        <item quantity="many">%2$d hosts lidos de %1$s.</item>
+        <item quantity="other">%2$d hosts lidos de %1$s.</item>
+    </plurals>
+    <plurals name="ssh_import_found_pasted">
+        <item quantity="one">%1$d host lido do texto colado.</item>
+        <item quantity="many">%1$d hosts lidos do texto colado.</item>
+        <item quantity="other">%1$d hosts lidos do texto colado.</item>
+    </plurals>
+    <plurals name="ssh_import_found_all">
+        <item quantity="one">%1$d host lido.</item>
+        <item quantity="many">%1$d hosts lidos.</item>
+        <item quantity="other">%1$d hosts lidos.</item>
+    </plurals>
+    <plurals name="ssh_import_code_hosts">
+        <item quantity="one">%1$d host de hospedagem de código ocultado.</item>
+        <item quantity="many">%1$d hosts de hospedagem de código ocultados.</item>
+        <item quantity="other">%1$d hosts de hospedagem de código ocultados.</item>
+    </plurals>
+    <plurals name="ssh_import_missing">
+        <item quantity="one">%1$d referência a outros arquivos não foi lida.</item>
+        <item quantity="many">%1$d referências a outros arquivos não foram lidas.</item>
+        <item quantity="other">%1$d referências a outros arquivos não foram lidas.</item>
+    </plurals>
+    <plurals name="ssh_import_jump_chain">
+        <item quantity="one">Passa por %1$d host de salto, não pode ser importado</item>
+        <item quantity="many">Passa por %1$d hosts de salto, não pode ser importado</item>
+        <item quantity="other">Passa por %1$d hosts de salto, não pode ser importado</item>
+    </plurals>
+    <plurals name="ssh_import_username_ask_many">
+        <item quantity="one">Nenhum usuário definido para %2$d host, incluindo %1$s. Este será usado para entrar.</item>
+        <item quantity="many">Nenhum usuário definido para %2$d hosts, incluindo %1$s. Este será usado para entrar.</item>
+        <item quantity="other">Nenhum usuário definido para %2$d hosts, incluindo %1$s. Este será usado para entrar.</item>
+    </plurals>
+    <plurals name="ssh_import_username_used_by">
+        <item quantity="one">Nenhum usuário definido para %1$d host. Usando %2$s.</item>
+        <item quantity="many">Nenhum usuário definido para %1$d hosts. Usando %2$s.</item>
+        <item quantity="other">Nenhum usuário definido para %1$d hosts. Usando %2$s.</item>
+    </plurals>
+    <plurals name="ssh_import_key_used">
+        <item quantity="one">%1$d host usa a chave privada %2$s. Selecione-a após importar.</item>
+        <item quantity="many">%1$d hosts usam a chave privada %2$s. Selecione-a após importar.</item>
+        <item quantity="other">%1$d hosts usam a chave privada %2$s. Selecione-a após importar.</item>
+    </plurals>
+    <plurals name="ssh_import_keys_hint">
+        <item quantity="one">%1$d host importado. Selecione uma chave para cada chave privada da configuração.</item>
+        <item quantity="many">%1$d hosts importados. Selecione uma chave para cada chave privada da configuração.</item>
+        <item quantity="other">%1$d hosts importados. Selecione uma chave para cada chave privada da configuração.</item>
+    </plurals>
+</resources>

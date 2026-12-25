@@ -80,7 +80,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
     val shareUpload by vm.shareUpload.collectAsState()
     // Queued until editing finishes, instead of discarding a draft or an unsaved file.
     val editing = screen is Screen.Edit || screen is Screen.NetworkEdit || screen is Screen.KeyEdit || screen is Screen.SyncSetup ||
-        app.networkOver != null || draft
+        screen is Screen.SshImport || screen is Screen.SshImportKeys || app.networkOver != null || draft
     LaunchedEffect(openSessionsRequest, screen, editing) {
         val request = openSessionsRequest ?: return@LaunchedEffect
         if (editing) return@LaunchedEffect
@@ -180,7 +180,7 @@ private fun terminalColumnsDp(fontSize: Float, letterSpacing: Float): Float =
     WorkspaceRoom.COLUMNS * fontSize * (0.6f + letterSpacingEm(letterSpacing)) + 24
 
 private fun ownsBack(screen: Screen) = screen is Screen.Edit || screen is Screen.NetworkEdit || screen is Screen.KeyEdit ||
-    screen is Screen.SyncSetup || screen is Screen.FileViewer
+    screen is Screen.SshImport || screen is Screen.SshImportKeys || screen is Screen.SyncSetup || screen is Screen.FileViewer
 
 @Composable
 private fun openPath(vm: MokeViewModel, screen: Screen): String? =
@@ -379,7 +379,7 @@ private fun breadcrumb(screen: Screen, tab: HomeTab): Breadcrumb = when (screen)
         HomeTab.Sessions -> Breadcrumb.HOME_SESSIONS
         HomeTab.Settings -> Breadcrumb.HOME_SETTINGS
     }
-    is Screen.Edit -> Breadcrumb.HOST_EDIT
+    is Screen.Edit, is Screen.SshImport, is Screen.SshImportKeys -> Breadcrumb.HOST_EDIT
     is Screen.Terminal -> Breadcrumb.TERMINAL
     is Screen.Appearance -> Breadcrumb.APPEARANCE
     is Screen.TerminalSettings -> Breadcrumb.TERMINAL_SETTINGS
