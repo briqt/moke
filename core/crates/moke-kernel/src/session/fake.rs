@@ -1180,6 +1180,9 @@ async fn heard(
 ) -> Vec<(u64, u32)> {
     let port = port();
     let fake = Fake::new();
+    if origin == Origin::Rendered {
+        assert!(fake.presentation.set(crate::udp::test_control()).is_ok());
+    }
     let mut live = fake.live();
     live.origin = origin;
     let session = open(&port, op(serial), connector(async move { Ok(live) })).await;
@@ -1263,6 +1266,21 @@ async fn a_height_that_never_stays_is_reported_at_last() {
         let program = "> \r\nstatus\x1b[A";
         // The last step is at 680 ms.
         assert_eq!(heard(1, Origin::Remote, program, &steps).await, [(500, 11), (746, 6)]);
+    })
+    .await;
+}
+
+/// Whatever runs there. The keyboard may also be back before any was reported.
+#[tokio::test(start_paused = true)]
+async fn a_peer_that_draws_the_screen_hears_of_the_height_that_stays() {
+    bounded(async {
+        for (serial, shown) in [(1, "$ "), (2, "> \r\nstatus\x1b[A")] {
+            let there = [(0, 22), (16, 18), (32, 12), (300, 14), (316, 20), (332, 24)];
+            let expected = [(98, 12), (398, 24)];
+            assert_eq!(heard(serial, Origin::Rendered, shown, &there).await, expected);
+        }
+        let back = [(0, 18), (16, 12), (32, 18), (48, 24)];
+        assert_eq!(heard(3, Origin::Rendered, "$ ", &back).await, [(114, 24)]);
     })
     .await;
 }

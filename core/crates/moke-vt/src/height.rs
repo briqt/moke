@@ -21,8 +21,8 @@
 //!   keeps the rows down to its cursor and leaves the rest of a higher screen
 //!   blank. Rows come back only while the host still has them.
 //!
-//! A row shown twice is better than one lost. A screen that `replica` draws
-//! takes no part in this.
+//! A row shown twice is better than one lost. On a screen that `replica` draws
+//! no rows move, and the peer only hears of the last height.
 
 use crate::{
     Error, Result, Size, Terminal,
@@ -312,7 +312,11 @@ impl Terminal {
         if follows {
             native.pull_history(pulls)?;
         }
-        h.defers = if alternate {
+        h.defers = if self.drawn.is_some() {
+            // Of what the peer draws, only the last gets here. A height before
+            // it costs one more drawing, and rows if tmux keeps history there.
+            true
+        } else if alternate {
             // A lower screen drops rows at the top first, so what is at the
             // bottom stays in view until a drawing for a height on the way
             // pushes it out. Only a cursor in the upper half needs one soon.
