@@ -202,6 +202,8 @@ fun TerminalScreen(
     covered: Boolean = false,
     /** Offers the other sessions, from the title. */
     onSwitchSession: (() -> Unit)? = null,
+    /** Whether one of those wants the user. */
+    othersWant: Boolean = false,
     onOpenPanel: (SidePanel) -> Unit,
     /** Whether the keyboard was put away for something else and comes back after it. */
     keyboardAway: Boolean = false,
@@ -238,6 +240,7 @@ fun TerminalScreen(
     val alive by ts.alive.collectAsState()
     val dataReady by ts.dataReady.collectAsState()
     val connectFailed by ts.connectFailed.collectAsState()
+    val disconnected by ts.disconnected.collectAsState()
     val endedInBackground by ts.endedInBackground.collectAsState()
     val loginNetwork by ts.loginNetwork.collectAsState()
     val recovery by ts.recovery.collectAsState()
@@ -245,7 +248,7 @@ fun TerminalScreen(
     // Read only through what the page shows of it, so that nothing here is composed again for the rest.
     val tmuxShown = ts.tmuxShown.collectAsState()
     val observeCurrent = observesCurrentTmux(ts.usesMosh, ts.host.persistence == SessionPersistence.TMUX, ts.tmuxIntent)
-    val endNotice = remember(ts) { derivedStateOf { terminalEndNotice(tmuxShown.value, alive, connectFailed) } }.value
+    val endNotice = remember(ts) { derivedStateOf { terminalEndNotice(tmuxShown.value, alive, connectFailed, disconnected) } }.value
     val tmuxCount by remember(ts) { derivedStateOf { tmuxShown.value.sessions.size } }
     val tmuxRoute = if (ts.jumpHost != null) {
         stringResource(R.string.tmux_via_jump, ts.jumpHost.displayName)
@@ -771,6 +774,7 @@ fun TerminalScreen(
                 panes = panes,
                 panelOpen = panelOpen,
                 onSwitch = onSwitchSession?.let { switch -> { putKeyboardAway(); switch() } },
+                othersWant = othersWant,
                 onOpenPanel = openPanel,
                 onPaste = { expectedUpload, token ->
                     if (alive && !connectFailed && !nonSelectionInputBlocked &&
@@ -1007,6 +1011,7 @@ fun TerminalScreen(
                                         TerminalEndNotice.TARGET_CHANGED -> R.string.tmux_target_changed
                                         TerminalEndNotice.LEFT_TMUX -> R.string.tmux_left
                                         TerminalEndNotice.CONNECTION_FAILED -> R.string.session_connect_failed
+                                        TerminalEndNotice.DISCONNECTED -> R.string.session_disconnected
                                         TerminalEndNotice.CONNECTION_ENDED -> R.string.session_ended
                                     }),
                                     style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium,
@@ -1299,6 +1304,7 @@ private fun TerminalTopBar(
     panes: Boolean,
     panelOpen: Boolean,
     onSwitch: (() -> Unit)?,
+    othersWant: Boolean,
     onOpenPanel: (SidePanel) -> Unit,
     onPaste: (Boolean, TerminalController.PasteConsentToken?) -> Unit,
     onOpenSearch: () -> Unit,
@@ -1384,8 +1390,10 @@ private fun TerminalTopBar(
                         maxLines = 1,
                         modifier = Modifier.padding(start = 6.dp),
                     )
-                    if (onSwitch != null) Icon(MokeIcons.KeyboardArrowDown, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 4.dp).size(18.dp))
+                    if (onSwitch != null) Box(Modifier.padding(start = 4.dp)) {
+                        Icon(MokeIcons.KeyboardArrowDown, contentDescription = null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (othersWant) AttentionMark(R.string.sessions_need_you, Modifier.align(Alignment.TopEnd).offset(x = 5.dp, y = (-2).dp), size = 6.dp)
+                    }
                 }
             }
             if (panes) {

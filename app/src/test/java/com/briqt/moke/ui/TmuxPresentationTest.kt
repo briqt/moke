@@ -297,6 +297,15 @@ class TmuxPresentationTest {
         assertEquals(TerminalEndNotice.CONNECTION_FAILED, terminalEndNotice(state, alive = false, connectFailed = true))
     }
 
+    @Test fun `a lost connection says so also inside tmux unless the remote session ended`() {
+        val left = ready().copy(presence = TmuxPresence.Ended(binding(a)), lastBinding = binding(a))
+        assertEquals(TerminalEndNotice.LEFT_TMUX, terminalEndNotice(left, alive = false, connectFailed = false))
+        assertEquals(TerminalEndNotice.DISCONNECTED, terminalEndNotice(left, alive = false, connectFailed = false, disconnected = true))
+        val gone = left.copy(presence = TmuxPresence.Ended(binding(a), remoteEnded = true))
+        assertEquals(TerminalEndNotice.REMOTE_ENDED, terminalEndNotice(gone, alive = false, connectFailed = false, disconnected = true))
+        assertTrue(canReconnectFromNotice(TerminalEndNotice.DISCONNECTED))
+    }
+
     @Test fun `successful current detach reveals a status bar even before the data transport exits`() {
         val state = ready().copy(presence = TmuxPresence.Ended(binding(a), remoteEnded = false))
         assertEquals(TerminalEndNotice.LEFT_TMUX, terminalEndNotice(state, alive = true, connectFailed = false))

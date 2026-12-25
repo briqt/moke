@@ -89,6 +89,10 @@
     <string name="empty_sessions_hint">「ホスト」タブでホストをタップして接続</string>
     <string name="sessions_clear_ended">終了済みをクリア（%1$d）</string>
     <string name="session_ended_short">終了</string>
+    <string name="session_disconnected_short">切断</string>
+    <string name="session_bell">ベル</string>
+    <string name="session_needs_you">対応が必要</string>
+    <string name="sessions_need_you">対応が必要なセッションがあります</string>
     <string name="close_session">セッションを閉じる</string>
     <string name="sessions_sorted_manually">手動の並び順に切り替えました</string>
     <string name="duplicate_session">セッションを複製</string>
@@ -141,6 +145,7 @@
     <string name="login_command_hint">例: cd /var/www &amp;&amp; ls</string>
     <string name="session_connect_failed">接続に失敗しました</string>
     <string name="session_ended">セッションが終了しました</string>
+    <string name="session_disconnected">接続が切断されました</string>
     <string name="session_restrained">バックグラウンドでのネットワーク通信がシステムに制限された可能性があります。バックグラウンド実行を許可すると切断を減らせます。</string>
     <string name="reconnect">再接続</string>
     <string name="offline">オフライン</string>

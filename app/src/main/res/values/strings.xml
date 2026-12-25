@@ -103,7 +103,11 @@
     <string name="empty_sessions_title">No open sessions</string>
     <string name="empty_sessions_hint">Tap a host on the Hosts tab to connect</string>
     <string name="sessions_clear_ended">Clear ended (%1$d)</string>
-    <string name="session_ended_short">ended</string>
+    <string name="session_ended_short">Ended</string>
+    <string name="session_disconnected_short">Disconnected</string>
+    <string name="session_bell">Bell</string>
+    <string name="session_needs_you">Needs attention</string>
+    <string name="sessions_need_you">A session needs attention</string>
     <string name="close_session">Close session</string>
     <string name="sessions_sorted_manually">Switched to manual order</string>
     <string name="duplicate_session">Duplicate session</string>
@@ -168,6 +172,7 @@
     <!-- 终端 -->
     <string name="session_connect_failed">Connection failed</string>
     <string name="session_ended">Session ended</string>
+    <string name="session_disconnected">Connection lost</string>
     <string name="session_restrained">The system may have restricted network access in the background. Allow background use to reduce disconnections.</string>
     <string name="reconnect">Reconnect</string>
     <string name="offline">offline</string>

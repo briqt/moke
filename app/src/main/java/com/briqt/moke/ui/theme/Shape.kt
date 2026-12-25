@@ -30,7 +30,7 @@ object MokeShapes {
     /** 按钮、分段选择的外沿。 */
     val button = RoundedCornerShape(10.dp)
 
-    /** 朱砂小印（角标、更新提示）：实心方块，圆角很小，与启动图标的印同形。 */
+    /** 小印（角标、需要处理的方点）：实心方块，圆角很小，与启动图标的印同形。 */
     val seal = RoundedCornerShape(2.dp)
 
     /** 浮层胶囊（如缩放提示）。 */

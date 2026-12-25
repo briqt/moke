@@ -76,11 +76,10 @@ internal fun TerminalPage(app: AppPages, page: Screen.Terminal, ts: TermSession,
     val nav = app.nav
     val context = LocalContext.current
     val request = tmuxRequest(app, ts, page.visit)
-    // 正看着的会话不发提醒；进来即收起它已有的提醒。
-    val appContext = context.applicationContext
+    // Nothing asks for the user from the session they are looking at.
     DisposableEffect(page.sessionId) {
         TerminalAlerts.visibleSessionId = page.sessionId
-        TerminalAlerts.cancel(appContext, page.sessionId)
+        vm.sessions.seen(page.sessionId)
         onDispose {
             if (TerminalAlerts.visibleSessionId == page.sessionId) TerminalAlerts.visibleSessionId = null
             // Leaving the terminal counts as moving on: a pending upload no longer types its paths.
@@ -125,6 +124,7 @@ internal fun TerminalPage(app: AppPages, page: Screen.Terminal, ts: TermSession,
     val keepScreenOn by vm.keepScreenOn.collectAsState()
     val selecting = request?.mode == TmuxSheetMode.SELECT
     var switching by remember(page.visit) { mutableStateOf(false) }
+    val sessions by vm.sessions.sessions.collectAsState()
     TerminalScreen(
         ts = ts,
         primaryFontId = primaryFontId,
@@ -146,6 +146,7 @@ internal fun TerminalPage(app: AppPages, page: Screen.Terminal, ts: TermSession,
         panelDocks = nav.room.side,
         covered = selecting || switching || arrangement.side == Place.OVER || arrangement.list == Place.OVER,
         onSwitchSession = if (nav.room.panes) null else ({ switching = true }),
+        othersWant = sessions.filter { it !== ts }.wantAttention(),
         keyboardAway = app.keyboardAway === page.visit,
         onKeyboardAway = { app.keyboardAway = if (it) page.visit else null },
         onBack = onBack,

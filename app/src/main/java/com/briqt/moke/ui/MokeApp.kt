@@ -127,7 +127,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
             onDismissOver = closeOver,
             rail = {
                 WorkspaceRail(
-                    entries = navEntries(vm, sessions.size),
+                    entries = navEntries(vm, sessions),
                     selected = workspace.tab,
                     onSelect = { tab -> nav.leave { select(tab, nav.room) } },
                     listOpen = if (arrangement.listButton) workspace.toggleList(nav.room).list.let { !it.docked && !it.over } else null,
@@ -233,7 +233,7 @@ private fun GoneSession(app: AppPages, id: String) {
 }
 
 @Composable
-private fun navEntries(vm: MokeViewModel, sessions: Int): List<NavEntry> {
+private fun navEntries(vm: MokeViewModel, sessions: List<com.briqt.moke.terminal.TermSession>): List<NavEntry> {
     val update by vm.updateInfo.collectAsState()
     return navEntries(sessions, update)
 }

@@ -5,7 +5,7 @@ import androidx.compose.ui.graphics.Color
 /**
  * The neutral colours of one tone in one theme, from the page up to what lies on top of it, and then the text.
  * Nothing that can be tapped is coloured: a choice shows by its fill, and colour is left to what means something,
- * which is green for online, crimson for danger and the seal's cinnabar for a cursor or something new.
+ * which is green for online, crimson for danger and the seal's cinnabar for a cursor or a session that wants the user.
  */
 class Palette internal constructor(
     page: Int, pane: Int, sheet: Int, menu: Int, dialog: Int, control: Int, lifted: Int,

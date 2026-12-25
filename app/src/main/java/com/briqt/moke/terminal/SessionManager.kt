@@ -60,6 +60,9 @@ import kotlinx.coroutines.withContext
 /** Text for a session. [returned] is set when it was sent and did not get through, until it is shown again. */
 data class Draft(val text: String = "", val returned: Boolean = false)
 
+/** A program asked for the user while nobody was looking: in its own [words], or null when it only rang the bell. */
+data class Attention(val words: String?)
+
 /** The connection and scrollback outlive their currently attached Android view. */
 class TermSession internal constructor(
     val id: String,
@@ -124,6 +127,10 @@ class TermSession internal constructor(
     val dataReady = MutableStateFlow(false)
     @Volatile internal var dataReadyAtElapsedMs: Long = -1L
     val connectFailed = MutableStateFlow(false)
+    /** The connection was lost after it had come up, unlike when the remote shell exits. */
+    val disconnected = MutableStateFlow(false)
+    /** Whether or not notifications are on. [SessionManager.seen] and the end of the session clear it. */
+    val attention = MutableStateFlow<Attention?>(null)
     val endedInBackground = MutableStateFlow(false)
     /** It ended in the background after the system had kept this app from its network. */
     val endedByRestraint = MutableStateFlow(false)
@@ -267,7 +274,7 @@ class SessionManager internal constructor(
                 if (session != null && exitCode < 0 && !session.controller.engineFailed.value) {
                     session.connectFailed.value = true
                     if (session.recovery.value == null) session.recovery.value = NetworkRecovery(RecoveryKind.EDIT_HOST)
-                }
+                } else if (exitCode != 0) session?.disconnected?.value = true
                 if (session != null && BackgroundKeepalive.shouldMarkEndedInBackground(
                         dataReady = session.dataReady.value,
                         closedByUser = session.isClosedByUser,
@@ -283,6 +290,7 @@ class SessionManager internal constructor(
                     restraint.ended { session.endedByRestraint.value = true }
                 }
                 alive.value = false
+                session?.attention?.value = null
                 session?.endMetadata()
                 session?.tmux?.dataEnded()
             },
@@ -324,8 +332,13 @@ class SessionManager internal constructor(
             tmux.ready(ts)
         }
         transport.onEstablished = onUp
-        controller.onAlert = { text, body -> TerminalAlerts.post(appContext, ts.id, ts.displayTitle.value, text, body) }
         controller.isForegroundVisible = { TerminalAlerts.appVisible && TerminalAlerts.visibleSessionId == ts.id }
+        controller.onAlert = { title, body ->
+            if (!controller.isForegroundVisible()) {
+                ts.attention.value = Attention(listOf(body, title).firstOrNull { !it.isNullOrBlank() })
+                TerminalAlerts.post(appContext, ts.id, ts.displayTitle.value, title, body)
+            }
+        }
         controller.canUploadAttachments = { attachmentUploads.canUpload(ts) }
         controller.onAttachments = { uris, announced -> attachmentUploads.offer(ts, uris, announced) }
         controller.onActivity = { ts.lastActivityAt = System.currentTimeMillis() }
@@ -441,6 +454,12 @@ class SessionManager internal constructor(
         tmux.orderChanged(_sessions.value.map { it.id })
     }
 
+    /** The user is looking at session [id]: neither its row nor a notification asks for them any more. */
+    fun seen(id: String) {
+        get(id)?.attention?.value = null
+        TerminalAlerts.cancel(appContext, id)
+    }
+
     fun close(id: String) {
         val session = get(id) ?: return
         dispose(session, notifyBackend = true)
@@ -457,7 +476,7 @@ class SessionManager internal constructor(
         session.controller.isForegroundVisible = { false }
         session.controller.onAttachments = null
         attachmentUploads.forget(id)
-        TerminalAlerts.cancel(appContext, id)
+        seen(id)
         runCatching { session.session.dispose() }
         if (get(id) === session) {
             _sessions.update { list -> list.filterNot { it === session } }

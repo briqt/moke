@@ -158,7 +158,7 @@ internal data class NavEntry(
     val icon: androidx.compose.ui.graphics.vector.ImageVector,
     val label: String,
     val count: Int? = null,
-    /** What the dot on the icon stands for; no dot without it. */
+    /** What the dot on the icon, or the colour of the count, stands for; neither without it. */
     val news: String? = null,
 )
 

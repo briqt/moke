@@ -272,7 +272,7 @@ fun NavRow(
     subtitle: String = "",
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    /** 行尾点一枚 6dp 朱砂圆点（用于"远端有更新"、"网络待登录"等无打扰提示）。 */
+    /** 行尾点一枚 6dp 墨色圆点（用于"远端有更新"、"网络待登录"等无打扰提示）。 */
     showDot: Boolean = false,
     /** Its page is shown beside the menu. */
     current: Boolean = false,
@@ -524,13 +524,20 @@ internal fun RowsNote(text: String, modifier: Modifier = Modifier) {
     Text(text, modifier.padding(horizontal = RowPad, vertical = 6.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-/** 朱砂提示圆点：直接采用 M3 官方 6dp 无字 Badge（确保在 BadgedBox 内命中右上角 6dp 标准圆点锚位，不触发大胶囊内缩）。 */
+/** 墨色提示圆点（有新的、待处理的设置项）：直接采用 M3 官方 6dp 无字 Badge（确保在 BadgedBox 内命中右上角 6dp 标准圆点锚位，不触发大胶囊内缩）。 */
 @Composable
 fun Dot(modifier: Modifier = Modifier) {
     Badge(
         modifier = modifier,
-        containerColor = MaterialTheme.extra.sealFill,
+        containerColor = MaterialTheme.colorScheme.onSurface,
     )
+}
+
+/** A session wants the user, which is all that cinnabar stands for in a list or a bar. */
+@Composable
+internal fun AttentionMark(@androidx.annotation.StringRes says: Int, modifier: Modifier = Modifier, size: Dp = 8.dp) {
+    val description = stringResource(says)
+    Box(modifier.size(size).background(MaterialTheme.extra.seal, MokeShapes.seal).semantics { contentDescription = description })
 }
 
 /** 浮层细线：只给浮在终端上的面板（附加键全键盘）用，页面里的卡片和列表靠底色分层、不描边。 */
@@ -539,23 +546,23 @@ fun cardBorder(): BorderStroke = BorderStroke(1.dp, MaterialTheme.colorScheme.ou
 
 /**
  * 计数角标（会话数、转发数、tmux 会话数）：与印同形的小方块，但用中性的浮起控件底——
- * 计数只是「这里有几个」，不是要你注意的事；朱砂只留给 [Dot] 那类提示。
+ * 计数只是「这里有几个」，不是要你注意的事；其中有要你处理的（[wanted]）才用朱砂底。
  */
 @Composable
-fun CountBadge(text: String, modifier: Modifier = Modifier) {
+fun CountBadge(text: String, modifier: Modifier = Modifier, wanted: Boolean = false) {
     Box(
         modifier = modifier
             // Clear of the drawing under it.
             .offset(x = 4.dp, y = (-1).dp)
             .heightIn(min = 14.dp)
             .widthIn(min = 14.dp)
-            .background(MaterialTheme.colorScheme.secondaryContainer, MokeShapes.seal)
+            .background(if (wanted) MaterialTheme.extra.sealFill else MaterialTheme.colorScheme.secondaryContainer, MokeShapes.seal)
             .padding(horizontal = 3.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            color = if (wanted) MaterialTheme.extra.onSealFill else MaterialTheme.colorScheme.onSecondaryContainer,
             style = MaterialTheme.typography.labelSmall.copy(lineHeight = 14.sp),
             fontWeight = FontWeight.SemiBold,
         )
@@ -640,6 +647,8 @@ fun ListRow(
     current: Boolean = false,
     /** Something the user gave a name, among others of its kind. */
     strong: Boolean = false,
+    /** Over, but still there to open. */
+    faded: Boolean = false,
     enabled: Boolean = true,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
@@ -668,7 +677,7 @@ fun ListRow(
                 title,
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = if (strong) FontWeight.Medium else FontWeight.Normal,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = if (faded) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                 maxLines = maxLines,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -684,10 +693,10 @@ fun ListRow(
     }
 }
 
-/** Filled while there is a connection, hollow without one, so that it does not say so by its colour alone. */
+/** Filled while there is a connection, hollow without one, so that it does not say so by its colour alone. [broken]: not as meant. */
 @Composable
-fun StateDot(on: Boolean) {
-    val color = if (on) MaterialTheme.extra.ok else MaterialTheme.colorScheme.onSurfaceVariant
+fun StateDot(on: Boolean, broken: Boolean = false) {
+    val color = if (on) MaterialTheme.extra.ok else if (broken) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
     Box(Modifier.size(if (on) 8.dp else 9.dp).then(
         if (on) Modifier.background(color, androidx.compose.foundation.shape.CircleShape)
         else Modifier.border(1.5.dp, color, androidx.compose.foundation.shape.CircleShape)))

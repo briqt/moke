@@ -94,7 +94,11 @@
     <string name="empty_sessions_title">Keine offenen Sitzungen</string>
     <string name="empty_sessions_hint">Auf einen Host unter Hosts tippen, um zu verbinden</string>
     <string name="sessions_clear_ended">Beendete bereinigen (%1$d)</string>
-    <string name="session_ended_short">beendet</string>
+    <string name="session_ended_short">Beendet</string>
+    <string name="session_disconnected_short">Getrennt</string>
+    <string name="session_bell">Signalton</string>
+    <string name="session_needs_you">Erfordert Aktion</string>
+    <string name="sessions_need_you">Eine Sitzung erfordert eine Aktion</string>
     <string name="close_session">Sitzung schließen</string>
     <string name="sessions_sorted_manually">Manuelle Sortierung aktiv</string>
     <string name="duplicate_session">Sitzung duplizieren</string>
@@ -147,6 +151,7 @@
     <string name="login_command_hint">z. B. cd /var/www &amp;&amp; ls</string>
     <string name="session_connect_failed">Verbindung fehlgeschlagen</string>
     <string name="session_ended">Sitzung beendet</string>
+    <string name="session_disconnected">Verbindung getrennt</string>
     <string name="session_restrained">Das System hat den Netzwerkzugriff im Hintergrund möglicherweise eingeschränkt. Hintergrundnutzung erlauben, um Abbrüche zu verringern.</string>
     <string name="reconnect">Neu verbinden</string>
     <string name="offline">offline</string>

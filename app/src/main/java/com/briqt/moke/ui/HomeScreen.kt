@@ -209,7 +209,7 @@ fun HomeScreen(
     var confirmClearEnded by remember { mutableStateOf(false) }
 
     val ground = if (panes) MaterialTheme.extra.ground else MaterialTheme.colorScheme.background
-    val navTabs = navEntries(sessions.size, updateInfo)
+    val navTabs = navEntries(sessions, updateInfo)
     Scaffold(
         containerColor = ground,
         topBar = {
@@ -405,10 +405,11 @@ internal fun removedWithHost(host: HostSummary): List<Int> = buildList {
 }
 
 @Composable
-internal fun navEntries(sessions: Int, update: UpdateInfo?): List<NavEntry> = listOf(
+internal fun navEntries(sessions: List<TermSession>, update: UpdateInfo?): List<NavEntry> = listOf(
     NavEntry(HomeTab.Connections, MokeIcons.DnsFill, stringResource(R.string.nav_connections)),
-    NavEntry(HomeTab.Sessions, MokeIcons.Terminal, stringResource(R.string.nav_sessions), sessions.takeIf { it > 0 }),
-    // 有新版时给「设置」点一方朱砂小印（顺着分组一路指到「关于」）。
+    NavEntry(HomeTab.Sessions, MokeIcons.Terminal, stringResource(R.string.nav_sessions), sessions.size.takeIf { it > 0 },
+        news = if (sessions.wantAttention()) stringResource(R.string.sessions_need_you) else null),
+    // 有新版时给「设置」点一枚墨点（顺着分组一路指到「关于」）。
     NavEntry(HomeTab.Settings, MokeIcons.Settings, stringResource(R.string.nav_settings),
         news = update?.let { stringResource(R.string.update_found, it.tag) }),
 )
@@ -416,7 +417,7 @@ internal fun navEntries(sessions: Int, update: UpdateInfo?): List<NavEntry> = li
 /** The label under the icon names it, so that a screen reader does not say it twice. */
 @Composable
 internal fun NavIcon(entry: NavEntry) {
-    BadgedBox(badge = { if (entry.count != null) CountBadge(entry.count.toString()) else if (entry.news != null) Dot() }) {
+    BadgedBox(badge = { if (entry.count != null) CountBadge(entry.count.toString(), wanted = entry.news != null) else if (entry.news != null) Dot() }) {
         Icon(entry.icon, contentDescription = null, modifier = Modifier.size(22.dp))
     }
 }
@@ -888,7 +889,7 @@ private fun SessionsContent(
         } else null,
     ) { ts, dragging, handle ->
         SessionCard(
-            ts, onOpen = { onOpen(ts.id) }, onOpenFiles = { onOpenFiles(ts) }, onClose = { onClose(ts.id) },
+            ts, header = groups.takeIf { projection.grouped }?.firstOrNull { ts in it.items }?.label, onOpen = { onOpen(ts.id) }, onOpenFiles = { onOpenFiles(ts) }, onClose = { onClose(ts.id) },
             onDuplicate = { onDuplicate(ts.id) }, onTitle = { editingTitleId = ts.id },
             menuOpen = menuFor == ts.id, onMenu = { menuFor = if (it) ts.id else null },
             dragHandle = handle, dragging = dragging, current = ts.id == marked,
@@ -916,6 +917,8 @@ private fun SessionsContent(
 @Composable
 private fun SessionCard(
     ts: TermSession,
+    /** What is written above its group, if anything. */
+    header: String?,
     onOpen: () -> Unit,
     onOpenFiles: () -> Unit,
     onClose: () -> Unit,
@@ -929,26 +932,30 @@ private fun SessionCard(
 ) {
     val title by ts.displayTitle.collectAsState()
     val alive by ts.alive.collectAsState()
-    val ended = stringResource(R.string.session_ended_short)
-    // 副标题：连接名 · mosh/Telnet（SSH 是默认，不标）· 已结束。
-    val subtitle = buildString {
-        append(ts.host.displayName)
-        if (ts.host.isTelnet) append(" · Telnet") else if (ts.usesMosh) append(" · mosh")
-        if (!alive) append(" · ").append(ended)
+    val connectFailed by ts.connectFailed.collectAsState()
+    val disconnected by ts.disconnected.collectAsState()
+    val attention by ts.attention.collectAsState()
+    val directory by ts.directory.collectAsState()
+    val status = sessionStatus(ts)
+    val protocol = if (ts.host.isTelnet) "Telnet" else if (ts.usesMosh) "mosh" else null
+    val subtitle = remember(ts, title, header, directory, status) {
+        sessionLine(ts.host.displayName, title, header, directory, status, protocol)
     }
     // 行尾与主机行一致用 ⋮：点按与长按打开同一份菜单（锚定行尾），破坏性的「关闭会话」放在分隔线后。
     val moreOf = stringResource(R.string.action_more_of, title)
     ListRow(
-        mark = { StateDot(alive) },
+        mark = { StateDot(alive, broken = connectFailed || disconnected) },
         current = current,
         title = title,
         subtitle = subtitle,
         strong = true,
+        faded = !alive,
         onClick = onOpen,
         onLongClick = { onMenu(true) },
         dragHandle = dragHandle,
         dragging = dragging,
     ) {
+        if (attention != null) AttentionMark(R.string.session_needs_you, Modifier.padding(start = 6.dp, end = 16.dp))
         Box {
             IconButton(onClick = { onMenu(true) }) {
                 Icon(MokeIcons.MoreVert, contentDescription = moreOf, tint = MaterialTheme.colorScheme.outline)

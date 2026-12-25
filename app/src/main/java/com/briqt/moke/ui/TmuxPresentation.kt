@@ -145,12 +145,13 @@ internal fun sessionClosePresentationState(
     state.copy(message = null)
 } else state
 
-internal enum class TerminalEndNotice { REMOTE_ENDED, TARGET_CHANGED, LEFT_TMUX, CONNECTION_FAILED, CONNECTION_ENDED }
+internal enum class TerminalEndNotice { REMOTE_ENDED, TARGET_CHANGED, LEFT_TMUX, CONNECTION_FAILED, DISCONNECTED, CONNECTION_ENDED }
 
-internal fun terminalEndNotice(state: TmuxUiState, alive: Boolean, connectFailed: Boolean): TerminalEndNotice? = when {
+internal fun terminalEndNotice(state: TmuxUiState, alive: Boolean, connectFailed: Boolean, disconnected: Boolean = false): TerminalEndNotice? = when {
     state.targetChanged -> TerminalEndNotice.TARGET_CHANGED
     state.restoreMissing || (state.presence as? TmuxPresence.Ended)?.remoteEnded == true -> TerminalEndNotice.REMOTE_ENDED
     !alive && connectFailed -> TerminalEndNotice.CONNECTION_FAILED
+    !alive && disconnected -> TerminalEndNotice.DISCONNECTED
     state.presence is TmuxPresence.Ended -> if (state.presence.lastBinding != null || state.lastBinding != null) {
         TerminalEndNotice.LEFT_TMUX
     } else TerminalEndNotice.CONNECTION_ENDED

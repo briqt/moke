@@ -100,7 +100,11 @@
     <string name="empty_sessions_title">Nessuna sessione aperta</string>
     <string name="empty_sessions_hint">Tocca un host nella scheda Host per connetterti</string>
     <string name="sessions_clear_ended">Pulisci terminate (%1$d)</string>
-    <string name="session_ended_short">terminata</string>
+    <string name="session_ended_short">Terminata</string>
+    <string name="session_disconnected_short">Disconnessa</string>
+    <string name="session_bell">Segnale acustico</string>
+    <string name="session_needs_you">Richiede attenzione</string>
+    <string name="sessions_need_you">Una sessione richiede attenzione</string>
     <string name="close_session">Chiudi sessione</string>
     <string name="sessions_sorted_manually">Passato a ordine manuale</string>
     <string name="duplicate_session">Duplica sessione</string>
@@ -153,6 +157,7 @@
     <string name="login_command_hint">es. cd /var/www &amp;&amp; ls</string>
     <string name="session_connect_failed">Connessione non riuscita</string>
     <string name="session_ended">Sessione terminata</string>
+    <string name="session_disconnected">Connessione persa</string>
     <string name="session_restrained">Il sistema potrebbe aver limitato la rete in background. Consenti l’uso in background per ridurre le disconnessioni.</string>
     <string name="reconnect">Riconnetti</string>
     <string name="offline">offline</string>

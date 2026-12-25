@@ -106,7 +106,11 @@
     <string name="empty_sessions_title">Нет открытых сессий</string>
     <string name="empty_sessions_hint">Нажмите на хост во вкладке «Хосты»</string>
     <string name="sessions_clear_ended">Очистить завершённые (%1$d)</string>
-    <string name="session_ended_short">завершена</string>
+    <string name="session_ended_short">Завершена</string>
+    <string name="session_disconnected_short">Отключена</string>
+    <string name="session_bell">Звонок</string>
+    <string name="session_needs_you">Требует внимания</string>
+    <string name="sessions_need_you">Сессия требует внимания</string>
     <string name="close_session">Закрыть сессию</string>
     <string name="sessions_sorted_manually">Включена ручная сортировка</string>
     <string name="duplicate_session">Дублировать сессию</string>
@@ -159,6 +163,7 @@
     <string name="login_command_hint">Напр.: cd /var/www &amp;&amp; ls</string>
     <string name="session_connect_failed">Сбой подключения</string>
     <string name="session_ended">Сессия завершена</string>
+    <string name="session_disconnected">Соединение прервано</string>
     <string name="session_restrained">Система могла ограничить доступ к сети в фоне. Разрешите работу в фоне, чтобы уменьшить обрывы.</string>
     <string name="reconnect">Переподключить</string>
     <string name="offline">не в сети</string>

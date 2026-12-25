@@ -94,7 +94,11 @@
     <string name="empty_sessions_title">Açık oturum yok</string>
     <string name="empty_sessions_hint">Bağlanmak için Sunucular sekmesinde bir sunucuya dokunun</string>
     <string name="sessions_clear_ended">Bitenleri temizle (%1$d)</string>
-    <string name="session_ended_short">bitti</string>
+    <string name="session_ended_short">Bitti</string>
+    <string name="session_disconnected_short">Bağlantı kesildi</string>
+    <string name="session_bell">Zil</string>
+    <string name="session_needs_you">İlgi gerektiriyor</string>
+    <string name="sessions_need_you">Bir oturum ilgi gerektiriyor</string>
     <string name="close_session">Oturumu kapat</string>
     <string name="sessions_sorted_manually">Elle sıralamaya geçildi</string>
     <string name="duplicate_session">Oturumu çoğalt</string>
@@ -147,6 +151,7 @@
     <string name="login_command_hint">Örn. cd /var/www &amp;&amp; ls</string>
     <string name="session_connect_failed">Bağlantı başarısız</string>
     <string name="session_ended">Oturum sona erdi</string>
+    <string name="session_disconnected">Bağlantı kesildi</string>
     <string name="session_restrained">Sistem arka planda ağ erişimini kısıtlamış olabilir. Kopmaları azaltmak için arka plan kullanımına izin verin.</string>
     <string name="reconnect">Tekrar bağlan</string>
     <string name="offline">çevrimdışı</string>

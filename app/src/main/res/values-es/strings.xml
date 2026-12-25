@@ -100,7 +100,11 @@
     <string name="empty_sessions_title">Sin sesiones abiertas</string>
     <string name="empty_sessions_hint">Toca un host en la pestaña Hosts para conectar</string>
     <string name="sessions_clear_ended">Limpiar finalizadas (%1$d)</string>
-    <string name="session_ended_short">finalizada</string>
+    <string name="session_ended_short">Finalizada</string>
+    <string name="session_disconnected_short">Desconectada</string>
+    <string name="session_bell">Campana</string>
+    <string name="session_needs_you">Requiere atención</string>
+    <string name="sessions_need_you">Una sesión requiere atención</string>
     <string name="close_session">Cerrar sesión</string>
     <string name="sessions_sorted_manually">Orden cambiado a manual</string>
     <string name="duplicate_session">Duplicar sesión</string>
@@ -153,6 +157,7 @@
     <string name="login_command_hint">p. ej., cd /var/www &amp;&amp; ls</string>
     <string name="session_connect_failed">Error de conexión</string>
     <string name="session_ended">Sesión finalizada</string>
+    <string name="session_disconnected">Conexión perdida</string>
     <string name="session_restrained">Es posible que el sistema haya restringido la red en segundo plano. Permite el uso en segundo plano para reducir desconexiones.</string>
     <string name="reconnect">Reconectar</string>
     <string name="offline">sin conexión</string>

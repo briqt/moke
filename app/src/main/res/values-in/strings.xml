@@ -88,7 +88,11 @@
     <string name="empty_sessions_title">Belum ada sesi terbuka</string>
     <string name="empty_sessions_hint">Ketuk host di tab Host untuk terhubung</string>
     <string name="sessions_clear_ended">Bersihkan yang berakhir (%1$d)</string>
-    <string name="session_ended_short">berakhir</string>
+    <string name="session_ended_short">Berakhir</string>
+    <string name="session_disconnected_short">Terputus</string>
+    <string name="session_bell">Bel</string>
+    <string name="session_needs_you">Perlu ditangani</string>
+    <string name="sessions_need_you">Ada sesi yang perlu ditangani</string>
     <string name="close_session">Tutup sesi</string>
     <string name="sessions_sorted_manually">Beralih ke urutan manual</string>
     <string name="duplicate_session">Duplikat sesi</string>
@@ -141,6 +145,7 @@
     <string name="login_command_hint">mis. cd /var/www &amp;&amp; ls</string>
     <string name="session_connect_failed">Koneksi gagal</string>
     <string name="session_ended">Sesi berakhir</string>
+    <string name="session_disconnected">Koneksi terputus</string>
     <string name="session_restrained">Sistem mungkin membatasi akses jaringan di latar belakang. Izinkan penggunaan latar belakang untuk mengurangi putus koneksi.</string>
     <string name="reconnect">Hubungkan ulang</string>
     <string name="offline">offline</string>

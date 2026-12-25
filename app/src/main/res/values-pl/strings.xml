@@ -106,7 +106,11 @@
     <string name="empty_sessions_title">Brak otwartych sesji</string>
     <string name="empty_sessions_hint">Stuknij host na karcie Hosty, aby się połączyć</string>
     <string name="sessions_clear_ended">Wyczyść zakończone (%1$d)</string>
-    <string name="session_ended_short">zakończona</string>
+    <string name="session_ended_short">Zakończona</string>
+    <string name="session_disconnected_short">Rozłączona</string>
+    <string name="session_bell">Dzwonek</string>
+    <string name="session_needs_you">Wymaga uwagi</string>
+    <string name="sessions_need_you">Sesja wymaga uwagi</string>
     <string name="close_session">Zamknij sesję</string>
     <string name="sessions_sorted_manually">Przełączono na kolejność ręczną</string>
     <string name="duplicate_session">Duplikuj sesję</string>
@@ -159,6 +163,7 @@
     <string name="login_command_hint">Np. cd /var/www &amp;&amp; ls</string>
     <string name="session_connect_failed">Błąd połączenia</string>
     <string name="session_ended">Sesja zakończona</string>
+    <string name="session_disconnected">Utracono połączenie</string>
     <string name="session_restrained">System mógł ograniczyć dostęp do sieci w tle. Zezwól na działanie w tle, aby ograniczyć rozłączenia.</string>
     <string name="reconnect">Połącz ponownie</string>
     <string name="offline">offline</string>

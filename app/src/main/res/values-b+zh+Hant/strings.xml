@@ -89,6 +89,10 @@
     <string name="empty_sessions_hint">在「主機」分頁輕觸主機即可連線</string>
     <string name="sessions_clear_ended">清理已結束（%1$d）</string>
     <string name="session_ended_short">已結束</string>
+    <string name="session_disconnected_short">已中斷連線</string>
+    <string name="session_bell">響鈴</string>
+    <string name="session_needs_you">需要處理</string>
+    <string name="sessions_need_you">有工作階段需要處理</string>
     <string name="close_session">關閉工作階段</string>
     <string name="sessions_sorted_manually">已切換為手動排序</string>
     <string name="duplicate_session">複製工作階段</string>
@@ -141,6 +145,7 @@
     <string name="login_command_hint">例如 cd /var/www &amp;&amp; ls</string>
     <string name="session_connect_failed">連線失敗</string>
     <string name="session_ended">工作階段已結束</string>
+    <string name="session_disconnected">連線已中斷</string>
     <string name="session_restrained">系統可能限制了背景網路存取。允許背景使用可減少斷線。</string>
     <string name="reconnect">重新連線</string>
     <string name="offline">離線</string>
