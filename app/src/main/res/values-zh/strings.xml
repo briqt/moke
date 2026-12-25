@@ -29,13 +29,13 @@
     <string name="group_expand">展开分组</string>
     <string name="tmux_title">%1$s 上的远端会话</string>
     <string name="tmux_open">此主机的远端会话…</string>
-    <string name="tmux_new">新建会话</string>
+    <string name="tmux_new">新建远端会话</string>
     <string name="tmux_attach">打开</string>
     <string name="tmux_return">返回</string>
     <string name="tmux_take_over">接管</string>
     <string name="tmux_rename">重命名</string>
     <string name="tmux_detach">断开所有客户端</string>
-    <string name="tmux_kill">结束会话</string>
+    <string name="tmux_kill">结束远端会话</string>
     <plurals name="tmux_windows">
         <item quantity="other">%1$d 个窗口</item>
     </plurals>
@@ -48,9 +48,9 @@
     <plurals name="tmux_more">
         <item quantity="other">另有 %1$d 个远端会话</item>
     </plurals>
-    <string name="tmux_empty">暂无 tmux 会话</string>
-    <string name="tmux_name_hint">会话名</string>
-    <string name="tmux_refresh">刷新 tmux 会话</string>
+    <string name="tmux_empty">暂无远端会话</string>
+    <string name="tmux_name_hint">远端会话名</string>
+    <string name="tmux_refresh">刷新远端会话</string>
     <string name="tmux_retry">重试</string>
     <string name="tmux_checking">正在检查 tmux…</string>
     <string name="tmux_not_installed">远端未安装 tmux。</string>
@@ -60,32 +60,32 @@
     <string name="tmux_action_failed">tmux 操作失败。</string>
     <string name="tmux_target">目标：%1$s</string>
     <string name="tmux_via_jump">经 %1$s</string>
-    <string name="tmux_take_over_confirm_title">接管 tmux 会话？</string>
+    <string name="tmux_take_over_confirm_title">接管远端会话？</string>
     <plurals name="tmux_take_over_confirm_message">
-        <item quantity="other">将断开「%2$s」的 %1$d 个客户端，并由本机接管。会话中的程序继续运行。</item>
+        <item quantity="other">将断开「%2$s」的 %1$d 个客户端，并由本机接管。远端会话中的程序继续运行。</item>
     </plurals>
-    <string name="tmux_detach_confirm_title">断开 tmux 客户端？</string>
+    <string name="tmux_detach_confirm_title">断开所有客户端？</string>
     <plurals name="tmux_detach_confirm_message">
-        <item quantity="other">将断开「%2$s」的 %1$d 个客户端。会话中的程序继续运行。</item>
+        <item quantity="other">将断开「%2$s」的 %1$d 个客户端。远端会话中的程序继续运行。</item>
     </plurals>
-    <string name="tmux_kill_confirm_title">结束 tmux 会话？</string>
+    <string name="tmux_kill_confirm_title">结束远端会话？</string>
     <string name="tmux_kill_confirm_message">「%1$s」中的程序将被终止。此操作无法撤销。</string>
     <string name="tmux_plain_shell">使用普通 shell</string>
     <string name="tmux_create_open">新建并打开</string>
     <string name="tmux_more_for">「%1$s」的操作</string>
-    <string name="tmux_current_unknown">无法确认当前会话。</string>
-    <string name="tmux_detection_unsupported">此主机不支持识别当前 tmux 会话。</string>
-    <string name="tmux_owner_unavailable">无法识别当前 tmux 会话，请重新连接。</string>
+    <string name="tmux_current_unknown">无法确认当前的远端会话。</string>
+    <string name="tmux_detection_unsupported">此主机不支持识别当前的远端会话。</string>
+    <string name="tmux_owner_unavailable">无法识别当前的远端会话，请重新连接。</string>
     <string name="tmux_result_unknown">无法确认操作是否成功。</string>
-    <string name="tmux_session_changed">会话已更改，请重试。</string>
-    <string name="tmux_name_exists">已有同名会话。</string>
+    <string name="tmux_session_changed">远端会话已更改，请重试。</string>
+    <string name="tmux_name_exists">已有同名的远端会话。</string>
     <string name="tmux_disconnected">连接已断开。</string>
     <string name="session_disconnect">断开连接</string>
     <string name="session_close_plain_message">关闭连接后，此终端中的程序可能停止。</string>
-    <string name="tmux_close_message">断开连接会保留远端会话。结束会话会终止其中的程序。</string>
+    <string name="tmux_close_message">断开连接会保留远端会话。结束远端会话会终止其中的程序。</string>
     <string name="tmux_close_unknown">无法确认远端会话的状态。关闭连接后，远端程序可能停止。</string>
     <plurals name="tmux_close_other_clients">
-        <item quantity="other">结束会话还会断开其他 %1$d 个客户端。</item>
+        <item quantity="other">结束远端会话还会断开其他 %1$d 个客户端。</item>
     </plurals>
     <plurals name="tmux_end_clients">
         <item quantity="other">同时断开 %1$d 个客户端。</item>
@@ -742,8 +742,8 @@
     <string name="net_return_after_login">在浏览器完成授权后返回 Moke Terminal。</string>
     <string name="net_logged_in_hint">在主机编辑页的「网络」中选择此网络。</string>
     <string name="terminal_keyboard_space_hidden">空间不足，已收起软键盘。</string>
-    <string name="tmux_name_invalid">请填写会话名，不能包含点或冒号。</string>
-    <string name="tmux_rename_title">重命名 tmux 会话</string>
+    <string name="tmux_name_invalid">请填写远端会话名，不能包含点或冒号。</string>
+    <string name="tmux_rename_title">重命名远端会话</string>
     <string name="error_unexpected">发生内部错误，请重试。</string>
     <string name="error_local_file">无法读写本机文件。</string>
     <string name="form_action_failed">操作失败，输入已保留。请重试。</string>

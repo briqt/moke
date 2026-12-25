@@ -22,13 +22,13 @@
     <string name="group_expand">グループを展開</string>
     <string name="tmux_title">%1$s のリモートセッション</string>
     <string name="tmux_open">このホストのリモートセッション…</string>
-    <string name="tmux_new">新規セッション</string>
+    <string name="tmux_new">新規リモートセッション</string>
     <string name="tmux_attach">開く</string>
     <string name="tmux_return">戻る</string>
     <string name="tmux_take_over">引き継ぐ</string>
     <string name="tmux_rename">名前を変更</string>
     <string name="tmux_detach">全クライアントをデタッチ</string>
-    <string name="tmux_kill">セッションを終了</string>
+    <string name="tmux_kill">リモートセッションを終了</string>
     <plurals name="tmux_windows">
         <item quantity="other">%1$d ウィンドウ</item>
     </plurals>
@@ -41,9 +41,9 @@
     <plurals name="tmux_more">
         <item quantity="other">ほかに %1$d 件のリモートセッション</item>
     </plurals>
-    <string name="tmux_empty">tmux セッションがありません</string>
-    <string name="tmux_name_hint">セッション名</string>
-    <string name="tmux_refresh">tmux セッションを更新</string>
+    <string name="tmux_empty">リモートセッションがありません</string>
+    <string name="tmux_name_hint">リモートセッション名</string>
+    <string name="tmux_refresh">リモートセッションを更新</string>
     <string name="tmux_retry">再試行</string>
     <string name="tmux_checking">tmux を確認中…</string>
     <string name="tmux_not_installed">リモートホストに tmux がインストールされていません。</string>
@@ -53,32 +53,32 @@
     <string name="tmux_action_failed">tmux 操作に失敗しました。</string>
     <string name="tmux_target">接続先: %1$s</string>
     <string name="tmux_via_jump">%1$s 経由</string>
-    <string name="tmux_take_over_confirm_title">tmux セッションを引き継ぎますか？</string>
+    <string name="tmux_take_over_confirm_title">リモートセッションを引き継ぎますか？</string>
     <plurals name="tmux_take_over_confirm_message">
-        <item quantity="other">「%2$s」から %1$d 件のクライアントをデタッチし、この端末を接続します。セッション内のプログラムは実行を続けます。</item>
+        <item quantity="other">「%2$s」から %1$d 件のクライアントをデタッチし、この端末を接続します。リモートセッション内のプログラムは実行を続けます。</item>
     </plurals>
-    <string name="tmux_detach_confirm_title">tmux クライアントをデタッチしますか？</string>
+    <string name="tmux_detach_confirm_title">全クライアントをデタッチしますか？</string>
     <plurals name="tmux_detach_confirm_message">
-        <item quantity="other">「%2$s」から %1$d 件のクライアントをデタッチします。セッション内のプログラムは実行を続けます。</item>
+        <item quantity="other">「%2$s」から %1$d 件のクライアントをデタッチします。リモートセッション内のプログラムは実行を続けます。</item>
     </plurals>
-    <string name="tmux_kill_confirm_title">tmux セッションを終了しますか？</string>
+    <string name="tmux_kill_confirm_title">リモートセッションを終了しますか？</string>
     <string name="tmux_kill_confirm_message">「%1$s」内のプログラムは強制終了されます。この操作は取り消せません。</string>
     <string name="tmux_plain_shell">通常のシェルを使う</string>
     <string name="tmux_create_open">作成して開く</string>
     <string name="tmux_more_for">「%1$s」の操作</string>
-    <string name="tmux_current_unknown">現在のセッションを確認できませんでした。</string>
-    <string name="tmux_detection_unsupported">このホストは現在の tmux セッションの検出に対応していません。</string>
-    <string name="tmux_owner_unavailable">現在の tmux セッションを検出できませんでした。再接続して再試行してください。</string>
+    <string name="tmux_current_unknown">現在のリモートセッションを確認できませんでした。</string>
+    <string name="tmux_detection_unsupported">このホストは現在のリモートセッションの検出に対応していません。</string>
+    <string name="tmux_owner_unavailable">現在のリモートセッションを検出できませんでした。再接続して再試行してください。</string>
     <string name="tmux_result_unknown">操作が成功したか確認できませんでした。</string>
-    <string name="tmux_session_changed">セッションが変更されました。再試行してください。</string>
-    <string name="tmux_name_exists">同じ名前のセッションが既に存在します。</string>
+    <string name="tmux_session_changed">リモートセッションが変更されました。再試行してください。</string>
+    <string name="tmux_name_exists">同じ名前のリモートセッションが既に存在します。</string>
     <string name="tmux_disconnected">切断されました。</string>
     <string name="session_disconnect">切断</string>
     <string name="session_close_plain_message">接続を閉じると、このターミナル内のプログラムが停止する場合があります。</string>
-    <string name="tmux_close_message">切断するとリモートセッションは維持されます。セッションを終了すると中のプログラムが停止します。</string>
+    <string name="tmux_close_message">切断するとリモートセッションは維持されます。リモートセッションを終了すると中のプログラムが停止します。</string>
     <string name="tmux_close_unknown">リモートセッションを確認できませんでした。接続を閉じると実行中のプログラムが停止する場合があります。</string>
     <plurals name="tmux_close_other_clients">
-        <item quantity="other">セッションを終了すると、他の %1$d 件のクライアントも切断されます。</item>
+        <item quantity="other">リモートセッションを終了すると、他の %1$d 件のクライアントも切断されます。</item>
     </plurals>
     <plurals name="tmux_end_clients">
         <item quantity="other">%1$d 件のクライアントも切断されます。</item>
@@ -674,8 +674,8 @@
     <string name="net_return_after_login">ブラウザで認証を完了してから Moke Terminal に戻ってください。</string>
     <string name="net_logged_in_hint">ホスト編集画面の「ネットワーク」でこのネットワークを選択してください。</string>
     <string name="terminal_keyboard_space_hidden">表示領域が不足しているため、キーボードを非表示にしました。</string>
-    <string name="tmux_name_invalid">ドットやコロンを含まないセッション名を入力してください。</string>
-    <string name="tmux_rename_title">tmux セッションの名前を変更</string>
+    <string name="tmux_name_invalid">ドットやコロンを含まないリモートセッション名を入力してください。</string>
+    <string name="tmux_rename_title">リモートセッションの名前を変更</string>
     <string name="error_unexpected">エラーが発生しました。再試行してください。</string>
     <string name="error_local_file">この端末のファイルを読み書きできませんでした。</string>
     <string name="form_action_failed">操作を完了できませんでした。入力内容は保持されています。再試行してください。</string>

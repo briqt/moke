@@ -22,13 +22,13 @@
     <string name="group_expand">Luaskan grup</string>
     <string name="tmux_title">Sesi jarak jauh di %1$s</string>
     <string name="tmux_open">Sesi jarak jauh di host ini…</string>
-    <string name="tmux_new">Sesi baru</string>
+    <string name="tmux_new">Sesi jarak jauh baru</string>
     <string name="tmux_attach">Buka</string>
     <string name="tmux_return">Kembali</string>
     <string name="tmux_take_over">Ambil alih</string>
     <string name="tmux_rename">Ganti nama</string>
     <string name="tmux_detach">Putuskan semua klien</string>
-    <string name="tmux_kill">Akhiri sesi</string>
+    <string name="tmux_kill">Akhiri sesi jarak jauh</string>
     <plurals name="tmux_windows">
         <item quantity="other">%1$d jendela</item>
     </plurals>
@@ -41,9 +41,9 @@
     <plurals name="tmux_more">
         <item quantity="other">%1$d sesi jarak jauh lainnya</item>
     </plurals>
-    <string name="tmux_empty">Belum ada sesi tmux</string>
-    <string name="tmux_name_hint">Nama sesi</string>
-    <string name="tmux_refresh">Muat ulang sesi tmux</string>
+    <string name="tmux_empty">Belum ada sesi jarak jauh</string>
+    <string name="tmux_name_hint">Nama sesi jarak jauh</string>
+    <string name="tmux_refresh">Muat ulang sesi jarak jauh</string>
     <string name="tmux_retry">Coba lagi</string>
     <string name="tmux_checking">Memeriksa tmux…</string>
     <string name="tmux_not_installed">tmux tidak terpasang di host jarak jauh.</string>
@@ -53,32 +53,32 @@
     <string name="tmux_action_failed">Tindakan tmux gagal.</string>
     <string name="tmux_target">Target: %1$s</string>
     <string name="tmux_via_jump">lewat %1$s</string>
-    <string name="tmux_take_over_confirm_title">Ambil alih sesi tmux?</string>
+    <string name="tmux_take_over_confirm_title">Ambil alih sesi jarak jauh?</string>
     <plurals name="tmux_take_over_confirm_message">
-        <item quantity="other">Ini akan memutuskan %1$d klien dari “%2$s” dan menghubungkan perangkat ini. Program dalam sesi tetap berjalan.</item>
+        <item quantity="other">Ini akan memutuskan %1$d klien dari “%2$s” dan menghubungkan perangkat ini. Program dalam sesi jarak jauh tetap berjalan.</item>
     </plurals>
-    <string name="tmux_detach_confirm_title">Putuskan klien tmux?</string>
+    <string name="tmux_detach_confirm_title">Putuskan semua klien?</string>
     <plurals name="tmux_detach_confirm_message">
-        <item quantity="other">Ini akan memutuskan %1$d klien dari “%2$s”. Program dalam sesi tetap berjalan.</item>
+        <item quantity="other">Ini akan memutuskan %1$d klien dari “%2$s”. Program dalam sesi jarak jauh tetap berjalan.</item>
     </plurals>
-    <string name="tmux_kill_confirm_title">Akhiri sesi tmux?</string>
+    <string name="tmux_kill_confirm_title">Akhiri sesi jarak jauh?</string>
     <string name="tmux_kill_confirm_message">Program di “%1$s” akan dihentikan. Tindakan ini tidak dapat dibatalkan.</string>
     <string name="tmux_plain_shell">Gunakan shell biasa</string>
     <string name="tmux_create_open">Buat dan buka</string>
     <string name="tmux_more_for">Tindakan untuk %1$s</string>
-    <string name="tmux_current_unknown">Tidak dapat memastikan sesi saat ini.</string>
-    <string name="tmux_detection_unsupported">Host ini tidak mendukung deteksi sesi tmux saat ini.</string>
-    <string name="tmux_owner_unavailable">Tidak dapat mendeteksi sesi tmux saat ini. Hubungkan ulang untuk mencoba lagi.</string>
+    <string name="tmux_current_unknown">Tidak dapat memastikan sesi jarak jauh saat ini.</string>
+    <string name="tmux_detection_unsupported">Host ini tidak mendukung deteksi sesi jarak jauh saat ini.</string>
+    <string name="tmux_owner_unavailable">Tidak dapat mendeteksi sesi jarak jauh saat ini. Hubungkan ulang untuk mencoba lagi.</string>
     <string name="tmux_result_unknown">Tidak dapat memastikan apakah tindakan berhasil.</string>
-    <string name="tmux_session_changed">Sesi telah berubah. Coba lagi.</string>
-    <string name="tmux_name_exists">Sesi dengan nama ini sudah ada.</string>
+    <string name="tmux_session_changed">Sesi jarak jauh telah berubah. Coba lagi.</string>
+    <string name="tmux_name_exists">Sesi jarak jauh dengan nama ini sudah ada.</string>
     <string name="tmux_disconnected">Terputus.</string>
     <string name="session_disconnect">Putuskan</string>
     <string name="session_close_plain_message">Menutup koneksi dapat menghentikan program di terminal ini.</string>
-    <string name="tmux_close_message">Memutuskan koneksi tetap menjaga sesi jarak jauh. Mengakhiri sesi menghentikan programnya.</string>
+    <string name="tmux_close_message">Memutuskan koneksi tetap menjaga sesi jarak jauh. Mengakhiri sesi jarak jauh menghentikan programnya.</string>
     <string name="tmux_close_unknown">Tidak dapat memeriksa sesi jarak jauh. Menutup koneksi dapat menghentikan program yang berjalan.</string>
     <plurals name="tmux_close_other_clients">
-        <item quantity="other">Mengakhiri sesi juga memutuskan %1$d klien lain.</item>
+        <item quantity="other">Mengakhiri sesi jarak jauh juga memutuskan %1$d klien lain.</item>
     </plurals>
     <plurals name="tmux_end_clients">
         <item quantity="other">Ini juga memutuskan %1$d klien.</item>
@@ -674,8 +674,8 @@
     <string name="net_return_after_login">Selesaikan otorisasi di browser, lalu kembali ke Moke Terminal.</string>
     <string name="net_logged_in_hint">Pilih jaringan ini di bawah Jaringan saat mengedit host.</string>
     <string name="terminal_keyboard_space_hidden">Ruang tidak cukup. Keyboard disembunyikan.</string>
-    <string name="tmux_name_invalid">Masukkan nama sesi tanpa titik atau titik dua.</string>
-    <string name="tmux_rename_title">Ganti nama sesi tmux</string>
+    <string name="tmux_name_invalid">Masukkan nama sesi jarak jauh tanpa titik atau titik dua.</string>
+    <string name="tmux_rename_title">Ganti nama sesi jarak jauh</string>
     <string name="error_unexpected">Terjadi kesalahan. Coba lagi.</string>
     <string name="error_local_file">Tidak dapat membaca atau menulis file di perangkat ini.</string>
     <string name="form_action_failed">Tidak dapat menyelesaikan tindakan. Input Anda tetap terjaga. Coba lagi.</string>

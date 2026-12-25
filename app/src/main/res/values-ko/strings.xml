@@ -22,13 +22,13 @@
     <string name="group_expand">그룹 펼치기</string>
     <string name="tmux_title">%1$s의 원격 세션</string>
     <string name="tmux_open">이 호스트의 원격 세션…</string>
-    <string name="tmux_new">새 세션</string>
+    <string name="tmux_new">새 원격 세션</string>
     <string name="tmux_attach">열기</string>
     <string name="tmux_return">돌아가기</string>
     <string name="tmux_take_over">인계받기</string>
     <string name="tmux_rename">이름 변경</string>
     <string name="tmux_detach">모든 클라이언트 분리</string>
-    <string name="tmux_kill">세션 종료</string>
+    <string name="tmux_kill">원격 세션 종료</string>
     <plurals name="tmux_windows">
         <item quantity="other">창 %1$d개</item>
     </plurals>
@@ -41,9 +41,9 @@
     <plurals name="tmux_more">
         <item quantity="other">원격 세션 %1$d개 더 있음</item>
     </plurals>
-    <string name="tmux_empty">tmux 세션 없음</string>
-    <string name="tmux_name_hint">세션 이름</string>
-    <string name="tmux_refresh">tmux 세션 새로고침</string>
+    <string name="tmux_empty">원격 세션 없음</string>
+    <string name="tmux_name_hint">원격 세션 이름</string>
+    <string name="tmux_refresh">원격 세션 새로고침</string>
     <string name="tmux_retry">다시 시도</string>
     <string name="tmux_checking">tmux 확인 중…</string>
     <string name="tmux_not_installed">원격 호스트에 tmux가 설치되어 있지 않습니다.</string>
@@ -53,32 +53,32 @@
     <string name="tmux_action_failed">tmux 작업에 실패했습니다.</string>
     <string name="tmux_target">대상: %1$s</string>
     <string name="tmux_via_jump">%1$s 경유</string>
-    <string name="tmux_take_over_confirm_title">tmux 세션을 인계받으시겠습니까?</string>
+    <string name="tmux_take_over_confirm_title">원격 세션을 인계받으시겠습니까?</string>
     <plurals name="tmux_take_over_confirm_message">
-        <item quantity="other">“%2$s” 세션에서 클라이언트 %1$d개를 분리하고 이 기기를 연결합니다. 세션의 프로그램은 계속 실행됩니다.</item>
+        <item quantity="other">“%2$s” 세션에서 클라이언트 %1$d개를 분리하고 이 기기를 연결합니다. 원격 세션의 프로그램은 계속 실행됩니다.</item>
     </plurals>
-    <string name="tmux_detach_confirm_title">tmux 클라이언트를 분리하시겠습니까?</string>
+    <string name="tmux_detach_confirm_title">모든 클라이언트를 분리하시겠습니까?</string>
     <plurals name="tmux_detach_confirm_message">
-        <item quantity="other">“%2$s” 세션에서 클라이언트 %1$d개를 분리합니다. 세션의 프로그램은 계속 실행됩니다.</item>
+        <item quantity="other">“%2$s” 세션에서 클라이언트 %1$d개를 분리합니다. 원격 세션의 프로그램은 계속 실행됩니다.</item>
     </plurals>
-    <string name="tmux_kill_confirm_title">tmux 세션을 종료하시겠습니까?</string>
+    <string name="tmux_kill_confirm_title">원격 세션을 종료하시겠습니까?</string>
     <string name="tmux_kill_confirm_message">“%1$s” 세션의 프로그램이 모두 종료됩니다. 이 작업은 되돌릴 수 없습니다.</string>
     <string name="tmux_plain_shell">일반 셸 사용</string>
     <string name="tmux_create_open">만들고 열기</string>
     <string name="tmux_more_for">“%1$s” 작업</string>
-    <string name="tmux_current_unknown">현재 세션을 확인할 수 없습니다.</string>
-    <string name="tmux_detection_unsupported">이 호스트는 현재 tmux 세션 감지를 지원하지 않습니다.</string>
-    <string name="tmux_owner_unavailable">현재 tmux 세션을 감지할 수 없습니다. 다시 연결한 뒤 시도하십시오.</string>
+    <string name="tmux_current_unknown">현재 원격 세션을 확인할 수 없습니다.</string>
+    <string name="tmux_detection_unsupported">이 호스트는 현재 원격 세션 감지를 지원하지 않습니다.</string>
+    <string name="tmux_owner_unavailable">현재 원격 세션을 감지할 수 없습니다. 다시 연결한 뒤 시도하십시오.</string>
     <string name="tmux_result_unknown">작업 성공 여부를 확인할 수 없습니다.</string>
-    <string name="tmux_session_changed">세션이 변경되었습니다. 다시 시도하십시오.</string>
-    <string name="tmux_name_exists">같은 이름의 세션이 이미 있습니다.</string>
+    <string name="tmux_session_changed">원격 세션이 변경되었습니다. 다시 시도하십시오.</string>
+    <string name="tmux_name_exists">같은 이름의 원격 세션이 이미 있습니다.</string>
     <string name="tmux_disconnected">연결이 끊어졌습니다.</string>
     <string name="session_disconnect">연결 끊기</string>
     <string name="session_close_plain_message">연결을 닫으면 이 터미널의 프로그램이 중지될 수 있습니다.</string>
-    <string name="tmux_close_message">연결을 끊어도 원격 세션은 유지됩니다. 세션을 종료하면 실행 중인 프로그램이 중지됩니다.</string>
+    <string name="tmux_close_message">연결을 끊어도 원격 세션은 유지됩니다. 원격 세션을 종료하면 실행 중인 프로그램이 중지됩니다.</string>
     <string name="tmux_close_unknown">원격 세션을 확인할 수 없습니다. 연결을 닫으면 실행 중인 프로그램이 중지될 수 있습니다.</string>
     <plurals name="tmux_close_other_clients">
-        <item quantity="other">세션을 종료하면 다른 클라이언트 %1$d개의 연결도 끊어집니다.</item>
+        <item quantity="other">원격 세션을 종료하면 다른 클라이언트 %1$d개의 연결도 끊어집니다.</item>
     </plurals>
     <plurals name="tmux_end_clients">
         <item quantity="other">클라이언트 %1$d개의 연결도 끊어집니다.</item>
@@ -674,8 +674,8 @@
     <string name="net_return_after_login">브라우저에서 인증을 완료한 뒤 Moke Terminal로 돌아오십시오.</string>
     <string name="net_logged_in_hint">호스트 편집 화면의 네트워크 항목에서 이 네트워크를 선택하십시오.</string>
     <string name="terminal_keyboard_space_hidden">공간이 부족하여 키보드를 숨겼습니다.</string>
-    <string name="tmux_name_invalid">마침표나 콜론이 없는 세션 이름을 입력하십시오.</string>
-    <string name="tmux_rename_title">tmux 세션 이름 변경</string>
+    <string name="tmux_name_invalid">마침표나 콜론이 없는 원격 세션 이름을 입력하십시오.</string>
+    <string name="tmux_rename_title">원격 세션 이름 변경</string>
     <string name="error_unexpected">문제가 발생했습니다. 다시 시도하십시오.</string>
     <string name="error_local_file">이 기기의 파일을 읽거나 쓸 수 없습니다.</string>
     <string name="form_action_failed">작업을 완료할 수 없습니다. 입력한 내용은 유지되었습니다. 다시 시도하십시오.</string>

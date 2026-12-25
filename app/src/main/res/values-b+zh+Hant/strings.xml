@@ -22,13 +22,13 @@
     <string name="group_expand">展開群組</string>
     <string name="tmux_title">%1$s 上的遠端工作階段</string>
     <string name="tmux_open">此主機的遠端工作階段…</string>
-    <string name="tmux_new">新增工作階段</string>
+    <string name="tmux_new">新增遠端工作階段</string>
     <string name="tmux_attach">開啟</string>
     <string name="tmux_return">返回</string>
     <string name="tmux_take_over">接管</string>
     <string name="tmux_rename">重新命名</string>
     <string name="tmux_detach">中斷所有用戶端</string>
-    <string name="tmux_kill">結束工作階段</string>
+    <string name="tmux_kill">結束遠端工作階段</string>
     <plurals name="tmux_windows">
         <item quantity="other">%1$d 個視窗</item>
     </plurals>
@@ -41,9 +41,9 @@
     <plurals name="tmux_more">
         <item quantity="other">另有 %1$d 個遠端工作階段</item>
     </plurals>
-    <string name="tmux_empty">尚無 tmux 工作階段</string>
-    <string name="tmux_name_hint">工作階段名稱</string>
-    <string name="tmux_refresh">重新整理 tmux 工作階段</string>
+    <string name="tmux_empty">尚無遠端工作階段</string>
+    <string name="tmux_name_hint">遠端工作階段名稱</string>
+    <string name="tmux_refresh">重新整理遠端工作階段</string>
     <string name="tmux_retry">重試</string>
     <string name="tmux_checking">正在檢查 tmux…</string>
     <string name="tmux_not_installed">遠端主機未安裝 tmux。</string>
@@ -53,32 +53,32 @@
     <string name="tmux_action_failed">tmux 操作失敗。</string>
     <string name="tmux_target">目標：%1$s</string>
     <string name="tmux_via_jump">透過 %1$s</string>
-    <string name="tmux_take_over_confirm_title">要接管 tmux 工作階段嗎？</string>
+    <string name="tmux_take_over_confirm_title">要接管遠端工作階段嗎？</string>
     <plurals name="tmux_take_over_confirm_message">
-        <item quantity="other">這會中斷「%2$s」上的 %1$d 個用戶端，並改由本機連線。工作階段中的程式會繼續執行。</item>
+        <item quantity="other">這會中斷「%2$s」上的 %1$d 個用戶端，並改由本機連線。遠端工作階段中的程式會繼續執行。</item>
     </plurals>
-    <string name="tmux_detach_confirm_title">要中斷 tmux 用戶端嗎？</string>
+    <string name="tmux_detach_confirm_title">要中斷所有用戶端嗎？</string>
     <plurals name="tmux_detach_confirm_message">
-        <item quantity="other">這會中斷「%2$s」上的 %1$d 個用戶端。工作階段中的程式會繼續執行。</item>
+        <item quantity="other">這會中斷「%2$s」上的 %1$d 個用戶端。遠端工作階段中的程式會繼續執行。</item>
     </plurals>
-    <string name="tmux_kill_confirm_title">要結束 tmux 工作階段嗎？</string>
+    <string name="tmux_kill_confirm_title">要結束遠端工作階段嗎？</string>
     <string name="tmux_kill_confirm_message">「%1$s」中的程式將會終止。此操作無法復原。</string>
     <string name="tmux_plain_shell">使用一般 shell</string>
     <string name="tmux_create_open">建立並開啟</string>
     <string name="tmux_more_for">「%1$s」的操作</string>
-    <string name="tmux_current_unknown">無法確認目前的工作階段。</string>
-    <string name="tmux_detection_unsupported">此主機不支援偵測目前的 tmux 工作階段。</string>
-    <string name="tmux_owner_unavailable">無法偵測目前的 tmux 工作階段。重新連線後再試。</string>
+    <string name="tmux_current_unknown">無法確認目前的遠端工作階段。</string>
+    <string name="tmux_detection_unsupported">此主機不支援偵測目前的遠端工作階段。</string>
+    <string name="tmux_owner_unavailable">無法偵測目前的遠端工作階段。重新連線後再試。</string>
     <string name="tmux_result_unknown">無法確認操作是否成功。</string>
-    <string name="tmux_session_changed">工作階段已變更。再試一次。</string>
-    <string name="tmux_name_exists">已有相同名稱的工作階段。</string>
+    <string name="tmux_session_changed">遠端工作階段已變更。再試一次。</string>
+    <string name="tmux_name_exists">已有相同名稱的遠端工作階段。</string>
     <string name="tmux_disconnected">已中斷連線。</string>
     <string name="session_disconnect">中斷連線</string>
     <string name="session_close_plain_message">關閉連線可能會停止此終端機中的程式。</string>
-    <string name="tmux_close_message">中斷連線會保留遠端工作階段。結束工作階段會停止其中的程式。</string>
+    <string name="tmux_close_message">中斷連線會保留遠端工作階段。結束遠端工作階段會停止其中的程式。</string>
     <string name="tmux_close_unknown">無法檢查遠端工作階段。關閉連線可能會停止在其中執行的程式。</string>
     <plurals name="tmux_close_other_clients">
-        <item quantity="other">結束工作階段也會中斷其他 %1$d 個用戶端的連線。</item>
+        <item quantity="other">結束遠端工作階段也會中斷其他 %1$d 個用戶端的連線。</item>
     </plurals>
     <plurals name="tmux_end_clients">
         <item quantity="other">這也會中斷 %1$d 個用戶端的連線。</item>
@@ -674,8 +674,8 @@
     <string name="net_return_after_login">在瀏覽器完成授權後，返回 Moke Terminal。</string>
     <string name="net_logged_in_hint">在編輯主機時的「網路」欄位中選取此網路。</string>
     <string name="terminal_keyboard_space_hidden">空間不足，已隱藏鍵盤。</string>
-    <string name="tmux_name_invalid">輸入不含點或冒號的工作階段名稱。</string>
-    <string name="tmux_rename_title">重新命名 tmux 工作階段</string>
+    <string name="tmux_name_invalid">輸入不含點或冒號的遠端工作階段名稱。</string>
+    <string name="tmux_rename_title">重新命名遠端工作階段</string>
     <string name="error_unexpected">發生錯誤。再試一次。</string>
     <string name="error_local_file">無法讀取或寫入本機檔案。</string>
     <string name="form_action_failed">無法完成操作。輸入的內容已保留，再試一次。</string>
