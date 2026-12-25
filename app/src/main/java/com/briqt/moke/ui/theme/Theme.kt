@@ -69,12 +69,16 @@ data class MokeExtraColors(
     val ground: Color,
     /** Under a row that lies on the page. */
     val row: Color,
+    /** Under a field there, which has to be seen as a place to fill. */
+    val field: Color,
 )
 
 /** On a dark page a row is only just lighter than what it lies on, or a list becomes a stack of grey blocks. */
 private fun extras(dark: Boolean, scheme: ColorScheme) =
-    if (dark) MokeExtraColors(InkSeal, SealFill, OnSealFill, InkOk, ground = scheme.surface, row = scheme.onSurface.copy(alpha = .045f))
-    else MokeExtraColors(PaperSeal, SealFill, OnSealFill, PaperOk, ground = scheme.background, row = scheme.surfaceContainerLow)
+    if (dark) MokeExtraColors(InkSeal, SealFill, OnSealFill, InkOk, ground = scheme.surface,
+        row = scheme.onSurface.copy(alpha = .045f), field = scheme.onSurface.copy(alpha = .07f))
+    else MokeExtraColors(PaperSeal, SealFill, OnSealFill, PaperOk, ground = scheme.background,
+        row = scheme.surfaceContainerLow, field = scheme.surfaceContainerLow)
 
 private val LocalMokeColors = staticCompositionLocalOf { extras(true, scheme(Tone.INK.dark, true)) }
 
@@ -117,18 +121,18 @@ private val MokeTypography: Typography = Typography().let { t ->
 /** Whether what is shown lies on a dialog or a sheet, where a field needs a ground of its own to be seen. */
 val LocalRaised = staticCompositionLocalOf { false }
 
-/** Under a row of a group, a field and what else can be picked. On a dialog or a sheet it is worked out from that. */
-val MaterialTheme.rowGround: Color
-    @Composable get() = if (LocalRaised.current) colorScheme.onSurface.copy(alpha = .06f) else extra.row
+/** Under a field and what else can be picked. On a dialog or a sheet it is worked out from that. */
+val MaterialTheme.fieldGround: Color
+    @Composable get() = if (LocalRaised.current) colorScheme.onSurface.copy(alpha = .06f) else extra.field
 
 /** The same, for the one that is picked. */
 val MaterialTheme.pickedGround: Color
     @Composable get() = if (LocalRaised.current) colorScheme.onSurface.copy(alpha = .16f) else colorScheme.secondaryContainer
 
-/** 输入框：填充、不描边，和列表行一个样；光标与选区手柄为朱砂印色。 */
+/** 输入框：填充、不描边，比列表行亮一档；光标与选区手柄为朱砂印色。 */
 @Composable
 fun mokeTextFieldColors(): TextFieldColors {
-    val ground = MaterialTheme.rowGround
+    val ground = MaterialTheme.fieldGround
     return TextFieldDefaults.colors(
         focusedContainerColor = ground,
         unfocusedContainerColor = ground,

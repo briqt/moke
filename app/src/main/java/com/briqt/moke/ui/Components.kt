@@ -97,8 +97,8 @@ import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.extra
 import com.briqt.moke.ui.theme.mokeMenuBorder
 import com.briqt.moke.ui.theme.mokeSwitchColors
+import com.briqt.moke.ui.theme.fieldGround
 import com.briqt.moke.ui.theme.pickedGround
-import com.briqt.moke.ui.theme.rowGround
 import kotlinx.coroutines.delay
 
 /** 徽标 / 能力标签规格：文案 + 强调色（背景取该色的淡版）。 */
@@ -212,7 +212,7 @@ internal fun <T : Any> androidx.compose.foundation.lazy.LazyListScope.segments(i
 internal fun Modifier.segment(current: Boolean = false): Modifier {
     val shape = LocalSegment.current
     val ground = shape != null && !current && !LocalRaised.current
-    return clip(shape ?: MokeShapes.card).then(if (ground) Modifier.background(MaterialTheme.rowGround) else Modifier).current(current)
+    return clip(shape ?: MokeShapes.card).then(if (ground) Modifier.background(MaterialTheme.extra.row) else Modifier).current(current)
 }
 
 /** The ground of a row that is shown in the middle, or was picked: filled, with a short bar at its start. */
@@ -458,7 +458,7 @@ fun MokeSegmentedChoices(
             Box(
                 Modifier.weight(1f).fillMaxHeight()
                     .clip(RoundedCornerShape(start, end, end, start))
-                    .background(if (chosen) MaterialTheme.pickedGround else MaterialTheme.rowGround)
+                    .background(if (chosen) MaterialTheme.pickedGround else MaterialTheme.fieldGround)
                     .selectable(chosen, enabled, androidx.compose.ui.semantics.Role.RadioButton) { onSelect(index) }
                     .heightIn(min = 40.dp).padding(horizontal = 6.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
