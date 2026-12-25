@@ -10,11 +10,11 @@
     <string name="ssh_import_none">가져올 호스트를 찾을 수 없습니다.</string>
     <string name="ssh_import_unreadable">%1$s 파일을 읽을 수 없습니다.</string>
     <string name="ssh_import_add_files">파일 추가</string>
-    <string name="ssh_import_action">%1$d개 가져오기</string>
+    <string name="ssh_import_action">%1$d대 가져오기</string>
     <string name="ssh_import_save_new">새 호스트로 저장</string>
     <string name="ssh_import_update">업데이트</string>
     <string name="ssh_import_via">%1$s 경유</string>
-    <string name="ssh_import_imported">가져옴</string>
+    <string name="ssh_import_imported">이미 가져옴</string>
     <string name="ssh_import_same">저장된 “%1$s”와(과) 같음</string>
     <string name="ssh_import_changed">“%1$s” 업데이트: %2$s</string>
     <string name="ssh_import_changed_here">이 호스트는 앱에서도 변경되었습니다.</string>
@@ -40,33 +40,33 @@
     <string name="ssh_import_keys_title">개인 키 선택</string>
     <string name="ssh_import_key_none">선택 안 됨</string>
     <plurals name="ssh_import_found">
-        <item quantity="other">%1$s에서 호스트 %2$d개를 읽었습니다.</item>
+        <item quantity="other">%1$s에서 호스트 %2$d대를 읽었습니다.</item>
     </plurals>
     <plurals name="ssh_import_found_pasted">
-        <item quantity="other">붙여넣은 내용에서 호스트 %1$d개를 읽었습니다.</item>
+        <item quantity="other">붙여넣은 내용에서 호스트 %1$d대를 읽었습니다.</item>
     </plurals>
     <plurals name="ssh_import_found_all">
-        <item quantity="other">호스트 %1$d개를 읽었습니다.</item>
+        <item quantity="other">호스트 %1$d대를 읽었습니다.</item>
     </plurals>
     <plurals name="ssh_import_code_hosts">
-        <item quantity="other">코드 호스팅 호스트 %1$d개를 숨겼습니다.</item>
+        <item quantity="other">코드 호스팅 호스트 %1$d대를 숨겼습니다.</item>
     </plurals>
     <plurals name="ssh_import_missing">
         <item quantity="other">참조된 파일 %1$d건을 읽지 않았습니다.</item>
     </plurals>
     <plurals name="ssh_import_jump_chain">
-        <item quantity="other">점프 호스트 %1$d개를 거치므로 가져올 수 없음</item>
+        <item quantity="other">점프 호스트 %1$d대를 거치므로 가져올 수 없음</item>
     </plurals>
     <plurals name="ssh_import_username_ask_many">
-        <item quantity="other">%1$s 등 호스트 %2$d개에 사용자 이름이 지정되지 않았습니다. 이 이름으로 로그인합니다.</item>
+        <item quantity="other">%1$s 등 호스트 %2$d대에 사용자 이름이 지정되지 않았습니다. 이 이름으로 로그인합니다.</item>
     </plurals>
     <plurals name="ssh_import_username_used_by">
-        <item quantity="other">호스트 %1$d개에 사용자 이름이 지정되지 않아 %2$s을(를) 사용합니다.</item>
+        <item quantity="other">호스트 %1$d대에 사용자 이름이 지정되지 않아 %2$s을(를) 사용합니다.</item>
     </plurals>
     <plurals name="ssh_import_key_used">
-        <item quantity="other">호스트 %1$d개가 개인 키 %2$s을(를) 사용합니다. 가져온 후 키를 선택하십시오.</item>
+        <item quantity="other">호스트 %1$d대가 개인 키 %2$s을(를) 사용합니다. 가져온 후 키를 선택하십시오.</item>
     </plurals>
     <plurals name="ssh_import_keys_hint">
-        <item quantity="other">호스트 %1$d개를 가져왔습니다. 설정에 있는 개인 키마다 키를 선택하십시오.</item>
+        <item quantity="other">호스트 %1$d대를 가져왔습니다. 설정에 있는 개인 키마다 키를 선택하십시오.</item>
     </plurals>
 </resources>

@@ -34,7 +34,7 @@
     <string name="ssh_import_username_field">Nama pengguna</string>
     <string name="ssh_import_username_ask">%1$s tidak memiliki nama pengguna. Nama ini akan dipakai untuk masuk.</string>
     <string name="ssh_import_username_used">%1$s tidak memiliki nama pengguna. Memakai %2$s.</string>
-    <string name="ssh_import_unused">Pengaturan yang tidak dipakai: %1$s.</string>
+    <string name="ssh_import_unused">Setelan yang tidak dipakai: %1$s.</string>
     <string name="ssh_import_skipped">Baris yang tidak dikenali dan dilewati: %1$s.</string>
     <string name="ssh_import_outdated">Host tersimpan telah berubah. Daftar sudah diperbarui, periksa sebelum mengimpor.</string>
     <string name="ssh_import_keys_title">Pilih kunci privat</string>

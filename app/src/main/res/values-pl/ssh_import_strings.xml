@@ -26,7 +26,7 @@
     <string name="ssh_import_username">użytkownik</string>
     <string name="ssh_import_route">trasa</string>
     <string name="ssh_import_setting">Używa %1$s, nie można zaimportować</string>
-    <string name="ssh_import_line">Nieprawidłowe %2$s w wierszu %1$d, nie można zaimportować</string>
+    <string name="ssh_import_line">Nieprawidłowa wartość %2$s w wierszu %1$d, nie można zaimportować</string>
     <string name="ssh_import_jump_loop">Hosty przesiadkowe wskazują na siebie nawzajem, nie można zaimportować</string>
     <string name="ssh_import_refused">Konfiguracja odrzuca to połączenie (%1$s), nie można zaimportować</string>
     <string name="ssh_import_jump_problem">Nie można zaimportować hosta przesiadkowego %1$s</string>
@@ -35,7 +35,7 @@
     <string name="ssh_import_username_ask">Nie podano użytkownika dla %1$s. Do logowania posłuży ten.</string>
     <string name="ssh_import_username_used">Nie podano użytkownika dla %1$s. Używany jest %2$s.</string>
     <string name="ssh_import_unused">Nieużywane ustawienia: %1$s.</string>
-    <string name="ssh_import_skipped">Nierozpoznane i pominięte wiersze: %1$s.</string>
+    <string name="ssh_import_skipped">Pominięto nierozpoznaną zawartość (wiersz %1$s).</string>
     <string name="ssh_import_outdated">Zapisane hosty uległy zmianie. Lista została zaktualizowana, sprawdź ją przed importem.</string>
     <string name="ssh_import_keys_title">Wybierz klucze prywatne</string>
     <string name="ssh_import_key_none">Nie wybrano</string>

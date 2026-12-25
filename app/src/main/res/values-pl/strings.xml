@@ -105,7 +105,7 @@
         <item quantity="other">Rozłączy to też %1$d klienta.</item>
     </plurals>
     <string name="tmux_remote_ended">Zdalna sesja zakończona</string>
-    <string name="tmux_target_changed">Cel połączenia się zmienił. Wybierz sesję ponownie.</string>
+    <string name="tmux_target_changed">Cel połączenia się zmienił. Wybierz zdalną sesję ponownie.</string>
     <string name="tmux_select_session">Wybierz zdalną sesję</string>
     <string name="tmux_left">Opuszczono tmux. Odśwież, aby sprawdzić zdalną sesję.</string>
     <string name="host_edit">Edytuj</string>

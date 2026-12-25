@@ -91,7 +91,7 @@
         <item quantity="other">Bu işlem %1$d istemcinin bağlantısını da keser.</item>
     </plurals>
     <string name="tmux_remote_ended">Uzak oturum sona erdi</string>
-    <string name="tmux_target_changed">Bağlantı hedefi değişti. Oturumu yeniden seçin.</string>
+    <string name="tmux_target_changed">Bağlantı hedefi değişti. Uzak oturumu yeniden seçin.</string>
     <string name="tmux_select_session">Uzak oturum seç</string>
     <string name="tmux_left">tmux\'tan çıkıldı. Uzak oturumu kontrol etmek için yenileyin.</string>
     <string name="host_edit">Düzenle</string>

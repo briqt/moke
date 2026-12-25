@@ -98,7 +98,7 @@
         <item quantity="other">También desconectará %1$d clientes.</item>
     </plurals>
     <string name="tmux_remote_ended">Sesión remota finalizada</string>
-    <string name="tmux_target_changed">El destino de conexión cambió. Vuelve a seleccionar una sesión.</string>
+    <string name="tmux_target_changed">El destino de conexión cambió. Vuelve a seleccionar una sesión remota.</string>
     <string name="tmux_select_session">Seleccionar sesión remota</string>
     <string name="tmux_left">Saliste de tmux. Actualiza para comprobar la sesión remota.</string>
     <string name="host_edit">Editar</string>
@@ -495,7 +495,7 @@
     <string name="alert_channel_name">Alertas del terminal</string>
     <string name="menu_terminal_alerts">Notificaciones de aviso</string>
     <string name="menu_terminal_alerts_desc">Avisa si un programa remoto requiere atención, suena o notifica, salvo en la sesión abierta.</string>
-    <string name="alerts_not_received">¿No recibe avisos?</string>
+    <string name="alerts_not_received">¿No recibes avisos?</string>
     <string name="alerts_offer_title">Recibir avisos en segundo plano</string>
     <string name="alerts_offer_body">Una notificación avisa cuando un programa remoto requiere atención.</string>
     <string name="action_not_again">No volver a mostrar</string>

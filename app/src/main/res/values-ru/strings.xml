@@ -105,7 +105,7 @@
         <item quantity="other">Также отключит %1$d клиента.</item>
     </plurals>
     <string name="tmux_remote_ended">Удалённая сессия завершена</string>
-    <string name="tmux_target_changed">Цель подключения изменилась. Выберите сессию заново.</string>
+    <string name="tmux_target_changed">Цель подключения изменилась. Выберите удалённую сессию заново.</string>
     <string name="tmux_select_session">Выбрать удалённую сессию</string>
     <string name="tmux_left">Выход из tmux выполнен. Обновите, чтобы проверить удалённую сессию.</string>
     <string name="host_edit">Изменить</string>

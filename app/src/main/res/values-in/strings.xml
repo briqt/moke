@@ -84,7 +84,7 @@
         <item quantity="other">Ini juga memutuskan %1$d klien.</item>
     </plurals>
     <string name="tmux_remote_ended">Sesi jarak jauh berakhir</string>
-    <string name="tmux_target_changed">Target koneksi berubah. Pilih sesi lagi.</string>
+    <string name="tmux_target_changed">Target koneksi berubah. Pilih sesi jarak jauh lagi.</string>
     <string name="tmux_select_session">Pilih sesi jarak jauh</string>
     <string name="tmux_left">Keluar dari tmux. Muat ulang untuk memeriksa sesi jarak jauh.</string>
     <string name="host_edit">Edit</string>
@@ -384,7 +384,7 @@
     <string name="menu_ongoing_notification">Notifikasi persisten</string>
     <string name="section_ui">Antarmuka</string>
     <string name="menu_tmux_scroll_setup">Gulir tmux</string>
-    <string name="menu_tmux_scroll_setup_desc">Usap untuk gulir riwayat tmux. Aktifkan mode mouse, juga di terminal lain.</string>
+    <string name="menu_tmux_scroll_setup_desc">Menggulir riwayat tmux saat diusap. Mengaktifkan mode mouse; juga berlaku di terminal lain.</string>
     <string name="menu_keep_screen_on">Layar tetap menyala</string>
     <string name="update_found">Versi baru %1$s tersedia</string>
     <string name="host_persistence">Multipleksing terminal</string>

@@ -10,15 +10,15 @@
     <string name="ssh_import_none">インポートできるホストが見つかりません。</string>
     <string name="ssh_import_unreadable">%1$s を読み取れません。</string>
     <string name="ssh_import_add_files">ファイルを追加</string>
-    <string name="ssh_import_action">%1$d 件をインポート</string>
+    <string name="ssh_import_action">%1$d 台をインポート</string>
     <string name="ssh_import_save_new">新しいホストとして保存</string>
     <string name="ssh_import_update">更新</string>
     <string name="ssh_import_via">%1$s 経由</string>
     <string name="ssh_import_imported">インポート済み</string>
     <string name="ssh_import_same">保存済みの「%1$s」と同じ</string>
-    <string name="ssh_import_changed">「%1$s」を更新：%2$s</string>
+    <string name="ssh_import_changed">「%1$s」を更新: %2$s</string>
     <string name="ssh_import_changed_here">このホストはアプリでも変更されています。</string>
-    <string name="ssh_import_same_name">「%1$s」と同名で、%2$sが異なります：%3$s</string>
+    <string name="ssh_import_same_name">「%1$s」と同名で、%2$sが異なります: %3$s</string>
     <string name="ssh_import_jump_same_name">踏み台ホストが「%1$s」と同名で、%2$sが異なります</string>
     <string name="ssh_import_direct">直接接続</string>
     <string name="ssh_import_address">アドレス</string>
@@ -34,22 +34,22 @@
     <string name="ssh_import_username_field">ユーザー名</string>
     <string name="ssh_import_username_ask">%1$s にユーザー名が指定されていません。このユーザー名でログインします。</string>
     <string name="ssh_import_username_used">%1$s にユーザー名が指定されていません。%2$s を使用します。</string>
-    <string name="ssh_import_unused">使用しない設定：%1$s。</string>
-    <string name="ssh_import_skipped">認識できずスキップした行：%1$s。</string>
+    <string name="ssh_import_unused">使用しない設定: %1$s。</string>
+    <string name="ssh_import_skipped">認識できずスキップした行: %1$s。</string>
     <string name="ssh_import_outdated">保存済みのホストが変更されました。一覧を更新したので、確認してからインポートしてください。</string>
     <string name="ssh_import_keys_title">秘密鍵を選択</string>
     <string name="ssh_import_key_none">未選択</string>
     <plurals name="ssh_import_found">
-        <item quantity="other">%1$s から %2$d 件のホストを読み込みました。</item>
+        <item quantity="other">%1$s から %2$d 台のホストを読み込みました。</item>
     </plurals>
     <plurals name="ssh_import_found_pasted">
-        <item quantity="other">貼り付けた内容から %1$d 件のホストを読み込みました。</item>
+        <item quantity="other">貼り付けた内容から %1$d 台のホストを読み込みました。</item>
     </plurals>
     <plurals name="ssh_import_found_all">
-        <item quantity="other">%1$d 件のホストを読み込みました。</item>
+        <item quantity="other">%1$d 台のホストを読み込みました。</item>
     </plurals>
     <plurals name="ssh_import_code_hosts">
-        <item quantity="other">コードホスティングのホスト %1$d 件を非表示にしました。</item>
+        <item quantity="other">コードホスティングのホスト %1$d 台を非表示にしました。</item>
     </plurals>
     <plurals name="ssh_import_missing">
         <item quantity="other">参照先のファイルのうち %1$d 件は読み込まれていません。</item>
@@ -58,15 +58,15 @@
         <item quantity="other">踏み台ホストを %1$d 台経由するためインポートできません</item>
     </plurals>
     <plurals name="ssh_import_username_ask_many">
-        <item quantity="other">%1$s など %2$d 件のホストにユーザー名が指定されていません。このユーザー名でログインします。</item>
+        <item quantity="other">%1$s など %2$d 台のホストにユーザー名が指定されていません。このユーザー名でログインします。</item>
     </plurals>
     <plurals name="ssh_import_username_used_by">
-        <item quantity="other">%1$d 件のホストにユーザー名が指定されていません。%2$s を使用します。</item>
+        <item quantity="other">%1$d 台のホストにユーザー名が指定されていません。%2$s を使用します。</item>
     </plurals>
     <plurals name="ssh_import_key_used">
-        <item quantity="other">%1$d 件のホストが秘密鍵 %2$s を使用します。インポート後に鍵を選択してください。</item>
+        <item quantity="other">%1$d 台のホストが秘密鍵 %2$s を使用します。インポート後に鍵を選択してください。</item>
     </plurals>
     <plurals name="ssh_import_keys_hint">
-        <item quantity="other">%1$d 件のホストをインポートしました。設定内の秘密鍵ごとに鍵を選択してください。</item>
+        <item quantity="other">%1$d 台のホストをインポートしました。設定内の秘密鍵ごとに鍵を選択してください。</item>
     </plurals>
 </resources>

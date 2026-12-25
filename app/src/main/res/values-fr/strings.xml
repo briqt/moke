@@ -59,19 +59,19 @@
     <string name="tmux_action_failed">Échec de l’action tmux.</string>
     <string name="tmux_target">Cible : %1$s</string>
     <string name="tmux_via_jump">via %1$s</string>
-    <string name="tmux_take_over_confirm_title">Prendre la main sur la session distante ?</string>
+    <string name="tmux_take_over_confirm_title">Prendre la main sur la session distante ?</string>
     <plurals name="tmux_take_over_confirm_message">
         <item quantity="one">Cela détache %1$d client de « %2$s » et attache cet appareil. Les programmes de la session distante continuent de s’exécuter.</item>
         <item quantity="many">Cela détache %1$d clients de « %2$s » et attache cet appareil. Les programmes de la session distante continuent de s’exécuter.</item>
         <item quantity="other">Cela détache %1$d clients de « %2$s » et attache cet appareil. Les programmes de la session distante continuent de s’exécuter.</item>
     </plurals>
-    <string name="tmux_detach_confirm_title">Détacher tous les clients ?</string>
+    <string name="tmux_detach_confirm_title">Détacher tous les clients ?</string>
     <plurals name="tmux_detach_confirm_message">
         <item quantity="one">Cela détache %1$d client de « %2$s ». Les programmes de la session distante continuent de s’exécuter.</item>
         <item quantity="many">Cela détache %1$d clients de « %2$s ». Les programmes de la session distante continuent de s’exécuter.</item>
         <item quantity="other">Cela détache %1$d clients de « %2$s ». Les programmes de la session distante continuent de s’exécuter.</item>
     </plurals>
-    <string name="tmux_kill_confirm_title">Terminer la session distante ?</string>
+    <string name="tmux_kill_confirm_title">Terminer la session distante ?</string>
     <string name="tmux_kill_confirm_message">Les programmes dans « %1$s » seront arrêtés. Cette action est irréversible.</string>
     <string name="tmux_plain_shell">Utiliser un shell simple</string>
     <string name="tmux_create_open">Créer et ouvrir</string>
@@ -98,7 +98,7 @@
         <item quantity="other">Cela déconnecte aussi %1$d clients.</item>
     </plurals>
     <string name="tmux_remote_ended">Session distante terminée</string>
-    <string name="tmux_target_changed">La cible de connexion a changé. Sélectionnez à nouveau une session.</string>
+    <string name="tmux_target_changed">La cible de connexion a changé. Sélectionnez à nouveau une session distante.</string>
     <string name="tmux_select_session">Sélectionner une session distante</string>
     <string name="tmux_left">Vous avez quitté tmux. Actualisez pour vérifier la session distante.</string>
     <string name="host_edit">Modifier</string>
@@ -111,7 +111,7 @@
     <string name="session_ended_short">Terminée</string>
     <string name="session_disconnected_short">Déconnectée</string>
     <string name="session_bell">Sonnerie</string>
-    <string name="session_waits_permission">En attente d\'autorisation</string>
+    <string name="session_waits_permission">En attente d’autorisation</string>
     <string name="session_waits_answer">En attente de réponse</string>
     <string name="session_waits_login">En attente de connexion au compte</string>
     <string name="session_done">Terminé</string>
@@ -357,7 +357,7 @@
     <string name="hostkey_confirm_title">Faire confiance à cet hôte ?</string>
     <string name="hostkey_confirm_trust">Approuver</string>
     <string name="menu_auto_trust_hostkey">Approuver automatiquement les nouveaux hôtes</string>
-    <string name="menu_auto_trust_hostkey_desc">Ne demande pas l’empreinte la 1re fois : un serveur usurpé passe alors inaperçu.</string>
+    <string name="menu_auto_trust_hostkey_desc">Ne demande pas l’empreinte la 1re fois : un serveur usurpé passe alors inaperçu.</string>
     <string name="hostkey_clear">Effacer l’empreinte enregistrée</string>
     <string name="hostkey_clear_hint">Enregistrée : %1$s</string>
     <string name="hostkey_clear_confirm">Effacer l’empreinte enregistrée pour %1$s ? La prochaine connexion le traitera comme un nouvel hôte.</string>
@@ -398,7 +398,7 @@
     <string name="menu_ongoing_notification">Notification permanente</string>
     <string name="section_ui">Interface</string>
     <string name="menu_tmux_scroll_setup">Défilement tmux</string>
-    <string name="menu_tmux_scroll_setup_desc">Défile l’historique tmux au geste. Souris active dans d’autres terminaux.</string>
+    <string name="menu_tmux_scroll_setup_desc">Défile l’historique tmux au geste. Active le mode souris, y compris dans d’autres terminaux.</string>
     <string name="menu_keep_screen_on">Garder l’écran allumé</string>
     <string name="update_found">Nouvelle version %1$s disponible</string>
     <string name="host_persistence">Multiplexage de terminal</string>
@@ -493,11 +493,11 @@
     <string name="field_forward_ports_hint">5173, 8080</string>
     <string name="field_forward_ports_invalid">Non reconnu : %1$s</string>
     <string name="alert_channel_name">Alertes du terminal</string>
-    <string name="menu_terminal_alerts">Notifications d\'alerte</string>
+    <string name="menu_terminal_alerts">Notifications d’alerte</string>
     <string name="menu_terminal_alerts_desc">Notifie quand un programme distant requiert votre attention, sonne ou envoie une notification, sauf pour la session affichée.</string>
-    <string name="alerts_not_received">Aucune alerte reçue ?</string>
+    <string name="alerts_not_received">Aucune alerte reçue ?</string>
     <string name="alerts_offer_title">Recevoir les alertes en arrière-plan</string>
-    <string name="alerts_offer_body">Une notification signale qu\'un programme distant requiert votre attention.</string>
+    <string name="alerts_offer_body">Une notification signale qu’un programme distant requiert votre attention.</string>
     <string name="action_not_again">Ne plus afficher</string>
     <string name="action_allow">Autoriser</string>
     <string name="route_missing_host">Cet hôte n’existe plus.</string>

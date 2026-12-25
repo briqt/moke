@@ -35,7 +35,7 @@
     <string name="ssh_import_username_ask">Für %1$s ist kein Benutzername angegeben. Die Anmeldung erfolgt mit diesem.</string>
     <string name="ssh_import_username_used">Für %1$s ist kein Benutzername angegeben. Verwendet wird %2$s.</string>
     <string name="ssh_import_unused">Nicht übernommene Einstellungen: %1$s.</string>
-    <string name="ssh_import_skipped">Nicht erkannte, übersprungene Zeilen: %1$s.</string>
+    <string name="ssh_import_skipped">Nicht Erkanntes übersprungen (Zeile %1$s).</string>
     <string name="ssh_import_outdated">Gespeicherte Hosts wurden geändert. Die Liste wurde aktualisiert. Vor dem Import prüfen.</string>
     <string name="ssh_import_keys_title">Private Schlüssel auswählen</string>
     <string name="ssh_import_key_none">Nicht ausgewählt</string>

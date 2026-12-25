@@ -10,7 +10,7 @@
     <string name="ssh_import_none">İçe aktarılacak sunucu bulunamadı.</string>
     <string name="ssh_import_unreadable">%1$s okunamadı.</string>
     <string name="ssh_import_add_files">Dosya ekle</string>
-    <string name="ssh_import_action">%1$d sunucuyu aktar</string>
+    <string name="ssh_import_action">İçe aktar (%1$d)</string>
     <string name="ssh_import_save_new">Yeni sunucu olarak kaydet</string>
     <string name="ssh_import_update">Güncelle</string>
     <string name="ssh_import_via">%1$s üzerinden</string>
@@ -35,7 +35,7 @@
     <string name="ssh_import_username_ask">%1$s için kullanıcı adı belirtilmemiş. Oturum açmak için bu ad kullanılır.</string>
     <string name="ssh_import_username_used">%1$s için kullanıcı adı belirtilmemiş. %2$s kullanılıyor.</string>
     <string name="ssh_import_unused">Kullanılmayan ayarlar: %1$s.</string>
-    <string name="ssh_import_skipped">Tanınmayan ve atlanan satırlar: %1$s.</string>
+    <string name="ssh_import_skipped">Tanınmayan içerik atlandı (satır %1$s).</string>
     <string name="ssh_import_outdated">Kayıtlı sunucular değişti. Liste güncellendi, içe aktarmadan önce kontrol edin.</string>
     <string name="ssh_import_keys_title">Özel anahtarları seç</string>
     <string name="ssh_import_key_none">Seçilmedi</string>

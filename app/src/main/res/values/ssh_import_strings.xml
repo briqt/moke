@@ -19,7 +19,7 @@
     <string name="ssh_import_changed">Update “%1$s”: %2$s</string>
     <string name="ssh_import_changed_here">This host was also changed in the app.</string>
     <string name="ssh_import_same_name">Same name as “%1$s”, different %2$s: %3$s</string>
-    <string name="ssh_import_jump_same_name">The jump host has the same name as “%1$s”, but a different %2$s</string>
+    <string name="ssh_import_jump_same_name">The jump host has the same name as “%1$s”, but differs in %2$s</string>
     <string name="ssh_import_direct">direct</string>
     <string name="ssh_import_address">address</string>
     <string name="ssh_import_port">port</string>
@@ -35,8 +35,8 @@
     <string name="ssh_import_username_ask">No username is set for %1$s. This one will be used to log in.</string>
     <string name="ssh_import_username_used">No username is set for %1$s. Using %2$s.</string>
     <string name="ssh_import_unused">Settings not used: %1$s.</string>
-    <string name="ssh_import_skipped">Lines not recognized and skipped: %1$s.</string>
-    <string name="ssh_import_outdated">Saved hosts have changed. The list was updated, check it before importing.</string>
+    <string name="ssh_import_skipped">Skipped unrecognized content (line %1$s).</string>
+    <string name="ssh_import_outdated">Saved hosts have changed. The list was updated; check it before importing.</string>
     <string name="ssh_import_keys_title">Select private keys</string>
     <string name="ssh_import_key_none">Not selected</string>
     <plurals name="ssh_import_found">

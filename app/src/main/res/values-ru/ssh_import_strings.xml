@@ -18,8 +18,8 @@
     <string name="ssh_import_same">Совпадает с сохранённым хостом «%1$s»</string>
     <string name="ssh_import_changed">Обновить «%1$s»: %2$s</string>
     <string name="ssh_import_changed_here">Этот хост также изменён в приложении.</string>
-    <string name="ssh_import_same_name">То же имя, что у «%1$s», отличается: %2$s (%3$s)</string>
-    <string name="ssh_import_jump_same_name">У jump-хоста то же имя, что у «%1$s», отличается: %2$s</string>
+    <string name="ssh_import_same_name">То же имя, что у «%1$s», отличия: %2$s (%3$s)</string>
+    <string name="ssh_import_jump_same_name">У jump-хоста то же имя, что у «%1$s», отличия: %2$s</string>
     <string name="ssh_import_direct">напрямую</string>
     <string name="ssh_import_address">адрес</string>
     <string name="ssh_import_port">порт</string>
@@ -35,7 +35,7 @@
     <string name="ssh_import_username_ask">Для %1$s не указано имя пользователя. Для входа будет использовано это.</string>
     <string name="ssh_import_username_used">Для %1$s не указано имя пользователя. Используется %2$s.</string>
     <string name="ssh_import_unused">Неиспользуемые параметры: %1$s.</string>
-    <string name="ssh_import_skipped">Нераспознанные строки пропущены: %1$s.</string>
+    <string name="ssh_import_skipped">Нераспознанное пропущено (строка %1$s).</string>
     <string name="ssh_import_outdated">Сохранённые хосты изменились. Список обновлён, проверьте его перед импортом.</string>
     <string name="ssh_import_keys_title">Выбор закрытых ключей</string>
     <string name="ssh_import_key_none">Не выбран</string>

@@ -15,12 +15,12 @@
     <string name="ssh_import_update">Aggiorna</string>
     <string name="ssh_import_via">tramite %1$s</string>
     <string name="ssh_import_imported">Già importato</string>
-    <string name="ssh_import_same">Uguale all’host salvato “%1$s”</string>
-    <string name="ssh_import_changed">Aggiorna “%1$s”: %2$s</string>
+    <string name="ssh_import_same">Uguale all’host salvato «%1$s»</string>
+    <string name="ssh_import_changed">Aggiorna «%1$s»: %2$s</string>
     <string name="ssh_import_changed_here">Questo host è stato modificato anche nell’app.</string>
-    <string name="ssh_import_same_name">Stesso nome di “%1$s”, differenze: %2$s (%3$s)</string>
-    <string name="ssh_import_jump_same_name">L’host di salto ha lo stesso nome di “%1$s”, differenze: %2$s</string>
-    <string name="ssh_import_direct">diretta</string>
+    <string name="ssh_import_same_name">Stesso nome di «%1$s», differenze: %2$s (%3$s)</string>
+    <string name="ssh_import_jump_same_name">L’host di salto ha lo stesso nome di «%1$s», differenze: %2$s</string>
+    <string name="ssh_import_direct">diretto</string>
     <string name="ssh_import_address">indirizzo</string>
     <string name="ssh_import_port">porta</string>
     <string name="ssh_import_username">nome utente</string>
@@ -35,7 +35,7 @@
     <string name="ssh_import_username_ask">Nessun nome utente indicato per %1$s. Per l’accesso verrà usato questo.</string>
     <string name="ssh_import_username_used">Nessun nome utente indicato per %1$s. Viene usato %2$s.</string>
     <string name="ssh_import_unused">Impostazioni non utilizzate: %1$s.</string>
-    <string name="ssh_import_skipped">Righe non riconosciute e ignorate: %1$s.</string>
+    <string name="ssh_import_skipped">Contenuto non riconosciuto ignorato (riga %1$s).</string>
     <string name="ssh_import_outdated">Gli host salvati sono cambiati. L’elenco è stato aggiornato: controllalo prima di importare.</string>
     <string name="ssh_import_keys_title">Seleziona chiavi private</string>
     <string name="ssh_import_key_none">Non selezionata</string>

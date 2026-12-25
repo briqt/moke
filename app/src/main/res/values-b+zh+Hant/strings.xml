@@ -84,7 +84,7 @@
         <item quantity="other">這也會中斷 %1$d 個用戶端的連線。</item>
     </plurals>
     <string name="tmux_remote_ended">遠端工作階段已結束</string>
-    <string name="tmux_target_changed">連線目標已變更。重新選擇工作階段。</string>
+    <string name="tmux_target_changed">連線目標已變更。重新選擇遠端工作階段。</string>
     <string name="tmux_select_session">選擇遠端工作階段</string>
     <string name="tmux_left">已離開 tmux。重新整理以檢查遠端工作階段。</string>
     <string name="host_edit">編輯</string>
@@ -377,14 +377,14 @@
     <string name="color_scheme_light">配色方案 · 淺色模式</string>
     <string name="menu_terminal_input">終端機與輸入</string>
     <string name="ignore_battery_optimizations">忽略電池最佳化</string>
-    <string name="ignore_battery_optimizations_desc">減少應用在背景或螢幕關閉時斷線。</string>
+    <string name="ignore_battery_optimizations_desc">減少應用程式在背景或螢幕關閉時斷線。</string>
     <string name="action_allow_background">允許背景使用</string>
     <string name="menu_background_wakelock">在背景保持喚醒</string>
     <string name="menu_background_wakelock_desc">減少螢幕關閉後的斷線，但會增加耗電。</string>
     <string name="menu_ongoing_notification">常駐通知</string>
     <string name="section_ui">介面</string>
     <string name="menu_tmux_scroll_setup">tmux 捲動</string>
-    <string name="menu_tmux_scroll_setup_desc">滑動時捲動 tmux 歷史。會為工作階段啟用滑鼠模式，其他終端機連線時同樣生效。</string>
+    <string name="menu_tmux_scroll_setup_desc">滑動時捲動 tmux 歷史。會為遠端工作階段啟用滑鼠模式，其他終端機連線時同樣生效。</string>
     <string name="menu_keep_screen_on">保持螢幕開啟</string>
     <string name="update_found">已有新版本 %1$s</string>
     <string name="host_persistence">終端機多工</string>

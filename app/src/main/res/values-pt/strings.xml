@@ -98,7 +98,7 @@
         <item quantity="other">Isso também desconecta %1$d clientes.</item>
     </plurals>
     <string name="tmux_remote_ended">Sessão remota encerrada</string>
-    <string name="tmux_target_changed">O destino da conexão mudou. Selecione uma sessão novamente.</string>
+    <string name="tmux_target_changed">O destino da conexão mudou. Selecione uma sessão remota novamente.</string>
     <string name="tmux_select_session">Selecionar sessão remota</string>
     <string name="tmux_left">Você saiu do tmux. Atualize para verificar a sessão remota.</string>
     <string name="host_edit">Editar</string>

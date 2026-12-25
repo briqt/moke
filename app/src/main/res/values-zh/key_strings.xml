@@ -11,7 +11,7 @@
     <string name="route_missing_key">此主机使用的密钥已删除，请编辑主机并重新选择。</string>
     <string name="route_missing_jump_key">跳板机使用的密钥已删除，请编辑跳板机并重新选择。</string>
     <string name="badge_key_deleted">密钥已删除</string>
-    <string name="badge_key_unset">需选择私钥</string>
+    <string name="badge_key_unset">需选择密钥</string>
     <string name="route_unset_key">此主机尚未选择密钥，请编辑主机并选择。</string>
     <string name="route_unset_jump_key">跳板机尚未选择密钥，请编辑跳板机并选择。</string>
 

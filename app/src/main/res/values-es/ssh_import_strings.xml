@@ -17,10 +17,10 @@
     <string name="ssh_import_imported">Ya importado</string>
     <string name="ssh_import_same">Igual que el host guardado «%1$s»</string>
     <string name="ssh_import_changed">Actualizar «%1$s»: %2$s</string>
-    <string name="ssh_import_changed_here">Este host también se modificó en la aplicación.</string>
+    <string name="ssh_import_changed_here">Este host también se modificó en la app.</string>
     <string name="ssh_import_same_name">Mismo nombre que «%1$s», diferencias: %2$s (%3$s)</string>
     <string name="ssh_import_jump_same_name">El host de salto se llama igual que «%1$s», diferencias: %2$s</string>
-    <string name="ssh_import_direct">directo</string>
+    <string name="ssh_import_direct">directa</string>
     <string name="ssh_import_address">dirección</string>
     <string name="ssh_import_port">puerto</string>
     <string name="ssh_import_username">usuario</string>
@@ -35,7 +35,7 @@
     <string name="ssh_import_username_ask">No hay usuario indicado para %1$s. Se iniciará sesión con este.</string>
     <string name="ssh_import_username_used">No hay usuario indicado para %1$s. Se usa %2$s.</string>
     <string name="ssh_import_unused">Ajustes no utilizados: %1$s.</string>
-    <string name="ssh_import_skipped">Líneas no reconocidas y omitidas: %1$s.</string>
+    <string name="ssh_import_skipped">Contenido no reconocido omitido (línea %1$s).</string>
     <string name="ssh_import_outdated">Los hosts guardados han cambiado. La lista se actualizó; revísala antes de importar.</string>
     <string name="ssh_import_keys_title">Seleccionar claves privadas</string>
     <string name="ssh_import_key_none">Sin seleccionar</string>

@@ -84,7 +84,7 @@
         <item quantity="other">%1$d 件のクライアントも切断されます。</item>
     </plurals>
     <string name="tmux_remote_ended">リモートセッションが終了しました</string>
-    <string name="tmux_target_changed">接続先が変更されました。セッションを選び直してください。</string>
+    <string name="tmux_target_changed">接続先が変更されました。リモートセッションを選び直してください。</string>
     <string name="tmux_select_session">リモートセッションを選択</string>
     <string name="tmux_left">tmux を離れました。更新してリモートセッションを確認してください。</string>
     <string name="host_edit">編集</string>
@@ -384,7 +384,7 @@
     <string name="menu_ongoing_notification">常駐通知</string>
     <string name="section_ui">インターフェース</string>
     <string name="menu_tmux_scroll_setup">tmux スクロール</string>
-    <string name="menu_tmux_scroll_setup_desc">スワイプで tmux 履歴をスクロール。マウスモードは他の端末でも有効。</string>
+    <string name="menu_tmux_scroll_setup_desc">スワイプで tmux 履歴をスクロールします。マウスモードを有効にし、他の端末にも適用されます。</string>
     <string name="menu_keep_screen_on">画面をオンに保つ</string>
     <string name="update_found">新バージョン %1$s が利用可能</string>
     <string name="host_persistence">ターミナル多重化</string>

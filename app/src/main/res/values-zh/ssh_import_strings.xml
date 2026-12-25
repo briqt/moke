@@ -64,7 +64,7 @@
         <item quantity="other">%1$d 台主机未指定用户名，使用 %2$s。</item>
     </plurals>
     <plurals name="ssh_import_key_used">
-        <item quantity="other">%1$d 台主机使用私钥 %2$s，导入后需选择私钥。</item>
+        <item quantity="other">%1$d 台主机使用私钥 %2$s，导入后需选择密钥。</item>
     </plurals>
     <plurals name="ssh_import_keys_hint">
         <item quantity="other">已导入 %1$d 台主机。请为配置中的私钥选择密钥。</item>

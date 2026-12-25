@@ -98,7 +98,7 @@
         <item quantity="other">This also disconnects %1$d clients.</item>
     </plurals>
     <string name="tmux_remote_ended">Remote session ended</string>
-    <string name="tmux_target_changed">Connection target changed. Select a session again.</string>
+    <string name="tmux_target_changed">Connection target changed. Select a remote session again.</string>
     <string name="tmux_select_session">Select remote session</string>
     <string name="tmux_left">Left tmux. Refresh to check the remote session.</string>
     <string name="host_edit">Edit</string>

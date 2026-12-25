@@ -40,7 +40,7 @@
         <item quantity="other">%1$d 个窗口</item>
     </plurals>
     <plurals name="tmux_clients">
-        <item quantity="other">%1$d 处已连接</item>
+        <item quantity="other">另有 %1$d 处已连接</item>
     </plurals>
     <string name="tmux_elsewhere">别处已连接</string>
     <string name="tmux_current">当前</string>
@@ -439,7 +439,7 @@
     <string name="menu_ongoing_notification">常驻通知</string>
     <string name="section_ui">界面</string>
     <string name="menu_tmux_scroll_setup">tmux 滚屏</string>
-    <string name="menu_tmux_scroll_setup_desc">滑动时滚动 tmux 历史。会为会话开启鼠标模式，其他终端连接时同样生效。</string>
+    <string name="menu_tmux_scroll_setup_desc">滑动时滚动 tmux 历史。会为远端会话开启鼠标模式，其他终端连接时同样生效。</string>
     <string name="menu_keep_screen_on">屏幕常亮</string>
     <string name="update_found">发现新版本 %1$s</string>
 
