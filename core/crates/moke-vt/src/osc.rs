@@ -1,7 +1,7 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::{Effect, Signal, native::Native};
+use super::{Effect, Signal, native::Native, status};
 use base64ct::{Base64, Base64Unpadded, Encoding};
 
 pub const MAX_CLIPBOARD: usize = 1 << 20;
@@ -171,7 +171,13 @@ impl Osc {
                 let head = body.split(';').next().unwrap_or_default();
                 if head.is_empty() || !head.bytes().all(|c| c.is_ascii_digit()) {
                     events.push(Signal::Host(Effect::Notification(None, body.into())));
+                } else if let Some(progress) = body.strip_prefix("4;") {
+                    events.push(Signal::Program(status::progress(progress)));
                 }
+            }
+            Some(7501) => events.extend(status::report(body).map(Signal::Program)),
+            Some(133) if body.split(';').next() == Some("A") => {
+                events.push(Signal::Program(status::ProgramSignal::Prompt));
             }
             Some(777) => {
                 if let Some(rest) = body.strip_prefix("notify;") {

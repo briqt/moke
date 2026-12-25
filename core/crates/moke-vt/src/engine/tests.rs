@@ -794,6 +794,32 @@ fn a_request_for_focus_stands_until_it_is_taken_back() {
     }
 }
 
+#[test]
+fn what_programs_say_of_themselves_arrives_in_order_however_it_is_split() {
+    use crate::status::ProgramSignal::*;
+    let stream = b"\x1b]7501;state=working:app=tool-a\x1b\\text\x1b]9;4;1;40\x07\x1b[?1004h\x1b[?1049h\x1bc\
+        \x1b]7501;state=done:msg=\xff\x07\x1b]7501;state=done:id=a\x07\x1b[!p\x1b]133;A;k=i\x07\
+        \x1b]133;D;0\x07\x1b]133;AB\x07\x1b]9;40;1\x07\
+        \x1b[?1000h\x1b]7501;state=clear:id=a\x1b\\\x1b[?1000l";
+    for size in [1, 7, stream.len()] {
+        let mut t = with_history(20, 5, 10);
+        let mut heard = Vec::new();
+        for part in stream.chunks(size) {
+            let update = feed_event(&mut t, part, false, 1);
+            assert!(update.events.iter().all(|e| !matches!(e.effect, EngineEffect::Notification(..))));
+            heard.extend(update.programs);
+        }
+        assert!(
+            matches!(&heard[..], [Report(root, _), Percent(Some(40)), Holds(true), Holds(false), Reset, Report(id, _),
+                Prompt, Holds(true), Clear(gone), Holds(false)]
+                if root.is_empty() && id == "a" && gone == "a"),
+            "{size}: {heard:?}"
+        );
+    }
+    let mut t = with_history(20, 5, 10);
+    assert_eq!(t.apply_mutation("test".into(), Mutation::Reset).unwrap().programs, [Reset]);
+}
+
 /// Only a program that clears the history takes rows away. Output that fills
 /// it, also in one piece, and other sizes leave what was drawn as it was.
 #[test]
