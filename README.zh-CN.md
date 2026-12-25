@@ -14,12 +14,12 @@
 
 ## 功能
 
-- **连接**：SSH 和 mosh 可用密码、SSH 密钥或 Tailscale SSH 登录，确认主机密钥指纹，支持 SSH 跳板机，可按主机设置启动命令。Telnet 编码可选 `UTF-8` 或 `GB18030`，也可经代理、内置 Tailscale 和 SSH 跳板机连接；它不加密，也没有文件、端口转发和 tmux 功能。
+- **连接**：SSH 和 mosh 可用密码、SSH 密钥或 Tailscale SSH 登录，确认主机密钥指纹，支持 SSH 跳板机，可按主机设置启动命令，也可从 SSH 配置文件或粘贴的内容导入主机。Telnet 编码可选 `UTF-8` 或 `GB18030`，也可经代理、内置 Tailscale 和 SSH 跳板机连接；它不加密，也没有文件、端口转发和 tmux 功能。
 - **SSH 密钥**：可在本机生成 Ed25519 或 RSA 4096 密钥，也可导入 OpenSSH、PEM、PKCS#8 和 PPK 密钥。多台主机可共用一把密钥。
 - **mosh**：客户端已内置。切换网络后会话可以继续，连不上服务器时会显示原因。网络较慢时，输入的文字可先于服务器回显显示。
 - **内置 Tailscale**：可在应用内选择设备，也可用 Tailscale IP 地址或 MagicDNS 名称连接，支持官方与自建控制服务器。不占用系统 VPN。
 - **代理**：支持 HTTP、HTTPS、SOCKS4 和 SOCKS5，可按主机选择。
-- **会话与 tmux**：多个会话可在后台保持连接，可管理远端 tmux 会话，端口转发只监听本机回环接口。
+- **会话与 tmux**：多个会话可在后台保持连接，按主机分组，并标出需要处理的会话。点按终端标题可切换会话，或打开同一主机上的 tmux 会话；tmux 会话也可新建、重命名和结束。端口转发只监听本机回环接口。
 - **文件**：通过 SFTP 从会话的工作目录开始浏览，可新建、重命名和删除文件与目录。上传和下载可断点续传，续传前核对已传内容。可预览代码、Markdown、HTML、图片和 PDF。
 - **文本编辑**：可编辑 5 MB 以内的远端文本文件。断线后可原地重连并保存，草稿不会丢失。
 - **终端**：滚屏历史查找、自定义快捷键与组合键、输入法、长文本输入框、剪贴板与通知、字体和配色。
@@ -33,8 +33,8 @@
 ## 截图
 
 <div align="center">
-<img src="docs/screenshot-connections.png" alt="主机" width="160"/>&nbsp;<img src="docs/screenshot-terminal.png" alt="终端" width="160"/>&nbsp;<img src="docs/screenshot-tmux.png" alt="tmux 面板" width="160"/>&nbsp;<img src="docs/screenshot-files.png" alt="远端文件" width="160"/>&nbsp;<img src="docs/screenshot-appearance.png" alt="外观（浅色主题）" width="160"/>
-<br/><sub>主机 · 终端 · tmux 面板 · 远端文件 · 外观（浅色主题）</sub>
+<img src="docs/screenshot-connections.png" alt="主机" width="160"/>&nbsp;<img src="docs/screenshot-terminal.png" alt="终端" width="160"/>&nbsp;<img src="docs/screenshot-tmux.png" alt="远端会话" width="160"/>&nbsp;<img src="docs/screenshot-files.png" alt="远端文件" width="160"/>&nbsp;<img src="docs/screenshot-appearance.png" alt="外观（浅色主题）" width="160"/>
+<br/><sub>主机 · 终端 · 远端会话 · 远端文件 · 外观（浅色主题）</sub>
 </div>
 
 ## 安装
@@ -69,6 +69,8 @@ v0.3.0-rc.1 及更早的版本在仓库改名前构建：文件名为 `moke-<tag
 ## 程序等你时收到提醒
 
 不在查看的会话中，有程序响铃或发出通知时，应用会在列表中标记该会话，并发送系统通知。提醒默认开启，可在「设置 → 终端与输入」中关闭「提醒通知」。系统也需允许本应用发送通知。
+
+会自行报告状态（OSC 7501）的程序不用配置响铃：列表会显示它在运行、等待、已完成还是出错，后三种会发送提醒。mosh 与 tmux 3.8 及更早版本不传递这种报告，仍需使用响铃。
 
 程序在等待，却未收到提醒时：
 
