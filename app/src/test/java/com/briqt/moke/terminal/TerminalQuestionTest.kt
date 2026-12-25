@@ -144,33 +144,63 @@ class TerminalQuestionTest {
         }
     }
 
+    /** The input method on [session], started over whenever the host asks for that. */
+    private inner class Keyboard(session: HostTerminalSession, controller: TerminalController) {
+        private val view: TerminalView
+        var restarts = 0
+        var connection: InputConnection
+
+        init {
+            // A key of its own only reaches a view in a window that has the focus.
+            val activity = Robolectric.buildActivity(Activity::class.java).setup().windowFocusChanged(true).get()
+            view = TerminalView(activity, null)
+            controller.view = view
+            view.setTerminalViewClient(controller)
+            view.setTextSize(16)
+            activity.setContentView(view, FrameLayout.LayoutParams(600, 400))
+            view.layout(0, 0, 600, 400)
+            view.attachSession(session)
+            view.isFocusableInTouchMode = true
+            view.requestFocus()
+            connection = connect()
+            Restarts.onRestart = {
+                restarts++
+                val old = connection
+                connection = connect()
+                old.closeConnection()
+            }
+        }
+
+        private fun connect(): InputConnection = checkNotNull(view.onCreateInputConnection(EditorInfo()))
+    }
+
     @Test(timeout = 60_000)
     fun textBeingComposedIsNotForTheNextQuestion() = connecting { terminal, session, controller ->
-        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
-        val view = TerminalView(activity, null)
-        controller.view = view
-        view.setTerminalViewClient(controller)
-        view.setTextSize(16)
-        activity.setContentView(view, FrameLayout.LayoutParams(600, 400))
-        view.layout(0, 0, 600, 400)
-        view.attachSession(session)
-        var keyboard: InputConnection = checkNotNull(view.onCreateInputConnection(EditorInfo()))
-        var restarts = 0
-        Restarts.onRestart = {
-            restarts++
-            val old = keyboard
-            keyboard = checkNotNull(view.onCreateInputConnection(EditorInfo()))
-            old.closeConnection()
-        }
+        val keyboard = Keyboard(session, controller)
         terminal.enter(Stage.ASKING, 1u)
         for ((stage, question) in listOf(Stage.ASKING to 2uL, Stage.READY to 0uL)) {
-            keyboard.setComposingText("s", 1)
+            keyboard.connection.setComposingText("s", 1)
             terminal.enter(stage, question)
-            keyboard.commitText("x", 1)
+            keyboard.connection.commitText("x", 1)
             until("sent") { terminal.typed.isNotEmpty() }
             assertEquals(listOf("$question x"), terminal.typed)
             terminal.typed.clear()
         }
-        assertEquals(2, restarts)
+        assertEquals(2, keyboard.restarts)
+    }
+
+    /** An answer that is still open when Enter comes belongs to that Enter, and is over with it. */
+    @Test(timeout = 60_000)
+    fun enterTakesTheTextBeingComposedAlong() = connecting { terminal, session, controller ->
+        val keyboard = Keyboard(session, controller)
+        for ((stage, question) in listOf(Stage.ASKING to 1uL, Stage.ASKING to 2uL, Stage.READY to 0uL)) {
+            terminal.enter(stage, question)
+            keyboard.connection.setComposingText("s", 1)
+            keyboard.connection.performEditorAction(EditorInfo.IME_ACTION_UNSPECIFIED)
+            until("sent") { terminal.typed.size == 2 }
+            assertEquals(listOf("$question s", "$question \n"), terminal.typed)
+            terminal.typed.clear()
+        }
+        assertEquals(3, keyboard.restarts)
     }
 }

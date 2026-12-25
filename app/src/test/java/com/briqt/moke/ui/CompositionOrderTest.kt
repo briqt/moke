@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.Looper
+import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -19,7 +20,9 @@ import com.briqt.moke.terminal.ModKind
 import com.briqt.moke.terminal.Modifiers
 import com.briqt.moke.terminal.RecordingTerminal
 import com.briqt.moke.terminal.TerminalController
+import com.termux.view.TerminalSession
 import com.termux.view.TerminalView
+import com.termux.view.TerminalViewClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -34,7 +37,7 @@ import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowInputMethodManager
 
-/** What the user sends from outside the input method lands after the text it is still composing. */
+/** What the user sends otherwise, also with a key of the input method, lands after the text it is still composing. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class, shadows = [CompositionOrderTest.Restarts::class])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -57,6 +60,11 @@ class CompositionOrderTest {
         private fun connect(): InputConnection = checkNotNull(view.onCreateInputConnection(EditorInfo()))
         fun type(text: String) = text.forEach { word += it; connection.setComposingText(word, 1) }
         fun confirm() { connection.commitText(word, 1); word = "" }
+        /** Its own Enter. The word is still open then, and it has not forgotten it. */
+        fun enter() { connection.performEditorAction(EditorInfo.IME_ACTION_UNSPECIFIED); settle() }
+        fun key(code: Int, action: Int = KeyEvent.ACTION_DOWN) { connection.sendKeyEvent(KeyEvent(action, code)); settle() }
+        fun deleteBefore(count: Int) { connection.deleteSurroundingText(count, 0); settle() }
+        private fun settle() = shadowOf(Looper.getMainLooper()).idle()
         fun restart() {
             val old = connection
             restarts++
@@ -73,17 +81,27 @@ class CompositionOrderTest {
     }
 
     @Before fun setup() {
-        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        // Keys only reach a view in a window that has the focus.
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().windowFocusChanged(true).get()
         controller = TerminalController(activity).apply { onModifiersConsumed = { mods = mods.consumeOnce() } }
         view = TerminalView(activity, null)
         controller.view = view
-        view.setTerminalViewClient(controller)
+        // Key codes have no names in these tests, and the engine is sent the name.
+        val names = mapOf(KeyEvent.KEYCODE_ENTER to "ENTER", KeyEvent.KEYCODE_DEL to "DEL")
+        view.setTerminalViewClient(object : TerminalViewClient by controller {
+            override fun onKeyDown(keyCode: Int, e: KeyEvent, session: TerminalSession): Boolean {
+                names[keyCode]?.let { terminal.send(VtInput.Physical(it, 0u)) }
+                return true
+            }
+        })
         view.setTextSize(16)
         activity.setContentView(view, FrameLayout.LayoutParams(600, 400))
         view.layout(0, 0, 600, 400)
         terminal = RecordingTerminal(activity)
         session = HostTerminalSession(terminal, controller)
         view.attachSession(session)
+        view.isFocusableInTouchMode = true
+        view.requestFocus()
         shadowOf(Looper.getMainLooper()).idle()
         keyboard = Keyboard(view)
         Restarts.onRestart = { keyboard.restart() }
@@ -109,6 +127,7 @@ class CompositionOrderTest {
             }
             is VtInput.Combo -> "[combo]"
             is VtInput.Paste -> "[paste ${it.text}]"
+            is VtInput.Physical -> "<${it.key}>"
             else -> it.toString()
         }
     }.also { terminal.sent.clear() }
@@ -173,6 +192,7 @@ class CompositionOrderTest {
         terminal.usable = false
         keyboard.type("ls")
         press(KeyId.Chars("/"))
+        keyboard.enter()
         assertEquals(0, keyboard.restarts)
         terminal.usable = true
         keyboard.confirm()
@@ -187,12 +207,49 @@ class CompositionOrderTest {
         assertEquals("ls[paste pwd]", sent())
     }
 
+    @Test fun aKeyOfTheInputMethodLandsAfterItsText() {
+        keyboard.type("ls")
+        keyboard.enter()
+        keyboard.type("pwd")
+        keyboard.enter()
+        assertEquals("ls<ENTER>pwd<ENTER>", sent())
+        assertEquals(2, keyboard.restarts)
+
+        // One that sends the key itself, as some do for Backspace in the middle of a word.
+        keyboard.type("lss")
+        keyboard.key(KeyEvent.KEYCODE_DEL)
+        keyboard.type("x")
+        keyboard.key(KeyEvent.KEYCODE_ENTER)
+        assertEquals("lss<DEL>x<ENTER>", sent())
+    }
+
+    /** What it deletes is before the word, which stays open. */
+    @Test fun textDeletedBeforeTheWordLeavesTheWordOpen() {
+        keyboard.type("ls")
+        keyboard.deleteBefore(2)
+        assertEquals("<DEL><DEL>", sent())
+        assertEquals(0, keyboard.restarts)
+        keyboard.confirm()
+        assertEquals("ls", sent())
+    }
+
+    @Test fun aKeyThatTypesNothingLeavesTheWordOpen() {
+        keyboard.type("ls")
+        keyboard.key(KeyEvent.KEYCODE_SHIFT_LEFT)
+        keyboard.key(KeyEvent.KEYCODE_ENTER, KeyEvent.ACTION_UP)
+        assertEquals("", sent())
+        assertEquals(0, keyboard.restarts)
+        keyboard.confirm()
+        assertEquals("ls", sent())
+    }
+
     @Test fun nothingBeingComposedLeavesTheInputMethodAlone() {
         keyboard.type("ls")
         keyboard.confirm()
         press(KeyId.Chars("/"))
+        keyboard.enter()
         tap(ModKind.Ctrl)
-        assertEquals("ls[/]", sent())
+        assertEquals("ls[/]<ENTER>", sent())
         assertEquals(0, keyboard.restarts)
     }
 }

@@ -479,6 +479,14 @@ public final class TerminalView extends View {
                 }
             }
 
+            /** Some input methods send their Enter while a word is still open, and keep the word. */
+            @Override
+            public boolean sendKeyEvent(KeyEvent event) {
+                if (event.getAction() != KeyEvent.ACTION_UP && !event.isSystem() && !KeyEvent.isModifierKey(event.getKeyCode()))
+                    mClient.submitComposition();
+                return super.sendKeyEvent(event);
+            }
+
             @Override
             public boolean deleteSurroundingText(int leftLength, int rightLength) {
                 beginBatchEdit();
@@ -488,7 +496,8 @@ public final class TerminalView extends View {
                     }
                     // The stock Samsung keyboard with 'Auto check spelling' enabled sends leftLength > 1.
                     KeyEvent deleteKey = new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL);
-                    for (int i = 0; i < leftLength; i++) sendKeyEvent(deleteKey);
+                    // It deletes before a word that is open, which stays open.
+                    for (int i = 0; i < leftLength; i++) super.sendKeyEvent(deleteKey);
                     return super.deleteSurroundingText(leftLength, rightLength);
                 } finally {
                     endBatchEdit();

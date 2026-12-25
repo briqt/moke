@@ -38,6 +38,9 @@ public interface TerminalViewClient {
 
     boolean isTerminalViewSelected();
 
+    /** Submits the text the input method is still composing, which was typed before what comes now. */
+    void submitComposition();
+
     void copyModeChanged(boolean copyMode);
 
 

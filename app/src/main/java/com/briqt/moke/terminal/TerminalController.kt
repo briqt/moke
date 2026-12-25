@@ -835,11 +835,11 @@ open class TerminalController(
     }
 
     /**
-     * 输入法还在组合的文字是先打的，用户从输入法以外发送内容（快捷键、粘贴、插入路径）前先把它发出。
+     * 输入法还在组合的文字是先打的，用户另外发送内容（快捷键、粘贴、插入路径、输入法自己的回车）前先把它发出。
      * 输入法自己也记着这段文字，不重启就会随下一个字母整段再发一遍。没有组合文字时什么都不做；
      * 会话还收不了输入时也不动，发出去只会丢掉，留着等用户稍后确认。
      */
-    internal fun submitComposition() {
+    override fun submitComposition() {
         if ((view?.currentSession as? HostTerminalSession)?.acceptsInput != true) return
         if (view?.mokeSubmitComposition() == true) restartInput()
     }
