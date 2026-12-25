@@ -3,6 +3,7 @@
 
 //! The terminal has one mutable owner. Only frozen rows leave its inbox.
 use super::predict::{Predictor, Screen};
+use super::status::ProgramStatus;
 use super::*;
 use crate::port::FRAME_BUDGET;
 use moke_vt::engine::{
@@ -51,6 +52,9 @@ pub struct Snapshot {
     pub gap: bool,
     pub title: String,
     pub update: EngineUpdate,
+    /// What the programs report of themselves, while the link is up.
+    pub program: Option<ProgramStatus>,
+    pub percent: Option<u8>,
     /// Where the text is now that the host reads.
     pub reading: Option<moke_vt::engine::Reading>,
     pub stage: Stage,
@@ -170,6 +174,7 @@ pub struct Display {
     pub(super) presentation: Option<crate::udp::Control>,
     pub(super) mosh: Option<crate::udp::MoshHealth>,
     pub(super) focus: Focus,
+    pub(super) status: super::status::Status,
     /// None shows only what the peer sent, for the rest of the session.
     pub(super) predictor: Option<Predictor>,
     /// The bytes of all input that left the queue for the link.
@@ -248,6 +253,7 @@ impl Display {
             presentation: None,
             mosh: None,
             focus: Focus::new(now),
+            status: Default::default(),
             predictor: None,
             handed: 0,
             #[cfg(test)]
@@ -319,14 +325,17 @@ impl Display {
                     .unwrap_or(VtScrollRoute::Ignore)
             })
             .collect();
+        let up = self.stage == Stage::Ready;
         Snapshot {
-            mosh: if self.stage == Stage::Ready { self.mosh } else { None },
+            mosh: self.mosh.filter(|_| up),
             routes,
             established: self.established,
             through,
             gap,
             title: self.title.clone(),
             update,
+            program: self.status.shown().filter(|_| up).cloned(),
+            percent: self.status.percent().filter(|_| up),
             reading: self.terminal.reading(),
             stage: self.stage,
             question: self.question(),
@@ -378,6 +387,10 @@ impl Display {
         self.queue
             .invalidate_scroll(self.token, update.input_generation);
         self.focus.asked(update.focus_request);
+        let now = self.now();
+        for signal in update.programs.drain(..) {
+            self.status.hear(signal, now);
+        }
         self.update = update;
         self.dirty();
         Ok(())
@@ -736,11 +749,18 @@ impl Display {
                 times(bytes, count)
             }
         };
-        match source {
+        let result = match source {
             Source::Mouse if asking => InputResult::NotReady,
             _ if asking => self.answer(bytes),
             _ => self.queue.admit(self.stage, bytes, source),
+        };
+        if result == InputResult::Accepted
+            && matches!(source, Source::Key | Source::User | Source::Submit)
+            && self.status.typed(self.now())
+        {
+            self.dirty();
         }
+        result
     }
     pub fn detach(&mut self, binding: i64) {
         let _ = self.terminal.detach_view(binding);
