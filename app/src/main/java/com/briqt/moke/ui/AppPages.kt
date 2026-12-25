@@ -31,7 +31,9 @@ import kotlinx.coroutines.launch
 
 /** What the pages have in common: the model, where the user is, and how a session is opened from there. */
 @Stable
-internal class AppPages(val vm: MokeViewModel, val nav: Navigator, private val scope: CoroutineScope, private val lifecycle: LifecycleOwner) {
+internal class AppPages(
+    val vm: MokeViewModel, val nav: Navigator, private val scope: CoroutineScope, private val lifecycle: LifecycleOwner, private val context: Context,
+) {
     var pending by mutableStateOf<Set<String>>(emptySet())
         private set
 
@@ -40,6 +42,12 @@ internal class AppPages(val vm: MokeViewModel, val nav: Navigator, private val s
 
     /** The visit of a terminal whose keyboard was put away for something that covers it, and comes back after that. */
     var keyboardAway by mutableStateOf<Any?>(null)
+
+    /** Connects to a host, from the list or from its form once it is saved. Another page or tab ends it, as does putting the list away. */
+    val connector = HostConnector(scope, vm::preflight, { Triple(nav.visit, nav.workspace.tab, nav.workspace.list.over) }) { host ->
+        val tab = nav.workspace.tab
+        nav.ask { if (nav.workspace.tab == tab) launchSessionRequest("host:${host.id}", nav.screen, context) { vm.openSession(host) } }
+    }
 
     /**
      * Opens a session and shows it, unless the user went on meanwhile. Returns whether there is one. A draft in [source]

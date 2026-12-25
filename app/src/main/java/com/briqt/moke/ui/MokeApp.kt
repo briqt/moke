@@ -46,8 +46,8 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
     val nav = vm.navigator
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
-    val app = remember(vm, nav, lifecycleOwner) { AppPages(vm, nav, scope, lifecycleOwner) }
     val context = LocalContext.current
+    val app = remember(vm, nav, lifecycleOwner, context) { AppPages(vm, nav, scope, lifecycleOwner, context) }
 
     val fontSizeSp by vm.fontSizeSp.collectAsState()
     val letterSpacing by vm.letterSpacing.collectAsState()
@@ -297,7 +297,7 @@ private fun ListPage(app: AppPages, arrangement: PaneLayout, sessions: List<com.
         },
         onDuplicateHost = { vm.duplicate(it) },
         onDeleteHost = { vm.delete(it) },
-        onConnectHost = { host -> nav.ask { if (nav.workspace.tab == HomeTab.Connections) app.launchSessionRequest("host:${host.id}", nav.screen, context) { vm.openSession(host) } } },
+        onConnectHost = app.connector::open,
         onReorderHosts = { vm.reorderHosts(it) },
         onOpenSession = { id -> if (id == page.sessionId) nav.change { dismissList() } else nav.leave { show(id) } },
         onOpenSessionFiles = { ts -> nav.leave { go(if (ts.id == work.sessionId) checkNotNull(work.terminal) else Screen.Terminal(ts.id)).let { if (it.side.docked || !it.side.over) it.open(SidePanel.FILES, nav.room) else it } } },
@@ -325,20 +325,11 @@ private fun ListPage(app: AppPages, arrangement: PaneLayout, sessions: List<com.
         },
         settingsStartedOver = settingsStartedOver,
         onConfirmStartedOver = { vm.confirmSettingsStartedOver() },
-        preflight = vm::preflight,
         hostsState = hostsState,
         networkState = networksState,
         onRetryReads = vm::retryNetworkReads,
         onEndTmux = { id, selection -> vm.sessions.get(id)?.let { vm.tmuxEndCurrent(it, selection) } ?: false },
         onTmuxRefresh = { id -> vm.sessions.get(id)?.let { vm.refreshTmux(it) } },
-        onRecover = { host, recovery ->
-            when (recovery.kind) {
-                RecoveryKind.LOGIN_NETWORK, RecoveryKind.VIEW_NETWORK, RecoveryKind.EDIT_NETWORK -> nav.ask { app.editNetwork(recovery, landing(nav.screen)) }
-                RecoveryKind.EDIT_HOST -> nav.ask { app.editHost(app.recoveryHost(host, recovery), landing(nav.screen)) }
-                RecoveryKind.RETRY -> vm.retryNetworkReads()
-                RecoveryKind.USE_SSH -> Unit
-            }
-        },
     )
 }
 
@@ -422,6 +413,13 @@ private fun AppDialogs(app: AppPages) {
             },
             dismissButton = { TextButton(onClick = { vm.dismissExitPrompt() }) { Text(stringResource(R.string.diag_exit_prompt_dismiss)) } },
         )
+    }
+    ConnectPrompt(app.connector) { host, recovery ->
+        when (recovery.kind) {
+            RecoveryKind.LOGIN_NETWORK, RecoveryKind.VIEW_NETWORK, RecoveryKind.EDIT_NETWORK -> nav.ask { app.editNetwork(recovery, landing(nav.screen)) }
+            RecoveryKind.EDIT_HOST -> nav.ask { app.editHost(app.recoveryHost(host, recovery), landing(nav.screen)) }
+            RecoveryKind.RETRY, RecoveryKind.USE_SSH -> Unit
+        }
     }
     if (!asked) sshAuthRequests.firstOrNull()?.let { request -> key(request.id) { TailscaleSshDialog(request) } }
     // 首连指纹确认：连接线程正卡在这上面等答案，所以不管当前在哪个页面发起的连接，都要能弹出来。

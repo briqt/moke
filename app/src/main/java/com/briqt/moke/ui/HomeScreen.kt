@@ -54,8 +54,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,8 +84,6 @@ import com.briqt.moke.data.KeySummary
 import com.briqt.moke.data.SessionPersistence
 import com.briqt.moke.data.ListState
 import com.briqt.moke.data.usesKeyStore
-import com.briqt.moke.net.NetworkRecovery
-import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.KeyboardMode
@@ -159,33 +155,12 @@ fun HomeScreen(
     syncSubtitle: String = "",
     settingsStartedOver: Boolean = false,
     onConfirmStartedOver: () -> Unit = {},
-    /** 点主机连接前的本地检查（已删除的网络/跳板机、从没登录的 tailnet），见 [MokeViewModel.preflight]；第二个参数是「重试」。 */
-    preflight: suspend (HostSummary, Boolean) -> MokeViewModel.Preflight = { _, _ -> MokeViewModel.Preflight.Ok },
-    onLoginNetwork: (NetworkSummary) -> Unit = {},
     hostsState: ListState<HostSummary> = if (credentialsUnreadable) ListState.Unreadable else ListState.Ready(hosts),
     networkState: ListState<NetworkSummary> = ListState.Ready(networks),
     onRetryReads: () -> Unit = {},
     onEndTmux: suspend (String, TmuxSelection) -> Boolean = { _, _ -> false },
     onTmuxRefresh: (String) -> Unit = {},
-    onRecover: (HostSummary, NetworkRecovery) -> Unit = { host, recovery ->
-        when (recovery.kind) {
-            RecoveryKind.LOGIN_NETWORK, RecoveryKind.VIEW_NETWORK, RecoveryKind.EDIT_NETWORK -> recovery.network?.let(onLoginNetwork)
-            RecoveryKind.EDIT_HOST -> onEditHost(recovery.targetHostId?.let { id -> hosts.firstOrNull { it.id == id } } ?: host)
-            RecoveryKind.RETRY -> onRetryReads()
-            RecoveryKind.USE_SSH -> Unit
-        }
-    },
 ) {
-    val currentPreflight by rememberUpdatedState(preflight)
-    val currentConnect by rememberUpdatedState(onConnectHost)
-    val preflightScope = rememberCoroutineScope()
-    val connector = remember(preflightScope) {
-        HostConnector(preflightScope, { host, again -> currentPreflight(host, again) }) { currentConnect(it) }
-    }
-    val connect: (HostSummary) -> Unit = { connector.open(it) }
-    // 检查和提示只属于发起点击的这次「连接」页：离开就作废，切回来也不重放。
-    val switchTab: (HomeTab) -> Unit = { connector.cancel(); onTab(it) }
-    LaunchedEffect(tab) { if (tab != HomeTab.Connections) connector.cancel() }
     val closeRequest = rememberSessionCloser(sessions, confirmClose, onCloseSession, onEndTmux, onTmuxRefresh)
     // 删除主机无法恢复：一律二次确认（危险操作不走"撤销"），连带删掉的东西见 [removedWithHost]。
     var pendingDeleteHost by remember { mutableStateOf<HostSummary?>(null) }
@@ -263,7 +238,7 @@ fun HomeScreen(
                 navTabs.forEach { entry ->
                     ShortNavigationBarItem(
                         selected = tab == entry.tab,
-                        onClick = { switchTab(entry.tab) },
+                        onClick = { onTab(entry.tab) },
                         icon = { NavIcon(entry) },
                         modifier = Modifier.describeNews(entry),
                         label = { Text(entry.label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium) },
@@ -299,7 +274,7 @@ fun HomeScreen(
             label = "homeTab",
         ) { currentTab ->
             when (currentTab) {
-                HomeTab.Connections -> ConnectionsContent(padding, (hostsState as? ListState.Ready)?.items ?: hosts, hostGroupOrder, hostCollapsedGroups, onToggleHostGroupCollapse, onReorderHostGroups, onReorderHosts, onEditHost, onOpenHostFiles, onDuplicateHost, { pendingDeleteHost = it }, connect, networks, networkLive, hostsState, networkState, keys, keyState, onRetryReads, addHostFabTop.takeIf { showAddHostFab }, sessions, shown.takeIf { place != Place.WHOLE })
+                HomeTab.Connections -> ConnectionsContent(padding, (hostsState as? ListState.Ready)?.items ?: hosts, hostGroupOrder, hostCollapsedGroups, onToggleHostGroupCollapse, onReorderHostGroups, onReorderHosts, onEditHost, onOpenHostFiles, onDuplicateHost, { pendingDeleteHost = it }, onConnectHost, networks, networkLive, hostsState, networkState, keys, keyState, onRetryReads, addHostFabTop.takeIf { showAddHostFab }, sessions, shown.takeIf { place != Place.WHOLE })
                 HomeTab.Sessions -> SessionsContent(padding, sessions, sessionGroupBy, sessionSortBy, onSessionSortBy, sessionGroupOrder, sessionCollapsedGroups, onToggleSessionGroupCollapse, onReorderSessionGroups, onOpenSession, onOpenSessionFiles, closeRequest, onDuplicateSession, onReorderSessions, shown.sessionId.takeIf { place != Place.WHOLE })
                 HomeTab.Settings -> SettingsMenuContent(
                     padding, keyboardMode, updateInfo, onOpenAppearance, onOpenTerminalSettings, onOpenAbout,
@@ -337,26 +312,6 @@ fun HomeScreen(
             onConfirm = { pendingDeleteHost = null; onDeleteHost(host) },
             onDismiss = { pendingDeleteHost = null },
         )
-    }
-
-    connector.prompt?.let { (host, p) ->
-        when (p) {
-            is MokeViewModel.Preflight.NeedsLogin -> ConfirmDialog(
-                title = stringResource(if (p.expired) R.string.preflight_expired_title else R.string.preflight_login_title, p.network.name),
-                message = stringResource(if (p.expired) R.string.preflight_expired_message else R.string.preflight_login_message, p.network.name),
-                confirmLabel = stringResource(R.string.action_login),
-                onConfirm = { connector.recover(host, NetworkRecovery(RecoveryKind.LOGIN_NETWORK, p.network), onRecover) },
-                onDismiss = connector::cancel,
-            )
-            is MokeViewModel.Preflight.Refused -> ConfirmDialog(
-                title = stringResource(R.string.preflight_refused_title),
-                message = p.reason,
-                confirmLabel = stringResource(p.recovery?.let { recoveryActionLabel(it, host.id) } ?: R.string.action_ok),
-                onConfirm = { p.recovery?.let { connector.recover(host, it, onRecover) } ?: connector.cancel() },
-                onDismiss = connector::cancel,
-            )
-            MokeViewModel.Preflight.Ok -> Unit
-        }
     }
 }
 
