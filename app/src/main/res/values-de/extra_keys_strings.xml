@@ -14,9 +14,9 @@
     <string name="extra_keys_columns_7">7 Spalten (Standard)</string>
     <string name="extra_keys_columns_8">8 Spalten (kompakt)</string>
     <string name="extra_keys_height">Tastenhöhe</string>
-    <string name="extra_keys_height_compact">Kompakt (28 dp)</string>
-    <string name="extra_keys_height_standard">Standard (34 dp)</string>
-    <string name="extra_keys_height_comfortable">Komfortabel (40 dp)</string>
+    <string name="extra_keys_height_compact">Kompakt</string>
+    <string name="extra_keys_height_standard">Standard</string>
+    <string name="extra_keys_height_comfortable">Komfortabel</string>
     <string name="extra_keys_compact_symbols">Kompakte Tastensymbole</string>
     <string name="extra_keys_slot_editor_title">Reihe %1$d · Taste %2$d</string>
     <string name="extra_keys_done">Fertig</string>

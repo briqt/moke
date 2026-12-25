@@ -390,7 +390,7 @@ private fun TmuxSessionRow(
                 if (current) Text(stringResource(R.string.tmux_current), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = MaterialTheme.extra.ok)
                 Text(pluralStringResource(R.plurals.tmux_windows, session.windows, session.windows),
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(pluralStringResource(R.plurals.tmux_clients, session.clients, session.clients),
+                if (session.clients > 0) Text(pluralStringResource(R.plurals.tmux_clients, session.clients, session.clients),
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }

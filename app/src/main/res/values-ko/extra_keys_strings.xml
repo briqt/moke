@@ -14,9 +14,9 @@
     <string name="extra_keys_columns_7">7열(기본값)</string>
     <string name="extra_keys_columns_8">8열(조밀하게)</string>
     <string name="extra_keys_height">키 높이</string>
-    <string name="extra_keys_height_compact">좁게(28 dp)</string>
-    <string name="extra_keys_height_standard">표준(34 dp)</string>
-    <string name="extra_keys_height_comfortable">넓게(40 dp)</string>
+    <string name="extra_keys_height_compact">좁게</string>
+    <string name="extra_keys_height_standard">표준</string>
+    <string name="extra_keys_height_comfortable">넓게</string>
     <string name="extra_keys_compact_symbols">간략한 키 기호</string>
     <string name="extra_keys_slot_editor_title">%1$d행 · %2$d번 키</string>
     <string name="extra_keys_done">완료</string>

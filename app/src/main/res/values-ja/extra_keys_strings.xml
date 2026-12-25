@@ -14,9 +14,9 @@
     <string name="extra_keys_columns_7">7 列（デフォルト）</string>
     <string name="extra_keys_columns_8">8 列（詰める）</string>
     <string name="extra_keys_height">キーの高さ</string>
-    <string name="extra_keys_height_compact">コンパクト（28 dp）</string>
-    <string name="extra_keys_height_standard">標準（34 dp）</string>
-    <string name="extra_keys_height_comfortable">ゆったり（40 dp）</string>
+    <string name="extra_keys_height_compact">コンパクト</string>
+    <string name="extra_keys_height_standard">標準</string>
+    <string name="extra_keys_height_comfortable">ゆったり</string>
     <string name="extra_keys_compact_symbols">コンパクトなキー記号</string>
     <string name="extra_keys_slot_editor_title">%1$d 行目 · %2$d 番目</string>
     <string name="extra_keys_done">完了</string>

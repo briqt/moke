@@ -104,7 +104,11 @@ internal fun SessionCloseDialog(
             }
             // What leaves the most intact is the one that stands out.
             if (selection != null) MokeButton(onClick = onDisconnect, enabled = !submitting, tonal = true) { Text(stringResource(R.string.session_disconnect)) }
-            else TextButton(onClick = onDisconnect, enabled = !submitting) { Text(stringResource(R.string.session_disconnect)) }
+            else TextButton(
+                onClick = onDisconnect,
+                enabled = !submitting,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            ) { Text(stringResource(R.string.close_connection)) }
         }
     }
 }

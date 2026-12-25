@@ -18,9 +18,9 @@
     <string name="extra_keys_columns_8">8 列（紧凑）</string>
 
     <string name="extra_keys_height">按键高度</string>
-    <string name="extra_keys_height_compact">紧凑（28 dp）</string>
-    <string name="extra_keys_height_standard">标准（34 dp）</string>
-    <string name="extra_keys_height_comfortable">舒适（40 dp）</string>
+    <string name="extra_keys_height_compact">紧凑</string>
+    <string name="extra_keys_height_standard">标准</string>
+    <string name="extra_keys_height_comfortable">舒适</string>
 
     <string name="extra_keys_compact_symbols">精简按键符号</string>
 

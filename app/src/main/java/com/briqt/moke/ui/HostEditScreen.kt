@@ -387,6 +387,12 @@ fun HostEditScreen(
                     onSelect = { persistence = persistences[it] },
                     enabled = !submitting,
                 )
+                RowsNote(
+                    stringResource(
+                        if (persistence == SessionPersistence.TMUX) R.string.persistence_tmux_desc
+                        else R.string.persistence_none_desc
+                    )
+                )
             }
             }
             val rest: @Composable ColumnScope.() -> Unit = {

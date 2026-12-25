@@ -14,9 +14,9 @@
     <string name="extra_keys_columns_7">7 colonne (predefinito)</string>
     <string name="extra_keys_columns_8">8 colonne (compatte)</string>
     <string name="extra_keys_height">Altezza tasti</string>
-    <string name="extra_keys_height_compact">Compatta (28 dp)</string>
-    <string name="extra_keys_height_standard">Standard (34 dp)</string>
-    <string name="extra_keys_height_comfortable">Comoda (40 dp)</string>
+    <string name="extra_keys_height_compact">Compatta</string>
+    <string name="extra_keys_height_standard">Standard</string>
+    <string name="extra_keys_height_comfortable">Comoda</string>
     <string name="extra_keys_compact_symbols">Simboli tasti compatti</string>
     <string name="extra_keys_slot_editor_title">Riga %1$d · Tasto %2$d</string>
     <string name="extra_keys_done">Fine</string>

@@ -33,7 +33,7 @@
         <item quantity="other">%1$d 個視窗</item>
     </plurals>
     <plurals name="tmux_clients">
-        <item quantity="other">%1$d 個用戶端</item>
+        <item quantity="other">%1$d 處已連線</item>
     </plurals>
     <string name="tmux_current">目前</string>
     <string name="tmux_empty">尚無 tmux 工作階段</string>
@@ -68,9 +68,9 @@
     <string name="tmux_name_exists">已有相同名稱的工作階段。</string>
     <string name="tmux_disconnected">已中斷連線。</string>
     <string name="session_disconnect">中斷連線</string>
-    <string name="session_close_plain_message">中斷連線可能會停止此終端機中的程式。</string>
+    <string name="session_close_plain_message">關閉連線可能會停止此終端機中的程式。</string>
     <string name="tmux_close_message">中斷連線會保留遠端工作階段。結束工作階段會停止其中的程式。</string>
-    <string name="tmux_close_unknown">無法檢查遠端工作階段。中斷連線可能會停止在其中執行的程式。</string>
+    <string name="tmux_close_unknown">無法檢查遠端工作階段。關閉連線可能會停止在其中執行的程式。</string>
     <plurals name="tmux_close_other_clients">
         <item quantity="other">結束工作階段也會中斷其他 %1$d 個用戶端的連線。</item>
     </plurals>
@@ -203,17 +203,17 @@
     <string name="font_download">下載</string>
     <string name="font_downloading">下載中 %1$d%%</string>
     <string name="about_title">關於</string>
-    <string name="app_tagline">Android 原生 SSH / mosh 終端機</string>
+    <string name="app_tagline">Android 原生 SSH / mosh / Telnet 終端機</string>
     <string name="label_version">版本</string>
     <string name="check_update">檢查更新</string>
     <string name="up_to_date">已是最新版本</string>
     <string name="new_version">更新至 %1$s</string>
     <string name="about_pitch_title">協助改進</string>
-    <string name="about_pitch_body">Moke Terminal 是開源專案，目標是成為 Android 上最好用的 SSH 用戶端。歡迎回報問題與提供建議，也歡迎分享給朋友。</string>
+    <string name="about_pitch_body">Moke Terminal 是開源專案。歡迎回報問題與提供建議，也歡迎分享給朋友。</string>
     <string name="about_feedback">意見回饋</string>
     <string name="about_share">分享</string>
     <string name="about_share_chooser">分享 Moke Terminal</string>
-    <string name="about_share_text">Moke Terminal，Android 上的開源 SSH / mosh 終端機\n%1$s</string>
+    <string name="about_share_text">Moke Terminal，Android 上的開源 SSH / mosh / Telnet 終端機\n%1$s</string>
     <string name="licenses_header">開源與授權條款</string>
     <string name="licenses_body">Moke Terminal 採用 GPL-3.0-or-later 授權條款發布，並包含以下第三方元件。</string>
     <string name="licenses_app">應用程式與字型</string>
@@ -325,6 +325,7 @@
     <string name="hostkey_confirm_title">要信任此主機嗎？</string>
     <string name="hostkey_confirm_trust">信任</string>
     <string name="menu_auto_trust_hostkey">自動信任新主機</string>
+    <string name="menu_auto_trust_hostkey_desc">首次連線時不詢問主機指紋，也無法察覺冒充的伺服器。</string>
     <string name="hostkey_clear">清除已儲存的主機指紋</string>
     <string name="hostkey_clear_hint">已儲存：%1$s</string>
     <string name="hostkey_clear_confirm">要清除為 %1$s 儲存的主機指紋嗎？下次連線時會視為新主機。</string>
@@ -346,6 +347,7 @@
     <string name="kbmode_ime">輸入法</string>
     <string name="kbmode_ime_desc">適合輸入中文、日文與韓文</string>
     <string name="menu_confirm_close">關閉前詢問</string>
+    <string name="menu_confirm_close_desc">關閉已連線的工作階段前先確認。透過 tmux 開啟的工作階段一律詢問。</string>
     <string name="action_reveal">顯示</string>
     <string name="action_hide">隱藏</string>
     <string name="scheme_follows_theme">跟隨應用程式主題</string>
@@ -353,17 +355,21 @@
     <string name="color_scheme_light">配色方案 · 淺色模式</string>
     <string name="menu_terminal_input">終端機與輸入</string>
     <string name="ignore_battery_optimizations">忽略電池最佳化</string>
+    <string name="ignore_battery_optimizations_desc">減少應用在背景或螢幕關閉時斷線。</string>
     <string name="action_allow_background">允許背景使用</string>
     <string name="menu_background_wakelock">在背景保持喚醒</string>
     <string name="menu_background_wakelock_desc">減少螢幕關閉後的斷線，但會增加耗電。</string>
     <string name="menu_ongoing_notification">常駐通知</string>
     <string name="section_ui">介面</string>
     <string name="menu_tmux_scroll_setup">tmux 捲動</string>
+    <string name="menu_tmux_scroll_setup_desc">滑動時捲動 tmux 歷史。會為工作階段啟用滑鼠模式，其他終端機連線時同樣生效。</string>
     <string name="menu_keep_screen_on">保持螢幕開啟</string>
     <string name="update_found">已有新版本 %1$s</string>
     <string name="host_persistence">終端機多工</string>
     <string name="persistence_none">無</string>
+    <string name="persistence_none_desc">中斷連線後，終端機中的程式可能會停止。</string>
     <string name="persistence_tmux">tmux</string>
+    <string name="persistence_tmux_desc">中斷連線後程式繼續執行，重新連線時可接回。遠端須已安裝 tmux。</string>
     <string name="scroll_jump_bottom">跳至最新</string>
     <string name="scroll_mode">滑動方式</string>
     <string name="scroll_mode_smart">自動</string>
@@ -450,6 +456,7 @@
     <string name="field_forward_ports_invalid">無法識別：%1$s</string>
     <string name="alert_channel_name">終端機提醒</string>
     <string name="menu_terminal_alerts">響鈴通知</string>
+    <string name="menu_terminal_alerts_desc">遠端程式響鈴或發出通知時提醒，正在檢視的工作階段除外。</string>
     <string name="route_missing_host">此主機已不存在。</string>
     <string name="route_missing_jump">此主機的跳板機已刪除。編輯主機以選擇其他跳板機。</string>
     <string name="route_missing_network">此主機的網路已刪除。編輯主機以選擇其他網路。</string>

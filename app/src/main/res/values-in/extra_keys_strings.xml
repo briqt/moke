@@ -14,9 +14,9 @@
     <string name="extra_keys_columns_7">7 kolom (default)</string>
     <string name="extra_keys_columns_8">8 kolom (padat)</string>
     <string name="extra_keys_height">Tinggi tombol</string>
-    <string name="extra_keys_height_compact">Ringkas (28 dp)</string>
-    <string name="extra_keys_height_standard">Standar (34 dp)</string>
-    <string name="extra_keys_height_comfortable">Nyaman (40 dp)</string>
+    <string name="extra_keys_height_compact">Ringkas</string>
+    <string name="extra_keys_height_standard">Standar</string>
+    <string name="extra_keys_height_comfortable">Nyaman</string>
     <string name="extra_keys_compact_symbols">Simbol tombol ringkas</string>
     <string name="extra_keys_slot_editor_title">Baris %1$d · Tombol %2$d</string>
     <string name="extra_keys_done">Selesai</string>

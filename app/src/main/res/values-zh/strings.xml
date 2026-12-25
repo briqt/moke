@@ -40,7 +40,7 @@
         <item quantity="other">%1$d 个窗口</item>
     </plurals>
     <plurals name="tmux_clients">
-        <item quantity="other">%1$d 个客户端</item>
+        <item quantity="other">%1$d 处已连接</item>
     </plurals>
     <string name="tmux_current">当前</string>
     <string name="tmux_empty">暂无 tmux 会话</string>
@@ -75,9 +75,9 @@
     <string name="tmux_name_exists">已有同名会话。</string>
     <string name="tmux_disconnected">连接已断开。</string>
     <string name="session_disconnect">断开连接</string>
-    <string name="session_close_plain_message">断开连接后，此终端中的程序可能停止。</string>
+    <string name="session_close_plain_message">关闭连接后，此终端中的程序可能停止。</string>
     <string name="tmux_close_message">断开连接会保留远端会话。结束会话会终止其中的程序。</string>
-    <string name="tmux_close_unknown">无法确认远端会话的状态。断开连接后，远端程序可能停止。</string>
+    <string name="tmux_close_unknown">无法确认远端会话的状态。关闭连接后，远端程序可能停止。</string>
     <plurals name="tmux_close_other_clients">
         <item quantity="other">结束会话还会断开其他 %1$d 个客户端。</item>
     </plurals>
@@ -234,17 +234,17 @@
 
     <!-- 关于 -->
     <string name="about_title">关于</string>
-    <string name="app_tagline">Android 原生 SSH / mosh 终端</string>
+    <string name="app_tagline">Android 原生 SSH / mosh / Telnet 终端</string>
     <string name="label_version">版本</string>
     <string name="check_update">检查更新</string>
     <string name="up_to_date">已是最新</string>
     <string name="new_version">新版 %1$s</string>
     <string name="about_pitch_title">参与改进</string>
-    <string name="about_pitch_body">Moke Terminal 是开源项目，目标是成为 Android 上最好用的 SSH 客户端。欢迎反馈问题和建议，也欢迎分享给朋友。</string>
+    <string name="about_pitch_body">Moke Terminal 是开源项目。欢迎反馈问题和建议，也欢迎分享给朋友。</string>
     <string name="about_feedback">反馈</string>
     <string name="about_share">分享</string>
     <string name="about_share_chooser">分享 Moke Terminal</string>
-    <string name="about_share_text">推荐一个开源的 Android SSH / mosh 终端：Moke Terminal\n%1$s</string>
+    <string name="about_share_text">推荐一个开源的 Android SSH / mosh / Telnet 终端：Moke Terminal\n%1$s</string>
     <string name="licenses_header">开源与许可</string>
     <string name="licenses_body">本应用以 GPL-3.0-or-later 发布，包含以下第三方组件。</string>
     <string name="licenses_app">应用与字体</string>
@@ -366,6 +366,7 @@
     <string name="hostkey_confirm_title">信任此主机？</string>
     <string name="hostkey_confirm_trust">信任</string>
     <string name="menu_auto_trust_hostkey">自动信任新主机</string>
+    <string name="menu_auto_trust_hostkey_desc">首次连接时不询问主机指纹，也无法发现冒充的服务器。</string>
     <string name="hostkey_clear">清除已保存的主机指纹</string>
     <string name="hostkey_clear_hint">当前记录：%1$s</string>
     <string name="hostkey_clear_confirm">清除为 %1$s 保存的主机指纹？下次连接时会按新主机处理。</string>
@@ -395,6 +396,7 @@
 
     <!-- 关闭会话二次确认 -->
     <string name="menu_confirm_close">关闭前询问</string>
+    <string name="menu_confirm_close_desc">关闭已连接的会话前先确认。通过 tmux 打开的会话始终询问。</string>
 
     <!-- 凭据显隐 -->
     <string name="action_reveal">显示</string>
@@ -408,18 +410,22 @@
     <!-- 设置分组 -->
     <string name="menu_terminal_input">终端与输入</string>
     <string name="ignore_battery_optimizations">忽略电池优化</string>
+    <string name="ignore_battery_optimizations_desc">减少应用在后台或息屏时断线。</string>
     <string name="action_allow_background">忽略电池优化</string>
     <string name="menu_background_wakelock">后台保持唤醒</string>
     <string name="menu_background_wakelock_desc">减少息屏后断线，会增加耗电。</string>
     <string name="menu_ongoing_notification">常驻通知</string>
     <string name="section_ui">界面</string>
     <string name="menu_tmux_scroll_setup">tmux 滚屏</string>
+    <string name="menu_tmux_scroll_setup_desc">滑动时滚动 tmux 历史。会为会话开启鼠标模式，其他终端连接时同样生效。</string>
     <string name="menu_keep_screen_on">屏幕常亮</string>
     <string name="update_found">发现新版本 %1$s</string>
 
     <string name="host_persistence">终端复用</string>
     <string name="persistence_none">无</string>
+    <string name="persistence_none_desc">断开连接后，终端中的程序可能停止。</string>
     <string name="persistence_tmux">tmux</string>
+    <string name="persistence_tmux_desc">断开连接后程序继续运行，重新连接时接回。远端需已安装 tmux。</string>
     <string name="scroll_jump_bottom">跳到底部</string>
     <string name="scroll_mode">滑动方式</string>
     <string name="scroll_mode_smart">自动</string>
@@ -515,6 +521,7 @@
     <!-- 终端提醒 -->
     <string name="alert_channel_name">终端提醒</string>
     <string name="menu_terminal_alerts">响铃通知</string>
+    <string name="menu_terminal_alerts_desc">远端程序响铃或发出通知时提醒，正在查看的会话除外。</string>
     <!-- D10 网络：文案草稿，待第 5 步文案批次确认 -->
     <string name="route_missing_host">此主机已不存在。</string>
     <string name="route_missing_jump">此主机的跳板机已删除，请编辑主机并重新选择。</string>

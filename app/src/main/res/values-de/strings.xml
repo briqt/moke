@@ -34,8 +34,8 @@
         <item quantity="other">%1$d Fenster</item>
     </plurals>
     <plurals name="tmux_clients">
-        <item quantity="one">%1$d Client</item>
-        <item quantity="other">%1$d Clients</item>
+        <item quantity="one">%1$d verbunden</item>
+        <item quantity="other">%1$d verbunden</item>
     </plurals>
     <string name="tmux_current">Aktuell</string>
     <string name="tmux_empty">Keine tmux-Sitzungen</string>
@@ -72,9 +72,9 @@
     <string name="tmux_name_exists">Eine Sitzung mit diesem Namen existiert bereits.</string>
     <string name="tmux_disconnected">Getrennt.</string>
     <string name="session_disconnect">Trennen</string>
-    <string name="session_close_plain_message">Das Trennen kann Programme in diesem Terminal beenden.</string>
+    <string name="session_close_plain_message">Das Schließen der Verbindung kann Programme in diesem Terminal beenden.</string>
     <string name="tmux_close_message">Trennen behält die entfernte Sitzung bei. Beenden stoppt deren Programme.</string>
-    <string name="tmux_close_unknown">Entfernte Sitzung konnte nicht geprüft werden. Trennen kann laufende Programme beenden.</string>
+    <string name="tmux_close_unknown">Entfernte Sitzung konnte nicht geprüft werden. Das Schließen der Verbindung kann laufende Programme beenden.</string>
     <plurals name="tmux_close_other_clients">
         <item quantity="one">Beim Beenden wird auch %1$d weiterer Client getrennt.</item>
         <item quantity="other">Beim Beenden werden auch %1$d weitere Clients getrennt.</item>
@@ -209,17 +209,17 @@
     <string name="font_download">Herunterladen</string>
     <string name="font_downloading">Herunterladen %1$d%%</string>
     <string name="about_title">Über</string>
-    <string name="app_tagline">Nativer SSH- / mosh-Terminal-Client für Android</string>
+    <string name="app_tagline">Nativer SSH- / mosh- / Telnet-Terminal-Client für Android</string>
     <string name="label_version">Version</string>
     <string name="check_update">Nach Updates suchen</string>
     <string name="up_to_date">Aktuell</string>
     <string name="new_version">Auf %1$s aktualisieren</string>
     <string name="about_pitch_title">Mithelfen</string>
-    <string name="about_pitch_body">Moke Terminal ist Open Source mit dem Ziel, der beste SSH-Client für Android zu sein. Feedback, Vorschläge und Weiterempfehlungen sind willkommen.</string>
+    <string name="about_pitch_body">Moke Terminal ist Open Source. Feedback, Vorschläge und Weiterempfehlungen sind willkommen.</string>
     <string name="about_feedback">Feedback</string>
     <string name="about_share">Teilen</string>
     <string name="about_share_chooser">Moke Terminal teilen</string>
-    <string name="about_share_text">Moke Terminal, ein Open-Source-Terminal für SSH / mosh auf Android\n%1$s</string>
+    <string name="about_share_text">Moke Terminal, ein Open-Source-Terminal für SSH / mosh / Telnet auf Android\n%1$s</string>
     <string name="licenses_header">Open Source und Lizenzen</string>
     <string name="licenses_body">Moke Terminal steht unter GPL-3.0-or-later und enthält die folgenden Drittanbieter-Komponenten.</string>
     <string name="licenses_app">App und Schriftarten</string>
@@ -331,6 +331,7 @@
     <string name="hostkey_confirm_title">Diesem Host vertrauen?</string>
     <string name="hostkey_confirm_trust">Vertrauen</string>
     <string name="menu_auto_trust_hostkey">Neuen Hosts automatisch vertrauen</string>
+    <string name="menu_auto_trust_hostkey_desc">Kein Fingerabdruck beim ersten Verbinden; gefälschte Server fallen dann nicht auf.</string>
     <string name="hostkey_clear">Gespeicherten Fingerabdruck löschen</string>
     <string name="hostkey_clear_hint">Gespeichert: %1$s</string>
     <string name="hostkey_clear_confirm">Gespeicherten Fingerabdruck für %1$s löschen? Die nächste Verbindung behandelt ihn als neuen Host.</string>
@@ -352,6 +353,7 @@
     <string name="kbmode_ime">IME</string>
     <string name="kbmode_ime_desc">Für Chinesisch, Japanisch und Koreanisch</string>
     <string name="menu_confirm_close">Vor Schließen fragen</string>
+    <string name="menu_confirm_close_desc">Fragt vor dem Schließen verbundener Sitzungen, bei mit tmux geöffneten immer.</string>
     <string name="action_reveal">Anzeigen</string>
     <string name="action_hide">Ausblenden</string>
     <string name="scheme_follows_theme">App-Design folgen</string>
@@ -359,17 +361,21 @@
     <string name="color_scheme_light">Farbschema · Hellmodus</string>
     <string name="menu_terminal_input">Terminal und Eingabe</string>
     <string name="ignore_battery_optimizations">Akkuoptimierung ignorieren</string>
+    <string name="ignore_battery_optimizations_desc">Verringert Abbrüche im Hintergrund oder bei Bildschirm aus.</string>
     <string name="action_allow_background">Hintergrund erlauben</string>
     <string name="menu_background_wakelock">Im Hintergrund wach halten</string>
     <string name="menu_background_wakelock_desc">Verringert Abbrüche bei ausgeschaltetem Bildschirm. Erhöht Akkuverbrauch.</string>
     <string name="menu_ongoing_notification">Dauerhafte Benachrichtigung</string>
     <string name="section_ui">Oberfläche</string>
     <string name="menu_tmux_scroll_setup">tmux-Scrollen</string>
+    <string name="menu_tmux_scroll_setup_desc">Wischt im tmux-Verlauf. Aktiviert Mausmodus, auch für andere Terminals.</string>
     <string name="menu_keep_screen_on">Bildschirm anlassen</string>
     <string name="update_found">Neue Version %1$s verfügbar</string>
     <string name="host_persistence">Terminal-Multiplexing</string>
     <string name="persistence_none">Ohne</string>
+    <string name="persistence_none_desc">Beim Trennen können Programme im Terminal beendet werden.</string>
     <string name="persistence_tmux">tmux</string>
+    <string name="persistence_tmux_desc">Programme laufen nach dem Trennen weiter und lassen sich wieder verbinden. Erfordert tmux auf dem Zielhost.</string>
     <string name="scroll_jump_bottom">Ans Ende springen</string>
     <string name="scroll_mode">Wischverhalten</string>
     <string name="scroll_mode_smart">Auto</string>
@@ -457,6 +463,7 @@
     <string name="field_forward_ports_invalid">Nicht erkannt: %1$s</string>
     <string name="alert_channel_name">Terminal-Hinweise</string>
     <string name="menu_terminal_alerts">Signalton-Benachrichtigungen</string>
+    <string name="menu_terminal_alerts_desc">Meldet Signaltöne oder Hinweise, außer in der aktuell geöffneten Sitzung.</string>
     <string name="route_missing_host">Dieser Host existiert nicht mehr.</string>
     <string name="route_missing_jump">Der Jump-Host dieses Hosts wurde gelöscht. Host bearbeiten, um einen anderen zu wählen.</string>
     <string name="route_missing_network">Das Netzwerk dieses Hosts wurde gelöscht. Host bearbeiten, um ein anderes zu wählen.</string>

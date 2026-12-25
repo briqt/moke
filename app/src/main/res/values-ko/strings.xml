@@ -33,7 +33,7 @@
         <item quantity="other">창 %1$d개</item>
     </plurals>
     <plurals name="tmux_clients">
-        <item quantity="other">클라이언트 %1$d개</item>
+        <item quantity="other">%1$d곳 연결됨</item>
     </plurals>
     <string name="tmux_current">현재</string>
     <string name="tmux_empty">tmux 세션 없음</string>
@@ -68,9 +68,9 @@
     <string name="tmux_name_exists">같은 이름의 세션이 이미 있습니다.</string>
     <string name="tmux_disconnected">연결이 끊어졌습니다.</string>
     <string name="session_disconnect">연결 끊기</string>
-    <string name="session_close_plain_message">연결을 끊으면 이 터미널의 프로그램이 중지될 수 있습니다.</string>
+    <string name="session_close_plain_message">연결을 닫으면 이 터미널의 프로그램이 중지될 수 있습니다.</string>
     <string name="tmux_close_message">연결을 끊어도 원격 세션은 유지됩니다. 세션을 종료하면 실행 중인 프로그램이 중지됩니다.</string>
-    <string name="tmux_close_unknown">원격 세션을 확인할 수 없습니다. 연결을 끊으면 실행 중인 프로그램이 중지될 수 있습니다.</string>
+    <string name="tmux_close_unknown">원격 세션을 확인할 수 없습니다. 연결을 닫으면 실행 중인 프로그램이 중지될 수 있습니다.</string>
     <plurals name="tmux_close_other_clients">
         <item quantity="other">세션을 종료하면 다른 클라이언트 %1$d개의 연결도 끊어집니다.</item>
     </plurals>
@@ -203,17 +203,17 @@
     <string name="font_download">다운로드</string>
     <string name="font_downloading">다운로드 중 %1$d%%</string>
     <string name="about_title">정보</string>
-    <string name="app_tagline">Android용 네이티브 SSH / mosh 터미널</string>
+    <string name="app_tagline">Android용 네이티브 SSH / mosh / Telnet 터미널</string>
     <string name="label_version">버전</string>
     <string name="check_update">업데이트 확인</string>
     <string name="up_to_date">최신 버전</string>
     <string name="new_version">%1$s 버전으로 업데이트</string>
     <string name="about_pitch_title">개선에 참여하기</string>
-    <string name="about_pitch_body">Moke Terminal은 Android 최고의 SSH 클라이언트를 목표로 하는 오픈소스 프로젝트입니다. 피드백과 제안은 언제든 환영하며, 지인에게 공유해 주셔도 좋습니다.</string>
+    <string name="about_pitch_body">Moke Terminal은 오픈소스 프로젝트입니다. 피드백과 제안은 언제든 환영하며, 지인에게 공유해 주셔도 좋습니다.</string>
     <string name="about_feedback">피드백</string>
     <string name="about_share">공유</string>
     <string name="about_share_chooser">Moke Terminal 공유</string>
-    <string name="about_share_text">Moke Terminal — Android용 오픈소스 SSH / mosh 터미널\n%1$s</string>
+    <string name="about_share_text">Moke Terminal — Android용 오픈소스 SSH / mosh / Telnet 터미널\n%1$s</string>
     <string name="licenses_header">오픈소스 및 라이선스</string>
     <string name="licenses_body">Moke Terminal은 GPL-3.0-or-later 라이선스로 배포되며 아래 서드파티 구성 요소를 포함합니다.</string>
     <string name="licenses_app">앱 및 글꼴</string>
@@ -325,6 +325,7 @@
     <string name="hostkey_confirm_title">이 호스트를 신뢰하시겠습니까?</string>
     <string name="hostkey_confirm_trust">신뢰</string>
     <string name="menu_auto_trust_hostkey">새 호스트 자동 신뢰</string>
+    <string name="menu_auto_trust_hostkey_desc">첫 연결 시 호스트 지문을 묻지 않으므로 위장한 서버를 알아챌 수 없습니다.</string>
     <string name="hostkey_clear">저장된 호스트 지문 삭제</string>
     <string name="hostkey_clear_hint">저장됨: %1$s</string>
     <string name="hostkey_clear_confirm">%1$s에 저장된 지문을 삭제하시겠습니까? 다음 연결 시 새 호스트로 처리됩니다.</string>
@@ -346,6 +347,7 @@
     <string name="kbmode_ime">IME</string>
     <string name="kbmode_ime_desc">한국어·중국어·일본어 입력용</string>
     <string name="menu_confirm_close">닫기 전 확인</string>
+    <string name="menu_confirm_close_desc">연결된 세션을 닫기 전에 확인합니다. tmux로 연 세션은 항상 묻습니다.</string>
     <string name="action_reveal">표시</string>
     <string name="action_hide">숨기기</string>
     <string name="scheme_follows_theme">앱 테마 따르기</string>
@@ -353,17 +355,21 @@
     <string name="color_scheme_light">색상표 · 라이트 모드</string>
     <string name="menu_terminal_input">터미널 및 입력</string>
     <string name="ignore_battery_optimizations">배터리 최적화 무시</string>
+    <string name="ignore_battery_optimizations_desc">백그라운드나 화면이 꺼진 동안 연결 끊김을 줄입니다.</string>
     <string name="action_allow_background">백그라운드 허용</string>
     <string name="menu_background_wakelock">백그라운드에서 절전 방지</string>
     <string name="menu_background_wakelock_desc">화면이 꺼진 동안 연결 끊김을 줄입니다. 배터리를 더 사용합니다.</string>
     <string name="menu_ongoing_notification">고정 알림</string>
     <string name="section_ui">인터페이스</string>
     <string name="menu_tmux_scroll_setup">tmux 스크롤</string>
+    <string name="menu_tmux_scroll_setup_desc">스와이프로 tmux 기록을 스크롤합니다. 마우스 모드가 켜지며 다른 터미널에도 적용됩니다.</string>
     <string name="menu_keep_screen_on">화면 켜짐 유지</string>
     <string name="update_found">새 버전 %1$s 사용 가능</string>
     <string name="host_persistence">터미널 다중화</string>
     <string name="persistence_none">없음</string>
+    <string name="persistence_none_desc">연결이 끊기면 터미널의 프로그램이 중지될 수 있습니다.</string>
     <string name="persistence_tmux">tmux</string>
+    <string name="persistence_tmux_desc">연결이 끊겨도 프로그램이 계속 실행되며 다시 연결할 때 이어집니다. 원격 호스트에 tmux가 필요합니다.</string>
     <string name="scroll_jump_bottom">최신으로 이동</string>
     <string name="scroll_mode">스와이프 동작</string>
     <string name="scroll_mode_smart">자동</string>
@@ -450,6 +456,7 @@
     <string name="field_forward_ports_invalid">인식할 수 없음: %1$s</string>
     <string name="alert_channel_name">터미널 알림</string>
     <string name="menu_terminal_alerts">벨 알림</string>
+    <string name="menu_terminal_alerts_desc">원격 프로그램이 벨이나 알림을 보낼 때 알립니다(보고 있는 세션 제외).</string>
     <string name="route_missing_host">이 호스트가 더 이상 존재하지 않습니다.</string>
     <string name="route_missing_jump">이 호스트의 점프 호스트가 삭제되었습니다. 호스트를 편집하여 다른 호스트를 선택하십시오.</string>
     <string name="route_missing_network">이 호스트의 네트워크가 삭제되었습니다. 호스트를 편집하여 다른 네트워크를 선택하십시오.</string>

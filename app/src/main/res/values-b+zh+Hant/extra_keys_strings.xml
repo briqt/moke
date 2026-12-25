@@ -14,9 +14,9 @@
     <string name="extra_keys_columns_7">7 欄（預設）</string>
     <string name="extra_keys_columns_8">8 欄（緊湊）</string>
     <string name="extra_keys_height">按鍵高度</string>
-    <string name="extra_keys_height_compact">緊湊（28 dp）</string>
-    <string name="extra_keys_height_standard">標準（34 dp）</string>
-    <string name="extra_keys_height_comfortable">舒適（40 dp）</string>
+    <string name="extra_keys_height_compact">緊湊</string>
+    <string name="extra_keys_height_standard">標準</string>
+    <string name="extra_keys_height_comfortable">舒適</string>
     <string name="extra_keys_compact_symbols">精簡按鍵符號</string>
     <string name="extra_keys_slot_editor_title">第 %1$d 列 · 第 %2$d 格</string>
     <string name="extra_keys_done">完成</string>

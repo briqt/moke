@@ -14,9 +14,9 @@
     <string name="extra_keys_columns_7">7 kolumn (domyślne)</string>
     <string name="extra_keys_columns_8">8 kolumn (gęste)</string>
     <string name="extra_keys_height">Wysokość klawiszy</string>
-    <string name="extra_keys_height_compact">Zwarta (28 dp)</string>
-    <string name="extra_keys_height_standard">Zwykła (34 dp)</string>
-    <string name="extra_keys_height_comfortable">Wygodna (40 dp)</string>
+    <string name="extra_keys_height_compact">Zwarta</string>
+    <string name="extra_keys_height_standard">Zwykła</string>
+    <string name="extra_keys_height_comfortable">Wygodna</string>
     <string name="extra_keys_compact_symbols">Zwarte symbole klawiszy</string>
     <string name="extra_keys_slot_editor_title">Wiersz %1$d · Klawisz %2$d</string>
     <string name="extra_keys_done">Gotowe</string>

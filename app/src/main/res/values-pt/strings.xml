@@ -35,9 +35,9 @@
         <item quantity="other">%1$d janelas</item>
     </plurals>
     <plurals name="tmux_clients">
-        <item quantity="one">%1$d cliente</item>
-        <item quantity="many">%1$d clientes</item>
-        <item quantity="other">%1$d clientes</item>
+        <item quantity="one">%1$d conectado</item>
+        <item quantity="many">%1$d conectados</item>
+        <item quantity="other">%1$d conectados</item>
     </plurals>
     <string name="tmux_current">Atual</string>
     <string name="tmux_empty">Nenhuma sessão do tmux</string>
@@ -76,9 +76,9 @@
     <string name="tmux_name_exists">Já existe uma sessão com esse nome.</string>
     <string name="tmux_disconnected">Desconectado.</string>
     <string name="session_disconnect">Desconectar</string>
-    <string name="session_close_plain_message">Desconectar pode encerrar os programas neste terminal.</string>
+    <string name="session_close_plain_message">Fechar a conexão pode encerrar os programas neste terminal.</string>
     <string name="tmux_close_message">Desconectar mantém a sessão remota. Encerrar a sessão finaliza os programas nela.</string>
-    <string name="tmux_close_unknown">Não foi possível verificar a sessão remota. Desconectar pode encerrar os programas em execução.</string>
+    <string name="tmux_close_unknown">Não foi possível verificar a sessão remota. Fechar a conexão pode encerrar os programas em execução.</string>
     <plurals name="tmux_close_other_clients">
         <item quantity="one">Encerrar a sessão também desconecta %1$d outro cliente.</item>
         <item quantity="many">Encerrar a sessão também desconecta outros %1$d clientes.</item>
@@ -215,17 +215,17 @@
     <string name="font_download">Baixar</string>
     <string name="font_downloading">Baixando %1$d%%</string>
     <string name="about_title">Sobre</string>
-    <string name="app_tagline">Terminal nativo SSH / mosh para Android</string>
+    <string name="app_tagline">Terminal nativo SSH / mosh / Telnet para Android</string>
     <string name="label_version">Versão</string>
     <string name="check_update">Verificar atualizações</string>
     <string name="up_to_date">Atualizado</string>
     <string name="new_version">Atualizar para %1$s</string>
     <string name="about_pitch_title">Ajude a melhorar</string>
-    <string name="about_pitch_body">O Moke Terminal é código aberto e busca ser o melhor cliente SSH para Android. Feedback e sugestões são bem-vindos, assim como compartilhá-lo com amigos.</string>
+    <string name="about_pitch_body">O Moke Terminal é código aberto. Feedback e sugestões são bem-vindos, assim como compartilhá-lo com amigos.</string>
     <string name="about_feedback">Feedback</string>
     <string name="about_share">Compartilhar</string>
     <string name="about_share_chooser">Compartilhar Moke Terminal</string>
-    <string name="about_share_text">Moke Terminal, um terminal SSH / mosh de código aberto para Android\n%1$s</string>
+    <string name="about_share_text">Moke Terminal, um terminal SSH / mosh / Telnet de código aberto para Android\n%1$s</string>
     <string name="licenses_header">Código aberto e licenças</string>
     <string name="licenses_body">O Moke Terminal é distribuído sob GPL-3.0-or-later e inclui os componentes de terceiros abaixo.</string>
     <string name="licenses_app">App e fontes</string>
@@ -337,6 +337,7 @@
     <string name="hostkey_confirm_title">Confiar neste host?</string>
     <string name="hostkey_confirm_trust">Confiar</string>
     <string name="menu_auto_trust_hostkey">Confiar automaticamente em novos hosts</string>
+    <string name="menu_auto_trust_hostkey_desc">Não pede a impressão digital na 1ª conexão; um servidor falso passa despercebido.</string>
     <string name="hostkey_clear">Limpar impressão digital salva</string>
     <string name="hostkey_clear_hint">Salva: %1$s</string>
     <string name="hostkey_clear_confirm">Limpar a impressão digital salva de %1$s? A próxima conexão o tratará como um novo host.</string>
@@ -358,6 +359,7 @@
     <string name="kbmode_ime">IME</string>
     <string name="kbmode_ime_desc">Para entrada em chinês, japonês e coreano</string>
     <string name="menu_confirm_close">Perguntar antes de fechar</string>
+    <string name="menu_confirm_close_desc">Confirma antes de fechar uma sessão conectada; nas abertas com tmux, sempre.</string>
     <string name="action_reveal">Mostrar</string>
     <string name="action_hide">Ocultar</string>
     <string name="scheme_follows_theme">Seguir tema do app</string>
@@ -365,17 +367,21 @@
     <string name="color_scheme_light">Esquema de cores · modo claro</string>
     <string name="menu_terminal_input">Terminal e entrada</string>
     <string name="ignore_battery_optimizations">Ignorar otimização de bateria</string>
+    <string name="ignore_battery_optimizations_desc">Reduz desconexões em segundo plano ou com a tela desligada.</string>
     <string name="action_allow_background">Permitir segundo plano</string>
     <string name="menu_background_wakelock">Manter ativo em segundo plano</string>
     <string name="menu_background_wakelock_desc">Reduz desconexões com a tela desligada. Consome mais bateria.</string>
     <string name="menu_ongoing_notification">Notificação permanente</string>
     <string name="section_ui">Interface</string>
     <string name="menu_tmux_scroll_setup">Rolagem no tmux</string>
+    <string name="menu_tmux_scroll_setup_desc">Desliza o histórico do tmux. Ativa o mouse, também em outros terminais.</string>
     <string name="menu_keep_screen_on">Manter tela ligada</string>
     <string name="update_found">Nova versão %1$s disponível</string>
     <string name="host_persistence">Multiplexação de terminal</string>
     <string name="persistence_none">Nenhuma</string>
+    <string name="persistence_none_desc">Ao desconectar, os programas no terminal podem ser encerrados.</string>
     <string name="persistence_tmux">tmux</string>
+    <string name="persistence_tmux_desc">Mantém os programas em execução após desconectar para retomar ao reconectar. Requer tmux no host remoto.</string>
     <string name="scroll_jump_bottom">Ir para o final</string>
     <string name="scroll_mode">Comportamento ao deslizar</string>
     <string name="scroll_mode_smart">Automático</string>
@@ -464,6 +470,7 @@
     <string name="field_forward_ports_invalid">Não reconhecido: %1$s</string>
     <string name="alert_channel_name">Alertas do terminal</string>
     <string name="menu_terminal_alerts">Notificações de campainha</string>
+    <string name="menu_terminal_alerts_desc">Avisa quando há campainha ou alerta remoto, exceto na sessão aberta.</string>
     <string name="route_missing_host">Este host não existe mais.</string>
     <string name="route_missing_jump">O host de salto deste host foi excluído. Edite o host para escolher outro.</string>
     <string name="route_missing_network">A rede deste host foi excluída. Edite o host para escolher outra.</string>

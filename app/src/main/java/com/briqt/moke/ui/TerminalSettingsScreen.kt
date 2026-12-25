@@ -197,6 +197,7 @@ fun TerminalSettingsScreen(
                 SwitchRow(
                     icon = MokeIcons.SwipeVertical,
                     title = stringResource(R.string.menu_tmux_scroll_setup),
+                    subtitle = stringResource(R.string.menu_tmux_scroll_setup_desc),
                     checked = tmuxScrollSetup,
                     onCheckedChange = onTmuxScrollSetup,
                 )
@@ -206,6 +207,7 @@ fun TerminalSettingsScreen(
                 SwitchRow(
                     icon = MokeIcons.Battery,
                     title = stringResource(R.string.ignore_battery_optimizations),
+                    subtitle = stringResource(R.string.ignore_battery_optimizations_desc),
                     checked = ignoringBatteryOptimizations,
                     onCheckedChange = {
                         if (!ignoringBatteryOptimizations) {
@@ -225,6 +227,7 @@ fun TerminalSettingsScreen(
                 SwitchRow(
                     icon = MokeIcons.NotificationsActive,
                     title = stringResource(R.string.menu_terminal_alerts),
+                    subtitle = stringResource(R.string.menu_terminal_alerts_desc),
                     checked = BackgroundKeepalive.effectiveTerminalAlertsChecked(
                         prefEnabled = terminalAlerts,
                         appNotificationsAllowed = notifState.appAllowed,
@@ -276,6 +279,7 @@ fun TerminalSettingsScreen(
                 SwitchRow(
                     icon = MokeIcons.Help,
                     title = stringResource(R.string.menu_confirm_close),
+                    subtitle = stringResource(R.string.menu_confirm_close_desc),
                     checked = confirmClose,
                     onCheckedChange = onConfirmClose,
                 )
@@ -285,6 +289,7 @@ fun TerminalSettingsScreen(
                 SwitchRow(
                     icon = MokeIcons.Shield,
                     title = stringResource(R.string.menu_auto_trust_hostkey),
+                    subtitle = stringResource(R.string.menu_auto_trust_hostkey_desc),
                     checked = autoTrustNewHostKey,
                     onCheckedChange = onAutoTrustNewHostKey,
                 )

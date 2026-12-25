@@ -14,9 +14,9 @@
     <string name="extra_keys_columns_7">7 colonnes (par défaut)</string>
     <string name="extra_keys_columns_8">8 colonnes (compactes)</string>
     <string name="extra_keys_height">Hauteur des touches</string>
-    <string name="extra_keys_height_compact">Compacte (28 dp)</string>
-    <string name="extra_keys_height_standard">Standard (34 dp)</string>
-    <string name="extra_keys_height_comfortable">Confortable (40 dp)</string>
+    <string name="extra_keys_height_compact">Compacte</string>
+    <string name="extra_keys_height_standard">Standard</string>
+    <string name="extra_keys_height_comfortable">Confortable</string>
     <string name="extra_keys_compact_symbols">Symboles compacts</string>
     <string name="extra_keys_slot_editor_title">Ligne %1$d · Touche %2$d</string>
     <string name="extra_keys_done">Terminé</string>

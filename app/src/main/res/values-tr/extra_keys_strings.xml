@@ -14,9 +14,9 @@
     <string name="extra_keys_columns_7">7 sütun (varsayılan)</string>
     <string name="extra_keys_columns_8">8 sütun (sıkışık)</string>
     <string name="extra_keys_height">Tuş yüksekliği</string>
-    <string name="extra_keys_height_compact">Sıkışık (28 dp)</string>
-    <string name="extra_keys_height_standard">Standart (34 dp)</string>
-    <string name="extra_keys_height_comfortable">Rahat (40 dp)</string>
+    <string name="extra_keys_height_compact">Sıkışık</string>
+    <string name="extra_keys_height_standard">Standart</string>
+    <string name="extra_keys_height_comfortable">Rahat</string>
     <string name="extra_keys_compact_symbols">Sade tuş sembolleri</string>
     <string name="extra_keys_slot_editor_title">Satır %1$d · Tuş %2$d</string>
     <string name="extra_keys_done">Bitti</string>

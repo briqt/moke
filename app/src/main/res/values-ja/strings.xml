@@ -33,7 +33,7 @@
         <item quantity="other">%1$d ウィンドウ</item>
     </plurals>
     <plurals name="tmux_clients">
-        <item quantity="other">%1$d クライアント</item>
+        <item quantity="other">%1$d 件接続中</item>
     </plurals>
     <string name="tmux_current">現在</string>
     <string name="tmux_empty">tmux セッションがありません</string>
@@ -68,9 +68,9 @@
     <string name="tmux_name_exists">同じ名前のセッションが既に存在します。</string>
     <string name="tmux_disconnected">切断されました。</string>
     <string name="session_disconnect">切断</string>
-    <string name="session_close_plain_message">切断すると、このターミナル内のプログラムが停止する場合があります。</string>
+    <string name="session_close_plain_message">接続を閉じると、このターミナル内のプログラムが停止する場合があります。</string>
     <string name="tmux_close_message">切断するとリモートセッションは維持されます。セッションを終了すると中のプログラムが停止します。</string>
-    <string name="tmux_close_unknown">リモートセッションを確認できませんでした。切断すると実行中のプログラムが停止する場合があります。</string>
+    <string name="tmux_close_unknown">リモートセッションを確認できませんでした。接続を閉じると実行中のプログラムが停止する場合があります。</string>
     <plurals name="tmux_close_other_clients">
         <item quantity="other">セッションを終了すると、他の %1$d 件のクライアントも切断されます。</item>
     </plurals>
@@ -203,17 +203,17 @@
     <string name="font_download">ダウンロード</string>
     <string name="font_downloading">ダウンロード中 %1$d%%</string>
     <string name="about_title">このアプリについて</string>
-    <string name="app_tagline">Android 向けネイティブ SSH / mosh ターミナル</string>
+    <string name="app_tagline">Android 向けネイティブ SSH / mosh / Telnet ターミナル</string>
     <string name="label_version">バージョン</string>
     <string name="check_update">更新を確認</string>
     <string name="up_to_date">最新です</string>
     <string name="new_version">%1$s に更新</string>
     <string name="about_pitch_title">改善に協力する</string>
-    <string name="about_pitch_body">Moke Terminal は Android で最も使いやすい SSH クライアントを目指すオープンソースプロジェクトです。ご意見や不具合報告、友人への共有を歓迎します。</string>
+    <string name="about_pitch_body">Moke Terminal はオープンソースプロジェクトです。ご意見や不具合報告、友人への共有を歓迎します。</string>
     <string name="about_feedback">フィードバック</string>
     <string name="about_share">共有</string>
     <string name="about_share_chooser">Moke Terminal を共有</string>
-    <string name="about_share_text">Moke Terminal — Android 向けオープンソース SSH / mosh ターミナル\n%1$s</string>
+    <string name="about_share_text">Moke Terminal — Android 向けオープンソース SSH / mosh / Telnet ターミナル\n%1$s</string>
     <string name="licenses_header">オープンソースとライセンス</string>
     <string name="licenses_body">Moke Terminal は GPL-3.0-or-later の下で公開されており、以下のサードパーティ製コンポーネントを含みます。</string>
     <string name="licenses_app">アプリとフォント</string>
@@ -325,6 +325,7 @@
     <string name="hostkey_confirm_title">このホストを信頼しますか？</string>
     <string name="hostkey_confirm_trust">信頼</string>
     <string name="menu_auto_trust_hostkey">新しいホストを自動的に信頼</string>
+    <string name="menu_auto_trust_hostkey_desc">初回接続時にホスト鍵を確認しないため、なりすましサーバーに気付けません。</string>
     <string name="hostkey_clear">保存済みのホストのフィンガープリントをクリア</string>
     <string name="hostkey_clear_hint">保存済み: %1$s</string>
     <string name="hostkey_clear_confirm">%1$s の保存済みフィンガープリントをクリアしますか？次回の接続では新しいホストとして扱われます。</string>
@@ -346,6 +347,7 @@
     <string name="kbmode_ime">IME</string>
     <string name="kbmode_ime_desc">日本語・中国語・韓国語の入力向け</string>
     <string name="menu_confirm_close">閉じる前に確認</string>
+    <string name="menu_confirm_close_desc">接続中のセッションを閉じる前に確認します。tmux で開いたセッションでは常に確認します。</string>
     <string name="action_reveal">表示</string>
     <string name="action_hide">非表示</string>
     <string name="scheme_follows_theme">アプリのテーマに合わせる</string>
@@ -353,17 +355,21 @@
     <string name="color_scheme_light">配色 · ライトモード</string>
     <string name="menu_terminal_input">ターミナルと入力</string>
     <string name="ignore_battery_optimizations">バッテリーの最適化を無視</string>
+    <string name="ignore_battery_optimizations_desc">バックグラウンドや画面消灯中の切断を減らします。</string>
     <string name="action_allow_background">バックグラウンドを許可</string>
     <string name="menu_background_wakelock">バックグラウンドでスリープを抑止</string>
     <string name="menu_background_wakelock_desc">画面消灯中の切断を減らします。バッテリー消費が増えます。</string>
     <string name="menu_ongoing_notification">常駐通知</string>
     <string name="section_ui">インターフェース</string>
     <string name="menu_tmux_scroll_setup">tmux スクロール</string>
+    <string name="menu_tmux_scroll_setup_desc">スワイプで tmux 履歴をスクロール。マウスモードは他の端末でも有効。</string>
     <string name="menu_keep_screen_on">画面をオンに保つ</string>
     <string name="update_found">新バージョン %1$s が利用可能</string>
     <string name="host_persistence">ターミナル多重化</string>
     <string name="persistence_none">なし</string>
+    <string name="persistence_none_desc">切断すると、ターミナル内のプログラムが停止する場合があります。</string>
     <string name="persistence_tmux">tmux</string>
+    <string name="persistence_tmux_desc">切断後もプログラムが継続し、再接続時に戻れます。リモートに tmux のインストールが必要です。</string>
     <string name="scroll_jump_bottom">最新へ移動</string>
     <string name="scroll_mode">スワイプ動作</string>
     <string name="scroll_mode_smart">自動</string>
@@ -450,6 +456,7 @@
     <string name="field_forward_ports_invalid">認識できません: %1$s</string>
     <string name="alert_channel_name">ターミナル通知</string>
     <string name="menu_terminal_alerts">ベル通知</string>
+    <string name="menu_terminal_alerts_desc">表示中のセッションを除き、リモートからのベルや通知を知らせます。</string>
     <string name="route_missing_host">このホストは既に存在しません。</string>
     <string name="route_missing_jump">このホストの踏み台ホストは削除されました。ホストを編集して別のホストを選んでください。</string>
     <string name="route_missing_network">このホストのネットワークは削除されました。ホストを編集して別のネットワークを選んでください。</string>

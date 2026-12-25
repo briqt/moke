@@ -33,7 +33,7 @@
         <item quantity="other">%1$d jendela</item>
     </plurals>
     <plurals name="tmux_clients">
-        <item quantity="other">%1$d klien</item>
+        <item quantity="other">%1$d terhubung</item>
     </plurals>
     <string name="tmux_current">Saat ini</string>
     <string name="tmux_empty">Belum ada sesi tmux</string>
@@ -68,9 +68,9 @@
     <string name="tmux_name_exists">Sesi dengan nama ini sudah ada.</string>
     <string name="tmux_disconnected">Terputus.</string>
     <string name="session_disconnect">Putuskan</string>
-    <string name="session_close_plain_message">Memutuskan koneksi dapat menghentikan program di terminal ini.</string>
+    <string name="session_close_plain_message">Menutup koneksi dapat menghentikan program di terminal ini.</string>
     <string name="tmux_close_message">Memutuskan koneksi tetap menjaga sesi jarak jauh. Mengakhiri sesi menghentikan programnya.</string>
-    <string name="tmux_close_unknown">Tidak dapat memeriksa sesi jarak jauh. Memutuskan koneksi dapat menghentikan program yang berjalan.</string>
+    <string name="tmux_close_unknown">Tidak dapat memeriksa sesi jarak jauh. Menutup koneksi dapat menghentikan program yang berjalan.</string>
     <plurals name="tmux_close_other_clients">
         <item quantity="other">Mengakhiri sesi juga memutuskan %1$d klien lain.</item>
     </plurals>
@@ -203,17 +203,17 @@
     <string name="font_download">Unduh</string>
     <string name="font_downloading">Mengunduh %1$d%%</string>
     <string name="about_title">Tentang</string>
-    <string name="app_tagline">Terminal SSH / mosh native untuk Android</string>
+    <string name="app_tagline">Terminal SSH / mosh / Telnet native untuk Android</string>
     <string name="label_version">Versi</string>
     <string name="check_update">Periksa pembaruan</string>
     <string name="up_to_date">Versi terbaru</string>
     <string name="new_version">Perbarui ke %1$s</string>
     <string name="about_pitch_title">Bantu tingkatkan</string>
-    <string name="about_pitch_body">Moke Terminal bersifat sumber terbuka dengan tujuan menjadi klien SSH terbaik di Android. Masukan, saran, dan berbagi dengan teman sangat diterima.</string>
+    <string name="about_pitch_body">Moke Terminal bersifat sumber terbuka. Masukan, saran, dan berbagi dengan teman sangat diterima.</string>
     <string name="about_feedback">Masukan</string>
     <string name="about_share">Bagikan</string>
     <string name="about_share_chooser">Bagikan Moke Terminal</string>
-    <string name="about_share_text">Moke Terminal, terminal SSH / mosh sumber terbuka untuk Android\n%1$s</string>
+    <string name="about_share_text">Moke Terminal, terminal SSH / mosh / Telnet sumber terbuka untuk Android\n%1$s</string>
     <string name="licenses_header">Sumber terbuka &amp; lisensi</string>
     <string name="licenses_body">Moke Terminal dirilis di bawah GPL-3.0-or-later dan menyertakan komponen pihak ketiga berikut.</string>
     <string name="licenses_app">Aplikasi dan font</string>
@@ -325,6 +325,7 @@
     <string name="hostkey_confirm_title">Percayai host ini?</string>
     <string name="hostkey_confirm_trust">Percayai</string>
     <string name="menu_auto_trust_hostkey">Percayai host baru secara otomatis</string>
+    <string name="menu_auto_trust_hostkey_desc">Tidak meminta sidik jari saat pertama terhubung, jadi server palsu tidak ketahuan.</string>
     <string name="hostkey_clear">Hapus sidik jari tersimpan</string>
     <string name="hostkey_clear_hint">Disimpan: %1$s</string>
     <string name="hostkey_clear_confirm">Hapus sidik jari tersimpan untuk %1$s? Koneksi berikutnya akan menganggapnya host baru.</string>
@@ -346,6 +347,7 @@
     <string name="kbmode_ime">IME</string>
     <string name="kbmode_ime_desc">Untuk input bahasa Tionghoa, Jepang, dan Korea</string>
     <string name="menu_confirm_close">Tanya sebelum menutup</string>
+    <string name="menu_confirm_close_desc">Meminta konfirmasi sebelum menutup sesi aktif, selalu untuk sesi yang dibuka dengan tmux.</string>
     <string name="action_reveal">Tampilkan</string>
     <string name="action_hide">Sembunyikan</string>
     <string name="scheme_follows_theme">Ikuti tema aplikasi</string>
@@ -353,17 +355,21 @@
     <string name="color_scheme_light">Skema warna · mode terang</string>
     <string name="menu_terminal_input">Terminal &amp; input</string>
     <string name="ignore_battery_optimizations">Abaikan pengoptimalan baterai</string>
+    <string name="ignore_battery_optimizations_desc">Mengurangi putus koneksi di latar belakang atau saat layar mati.</string>
     <string name="action_allow_background">Izinkan latar belakang</string>
     <string name="menu_background_wakelock">Tetap aktif di latar belakang</string>
     <string name="menu_background_wakelock_desc">Mengurangi putus koneksi saat layar mati. Mengonsumsi lebih banyak baterai.</string>
     <string name="menu_ongoing_notification">Notifikasi persisten</string>
     <string name="section_ui">Antarmuka</string>
     <string name="menu_tmux_scroll_setup">Gulir tmux</string>
+    <string name="menu_tmux_scroll_setup_desc">Usap untuk gulir riwayat tmux. Aktifkan mode mouse, juga di terminal lain.</string>
     <string name="menu_keep_screen_on">Layar tetap menyala</string>
     <string name="update_found">Versi baru %1$s tersedia</string>
     <string name="host_persistence">Multipleksing terminal</string>
     <string name="persistence_none">Tidak ada</string>
+    <string name="persistence_none_desc">Saat koneksi terputus, program di terminal dapat berhenti.</string>
     <string name="persistence_tmux">tmux</string>
+    <string name="persistence_tmux_desc">Program tetap berjalan saat koneksi terputus dan dapat disambung kembali. Memerlukan tmux di host jarak jauh.</string>
     <string name="scroll_jump_bottom">Ke bagian terbaru</string>
     <string name="scroll_mode">Perilaku usap</string>
     <string name="scroll_mode_smart">Otomatis</string>
@@ -450,6 +456,7 @@
     <string name="field_forward_ports_invalid">Tidak dikenali: %1$s</string>
     <string name="alert_channel_name">Peringatan terminal</string>
     <string name="menu_terminal_alerts">Notifikasi bel</string>
+    <string name="menu_terminal_alerts_desc">Memberi tahu bel atau notifikasi jarak jauh, kecuali sesi yang dibuka.</string>
     <string name="route_missing_host">Host ini sudah tidak ada.</string>
     <string name="route_missing_jump">Host perantara untuk host ini telah dihapus. Edit host untuk memilih yang lain.</string>
     <string name="route_missing_network">Jaringan untuk host ini telah dihapus. Edit host untuk memilih yang lain.</string>

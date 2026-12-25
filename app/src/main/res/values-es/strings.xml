@@ -35,9 +35,9 @@
         <item quantity="other">%1$d ventanas</item>
     </plurals>
     <plurals name="tmux_clients">
-        <item quantity="one">%1$d cliente</item>
-        <item quantity="many">%1$d clientes</item>
-        <item quantity="other">%1$d clientes</item>
+        <item quantity="one">%1$d conectado</item>
+        <item quantity="many">%1$d conectados</item>
+        <item quantity="other">%1$d conectados</item>
     </plurals>
     <string name="tmux_current">Actual</string>
     <string name="tmux_empty">Sin sesiones de tmux</string>
@@ -76,9 +76,9 @@
     <string name="tmux_name_exists">Ya existe una sesión con este nombre.</string>
     <string name="tmux_disconnected">Desconectado.</string>
     <string name="session_disconnect">Desconectar</string>
-    <string name="session_close_plain_message">Desconectar puede detener los programas de este terminal.</string>
+    <string name="session_close_plain_message">Cerrar la conexión puede detener los programas de este terminal.</string>
     <string name="tmux_close_message">Desconectar mantiene la sesión remota. Finalizar la sesión detiene sus programas.</string>
-    <string name="tmux_close_unknown">No se pudo comprobar la sesión remota. Desconectar puede detener los programas en ejecución.</string>
+    <string name="tmux_close_unknown">No se pudo comprobar la sesión remota. Cerrar la conexión puede detener los programas en ejecución.</string>
     <plurals name="tmux_close_other_clients">
         <item quantity="one">Finalizar la sesión también desconectará %1$d cliente más.</item>
         <item quantity="many">Finalizar la sesión también desconectará %1$d clientes más.</item>
@@ -215,17 +215,17 @@
     <string name="font_download">Descargar</string>
     <string name="font_downloading">Descargando %1$d%%</string>
     <string name="about_title">Acerca de</string>
-    <string name="app_tagline">Terminal nativo SSH / mosh para Android</string>
+    <string name="app_tagline">Terminal nativo SSH / mosh / Telnet para Android</string>
     <string name="label_version">Versión</string>
     <string name="check_update">Buscar actualizaciones</string>
     <string name="up_to_date">Actualizado</string>
     <string name="new_version">Actualizar a %1$s</string>
     <string name="about_pitch_title">Ayuda a mejorarlo</string>
-    <string name="about_pitch_body">Moke Terminal es de código abierto y busca ser el mejor cliente SSH para Android. Se agradecen comentarios, sugerencias y compartirlo con amigos.</string>
+    <string name="about_pitch_body">Moke Terminal es de código abierto. Se agradecen comentarios, sugerencias y compartirlo con amigos.</string>
     <string name="about_feedback">Comentarios</string>
     <string name="about_share">Compartir</string>
     <string name="about_share_chooser">Compartir Moke Terminal</string>
-    <string name="about_share_text">Moke Terminal, un terminal SSH / mosh de código abierto para Android\n%1$s</string>
+    <string name="about_share_text">Moke Terminal, un terminal SSH / mosh / Telnet de código abierto para Android\n%1$s</string>
     <string name="licenses_header">Código abierto y licencias</string>
     <string name="licenses_body">Moke Terminal se publica bajo GPL-3.0-or-later e incluye los componentes de terceros siguientes.</string>
     <string name="licenses_app">App y fuentes</string>
@@ -337,6 +337,7 @@
     <string name="hostkey_confirm_title">¿Confiar en este host?</string>
     <string name="hostkey_confirm_trust">Confiar</string>
     <string name="menu_auto_trust_hostkey">Confiar automáticamente en hosts nuevos</string>
+    <string name="menu_auto_trust_hostkey_desc">No pide la huella en la primera conexión, así que no detecta un servidor falso.</string>
     <string name="hostkey_clear">Borrar huella digital guardada</string>
     <string name="hostkey_clear_hint">Guardada: %1$s</string>
     <string name="hostkey_clear_confirm">¿Borrar la huella digital guardada de %1$s? La próxima conexión se tratará como un host nuevo.</string>
@@ -358,6 +359,7 @@
     <string name="kbmode_ime">IME</string>
     <string name="kbmode_ime_desc">Para entrada en chino, japonés y coreano</string>
     <string name="menu_confirm_close">Preguntar antes de cerrar</string>
+    <string name="menu_confirm_close_desc">Pide confirmación al cerrar una sesión conectada; en las abiertas con tmux, siempre.</string>
     <string name="action_reveal">Mostrar</string>
     <string name="action_hide">Ocultar</string>
     <string name="scheme_follows_theme">Seguir tema de la app</string>
@@ -365,17 +367,21 @@
     <string name="color_scheme_light">Esquema de colores · modo claro</string>
     <string name="menu_terminal_input">Terminal y entrada</string>
     <string name="ignore_battery_optimizations">Ignorar optimización de batería</string>
+    <string name="ignore_battery_optimizations_desc">Reduce desconexiones en segundo plano o con la pantalla apagada.</string>
     <string name="action_allow_background">Permitir segundo plano</string>
     <string name="menu_background_wakelock">Mantener activo en segundo plano</string>
     <string name="menu_background_wakelock_desc">Reduce desconexiones con la pantalla apagada. Consume más batería.</string>
     <string name="menu_ongoing_notification">Notificación permanente</string>
     <string name="section_ui">Interfaz</string>
     <string name="menu_tmux_scroll_setup">Desplazamiento en tmux</string>
+    <string name="menu_tmux_scroll_setup_desc">Desliza el historial de tmux. Activa el ratón, también en otros terminales.</string>
     <string name="menu_keep_screen_on">Mantener pantalla activa</string>
     <string name="update_found">Nueva versión %1$s disponible</string>
     <string name="host_persistence">Multiplexación de terminal</string>
     <string name="persistence_none">Ninguna</string>
+    <string name="persistence_none_desc">Al desconectar, los programas del terminal pueden detenerse.</string>
     <string name="persistence_tmux">tmux</string>
+    <string name="persistence_tmux_desc">Los programas siguen ejecutándose al desconectar para volver al reconectar. Requiere tmux en el host remoto.</string>
     <string name="scroll_jump_bottom">Ir al final</string>
     <string name="scroll_mode">Comportamiento al deslizar</string>
     <string name="scroll_mode_smart">Automático</string>
@@ -464,6 +470,7 @@
     <string name="field_forward_ports_invalid">No reconocido: %1$s</string>
     <string name="alert_channel_name">Alertas del terminal</string>
     <string name="menu_terminal_alerts">Notificaciones de campana</string>
+    <string name="menu_terminal_alerts_desc">Avisa si un programa remoto suena o notifica, salvo en la sesión abierta.</string>
     <string name="route_missing_host">Este host ya no existe.</string>
     <string name="route_missing_jump">Se eliminó el host de salto de este host. Edita el host para elegir otro.</string>
     <string name="route_missing_network">Se eliminó la red de este host. Edita el host para elegir otra.</string>

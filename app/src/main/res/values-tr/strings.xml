@@ -34,8 +34,8 @@
         <item quantity="other">%1$d pencere</item>
     </plurals>
     <plurals name="tmux_clients">
-        <item quantity="one">%1$d istemci</item>
-        <item quantity="other">%1$d istemci</item>
+        <item quantity="one">%1$d bağlı</item>
+        <item quantity="other">%1$d bağlı</item>
     </plurals>
     <string name="tmux_current">Geçerli</string>
     <string name="tmux_empty">tmux oturumu yok</string>
@@ -72,9 +72,9 @@
     <string name="tmux_name_exists">Bu adda bir oturum zaten var.</string>
     <string name="tmux_disconnected">Bağlantı kesildi.</string>
     <string name="session_disconnect">Bağlantıyı kes</string>
-    <string name="session_close_plain_message">Bağlantıyı kesmek bu terminaldeki programları durdurabilir.</string>
+    <string name="session_close_plain_message">Bağlantıyı kapatmak bu terminaldeki programları durdurabilir.</string>
     <string name="tmux_close_message">Bağlantıyı kesmek uzak oturumu korur. Oturumu sonlandırmak içindeki programları durdurur.</string>
-    <string name="tmux_close_unknown">Uzak oturum denetlenemedi. Bağlantıyı kesmek orada çalışan programları durdurabilir.</string>
+    <string name="tmux_close_unknown">Uzak oturum denetlenemedi. Bağlantıyı kapatmak orada çalışan programları durdurabilir.</string>
     <plurals name="tmux_close_other_clients">
         <item quantity="one">Oturumu sonlandırmak diğer %1$d istemcinin bağlantısını da keser.</item>
         <item quantity="other">Oturumu sonlandırmak diğer %1$d istemcinin bağlantısını da keser.</item>
@@ -209,17 +209,17 @@
     <string name="font_download">İndir</string>
     <string name="font_downloading">İndiriliyor %%%1$d</string>
     <string name="about_title">Hakkında</string>
-    <string name="app_tagline">Android için yerel SSH / mosh terminali</string>
+    <string name="app_tagline">Android için yerel SSH / mosh / Telnet terminali</string>
     <string name="label_version">Sürüm</string>
     <string name="check_update">Güncellemeleri denetle</string>
     <string name="up_to_date">Güncel</string>
     <string name="new_version">%1$s sürümüne güncelle</string>
     <string name="about_pitch_title">Geliştirmeye yardım edin</string>
-    <string name="about_pitch_body">Moke Terminal açık kaynaklıdır ve Android\'deki en iyi SSH istemcisi olmayı hedefler. Geri bildirim ve önerileriniz kadar arkadaşlarınızla paylaşmanız da değerlidir.</string>
+    <string name="about_pitch_body">Moke Terminal açık kaynaklıdır. Geri bildirim ve önerileriniz kadar arkadaşlarınızla paylaşmanız da değerlidir.</string>
     <string name="about_feedback">Geri bildirim</string>
     <string name="about_share">Paylaş</string>
     <string name="about_share_chooser">Moke Terminal\'i paylaş</string>
-    <string name="about_share_text">Moke Terminal, Android için açık kaynaklı SSH / mosh terminali\n%1$s</string>
+    <string name="about_share_text">Moke Terminal, Android için açık kaynaklı SSH / mosh / Telnet terminali\n%1$s</string>
     <string name="licenses_header">Açık kaynak ve lisanslar</string>
     <string name="licenses_body">Moke Terminal, GPL-3.0-or-later altında yayımlanır ve aşağıdaki üçüncü taraf bileşenleri içerir.</string>
     <string name="licenses_app">Uygulama ve yazı tipleri</string>
@@ -331,6 +331,7 @@
     <string name="hostkey_confirm_title">Bu sunucuya güvenilsin mi?</string>
     <string name="hostkey_confirm_trust">Güven</string>
     <string name="menu_auto_trust_hostkey">Yeni sunuculara otomatik güven</string>
+    <string name="menu_auto_trust_hostkey_desc">İlk bağlantıda parmak izi sormaz; bu yüzden taklit bir sunucu fark edilmez.</string>
     <string name="hostkey_clear">Kayıtlı sunucu parmak izini temizle</string>
     <string name="hostkey_clear_hint">Kayıtlı: %1$s</string>
     <string name="hostkey_clear_confirm">%1$s için kayıtlı parmak izi temizlensin mi? Sonraki bağlantı yeni sunucu gibi işlenir.</string>
@@ -352,6 +353,7 @@
     <string name="kbmode_ime">IME</string>
     <string name="kbmode_ime_desc">Çince, Japonca ve Korece giriş için</string>
     <string name="menu_confirm_close">Kapatmadan önce sor</string>
+    <string name="menu_confirm_close_desc">Bağlı bir oturumu kapatmadan önce sorar. tmux ile açılanlarda her zaman sorar.</string>
     <string name="action_reveal">Göster</string>
     <string name="action_hide">Gizle</string>
     <string name="scheme_follows_theme">Uygulama temasını izle</string>
@@ -359,17 +361,21 @@
     <string name="color_scheme_light">Renk düzeni · açık mod</string>
     <string name="menu_terminal_input">Terminal ve giriş</string>
     <string name="ignore_battery_optimizations">Pil optimizasyonunu yoksay</string>
+    <string name="ignore_battery_optimizations_desc">Arka planda veya ekran kapalıyken kopmaları azaltır.</string>
     <string name="action_allow_background">Arka plana izin ver</string>
     <string name="menu_background_wakelock">Arka planda uyanık tut</string>
     <string name="menu_background_wakelock_desc">Ekran kapalıyken kopmaları azaltır. Daha fazla pil tüketir.</string>
     <string name="menu_ongoing_notification">Sürekli bildirim</string>
     <string name="section_ui">Arayüz</string>
     <string name="menu_tmux_scroll_setup">tmux kaydırma</string>
+    <string name="menu_tmux_scroll_setup_desc">Kaydırınca tmux geçmişini gezer. Fare modunu diğer terminallerde de açar.</string>
     <string name="menu_keep_screen_on">Ekranı açık tut</string>
     <string name="update_found">Yeni sürüm %1$s kullanılabilir</string>
     <string name="host_persistence">Terminal çoklama</string>
     <string name="persistence_none">Yok</string>
+    <string name="persistence_none_desc">Bağlantı kesildiğinde terminaldeki programlar durabilir.</string>
     <string name="persistence_tmux">tmux</string>
+    <string name="persistence_tmux_desc">Bağlantı kesilince programlar çalışmaya devam eder, yeniden bağlanınca kaldığınız yerden sürer. Uzak sunucuda tmux gerekir.</string>
     <string name="scroll_jump_bottom">En sona git</string>
     <string name="scroll_mode">Kaydırma davranışı</string>
     <string name="scroll_mode_smart">Otomatik</string>
@@ -457,6 +463,7 @@
     <string name="field_forward_ports_invalid">Tanınmadı: %1$s</string>
     <string name="alert_channel_name">Terminal uyarıları</string>
     <string name="menu_terminal_alerts">Zil bildirimleri</string>
+    <string name="menu_terminal_alerts_desc">Uzak program zil çaldığında veya uyardığında bildirir, açık oturum hariç.</string>
     <string name="route_missing_host">Bu sunucu artık mevcut değil.</string>
     <string name="route_missing_jump">Bu sunucunun atlama sunucusu silindi. Başka bir tane seçmek için sunucuyu düzenleyin.</string>
     <string name="route_missing_network">Bu sunucunun ağı silindi. Başka bir ağ seçmek için sunucuyu düzenleyin.</string>

@@ -41,8 +41,8 @@
         <item quantity="other">%1$d windows</item>
     </plurals>
     <plurals name="tmux_clients">
-        <item quantity="one">%1$d client</item>
-        <item quantity="other">%1$d clients</item>
+        <item quantity="one">%1$d connected</item>
+        <item quantity="other">%1$d connected</item>
     </plurals>
     <string name="tmux_current">Current</string>
     <string name="tmux_empty">No tmux sessions</string>
@@ -79,9 +79,9 @@
     <string name="tmux_name_exists">A session with this name already exists.</string>
     <string name="tmux_disconnected">Disconnected.</string>
     <string name="session_disconnect">Disconnect</string>
-    <string name="session_close_plain_message">Disconnecting may stop programs in this terminal.</string>
+    <string name="session_close_plain_message">Closing the connection may stop programs in this terminal.</string>
     <string name="tmux_close_message">Disconnecting keeps the remote session. Ending the session stops its programs.</string>
-    <string name="tmux_close_unknown">Couldn\'t check the remote session. Disconnecting may stop programs running there.</string>
+    <string name="tmux_close_unknown">Couldn\'t check the remote session. Closing the connection may stop programs running there.</string>
     <plurals name="tmux_close_other_clients">
         <item quantity="one">Ending the session also disconnects %1$d other client.</item>
         <item quantity="other">Ending the session also disconnects %1$d other clients.</item>
@@ -240,17 +240,17 @@
 
     <!-- 关于 -->
     <string name="about_title">About</string>
-    <string name="app_tagline">Native SSH / mosh terminal for Android</string>
+    <string name="app_tagline">Native SSH / mosh / Telnet terminal for Android</string>
     <string name="label_version">Version</string>
     <string name="check_update">Check for updates</string>
     <string name="up_to_date">Up to date</string>
     <string name="new_version">Update to %1$s</string>
     <string name="about_pitch_title">Help improve it</string>
-    <string name="about_pitch_body">Moke Terminal is open source, and its goal is to be the best SSH client on Android. Feedback and suggestions are welcome, and so is sharing it with friends.</string>
+    <string name="about_pitch_body">Moke Terminal is open source. Feedback and suggestions are welcome, and so is sharing it with friends.</string>
     <string name="about_feedback">Feedback</string>
     <string name="about_share">Share</string>
     <string name="about_share_chooser">Share Moke Terminal</string>
-    <string name="about_share_text">Moke Terminal, an open-source SSH / mosh terminal for Android\n%1$s</string>
+    <string name="about_share_text">Moke Terminal, an open-source SSH / mosh / Telnet terminal for Android\n%1$s</string>
     <string name="licenses_header">Open source &amp; licenses</string>
     <string name="licenses_body">Moke Terminal is released under GPL-3.0-or-later and includes the third-party components below.</string>
     <string name="licenses_app">App and fonts</string>
@@ -372,6 +372,7 @@
     <string name="hostkey_confirm_title">Trust this host?</string>
     <string name="hostkey_confirm_trust">Trust</string>
     <string name="menu_auto_trust_hostkey">Automatically trust new hosts</string>
+    <string name="menu_auto_trust_hostkey_desc">Skips the fingerprint prompt on first connection, so an impostor server goes unnoticed.</string>
     <string name="hostkey_clear">Clear saved host fingerprint</string>
     <string name="hostkey_clear_hint">Saved: %1$s</string>
     <string name="hostkey_clear_confirm">Clear the fingerprint saved for %1$s? The next connection treats it as a new host.</string>
@@ -401,6 +402,7 @@
 
     <!-- 关闭会话二次确认 -->
     <string name="menu_confirm_close">Ask before closing</string>
+    <string name="menu_confirm_close_desc">Confirms before closing a connected session. Sessions opened with tmux always ask.</string>
 
     <!-- 凭据显隐 -->
     <string name="action_reveal">Show</string>
@@ -414,18 +416,22 @@
     <!-- 设置分组 -->
     <string name="menu_terminal_input">Terminal &amp; input</string>
     <string name="ignore_battery_optimizations">Ignore battery optimizations</string>
+    <string name="ignore_battery_optimizations_desc">Reduces disconnections in the background or while the screen is off.</string>
     <string name="action_allow_background">Allow background</string>
     <string name="menu_background_wakelock">Keep awake in background</string>
     <string name="menu_background_wakelock_desc">Reduces disconnections while the screen is off. Uses more battery.</string>
     <string name="menu_ongoing_notification">Ongoing notification</string>
     <string name="section_ui">Interface</string>
     <string name="menu_tmux_scroll_setup">tmux scrolling</string>
+    <string name="menu_tmux_scroll_setup_desc">Scrolls tmux history on swipe. Enables mouse mode; applies in other terminals.</string>
     <string name="menu_keep_screen_on">Keep screen on</string>
     <string name="update_found">New version %1$s available</string>
 
     <string name="host_persistence">Terminal multiplexing</string>
     <string name="persistence_none">None</string>
+    <string name="persistence_none_desc">Disconnecting may stop programs in the terminal.</string>
     <string name="persistence_tmux">tmux</string>
+    <string name="persistence_tmux_desc">Keeps programs running after disconnecting so you can reconnect to them. Requires tmux on the remote host.</string>
     <string name="scroll_jump_bottom">Jump to latest</string>
     <string name="scroll_mode">Swipe behavior</string>
     <string name="scroll_mode_smart">Automatic</string>
@@ -522,6 +528,7 @@
     <!-- 终端提醒 -->
     <string name="alert_channel_name">Terminal alerts</string>
     <string name="menu_terminal_alerts">Bell notifications</string>
+    <string name="menu_terminal_alerts_desc">Notifies on remote bells or alerts, except in the session you\'re viewing.</string>
     <!-- D10 网络：文案草稿，待第 5 步文案批次确认 -->
     <string name="route_missing_host">This host no longer exists.</string>
     <string name="route_missing_jump">This host\'s jump host was deleted. Edit the host to choose another.</string>

@@ -14,9 +14,9 @@
     <string name="extra_keys_columns_7">7 columnas (predeterminado)</string>
     <string name="extra_keys_columns_8">8 columnas (compactas)</string>
     <string name="extra_keys_height">Altura de teclas</string>
-    <string name="extra_keys_height_compact">Compacta (28 dp)</string>
-    <string name="extra_keys_height_standard">Estándar (34 dp)</string>
-    <string name="extra_keys_height_comfortable">Cómoda (40 dp)</string>
+    <string name="extra_keys_height_compact">Compacta</string>
+    <string name="extra_keys_height_standard">Estándar</string>
+    <string name="extra_keys_height_comfortable">Cómoda</string>
     <string name="extra_keys_compact_symbols">Símbolos de tecla compactos</string>
     <string name="extra_keys_slot_editor_title">Fila %1$d · Tecla %2$d</string>
     <string name="extra_keys_done">Listo</string>

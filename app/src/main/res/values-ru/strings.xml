@@ -36,10 +36,10 @@
         <item quantity="other">%1$d окна</item>
     </plurals>
     <plurals name="tmux_clients">
-        <item quantity="one">%1$d клиент</item>
-        <item quantity="few">%1$d клиента</item>
-        <item quantity="many">%1$d клиентов</item>
-        <item quantity="other">%1$d клиента</item>
+        <item quantity="one">%1$d подключение</item>
+        <item quantity="few">%1$d подключения</item>
+        <item quantity="many">%1$d подключений</item>
+        <item quantity="other">%1$d подключения</item>
     </plurals>
     <string name="tmux_current">Текущая</string>
     <string name="tmux_empty">Нет сессий tmux</string>
@@ -80,9 +80,9 @@
     <string name="tmux_name_exists">Сессия с таким именем уже существует.</string>
     <string name="tmux_disconnected">Отключено.</string>
     <string name="session_disconnect">Отключить</string>
-    <string name="session_close_plain_message">Отключение может остановить программы в этом терминале.</string>
+    <string name="session_close_plain_message">Закрытие подключения может остановить программы в этом терминале.</string>
     <string name="tmux_close_message">Отключение сохранит удалённую сессию. Завершение сессии остановит её программы.</string>
-    <string name="tmux_close_unknown">Не удалось проверить удалённую сессию. Отключение может остановить запущенные программы.</string>
+    <string name="tmux_close_unknown">Не удалось проверить удалённую сессию. Закрытие подключения может остановить запущенные программы.</string>
     <plurals name="tmux_close_other_clients">
         <item quantity="one">Завершение сессии также отключит ещё %1$d клиент.</item>
         <item quantity="few">Завершение сессии также отключит ещё %1$d клиента.</item>
@@ -221,17 +221,17 @@
     <string name="font_download">Скачать</string>
     <string name="font_downloading">Скачивание %1$d%%</string>
     <string name="about_title">О приложении</string>
-    <string name="app_tagline">Нативный SSH / mosh-терминал для Android</string>
+    <string name="app_tagline">Нативный SSH / mosh / Telnet-терминал для Android</string>
     <string name="label_version">Версия</string>
     <string name="check_update">Проверить обновления</string>
     <string name="up_to_date">Актуальная версия</string>
     <string name="new_version">Обновить до %1$s</string>
     <string name="about_pitch_title">Помогите улучшить</string>
-    <string name="about_pitch_body">Moke Terminal — проект с открытым исходным кодом, стремящийся стать лучшим SSH-клиентом для Android. Приветствуются отзывы, предложения и рекомендации друзьям.</string>
+    <string name="about_pitch_body">Moke Terminal — проект с открытым исходным кодом. Приветствуются отзывы, предложения и рекомендации друзьям.</string>
     <string name="about_feedback">Отзыв</string>
     <string name="about_share">Поделиться</string>
     <string name="about_share_chooser">Поделиться Moke Terminal</string>
-    <string name="about_share_text">Moke Terminal — открытый SSH / mosh-терминал для Android\n%1$s</string>
+    <string name="about_share_text">Moke Terminal — открытый SSH / mosh / Telnet-терминал для Android\n%1$s</string>
     <string name="licenses_header">Открытый код и лицензии</string>
     <string name="licenses_body">Moke Terminal распространяется по лицензии GPL-3.0-or-later и включает указанные ниже сторонние компоненты.</string>
     <string name="licenses_app">Приложение и шрифты</string>
@@ -343,6 +343,7 @@
     <string name="hostkey_confirm_title">Доверять этому хосту?</string>
     <string name="hostkey_confirm_trust">Доверять</string>
     <string name="menu_auto_trust_hostkey">Доверять новым хостам автоматически</string>
+    <string name="menu_auto_trust_hostkey_desc">При первом входе не спрашивает ключ, и подмену сервера не заметить.</string>
     <string name="hostkey_clear">Очистить сохранённый отпечаток</string>
     <string name="hostkey_clear_hint">Сохранён: %1$s</string>
     <string name="hostkey_clear_confirm">Очистить отпечаток, сохранённый для %1$s? Следующее подключение посчитает его новым хостом.</string>
@@ -364,6 +365,7 @@
     <string name="kbmode_ime">IME</string>
     <string name="kbmode_ime_desc">Для китайского, японского и корейского</string>
     <string name="menu_confirm_close">Спрашивать перед закрытием</string>
+    <string name="menu_confirm_close_desc">Спрашивает перед закрытием активной сессии. Открытой в tmux — всегда.</string>
     <string name="action_reveal">Показать</string>
     <string name="action_hide">Скрыть</string>
     <string name="scheme_follows_theme">Как у темы приложения</string>
@@ -371,17 +373,21 @@
     <string name="color_scheme_light">Цветовая схема · светлая</string>
     <string name="menu_terminal_input">Терминал и ввод</string>
     <string name="ignore_battery_optimizations">Без оптимизации батареи</string>
+    <string name="ignore_battery_optimizations_desc">Уменьшает обрывы в фоне и при выключенном экране.</string>
     <string name="action_allow_background">Разрешить фон</string>
     <string name="menu_background_wakelock">Не засыпать в фоне</string>
     <string name="menu_background_wakelock_desc">Уменьшает обрывы при выключенном экране. Повышает расход заряда.</string>
     <string name="menu_ongoing_notification">Постоянное уведомление</string>
     <string name="section_ui">Интерфейс</string>
     <string name="menu_tmux_scroll_setup">Прокрутка в tmux</string>
+    <string name="menu_tmux_scroll_setup_desc">Листает историю tmux жестом. Включает мышь и в других терминалах.</string>
     <string name="menu_keep_screen_on">Не выключать экран</string>
     <string name="update_found">Доступна версия %1$s</string>
     <string name="host_persistence">Мультиплексирование</string>
     <string name="persistence_none">Нет</string>
+    <string name="persistence_none_desc">При отключении программы в терминале могут остановиться.</string>
     <string name="persistence_tmux">tmux</string>
+    <string name="persistence_tmux_desc">Программы продолжат работу после отключения; при входе можно вернуться. На сервере нужен tmux.</string>
     <string name="scroll_jump_bottom">В конец</string>
     <string name="scroll_mode">Жест смахивания</string>
     <string name="scroll_mode_smart">Авто</string>
@@ -471,6 +477,7 @@
     <string name="field_forward_ports_invalid">Не распознано: %1$s</string>
     <string name="alert_channel_name">Оповещения терминала</string>
     <string name="menu_terminal_alerts">Уведомления о звонке</string>
+    <string name="menu_terminal_alerts_desc">Уведомляет о звонке и оповещениях программ, кроме открытой сессии.</string>
     <string name="route_missing_host">Этот хост больше не существует.</string>
     <string name="route_missing_jump">Jump-хост этого хоста удалён. Измените хост и выберите другой.</string>
     <string name="route_missing_network">Сеть этого хоста удалена. Измените хост и выберите другую.</string>

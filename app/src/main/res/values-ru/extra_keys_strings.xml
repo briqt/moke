@@ -14,9 +14,9 @@
     <string name="extra_keys_columns_7">7 столбцов (по умолчанию)</string>
     <string name="extra_keys_columns_8">8 столбцов (плотно)</string>
     <string name="extra_keys_height">Высота клавиш</string>
-    <string name="extra_keys_height_compact">Компактно (28 dp)</string>
-    <string name="extra_keys_height_standard">Обычно (34 dp)</string>
-    <string name="extra_keys_height_comfortable">Удобно (40 dp)</string>
+    <string name="extra_keys_height_compact">Компактно</string>
+    <string name="extra_keys_height_standard">Обычно</string>
+    <string name="extra_keys_height_comfortable">Удобно</string>
     <string name="extra_keys_compact_symbols">Компактные обозначения</string>
     <string name="extra_keys_slot_editor_title">Ряд %1$d · Клавиша %2$d</string>
     <string name="extra_keys_done">Готово</string>
