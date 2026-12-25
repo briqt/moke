@@ -4,7 +4,8 @@
 use super::*;
 use crate::platform::{HostAnswer, HostRequest};
 use moke_domain::{
-    RouteNetwork, RouteNetworkConfig,
+    RouteNetwork, RouteNetworkConfig, SshConfigAction, SshConfigChoice, SshConfigFile,
+    SshConfigImport, SshConfigPreview, SshConfigStatus,
     store::{json, parse},
 };
 
@@ -905,4 +906,161 @@ async fn a_deleted_jump_host_is_not_replaced_by_a_direct_connection() {
     })
     .await
     .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_import_goes_by_the_hosts_that_are_saved_by_then() {
+    tokio::time::timeout(Duration::from_secs(30), import())
+        .await
+        .unwrap();
+}
+
+async fn import() {
+    let (store, p, root) = (Storage::default(), port(), id(1));
+    let (tx, mut rx) = mpsc::unbounded_channel::<Job>();
+    assert_eq!(store.bind(&p, root, Fake(tx)), Admission::Accepted);
+    let saved = Arc::new(std::sync::Mutex::new((0u64, b"[]".to_vec())));
+    let disk = saved.clone();
+    let full = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let refuse = full.clone();
+    // Stores hosts like the device does, and has one key.
+    let device = tokio::spawn(async move {
+        while let Some((call, tx)) = rx.recv().await {
+            let mut disk = disk.lock().unwrap();
+            let reply = match call {
+                StoreCall::Read { name, .. } => match name {
+                    Block::Hosts => present(disk.0, &disk.1),
+                    Block::Keys => present(1, br#"[{"id":"k","name":"k","privateKeyPem":"x"}]"#),
+                    _ => StoreReply::Missing { version: 1 },
+                },
+                StoreCall::Write {
+                    name: Block::Hosts,
+                    expected,
+                    bytes: Some(bytes),
+                    ..
+                } if refuse.load(std::sync::atomic::Ordering::SeqCst) => {
+                    assert_eq!((expected, bytes.as_ref().is_empty()), (disk.0, false));
+                    StoreReply::Io
+                }
+                StoreCall::Write {
+                    name: Block::Hosts,
+                    expected,
+                    bytes: Some(bytes),
+                    ..
+                } => {
+                    assert_eq!(expected, disk.0);
+                    *disk = (disk.0 + 1, bytes.as_ref().to_vec());
+                    StoreReply::Durable { version: disk.0 }
+                }
+                StoreCall::Seal { .. } => StoreReply::Sealed,
+                _ => panic!("unexpected call"),
+            };
+            answer(tx, reply);
+        }
+    });
+    let files = vec![SshConfigFile {
+        name: "config".into(),
+        content: b"Host a\n  HostName 10.0.0.1\n  IdentityFile ~/k\nHost b\n  ProxyJump a\n"
+            .to_vec(),
+    }];
+    let look = async || -> SshConfigPreview {
+        let files = files.clone();
+        match store.preview_ssh_config(&p, root, files, "me".into()).await {
+            SshConfigReply::Ready { preview } => preview,
+            _ => panic!("no preview"),
+        }
+    };
+    let request = |preview: &SshConfigPreview| StoreEdit::SshConfigImport {
+        request: SshConfigImport {
+            files: files.clone(),
+            username: "me".into(),
+            revision: preview.revision.clone(),
+            choices: vec![SshConfigChoice {
+                row: 1,
+                action: SshConfigAction::Add,
+            }],
+            now: 9,
+        },
+    };
+    let serial = std::cell::Cell::new(1);
+    let run = async |edit| {
+        serial.set(serial.get() + 1);
+        assert_eq!(
+            store.submit(root, id(serial.get()), edit),
+            Admission::Accepted
+        );
+        store.result(root, id(serial.get())).await.unwrap()
+    };
+    let put = |host: &str| StoreEdit::HostPut {
+        entry: host.as_bytes().to_vec().into(),
+        editing: false,
+        base: None,
+    };
+
+    let preview = look().await;
+    assert_eq!(preview.groups[0].rows[0].status, SshConfigStatus::New);
+    // With another host in the meantime, the list has to be looked at once more.
+    let other = put(r#"{"id":"o","host":"10.0.0.9"}"#);
+    assert_eq!(run(other).await.status, StoreStatus::Saved);
+    assert_eq!(run(request(&preview)).await.status, StoreStatus::Conflict);
+    let preview = look().await;
+    // The host and the jump host it brings are one write: both are saved, or nothing is.
+    let before = saved.lock().unwrap().clone();
+    full.store(true, std::sync::atomic::Ordering::SeqCst);
+    let failed = run(request(&preview)).await;
+    assert_eq!(failed.status, StoreStatus::Io);
+    assert!(failed.imported.is_none());
+    assert_eq!(*saved.lock().unwrap(), before);
+    full.store(false, std::sync::atomic::Ordering::SeqCst);
+    let done = run(request(&preview)).await;
+    assert_eq!(done.status, StoreStatus::Saved);
+    assert_eq!(saved.lock().unwrap().0, before.0 + 1);
+    let done = done.imported.unwrap();
+    let added = done.keys[0].hosts.clone();
+    assert_eq!((done.added.len(), &done.added[..1]), (2, &added[..]));
+    let hosts = || parse(&saved.lock().unwrap().1).unwrap();
+    assert_eq!(hosts()[0]["id"], "o");
+    assert_eq!(hosts()[1]["id"], json!(added[0]));
+    assert_eq!(hosts()[2]["jumpHostId"], json!(added[0]));
+    assert_eq!(hosts()[1]["sshConfig"]["importedAt"], 9);
+    // The same list once more would add it twice.
+    let before = hosts();
+    assert_eq!(run(request(&preview)).await.status, StoreStatus::Conflict);
+    assert_eq!(hosts(), before);
+    assert_eq!(
+        look().await.groups[0].rows[0].status,
+        SshConfigStatus::Imported
+    );
+
+    // The editor sends a host without what the import has noted on it.
+    let edited = StoreEdit::HostPut {
+        entry: format!(
+            r#"{{"id":"{}","label":"mine","host":"10.0.0.1","authType":"KEY"}}"#,
+            added[0]
+        )
+        .into_bytes()
+        .into(),
+        editing: true,
+        base: None,
+    };
+    assert_eq!(run(edited).await.status, StoreStatus::Saved);
+    assert_eq!(hosts()[1]["label"], "mine");
+    assert_eq!(hosts()[1]["sshConfig"], before[1]["sshConfig"]);
+    let use_key = |key: &str| StoreEdit::HostKeyUse {
+        ids: added.clone(),
+        key_id: key.into(),
+    };
+    assert_eq!(run(use_key("gone")).await.status, StoreStatus::Missing);
+    assert_eq!(run(use_key("k")).await.status, StoreStatus::Saved);
+    assert_eq!(hosts()[1]["keyId"], "k");
+    // A copy is a host of its own.
+    let copy = StoreEdit::HostDuplicate {
+        source: added[0].clone(),
+        id: "copy".into(),
+        suffix: "2".into(),
+    };
+    assert_eq!(run(copy).await.status, StoreStatus::Saved);
+    assert!(hosts()[3].get("sshConfig").is_none());
+    assert!(store.finish(root).await);
+    device.abort();
 }

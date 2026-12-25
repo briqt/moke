@@ -34,6 +34,7 @@ internal class KernelStores(
     suspend fun submit(edit: StoreEdit, expectedRoot: OperationId? = null): StoreResult {
         val flow = (edit is StoreEdit.NetworkPut && edit.editing) ||
             edit is StoreEdit.HostDelete || edit is StoreEdit.KeysMigrate || edit is StoreEdit.Maintain ||
+            edit is StoreEdit.SshConfigImport ||
             edit is StoreEdit.NetworkPrepare || edit is StoreEdit.NetworkLogout || edit is StoreEdit.NetworkDelete
         return execute(expectedRoot, flow, edit) { kernel, root, id -> kernel.storeSubmit(root, id, edit) }
     }
@@ -154,6 +155,19 @@ internal class KernelStores(
     suspend fun touchHost(id: String, at: Long) = submit(StoreEdit.HostTouch(id, at)).status.saved
 
     suspend fun reorderHosts(ids: List<String>) = submit(StoreEdit.HostReorder(ids)).status.saved
+
+    /** What importing [files] would do. [username] is for hosts without one, empty until it was asked for. */
+    suspend fun previewSshConfig(files: List<SshConfigFile>, username: String): SshConfigReply {
+        val (kernel, root) = host.storeBinding()
+        return kernel.sshConfigPreview(root, files, username)
+    }
+
+    suspend fun importSshConfig(request: SshConfigImport): EditResult<SshConfigImported> {
+        val result = submit(StoreEdit.SshConfigImport(request))
+        return if (result.status.saved) EditResult.Saved(checkNotNull(result.imported)) else result.status.failure()
+    }
+
+    suspend fun useKey(hosts: List<String>, key: String) = submit(StoreEdit.HostKeyUse(hosts, key)).done()
 
     suspend fun migrateKeys() = submit(StoreEdit.KeysMigrate(System.currentTimeMillis()))
 

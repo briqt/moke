@@ -8,7 +8,11 @@
 
 use super::{exec::Cache, host::Blobs, *};
 use crate::{control::OperationId, port::Port};
-use moke_domain::{RouteNetwork, RouteNetworkConfig, control_url_has_private_parts, store::*};
+use moke_domain::{
+    RouteNetwork, RouteNetworkConfig, SshConfigContext, SshConfigError, SshConfigFile,
+    SshConfigImport, SshConfigImported, control_url_has_private_parts, import_ssh_config,
+    preview_ssh_config, store::*,
+};
 use moke_ssh::keys::{guess_kind_label, inspect, storage_id, with_comment_if_blank};
 use std::{
     collections::HashMap,
@@ -24,6 +28,7 @@ impl StoreEdit {
             Self::HostDelete { .. }
             | Self::KeysMigrate { .. }
             | Self::Maintain { .. }
+            | Self::SshConfigImport { .. }
             | Self::NetworkPut { editing: true, .. } => Some(""),
             Self::NetworkPrepare { expected }
             | Self::NetworkLogout { expected, .. }
@@ -36,6 +41,7 @@ impl StoreEdit {
         match self {
             Self::HostDelete { .. } => &[Block::Hosts, Block::Trust],
             Self::KeysMigrate { .. } | Self::Maintain { .. } => &[Block::Hosts, Block::Keys],
+            Self::SshConfigImport { .. } => &SSH_CONFIG_READS,
             Self::NetworkPrepare { .. }
             | Self::NetworkLogout { .. }
             | Self::NetworkDelete { .. } => &[Block::Networks, Block::Hosts],
@@ -220,6 +226,7 @@ impl<B: Blobs> Flow<B> {
             StoreEdit::HostDelete { id } => self.delete_host(id).await,
             StoreEdit::KeysMigrate { now } => self.migrate(now, false).await,
             StoreEdit::Maintain { now } => self.migrate(now, true).await,
+            StoreEdit::SshConfigImport { request } => self.import_ssh_config(request).await,
             StoreEdit::NetworkPrepare { expected } => self.network(expected, Intent::Prepare).await,
             StoreEdit::NetworkLogout { expected, preview } => {
                 self.network(expected, Intent::Logout(preview)).await
@@ -355,6 +362,33 @@ impl<B: Blobs> Flow<B> {
             conflicts,
             ..StoreStatus::Saved.into()
         })
+    }
+
+    async fn import_ssh_config(&self, request: SshConfigImport) -> Result<StoreResult> {
+        let request = Arc::new(request);
+        let mut retries = 2;
+        loop {
+            let view = self.view(&SSH_CONFIG_READS, false).await?;
+            let (input, port, request) = (view.clone(), self.port.clone(), request.clone());
+            let (rows, imported) = self
+                .port
+                .handle
+                .spawn_blocking(move || import_hosts(&input, &port, &request))
+                .await
+                .map_err(|_| StoreStatus::Io)??;
+            let edit = view.document(Block::Hosts, encode(&rows));
+            match self.step(&view, None, edit).await {
+                // Something else was saved meanwhile. The import looks again, and refuses if that
+                // makes a difference to what was chosen.
+                Err(StoreStatus::Conflict) if retries > 0 => retries -= 1,
+                result => {
+                    return Ok(StoreResult {
+                        imported: Some(imported),
+                        ..result?
+                    });
+                }
+            }
+        }
     }
 
     async fn record(&self, id: &str) -> Result<(StoreView, Stored<RestoreNetwork>)> {
@@ -667,6 +701,64 @@ fn hosts(view: &StoreView) -> Result<Vec<Stored<RestoreHost>>> {
 }
 fn credentials(view: &StoreView) -> Result<Vec<Stored<RestoreKey>>> {
     edit::credentials(view.raw(Block::Keys)).map_err(|_| StoreStatus::Unreadable)
+}
+
+const SSH_CONFIG_READS: [Block; 2] = [Block::Hosts, Block::Networks];
+
+fn import_hosts(
+    view: &StoreView,
+    port: &Port,
+    request: &SshConfigImport,
+) -> Result<(Vec<Stored<RestoreHost>>, SshConfigImported)> {
+    let networks = edit::networks(view.raw(Block::Networks), port);
+    let networks = networks.map_err(|_| StoreStatus::Unreadable)?;
+    let mut rows = hosts(view)?;
+    let imported = import_ssh_config(request, &mut rows, &networks, edit::random_id)
+        .map_err(|e| StoreResult::from(e).status)?;
+    Ok((rows, imported))
+}
+
+impl Storage {
+    /// Compares an SSH configuration with the saved hosts. Nothing is written.
+    pub async fn preview_ssh_config(
+        &self,
+        port: &Port,
+        root: OperationId,
+        files: Vec<SshConfigFile>,
+        username: String,
+    ) -> SshConfigReply {
+        let names = SSH_CONFIG_READS.to_vec();
+        let Some(view) = self
+            .read_view(root, names, exec::ReadPolicy::Retry, false)
+            .await
+        else {
+            return SshConfigReply::Unavailable;
+        };
+        for block in &view.blocks {
+            match block.state {
+                ReadState::Values | ReadState::Missing => {}
+                ReadState::Unreadable => return SshConfigReply::Unreadable,
+                ReadState::Failed | ReadState::Pending => return SshConfigReply::Unavailable,
+            }
+        }
+        let context = SshConfigContext {
+            username,
+            ..Default::default()
+        };
+        let input = port.clone();
+        let work = move || {
+            let networks = edit::networks(view.raw(Block::Networks), &input);
+            let (Ok(rows), Ok(networks)) = (hosts(&view), networks) else {
+                return SshConfigReply::Unreadable;
+            };
+            match preview_ssh_config(&files, &context, &rows, &networks) {
+                Ok(preview) => SshConfigReply::Ready { preview },
+                Err(SshConfigError::TooLarge) => SshConfigReply::TooLarge,
+            }
+        };
+        let done = port.handle.spawn_blocking(work).await;
+        done.unwrap_or(SshConfigReply::Unavailable)
+    }
 }
 
 fn prepare_keys(
