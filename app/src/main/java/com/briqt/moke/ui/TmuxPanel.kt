@@ -96,6 +96,7 @@ internal fun TmuxSessionSheet(
     onPlainShell: (() -> Unit)? = null,
     onPresented: (() -> Unit)? = null,
     place: (TmuxSession) -> RemotePlace = { RemotePlace() },
+    lastOpened: LastOpenedRemote? = null,
 ) {
     // confirmValueChange 是面板状态的记忆键：lambda 只能读 State，不能捕获会变的普通值——
     // 否则一点行就换成新 lambda、新建一个隐藏态的面板状态，面板先缩下去再滑上来。
@@ -113,6 +114,7 @@ internal fun TmuxSessionSheet(
             state, stringResource(R.string.tmux_select_session), targetLabel, defaultName, held,
             onOpen = onOpen, onOpened = onOpened, onNew = onNew, onRefresh = onRefresh,
             onReturnCurrent = onReturnCurrent, onPlainShell = onPlainShell, place = place,
+            lastOpened = lastOpened,
         )
     }
 }
@@ -137,6 +139,7 @@ internal fun TmuxSessionList(
     onPlainShell: (() -> Unit)? = null,
     management: TmuxManagement? = null,
     place: (TmuxSession) -> RemotePlace = { RemotePlace() },
+    lastOpened: LastOpenedRemote? = null,
 ) {
     var creating by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<TmuxRowTarget?>(null) }
@@ -209,7 +212,20 @@ internal fun TmuxSessionList(
                         if (state.sessions.isEmpty()) item("empty") {
                             TmuxStatusText(stringResource(R.string.tmux_empty))
                         }
-                        segments(state.sessions, key = { it.key }) { row ->
+                        val ordered = if (lastOpened != null) {
+                            orderPickerRemoteSessions(
+                                sessions = state.sessions,
+                                savedName = lastOpened.sessionName,
+                                savedTargetStamp = lastOpened.targetStamp,
+                                currentTargetStamp = lastOpened.currentTargetStamp,
+                                targetChanged = state.targetChanged,
+                                place = place,
+                            )
+                        } else {
+                            state.sessions.map { PickerRemoteRow(it, place(it), lastOpened = false) }
+                        }
+                        segments(ordered, key = { it.session.key }) { item ->
+                            val row = item.session
                             val rowKey = row.key
                             val selected = state.selectionFor(row)
                             val attached = isCurrentTmuxRow(state, row)
@@ -218,7 +234,8 @@ internal fun TmuxSessionList(
                             val enabled = !opening && state.canManage && selected != null
                             TmuxSessionRow(
                                 session = row,
-                                place = place(row),
+                                place = item.place,
+                                lastOpened = item.lastOpened,
                                 current = current,
                                 attached = attached,
                                 // For the moment that something is under way the rows look as they did.
@@ -337,6 +354,7 @@ internal fun remoteDetail(session: TmuxSession, elsewhere: Int = 0): String? = l
 private fun TmuxSessionRow(
     session: TmuxSession,
     place: RemotePlace,
+    lastOpened: Boolean = false,
     current: Boolean,
     /** The connection that the list comes from is in it, even if another session is in front. */
     attached: Boolean,
@@ -353,6 +371,12 @@ private fun TmuxSessionRow(
     var menuTarget by remember { mutableStateOf<TmuxRowTarget?>(null) }
     val workingDescription = stringResource(R.string.action_working)
     val here = current || place.here
+    val trailingLabel = when {
+        current -> R.string.tmux_current
+        place.here -> R.string.tmux_opened
+        lastOpened -> R.string.tmux_last_opened
+        else -> null
+    }
     ListRow(
         mark = { StateDot(here) },
         title = session.name,
@@ -366,8 +390,8 @@ private fun TmuxSessionRow(
         onClick = onOpen,
         modifier = Modifier.semantics { if (loading) stateDescription = workingDescription },
     ) {
-        if (here) Text(
-            stringResource(if (current) R.string.tmux_current else R.string.tmux_opened),
+        if (trailingLabel != null) Text(
+            stringResource(trailingLabel),
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
             modifier = Modifier.padding(start = 6.dp, end = if (showManagement || loading) 12.dp else 22.dp),
         )

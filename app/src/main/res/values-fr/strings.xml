@@ -42,6 +42,7 @@
     <string name="tmux_elsewhere">Connectée ailleurs</string>
     <string name="tmux_current">Actuelle</string>
     <string name="tmux_opened">Ouverte</string>
+    <string name="tmux_last_opened">Dernière ouverte</string>
     <plurals name="tmux_more">
         <item quantity="one">%1$d autre session distante</item>
         <item quantity="many">%1$d autres sessions distantes</item>

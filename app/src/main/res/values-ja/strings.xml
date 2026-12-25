@@ -38,6 +38,7 @@
     <string name="tmux_elsewhere">別の場所で接続中</string>
     <string name="tmux_current">現在</string>
     <string name="tmux_opened">開いています</string>
+    <string name="tmux_last_opened">前回使用</string>
     <plurals name="tmux_more">
         <item quantity="other">ほかに %1$d 件のリモートセッション</item>
     </plurals>

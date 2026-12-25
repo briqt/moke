@@ -40,6 +40,7 @@
     <string name="tmux_elsewhere">Başka yerde bağlı</string>
     <string name="tmux_current">Geçerli</string>
     <string name="tmux_opened">Açık</string>
+    <string name="tmux_last_opened">Son açılan</string>
     <plurals name="tmux_more">
         <item quantity="one">%1$d uzak oturum daha</item>
         <item quantity="other">%1$d uzak oturum daha</item>

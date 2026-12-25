@@ -18,6 +18,7 @@ internal fun TmuxPickerDialog(
     onPlainShell: () -> Unit,
     onPresented: (() -> Unit)? = null,
     place: (TmuxSession) -> RemotePlace = { RemotePlace() },
+    lastOpened: LastOpenedRemote? = null,
 ) {
     TmuxSessionSheet(
         state = state,
@@ -33,5 +34,6 @@ internal fun TmuxPickerDialog(
         onPlainShell = onPlainShell.takeIf { TmuxLaunchPolicy.offersPlainShell(state) },
         onPresented = onPresented,
         place = place,
+        lastOpened = lastOpened,
     )
 }

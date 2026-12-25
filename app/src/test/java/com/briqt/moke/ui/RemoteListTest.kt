@@ -18,6 +18,7 @@ import com.briqt.moke.data.GroupBy
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.SessionPersistence
 import com.briqt.moke.data.StoreResult.Saved
+import com.briqt.moke.data.TmuxTargetStamp
 import com.briqt.moke.data.summary
 import com.briqt.moke.localized
 import com.briqt.moke.terminal.KernelTmuxBackend
@@ -478,5 +479,51 @@ class RemoteListTest {
         // Closed, it takes the list with it.
         app.sessions.close(api.id)
         until { !shows(text(R.string.tmux_title, "web")) }
+    }
+
+    @Test(timeout = 90_000)
+    fun connectingToAHostShowsTheLastOpenedSessionFirstInThePickerOnly() = onPage {
+        val stamp = TmuxTargetStamp.of(host.summary(), null, null)
+        meanwhile { app.kernelStores.removeHost(host.id) }
+        assertTrue(meanwhile { app.kernelStores.putHost(host.copy(tmuxSessionName = "build", tmuxTargetStamp = stamp), false) } is Saved)
+
+        // 1. Connecting from Hosts shows "build" with "Last opened"; "Remote sessions on this host" does not.
+        tap(text(R.string.nav_connections))
+        val before = sessions
+        tap(host.label)
+        val probe = opened(before)
+        inFront(probe)
+        connect(probe, null)
+        until { shows(text(R.string.tmux_select_session)) && row("build") == listOf("build", text(R.string.tmux_last_opened)) }
+        assertEquals(listOf("api"), row("api"))
+        tap("api")
+        val api = opened(before + probe)
+        inFront(api)
+        connect(api, "api")
+        until { !shows(text(R.string.tmux_select_session)) }
+
+        // "Remote sessions on this host" keeps tmux's order and shows no "Last opened" label.
+        tap(text(R.string.action_more))
+        tap(text(R.string.tmux_open))
+        until { shows(text(R.string.tmux_title, "web")) && row("api") == listOf("api", text(R.string.tmux_current)) }
+        assertEquals(listOf("build"), row("build"))
+        assertFalse(shows(text(R.string.tmux_last_opened)))
+        tap(text(R.string.action_back))
+        until { !shows(text(R.string.tmux_title, "web")) }
+
+        // 2. When the remembered session is already open on this device, the picker marks it Open instead.
+        val openBuild = open(host, "build")
+        back()
+        tap(text(R.string.nav_connections))
+        val beforeSecond = sessions
+        tap(host.label)
+        val secondProbe = opened(beforeSecond)
+        inFront(secondProbe)
+        connect(secondProbe, null)
+        until { shows(text(R.string.tmux_select_session)) && row("build") == listOf("build", text(R.string.tmux_opened)) }
+        assertFalse(shows(text(R.string.tmux_last_opened)))
+        app.sessions.close(secondProbe.id)
+        app.sessions.close(openBuild.id)
+        app.sessions.close(api.id)
     }
 }

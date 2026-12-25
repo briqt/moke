@@ -490,4 +490,47 @@ class TmuxPresentationTest {
             assertEquals(SessionCloseAction.CLOSE, sessionCloseAction(plain, confirmClose = true, remoteClose = pref, observeCurrent = true, alive = false))
         }
     }
+
+    @Test fun `picker orders last opened remote session first only when target matches and not already open`() {
+        val agent = TmuxSession("\$0", "agent", 1, 1, 100L)
+        val api = TmuxSession("\$1", "api", 2, 0, 101L)
+        val build = TmuxSession("\$2", "build", 1, 0, 102L)
+        val all = listOf(agent, api, build)
+
+        // 1. Still present on the same target and not open here -> moves to front with label; rest keep order.
+        val promoted = orderPickerRemoteSessions(all, "build", "stamp-a", "stamp-a")
+        assertEquals(listOf("build", "agent", "api"), promoted.map { it.session.name })
+        assertEquals(listOf(true, false, false), promoted.map { it.lastOpened })
+
+        // Already first -> stays first with label.
+        val alreadyFirst = orderPickerRemoteSessions(all, "agent", "stamp-a", "stamp-a")
+        assertEquals(listOf("agent", "api", "build"), alreadyFirst.map { it.session.name })
+        assertEquals(listOf(true, false, false), alreadyFirst.map { it.lastOpened })
+
+        // 2. Gone from server -> original tmux order, no label.
+        val missing = orderPickerRemoteSessions(all, "deleted", "stamp-a", "stamp-a")
+        assertEquals(listOf("agent", "api", "build"), missing.map { it.session.name })
+        assertEquals(listOf(false, false, false), missing.map { it.lastOpened })
+
+        // 3. Already open on this device -> does not move, no "last opened" label, keeps here=true.
+        val openHere = orderPickerRemoteSessions(all, "build", "stamp-a", "stamp-a") { row ->
+            RemotePlace(here = row.name == "build")
+        }
+        assertEquals(listOf("agent", "api", "build"), openHere.map { it.session.name })
+        assertEquals(listOf(false, false, false), openHere.map { it.lastOpened })
+        assertEquals(listOf(false, false, true), openHere.map { it.place.here })
+
+        // 4. Host target changed (different stamp, blank legacy stamp, or live targetChanged) -> original order, no label.
+        val movedAddress = orderPickerRemoteSessions(all, "build", "stamp-old", "stamp-new")
+        assertEquals(listOf("agent", "api", "build"), movedAddress.map { it.session.name })
+        assertEquals(listOf(false, false, false), movedAddress.map { it.lastOpened })
+
+        val legacyBlankStamp = orderPickerRemoteSessions(all, "build", "", "stamp-a")
+        assertEquals(listOf("agent", "api", "build"), legacyBlankStamp.map { it.session.name })
+        assertEquals(listOf(false, false, false), legacyBlankStamp.map { it.lastOpened })
+
+        val invalidatedLive = orderPickerRemoteSessions(all, "build", "stamp-a", "stamp-a", targetChanged = true)
+        assertEquals(listOf("agent", "api", "build"), invalidatedLive.map { it.session.name })
+        assertEquals(listOf(false, false, false), invalidatedLive.map { it.lastOpened })
+    }
 }

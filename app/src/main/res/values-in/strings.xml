@@ -38,6 +38,7 @@
     <string name="tmux_elsewhere">Terhubung di tempat lain</string>
     <string name="tmux_current">Saat ini</string>
     <string name="tmux_opened">Terbuka</string>
+    <string name="tmux_last_opened">Terakhir dibuka</string>
     <plurals name="tmux_more">
         <item quantity="other">%1$d sesi jarak jauh lainnya</item>
     </plurals>

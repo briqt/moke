@@ -95,6 +95,55 @@ internal fun tmuxTargetLabel(protocol: String, username: String, host: String, p
 internal fun isCurrentTmuxRow(state: TmuxUiState, row: TmuxSession): Boolean =
     tmuxIsCurrentRow(state.core(), row.core())
 
+/** Saved remote-session memory for the host-connect picker. */
+internal data class LastOpenedRemote(
+    val sessionName: String,
+    val targetStamp: String,
+    val currentTargetStamp: String,
+)
+
+/** One entry in the remote-session list after optional picker ordering. */
+internal data class PickerRemoteRow(
+    val session: TmuxSession,
+    val place: RemotePlace,
+    val lastOpened: Boolean,
+)
+
+/**
+ * Orders remote sessions for the host-connect picker: when the remembered session still belongs to
+ * the current connection target and is not already open on this device, it moves to the front with
+ * a label. Everything else keeps tmux's order.
+ */
+internal fun orderPickerRemoteSessions(
+    sessions: List<TmuxSession>,
+    savedName: String,
+    savedTargetStamp: String,
+    currentTargetStamp: String,
+    targetChanged: Boolean = false,
+    place: (TmuxSession) -> RemotePlace = { RemotePlace() },
+): List<PickerRemoteRow> {
+    val remembered = savedName.takeIf {
+        !targetChanged &&
+            it.isNotBlank() &&
+            savedTargetStamp.isNotBlank() &&
+            savedTargetStamp == currentTargetStamp
+    }
+    val rows = sessions.map { session ->
+        val p = place(session)
+        PickerRemoteRow(
+            session = session,
+            place = p,
+            lastOpened = remembered != null && !p.here && session.name == remembered,
+        )
+    }
+    val promoted = rows.indexOfFirst { it.lastOpened }
+    if (promoted <= 0) return rows
+    return buildList(rows.size) {
+        add(rows[promoted])
+        rows.forEachIndexed { index, row -> if (index != promoted) add(row) }
+    }
+}
+
 /** The current binding, only while the verified snapshot lists exactly that session object. */
 internal fun currentTmuxSelection(state: TmuxUiState): TmuxSelection? =
     tmuxCurrentSelection(state.core())?.selection()

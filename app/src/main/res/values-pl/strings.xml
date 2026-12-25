@@ -44,6 +44,7 @@
     <string name="tmux_elsewhere">Połączona gdzie indziej</string>
     <string name="tmux_current">Bieżąca</string>
     <string name="tmux_opened">Otwarta</string>
+    <string name="tmux_last_opened">Ostatnio otwarta</string>
     <plurals name="tmux_more">
         <item quantity="one">Jeszcze %1$d zdalna sesja</item>
         <item quantity="few">Jeszcze %1$d zdalne sesje</item>

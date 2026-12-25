@@ -213,6 +213,7 @@ private fun TmuxPicker(app: AppPages, page: Screen.Terminal, ts: TermSession, re
     TmuxPickerDialog(
         state = state,
         place = { row -> viewers.place(here, row, front = null) },
+        lastOpened = LastOpenedRemote(ts.host.tmuxSessionName, ts.host.tmuxTargetStamp, ts.scopeKey.targetStamp),
         targetLabel = tmuxTarget(ts),
         defaultName = Tmux.defaultSessionName(ts.host.displayName),
         onPick = { selection -> app.requestSession("session:${ts.id}", page) { vm.pickTmuxSession(request, selection) } },

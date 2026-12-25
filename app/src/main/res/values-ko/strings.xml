@@ -38,6 +38,7 @@
     <string name="tmux_elsewhere">다른 곳에서 연결됨</string>
     <string name="tmux_current">현재</string>
     <string name="tmux_opened">열림</string>
+    <string name="tmux_last_opened">마지막으로 열림</string>
     <plurals name="tmux_more">
         <item quantity="other">원격 세션 %1$d개 더 있음</item>
     </plurals>
