@@ -6,7 +6,6 @@ use super::{
     *,
 };
 use crate::{Change, Effect, Event, Palette, Point, Size};
-use std::time::Duration;
 
 pub enum Mutation {
     Feed {
@@ -109,8 +108,9 @@ pub struct EngineUpdate {
     pub mouse_mode: u16,
     pub mouse_format: u16,
     pub focus_reporting: bool,
-    /// The number of the last program that wants to hear of focus, or 0 if it
-    /// is gone, even if it left the mode on.
+    /// Tells one request to hear of focus from the next, or 0 while there is
+    /// none. That of a killed program stands: nothing that a shell sets is
+    /// unlike what a program may set again while it runs.
     pub focus_request: u64,
 }
 
@@ -137,44 +137,6 @@ pub(crate) enum Signal {
     Failed,
 }
 
-/// A program that sets its modes again, as after a stop, is done in this time.
-const SETS: Duration = Duration::from_secs(1);
-
-/// Who wants to hear of focus. A program that was killed leaves the mode on,
-/// and a shell takes the reports for keys.
-#[derive(Default)]
-pub(crate) struct FocusRequest {
-    count: u64,
-    stands: bool,
-    /// When a program asked last, or was taken for gone.
-    at: Duration,
-}
-impl FocusRequest {
-    fn number(&self) -> u64 {
-        if self.stands { self.count } else { 0 }
-    }
-
-    /// A mode was set, or anything else that `changed` some of them. Both are
-    /// bits of `vt_input_state`.
-    fn follow(&mut self, set: Option<u16>, changed: u32, state: u32, now: Duration) {
-        const FOCUS: u32 = 1 << 2;
-        const PASTE: u32 = 1 << 4;
-        let together = now < self.at + SETS;
-        if state & FOCUS == 0 {
-            self.stands = false;
-        } else if changed & FOCUS != 0 || set == Some(1004) {
-            if changed & FOCUS != 0 || !self.stands && !together {
-                self.count += 1;
-            }
-            (self.stands, self.at) = (true, now);
-        } else if self.stands && !together && set == Some(2004) && changed & PASTE == 0 {
-            // Line editors turn bracketed paste on for every line they read. It
-            // was on already, so the program before did not leave in order.
-            (self.stands, self.at) = (false, now);
-        }
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct Lifecycle {
     pub(crate) eof: bool,
@@ -188,7 +150,8 @@ pub(crate) struct Lifecycle {
     pub(crate) read: super::Place,
     pub(crate) formal: bool,
     pub(crate) bound: bool,
-    pub(crate) focus: FocusRequest,
+    /// How often focus reports were asked for.
+    pub(crate) focus_requests: u64,
 }
 
 impl Terminal {
@@ -288,7 +251,11 @@ impl Terminal {
             mouse_mode: mouse(state),
             mouse_format: format_id(state),
             focus_reporting: state & 4 != 0,
-            focus_request: self.life.focus.number(),
+            focus_request: if state & 4 != 0 {
+                self.life.focus_requests
+            } else {
+                0
+            },
         })
     }
     fn mutate(&mut self, mutation: Mutation) -> Result<Change> {
@@ -438,8 +405,9 @@ impl Terminal {
                     changed,
                     state,
                 } => {
-                    let set = (op == 0 && enabled).then_some(id);
-                    self.life.focus.follow(set, changed, state, self.height.now);
+                    if changed & state & 4 != 0 {
+                        self.life.focus_requests += 1;
+                    }
                     let reset = matches!(op, 3 | 7 | 8);
                     if reset || changed & 128 != 0 {
                         self.life.screen_epoch += 1;

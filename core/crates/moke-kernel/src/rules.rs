@@ -256,10 +256,9 @@ const LEAVES: Duration = Duration::from_secs(1);
 /// there until it hears otherwise.
 #[derive(Default)]
 pub struct Focus {
-    /// The program that asks, as `EngineUpdate::focus_request` numbers it.
+    /// `EngineUpdate::focus_request`.
     request: u64,
-    /// The one that was told last that the user left, or 0. It may ask again
-    /// under the same number after it seemed to be gone.
+    /// The request that was told last that the user left, or 0.
     told: u64,
     /// Since when nobody looks at the terminal.
     left: Option<Duration>,
