@@ -27,8 +27,8 @@
     <string name="ungrouped">Ungrouped</string>
     <string name="group_collapse">Collapse group</string>
     <string name="group_expand">Expand group</string>
-    <string name="tmux_title">tmux sessions</string>
-    <string name="tmux_open">tmux sessions</string>
+    <string name="tmux_title">Remote sessions on %1$s</string>
+    <string name="tmux_open">Remote sessions on this host…</string>
     <string name="tmux_new">New session</string>
     <string name="tmux_attach">Open</string>
     <string name="tmux_return">Return</string>
@@ -41,10 +41,16 @@
         <item quantity="other">%1$d windows</item>
     </plurals>
     <plurals name="tmux_clients">
-        <item quantity="one">%1$d connected</item>
-        <item quantity="other">%1$d connected</item>
+        <item quantity="one">Connected in %1$d other place</item>
+        <item quantity="other">Connected in %1$d other places</item>
     </plurals>
+    <string name="tmux_elsewhere">Connected elsewhere</string>
     <string name="tmux_current">Current</string>
+    <string name="tmux_opened">Open</string>
+    <plurals name="tmux_more">
+        <item quantity="one">%1$d more remote session</item>
+        <item quantity="other">%1$d more remote sessions</item>
+    </plurals>
     <string name="tmux_empty">No tmux sessions</string>
     <string name="tmux_name_hint">Session name</string>
     <string name="tmux_refresh">Refresh tmux sessions</string>
@@ -93,7 +99,7 @@
     </plurals>
     <string name="tmux_remote_ended">Remote session ended</string>
     <string name="tmux_target_changed">Connection target changed. Select a session again.</string>
-    <string name="tmux_select_session">Select session</string>
+    <string name="tmux_select_session">Select remote session</string>
     <string name="tmux_left">Left tmux. Refresh to check the remote session.</string>
     <string name="host_edit">Edit</string>
     <string name="host_duplicate">Duplicate</string>

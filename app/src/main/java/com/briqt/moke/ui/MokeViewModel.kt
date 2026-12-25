@@ -804,15 +804,14 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     internal fun backgroundTmuxVisit(ts: TermSession, visit: Any) = tmuxSheets.background(ts.scopeKey, visit)
     internal fun tmuxSheetPresented(request: TmuxSheetRequest) = tmuxSheets.presented(request)
 
-    internal fun openTmuxManagement(ts: TermSession, visit: Any) {
-        if (sessions.get(ts.id) !== ts || ts.connectFailed.value) return
-        tmuxSheets.manage(ts.scopeKey, visit)
-        refreshTmux(ts)
-    }
-
     internal fun dismissTmuxSheet(request: TmuxSheetRequest) = tmuxSheets.dismiss(request)
 
     fun refreshTmux(ts: TermSession) = viewModelScope.launch { sessions.tmux.refresh(ts) }
+
+    /** One look at the other sessions there that were opened for a remote one and not seen in it yet, for a list that comes up. */
+    fun lookBeside(ts: TermSession) {
+        sessions.sessions.value.viewers().toLookAt(ts.id).forEach { other -> sessions.get(other.id)?.let(::refreshTmux) }
+    }
 
     suspend fun tmuxRename(ts: TermSession, selection: TmuxSelection, name: String): Boolean =
         sessions.tmux.rename(ts, selection, name)
@@ -899,9 +898,9 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         sessions.get(disposable.connectionId)?.takeIf { it.scopeKey == disposable }?.let { closeSession(it.id) }
     }
 
-    internal suspend fun pickTmuxSession(request: TmuxSheetRequest, target: TmuxSelection, detachOthers: Boolean = false): String? {
+    internal suspend fun pickTmuxSession(request: TmuxSheetRequest, target: TmuxSelection): String? {
         val source = tmuxSheetSource(request) ?: return null
-        val id = openTmuxSession(source, target, detachOthers) ?: return null
+        val id = openTmuxSession(source, target) ?: return null
         finishTmuxSheet(request, id)
         return id
     }

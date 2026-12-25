@@ -146,10 +146,11 @@ internal fun FloatingCard(modifier: Modifier = Modifier, content: @Composable ()
 
 /** What a sheet is about, the machine or file in [detail] it is for, and what can be done with all of it. */
 @Composable
-internal fun SheetTitle(title: String, detail: String = "", spoken: String = detail, actions: @Composable RowScope.() -> Unit = {}) {
+internal fun SheetTitle(title: String, detail: String = "", spoken: String = detail, onBack: (() -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {}) {
     // Two lines fill the height, and the first row below may have a ground.
-    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, bottom = if (detail.isEmpty()) 0.dp else 6.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
+    Row(Modifier.fillMaxWidth().padding(start = if (onBack == null) 20.dp else 6.dp, end = 8.dp, bottom = if (detail.isEmpty()) 0.dp else 6.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+        BackButton(onBack)
+        Column(Modifier.weight(1f).padding(start = if (onBack == null) 0.dp else 2.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
             if (detail.isNotEmpty()) Text(
                 detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,

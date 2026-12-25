@@ -243,4 +243,18 @@ class ReorderableGroupsTest {
             assertTrue("collapsed header without wanted sessions must not show attention mark", needAttention !in descriptions(nodes))
         }
     }
+
+    @Test
+    fun aListThatStartsAtAnItemShowsTheOneBeforeIt() {
+        val groups = listOf(
+            ReorderGroup("h1", listOf("a", "b")), ReorderGroup("h2", listOf("c"), showHeader = false),
+            ReorderGroup("h3", listOf("d"), showHeader = false), ReorderGroup("h4", listOf("e", "f")),
+        )
+        // header a b footer | line c | header d footer | header e f
+        fun at(item: String, vararg collapsed: String) = groups.indexInGrid(item, { it }, collapsed.toSet(), headed = true) { it.key == "h1" || it.key == "h3" }
+        assertEquals(listOf(0, 1, 4, 6, 9, 10), "abcdef".map { at(it.toString()) })
+        assertEquals("a group that is closed has its header only", 6, at("e", "h1"))
+        assertEquals("and does not show what is in it", 0, at("a", "h1"))
+        assertEquals(0, at("gone"))
+    }
 }

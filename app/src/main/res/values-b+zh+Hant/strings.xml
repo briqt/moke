@@ -20,8 +20,8 @@
     <string name="ungrouped">未分組</string>
     <string name="group_collapse">收合群組</string>
     <string name="group_expand">展開群組</string>
-    <string name="tmux_title">tmux 工作階段</string>
-    <string name="tmux_open">tmux 工作階段</string>
+    <string name="tmux_title">%1$s 上的遠端工作階段</string>
+    <string name="tmux_open">此主機的遠端工作階段…</string>
     <string name="tmux_new">新增工作階段</string>
     <string name="tmux_attach">開啟</string>
     <string name="tmux_return">返回</string>
@@ -33,9 +33,14 @@
         <item quantity="other">%1$d 個視窗</item>
     </plurals>
     <plurals name="tmux_clients">
-        <item quantity="other">%1$d 處已連線</item>
+        <item quantity="other">別處有 %1$d 個連線</item>
     </plurals>
+    <string name="tmux_elsewhere">別處已連線</string>
     <string name="tmux_current">目前</string>
+    <string name="tmux_opened">已開啟</string>
+    <plurals name="tmux_more">
+        <item quantity="other">另有 %1$d 個遠端工作階段</item>
+    </plurals>
     <string name="tmux_empty">尚無 tmux 工作階段</string>
     <string name="tmux_name_hint">工作階段名稱</string>
     <string name="tmux_refresh">重新整理 tmux 工作階段</string>
@@ -80,7 +85,7 @@
     </plurals>
     <string name="tmux_remote_ended">遠端工作階段已結束</string>
     <string name="tmux_target_changed">連線目標已變更。重新選擇工作階段。</string>
-    <string name="tmux_select_session">選擇工作階段</string>
+    <string name="tmux_select_session">選擇遠端工作階段</string>
     <string name="tmux_left">已離開 tmux。重新整理以檢查遠端工作階段。</string>
     <string name="host_edit">編輯</string>
     <string name="host_duplicate">建立副本</string>

@@ -20,8 +20,8 @@
     <string name="ungrouped">Ohne Gruppe</string>
     <string name="group_collapse">Gruppe einklappen</string>
     <string name="group_expand">Gruppe ausklappen</string>
-    <string name="tmux_title">tmux-Sitzungen</string>
-    <string name="tmux_open">tmux-Sitzungen</string>
+    <string name="tmux_title">Entfernte Sitzungen auf %1$s</string>
+    <string name="tmux_open">Entfernte Sitzungen dieses Hosts…</string>
     <string name="tmux_new">Neue Sitzung</string>
     <string name="tmux_attach">Öffnen</string>
     <string name="tmux_return">Zurückkehren</string>
@@ -34,10 +34,16 @@
         <item quantity="other">%1$d Fenster</item>
     </plurals>
     <plurals name="tmux_clients">
-        <item quantity="one">%1$d verbunden</item>
-        <item quantity="other">%1$d verbunden</item>
+        <item quantity="one">An %1$d anderen Ort verbunden</item>
+        <item quantity="other">An %1$d anderen Orten verbunden</item>
     </plurals>
+    <string name="tmux_elsewhere">Anderswo verbunden</string>
     <string name="tmux_current">Aktuell</string>
+    <string name="tmux_opened">Geöffnet</string>
+    <plurals name="tmux_more">
+        <item quantity="one">%1$d weitere entfernte Sitzung</item>
+        <item quantity="other">%1$d weitere entfernte Sitzungen</item>
+    </plurals>
     <string name="tmux_empty">Keine tmux-Sitzungen</string>
     <string name="tmux_name_hint">Sitzungsname</string>
     <string name="tmux_refresh">tmux-Sitzungen aktualisieren</string>
@@ -86,7 +92,7 @@
     </plurals>
     <string name="tmux_remote_ended">Entfernte Sitzung beendet</string>
     <string name="tmux_target_changed">Verbindungsziel geändert. Sitzung erneut auswählen.</string>
-    <string name="tmux_select_session">Sitzung wählen</string>
+    <string name="tmux_select_session">Entfernte Sitzung wählen</string>
     <string name="tmux_left">tmux verlassen. Aktualisieren, um die entfernte Sitzung zu prüfen.</string>
     <string name="host_edit">Bearbeiten</string>
     <string name="host_duplicate">Duplizieren</string>

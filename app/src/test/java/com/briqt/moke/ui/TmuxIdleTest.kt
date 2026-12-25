@@ -1,19 +1,11 @@
 package com.briqt.moke.ui
 
 import android.os.Looper
-import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composer
 import androidx.compose.runtime.CompositionTracer
 import androidx.compose.runtime.InternalComposeTracingApi
 import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.ui.node.RootForTest
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
-import androidx.core.view.allViews
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
@@ -46,7 +38,6 @@ import com.briqt.moke.terminal.TmuxPresence
 import com.briqt.moke.terminal.attachedFrame
 import com.briqt.moke.terminal.core
 import com.briqt.moke.terminal.selectionFor
-import com.briqt.moke.ui.theme.MokeTheme
 import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.Dispatchers
@@ -64,14 +55,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
-import org.robolectric.shadows.ShadowChoreographer
 
 /** Notes which observations the page offers as the start of a pane's output. */
 @Implements(TerminalController::class, isInAndroidSdk = false)
@@ -192,27 +181,9 @@ class TmuxIdleTest {
     }
 
     /** The whole application with the terminal open, once the first look is on show. */
-    private inner class Page(private val vm: MokeViewModel) {
+    private inner class Page(activity: ComponentActivity, vm: MokeViewModel) : ShownApplication(activity, vm) {
         private var composed = 0
         private var counting = false
-        private fun nodes(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::nodes)
-        private fun all() = WindowInspector.getGlobalWindowViews().flatMap { it.allViews.filterIsInstance<RootForTest>() }.flatMap {
-            it.measureAndLayoutForTest()
-            it.updateSemanticsForTest()
-            nodes(it.semanticsOwner.unmergedRootSemanticsNode)
-        }
-        private fun SemanticsNode.says(text: String) = config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true
-        fun shows(text: String) = all().any { it.says(text) }
-        fun offers(what: String) = all().any { what in it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
-        suspend fun tap(text: String) {
-            fun target() = all().lastOrNull { node ->
-                SemanticsActions.OnClick in node.config && nodes(node).any {
-                    it.says(text) || text in it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
-                }
-            }
-            until { target() != null }
-            assertTrue(checkNotNull(target()).config[SemanticsActions.OnClick].action!!.invoke())
-        }
         suspend fun composedBy(work: suspend () -> Unit): Int {
             repeat(8) { frames() }
             composed = 0
@@ -222,7 +193,6 @@ class TmuxIdleTest {
             counting = false
             return composed
         }
-        fun dismissPanel() = vm.dismissTmuxSheet(checkNotNull(vm.tmuxSheet.value))
         suspend fun open() {
             Composer.setTracer(object : CompositionTracer {
                 override fun isTraceInProgress() = counting
@@ -241,19 +211,7 @@ class TmuxIdleTest {
             assertTrue("compositions of the page are counted", entering > 0)
         }
     }
-    private suspend fun onPage(work: suspend Page.() -> Unit) {
-        ShadowChoreographer.setPaused(true)
-        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
-        val vm = MokeViewModel(app)
-        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        try {
-            activity.get().setContent { MokeTheme { MokeApp(vm) } }
-            Page(vm).apply { open() }.work()
-        } finally {
-            activity.pause().stop().destroy()
-            frames()
-        }
-    }
+    private fun onPage(work: suspend Page.() -> Unit) = onApplication(::Page) { open(); work() }
 
     @Test(timeout = 90_000)
     @Config(shadows = [PreviewTestStorage::class, PreviewTestShell::class, SaidByServer::class, NotedDirectories::class])
@@ -287,11 +245,12 @@ class TmuxIdleTest {
 
             // The panel is about the last look, and follows it while it is open.
             tap(app.localized(R.string.tmux_open))
-            until { shows("1 window") }
+            until { shows(app.localized(R.string.tmux_current)) }
             says = changed("|1000|1|1|first", "|1000|3|1|first")
             look()
             until { shows("3 windows") }
-            dismissPanel()
+            tap(app.localized(R.string.tmux_current))
+            until { !shows("3 windows") }
 
             // The end of the connection is no look, and is there without one.
             app.sessions.tmux.fact(TmuxInput.Eof(ts.scopeKey.core()))
@@ -303,14 +262,14 @@ class TmuxIdleTest {
     fun aHostWithoutTmuxHasAButtonForItOnlyWhileInThere(): Unit = runBlocking {
         onPage {
             val button = app.localized(R.string.tmux_open)
-            assertTrue(offers(button))
+            assertTrue(shows(button))
             says = shell
             look()
-            until { !offers(button) }
-            assertTrue(offers(app.localized(R.string.files_open)))
+            until { !shows(button) }
+            assertTrue(shows(app.localized(R.string.files_open)))
             says = { attachedFrame(it) }
             look()
-            until { offers(button) }
+            until { shows(button) }
         }
     }
 

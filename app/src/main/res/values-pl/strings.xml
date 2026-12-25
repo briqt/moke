@@ -20,8 +20,8 @@
     <string name="ungrouped">Bez grupy</string>
     <string name="group_collapse">Zwiń grupę</string>
     <string name="group_expand">Rozwiń grupę</string>
-    <string name="tmux_title">Sesje tmux</string>
-    <string name="tmux_open">Sesje tmux</string>
+    <string name="tmux_title">Zdalne sesje na %1$s</string>
+    <string name="tmux_open">Zdalne sesje tego hosta…</string>
     <string name="tmux_new">Nowa sesja</string>
     <string name="tmux_attach">Otwórz</string>
     <string name="tmux_return">Wróć</string>
@@ -36,12 +36,20 @@
         <item quantity="other">%1$d okna</item>
     </plurals>
     <plurals name="tmux_clients">
-        <item quantity="one">%1$d połączenie</item>
-        <item quantity="few">%1$d połączenia</item>
-        <item quantity="many">%1$d połączeń</item>
-        <item quantity="other">%1$d połączenia</item>
+        <item quantity="one">Połączona w %1$d innym miejscu</item>
+        <item quantity="few">Połączona w %1$d innych miejscach</item>
+        <item quantity="many">Połączona w %1$d innych miejscach</item>
+        <item quantity="other">Połączona w %1$d innego miejsca</item>
     </plurals>
+    <string name="tmux_elsewhere">Połączona gdzie indziej</string>
     <string name="tmux_current">Bieżąca</string>
+    <string name="tmux_opened">Otwarta</string>
+    <plurals name="tmux_more">
+        <item quantity="one">Jeszcze %1$d zdalna sesja</item>
+        <item quantity="few">Jeszcze %1$d zdalne sesje</item>
+        <item quantity="many">Jeszcze %1$d zdalnych sesji</item>
+        <item quantity="other">Jeszcze %1$d zdalnej sesji</item>
+    </plurals>
     <string name="tmux_empty">Brak sesji tmux</string>
     <string name="tmux_name_hint">Nazwa sesji</string>
     <string name="tmux_refresh">Odśwież sesje tmux</string>
@@ -98,7 +106,7 @@
     </plurals>
     <string name="tmux_remote_ended">Zdalna sesja zakończona</string>
     <string name="tmux_target_changed">Cel połączenia się zmienił. Wybierz sesję ponownie.</string>
-    <string name="tmux_select_session">Wybierz sesję</string>
+    <string name="tmux_select_session">Wybierz zdalną sesję</string>
     <string name="tmux_left">Opuszczono tmux. Odśwież, aby sprawdzić zdalną sesję.</string>
     <string name="host_edit">Edytuj</string>
     <string name="host_duplicate">Duplikuj</string>

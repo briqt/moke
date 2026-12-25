@@ -212,6 +212,8 @@ fun TerminalScreen(
     /** Whether one of those wants the user. */
     othersWant: Boolean = false,
     onOpenPanel: (SidePanel) -> Unit,
+    /** Shows what goes on at the host, whether it is open here or not. */
+    onOpenRemote: () -> Unit,
     /** Whether the keyboard was put away for something else and comes back after it. */
     keyboardAway: Boolean = false,
     onKeyboardAway: (Boolean) -> Unit = {},
@@ -792,6 +794,8 @@ fun TerminalScreen(
                 onSwitch = onSwitchSession?.let { switch -> { putKeyboardAway(); switch() } },
                 othersWant = othersWant,
                 onOpenPanel = openPanel,
+                onOpenRemote = onOpenRemote,
+                remoteOffered = tmuxCount != null && alive && dataReady && !ts.host.isTelnet,
                 onPaste = { expectedUpload, token ->
                     if (alive && !connectFailed && !nonSelectionInputBlocked &&
                         controller.view === view && view.currentSession === ts.session
@@ -1034,7 +1038,7 @@ fun TerminalScreen(
                     onClose = { requestClose() },
                     onEditHost = onEditHost,
                     onEditHostKeepingSession = onEditHostKeepingSession,
-                    onOpenTmux = { openPanel(SidePanel.TMUX) },
+                    onOpenTmux = onOpenRemote,
                     onNewTmux = { showNewTmux = true },
                     onRecover = onRecover,
                     onAllowBackground = { BackgroundKeepalive.requestIgnoreBatteryOptimizations(context) },
@@ -1437,6 +1441,8 @@ private fun TerminalTopBar(
     onSwitch: (() -> Unit)?,
     othersWant: Boolean,
     onOpenPanel: (SidePanel) -> Unit,
+    onOpenRemote: () -> Unit,
+    remoteOffered: Boolean,
     onPaste: (Boolean, TerminalController.PasteConsentToken?) -> Unit,
     onOpenSearch: () -> Unit,
     onUpload: (() -> Unit)?,
@@ -1460,6 +1466,7 @@ private fun TerminalTopBar(
             onOpenSearch = onOpenSearch,
             onUpload = onUpload,
             onOpenForwards = { onOpenPanel(SidePanel.FORWARDS) },
+            onOpenRemote = onOpenRemote.takeIf { remoteOffered },
             onSetTitle = onSetTitle,
             onFontSize = onFontSize,
             onInput = onInput,
@@ -1474,7 +1481,7 @@ private fun TerminalTopBar(
         BarTool(MokeIcons.FolderFill, stringResource(R.string.files_open)) { onOpenPanel(SidePanel.FILES) }
         // Keep discovery/retry and the known list count stable. Read feedback belongs to the
         // sheet, and the count is never proof of this terminal's current attachment.
-        if (tmuxCount != null) BarTool(MokeIcons.DashboardFill, stringResource(R.string.tmux_open), tmuxCount) { onOpenPanel(SidePanel.TMUX) }
+        if (tmuxCount != null) BarTool(MokeIcons.DashboardFill, stringResource(R.string.tmux_open), tmuxCount) { onOpenRemote() }
         if (panes) BarTool(MokeIcons.SwapHoriz, stringResource(R.string.menu_port_forward), forwardCount) { onOpenPanel(SidePanel.FORWARDS) }
     }
     Surface(color = ground, contentColor = MaterialTheme.colorScheme.onSurface) {
@@ -1564,6 +1571,7 @@ internal fun TerminalTopBarOverflowMenu(
     onOpenSearch: () -> Unit = {},
     onUpload: (() -> Unit)? = null,
     onOpenForwards: () -> Unit = {},
+    onOpenRemote: (() -> Unit)? = null,
     onSetTitle: () -> Unit = {},
     onFontSize: (Float) -> Unit = {},
     onInput: () -> Unit = {},
@@ -1706,6 +1714,11 @@ internal fun TerminalTopBarOverflowMenu(
                 text = { Text(stringResource(R.string.session_set_title)) },
                 leadingIcon = { Icon(MokeIcons.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
                 onClick = { closeMenu(); onSetTitle() },
+            )
+            if (onOpenRemote != null) MenuItem(
+                text = { Text(stringResource(R.string.tmux_open)) },
+                leadingIcon = { Icon(MokeIcons.Dashboard, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                onClick = { closeMenu(); onOpenRemote() },
             )
             MenuLine()
             // 字号步进（点 ± 不关闭菜单，便于连续调整；带 20dp 前置图标与下方菜单项像素级左对齐）。

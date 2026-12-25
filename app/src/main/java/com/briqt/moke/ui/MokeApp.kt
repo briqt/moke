@@ -147,8 +147,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                         if (screen is Screen.FileViewer) DocumentPage(app, screen)
                         else if (session != null) TerminalPage(app, terminal, session, arrangement, pickAttachments, back)
                         if (session != null && !nav.room.panes && arrangement.side == Place.OVER && window.homeNavMode == HomeNavMode.Bottom) {
-                            if (workspace.panel == SidePanel.TMUX) TmuxSide(app, terminal, session, sheet = true, onDone = closeOver, onClose = closeOver)
-                            else ForwardsSide(session, sheet = true, onClose = closeOver)
+                            ForwardsSide(session, sheet = true, onClose = closeOver)
                         }
                     }
                     screen is Screen.Files -> FilesPage(app, FilesPlace.OfHost(screen.hostId), null, FilesForm.PAGE, toHost, {}, back)
@@ -171,6 +170,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                 }
             },
         )
+        AppSheets(app)
         AppDialogs(app)
     }
 }
@@ -306,6 +306,7 @@ private fun ListPage(app: AppPages, arrangement: PaneLayout, sessions: List<com.
         onCloseEndedSessions = { if (sessions.any { it.id == page.sessionId && !it.alive.value }) nav.ask { vm.closeEndedSessions() } else vm.closeEndedSessions() },
         onDuplicateSession = { id -> nav.ask { app.launchSessionRequest("duplicate:$id", nav.screen, context) { vm.duplicateSession(id) } } },
         onReorderSessions = { vm.reorderSessions(it) },
+        onListRemote = { id -> vm.sessions.get(id)?.let { app.openRemote(it) } },
         keyboardMode = keyboardMode,
         confirmClose = confirmClose,
         remoteCloseAction = remoteCloseAction,

@@ -41,14 +41,14 @@ class TmuxSheetRefreshTest {
         fixture.window.onActivity { fixture.state.value = TmuxUiState(phase = TmuxPhase.CHECKING) }
         awaitNodeExists("initialCheckingAndBackgroundPolling: initial checking") { it.text?.toString() == checkingLabel }
         fixture.window.onActivity { fixture.state.value = ready() }
-        awaitNodeExists("initialCheckingAndBackgroundPolling: known row") { it.contentDescription?.toString() == "alpha" }
+        awaitNodeExists("initialCheckingAndBackgroundPolling: known row") { it.text?.toString() == "alpha" }
         for (reading in listOf(true, false, true, false)) {
             fixture.window.onActivity { fixture.state.value = ready().copy(refreshing = reading) }
             awaitRefresh("initialCheckingAndBackgroundPolling: background read must be silent (reading=$reading)") {
                 it.isEnabled && it.stateDescription.isNullOrEmpty()
             }
             awaitNodeExists("initialCheckingAndBackgroundPolling: known list survives polling (reading=$reading)") {
-                it.contentDescription?.toString() == "beta"
+                it.text?.toString() == "beta"
             }
         }
         capture("background-stable.png")
@@ -76,7 +76,7 @@ class TmuxSheetRefreshTest {
         awaitRefresh("explicitRefreshAndCompletion: explicit request is pending") {
             !it.isEnabled && it.stateDescription?.toString() == checkingLabel
         }
-        awaitNodeExists("explicitRefreshAndCompletion: rows remain during a user read") { it.contentDescription?.toString() == "alpha" }
+        awaitNodeExists("explicitRefreshAndCompletion: rows remain during a user read") { it.text?.toString() == "alpha" }
         val bounds = Rect()
         awaitRefresh("explicitRefreshAndCompletion: refresh keeps its touch area") { node ->
             node.getBoundsInScreen(bounds)

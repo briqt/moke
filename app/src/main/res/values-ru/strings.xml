@@ -20,8 +20,8 @@
     <string name="ungrouped">Без группы</string>
     <string name="group_collapse">Свернуть группу</string>
     <string name="group_expand">Развернуть группу</string>
-    <string name="tmux_title">Сессии tmux</string>
-    <string name="tmux_open">Сессии tmux</string>
+    <string name="tmux_title">Удалённые сессии на %1$s</string>
+    <string name="tmux_open">Удалённые сессии этого хоста…</string>
     <string name="tmux_new">Новая сессия</string>
     <string name="tmux_attach">Открыть</string>
     <string name="tmux_return">Вернуться</string>
@@ -36,12 +36,20 @@
         <item quantity="other">%1$d окна</item>
     </plurals>
     <plurals name="tmux_clients">
-        <item quantity="one">%1$d подключение</item>
-        <item quantity="few">%1$d подключения</item>
-        <item quantity="many">%1$d подключений</item>
-        <item quantity="other">%1$d подключения</item>
+        <item quantity="one">Подключена ещё в %1$d месте</item>
+        <item quantity="few">Подключена ещё в %1$d местах</item>
+        <item quantity="many">Подключена ещё в %1$d местах</item>
+        <item quantity="other">Подключена ещё в %1$d места</item>
     </plurals>
+    <string name="tmux_elsewhere">Подключена в другом месте</string>
     <string name="tmux_current">Текущая</string>
+    <string name="tmux_opened">Открыта</string>
+    <plurals name="tmux_more">
+        <item quantity="one">Ещё %1$d удалённая сессия</item>
+        <item quantity="few">Ещё %1$d удалённые сессии</item>
+        <item quantity="many">Ещё %1$d удалённых сессий</item>
+        <item quantity="other">Ещё %1$d удалённой сессии</item>
+    </plurals>
     <string name="tmux_empty">Нет сессий tmux</string>
     <string name="tmux_name_hint">Имя сессии</string>
     <string name="tmux_refresh">Обновить сессии tmux</string>
@@ -98,7 +106,7 @@
     </plurals>
     <string name="tmux_remote_ended">Удалённая сессия завершена</string>
     <string name="tmux_target_changed">Цель подключения изменилась. Выберите сессию заново.</string>
-    <string name="tmux_select_session">Выбрать сессию</string>
+    <string name="tmux_select_session">Выбрать удалённую сессию</string>
     <string name="tmux_left">Выход из tmux выполнен. Обновите, чтобы проверить удалённую сессию.</string>
     <string name="host_edit">Изменить</string>
     <string name="host_duplicate">Дублировать</string>

@@ -20,8 +20,8 @@
     <string name="ungrouped">Sem grupo</string>
     <string name="group_collapse">Recolher grupo</string>
     <string name="group_expand">Expandir grupo</string>
-    <string name="tmux_title">Sessões do tmux</string>
-    <string name="tmux_open">Sessões do tmux</string>
+    <string name="tmux_title">Sessões remotas em %1$s</string>
+    <string name="tmux_open">Sessões remotas deste host…</string>
     <string name="tmux_new">Nova sessão</string>
     <string name="tmux_attach">Abrir</string>
     <string name="tmux_return">Voltar</string>
@@ -35,11 +35,18 @@
         <item quantity="other">%1$d janelas</item>
     </plurals>
     <plurals name="tmux_clients">
-        <item quantity="one">%1$d conectado</item>
-        <item quantity="many">%1$d conectados</item>
-        <item quantity="other">%1$d conectados</item>
+        <item quantity="one">Conectada em %1$d outro lugar</item>
+        <item quantity="many">Conectada em outros %1$d lugares</item>
+        <item quantity="other">Conectada em outros %1$d lugares</item>
     </plurals>
+    <string name="tmux_elsewhere">Conectada em outro lugar</string>
     <string name="tmux_current">Atual</string>
+    <string name="tmux_opened">Aberta</string>
+    <plurals name="tmux_more">
+        <item quantity="one">Mais %1$d sessão remota</item>
+        <item quantity="many">Mais %1$d sessões remotas</item>
+        <item quantity="other">Mais %1$d sessões remotas</item>
+    </plurals>
     <string name="tmux_empty">Nenhuma sessão do tmux</string>
     <string name="tmux_name_hint">Nome da sessão</string>
     <string name="tmux_refresh">Atualizar sessões do tmux</string>
@@ -92,7 +99,7 @@
     </plurals>
     <string name="tmux_remote_ended">Sessão remota encerrada</string>
     <string name="tmux_target_changed">O destino da conexão mudou. Selecione uma sessão novamente.</string>
-    <string name="tmux_select_session">Selecionar sessão</string>
+    <string name="tmux_select_session">Selecionar sessão remota</string>
     <string name="tmux_left">Você saiu do tmux. Atualize para verificar a sessão remota.</string>
     <string name="host_edit">Editar</string>
     <string name="host_duplicate">Duplicar</string>

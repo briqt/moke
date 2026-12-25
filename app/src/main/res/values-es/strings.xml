@@ -20,8 +20,8 @@
     <string name="ungrouped">Sin grupo</string>
     <string name="group_collapse">Contraer grupo</string>
     <string name="group_expand">Expandir grupo</string>
-    <string name="tmux_title">Sesiones de tmux</string>
-    <string name="tmux_open">Sesiones de tmux</string>
+    <string name="tmux_title">Sesiones remotas en %1$s</string>
+    <string name="tmux_open">Sesiones remotas de este host…</string>
     <string name="tmux_new">Nueva sesión</string>
     <string name="tmux_attach">Abrir</string>
     <string name="tmux_return">Volver</string>
@@ -35,11 +35,18 @@
         <item quantity="other">%1$d ventanas</item>
     </plurals>
     <plurals name="tmux_clients">
-        <item quantity="one">%1$d conectado</item>
-        <item quantity="many">%1$d conectados</item>
-        <item quantity="other">%1$d conectados</item>
+        <item quantity="one">Conectada en %1$d lugar más</item>
+        <item quantity="many">Conectada en %1$d lugares más</item>
+        <item quantity="other">Conectada en %1$d lugares más</item>
     </plurals>
+    <string name="tmux_elsewhere">Conectada en otro lugar</string>
     <string name="tmux_current">Actual</string>
+    <string name="tmux_opened">Abierta</string>
+    <plurals name="tmux_more">
+        <item quantity="one">%1$d sesión remota más</item>
+        <item quantity="many">%1$d sesiones remotas más</item>
+        <item quantity="other">%1$d sesiones remotas más</item>
+    </plurals>
     <string name="tmux_empty">Sin sesiones de tmux</string>
     <string name="tmux_name_hint">Nombre de la sesión</string>
     <string name="tmux_refresh">Actualizar sesiones de tmux</string>
@@ -92,7 +99,7 @@
     </plurals>
     <string name="tmux_remote_ended">Sesión remota finalizada</string>
     <string name="tmux_target_changed">El destino de conexión cambió. Vuelve a seleccionar una sesión.</string>
-    <string name="tmux_select_session">Seleccionar sesión</string>
+    <string name="tmux_select_session">Seleccionar sesión remota</string>
     <string name="tmux_left">Saliste de tmux. Actualiza para comprobar la sesión remota.</string>
     <string name="host_edit">Editar</string>
     <string name="host_duplicate">Duplicar</string>

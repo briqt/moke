@@ -21,6 +21,9 @@ import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.summary
 import com.briqt.moke.net.NetworkRecovery
+import com.briqt.moke.terminal.TermSession
+import com.briqt.moke.terminal.TmuxSession
+import com.briqt.moke.terminal.selectionFor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -28,6 +31,13 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+
+/** A sheet that can be opened from any page. */
+internal sealed interface AppSheet {
+    /** The sessions that are open here. */
+    data object Sessions : AppSheet
+    data class Remote(val source: TermSession, val over: Boolean) : AppSheet
+}
 
 /** What the pages have in common: the model, where the user is, and how a session is opened from there. */
 @Stable
@@ -39,6 +49,30 @@ internal class AppPages(
 
     /** The network that is shown over an open document, which keeps its draft underneath. */
     var networkOver by mutableStateOf<NetworkSummary?>(null)
+
+    private var raised by mutableStateOf<Pair<Any, AppSheet>?>(null)
+
+    /** What came up from the foot of the window. It belongs to the page that it came up over, and goes with it. */
+    var sheet: AppSheet?
+        get() = raised?.takeIf { it.first === nav.visit }?.second
+        set(value) { raised = value?.let { nav.visit to it } }
+
+    /** The sessions that go on at the host of [source]. [over]: opened from the list of sessions, which it leads back to. */
+    fun openRemote(source: TermSession, over: Boolean = false) {
+        // The choice that comes up by itself is about the same.
+        if (vm.tmuxSheet.value?.source == source.scopeKey || vm.sessions.get(source.id) !== source || source.connectFailed.value) return
+        sheet = AppSheet.Remote(source, over)
+    }
+
+    /** Opens [session], which the connection of [id] knows, and shows it. Returns whether that worked. */
+    suspend fun openRemote(id: String, session: TmuxSession, page: Screen): Boolean {
+        val source = vm.sessions.get(id) ?: return false
+        // The last look counts, not the one that is on show.
+        val state = source.tmuxState.value
+        val choice = state.sessions.firstOrNull { it.id == session.id && it.created == session.created }?.let(state::selectionFor)
+            ?: return false
+        return requestSession("session:$id", page) { vm.openTmuxSession(source, choice) }
+    }
 
     /** The visit of a terminal whose keyboard was put away for something that covers it, and comes back after that. */
     var keyboardAway by mutableStateOf<Any?>(null)

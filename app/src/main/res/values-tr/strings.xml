@@ -20,8 +20,8 @@
     <string name="ungrouped">Gruplanmamış</string>
     <string name="group_collapse">Grubu daralt</string>
     <string name="group_expand">Grubu genişlet</string>
-    <string name="tmux_title">tmux oturumları</string>
-    <string name="tmux_open">tmux oturumları</string>
+    <string name="tmux_title">%1$s üzerindeki uzak oturumlar</string>
+    <string name="tmux_open">Bu sunucudaki uzak oturumlar…</string>
     <string name="tmux_new">Yeni oturum</string>
     <string name="tmux_attach">Aç</string>
     <string name="tmux_return">Dön</string>
@@ -34,10 +34,16 @@
         <item quantity="other">%1$d pencere</item>
     </plurals>
     <plurals name="tmux_clients">
-        <item quantity="one">%1$d bağlı</item>
-        <item quantity="other">%1$d bağlı</item>
+        <item quantity="one">%1$d başka yerde bağlı</item>
+        <item quantity="other">%1$d başka yerde bağlı</item>
     </plurals>
+    <string name="tmux_elsewhere">Başka yerde bağlı</string>
     <string name="tmux_current">Geçerli</string>
+    <string name="tmux_opened">Açık</string>
+    <plurals name="tmux_more">
+        <item quantity="one">%1$d uzak oturum daha</item>
+        <item quantity="other">%1$d uzak oturum daha</item>
+    </plurals>
     <string name="tmux_empty">tmux oturumu yok</string>
     <string name="tmux_name_hint">Oturum adı</string>
     <string name="tmux_refresh">tmux oturumlarını yenile</string>
@@ -86,7 +92,7 @@
     </plurals>
     <string name="tmux_remote_ended">Uzak oturum sona erdi</string>
     <string name="tmux_target_changed">Bağlantı hedefi değişti. Oturumu yeniden seçin.</string>
-    <string name="tmux_select_session">Oturum seç</string>
+    <string name="tmux_select_session">Uzak oturum seç</string>
     <string name="tmux_left">tmux\'tan çıkıldı. Uzak oturumu kontrol etmek için yenileyin.</string>
     <string name="host_edit">Düzenle</string>
     <string name="host_duplicate">Çoğalt</string>

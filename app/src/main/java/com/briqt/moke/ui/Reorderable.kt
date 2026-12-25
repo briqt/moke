@@ -75,9 +75,13 @@ fun <T> ReorderableGroups(
     header: (@Composable (group: ReorderGroup<T>, dragging: Boolean, handle: Modifier) -> Unit)? = null,
     footer: ((ReorderGroup<T>) -> (@Composable () -> Unit)?)? = null,
     attached: ((T) -> (@Composable () -> Unit)?)? = null,
+    /** The item that is in sight from the start. */
+    startAt: String? = null,
     itemContent: @Composable (item: T, dragging: Boolean, handle: Modifier) -> Unit,
 ) {
-    val grid = rememberLazyGridState()
+    val grid = rememberLazyGridState(remember {
+        if (startAt == null) 0 else groups.indexInGrid(startAt, itemKey, collapsed, headed = header != null) { footer?.invoke(it) != null }
+    })
     var working by remember { mutableStateOf(groups) }
     var dragged by remember { mutableStateOf<String?>(null) }
     var offset by remember { mutableStateOf(Offset.Zero) }
@@ -309,6 +313,25 @@ internal fun <T> List<ReorderGroup<T>>.moveGroupByAnchor(
     val from = indexOfFirst { anchorOf(it) == fromAnchor }
     val to = indexOfFirst { anchorOf(it) == toAnchor }
     return if (from >= 0 && to >= 0 && from != to) moved(from, to) else this
+}
+
+/** Where [item] comes in the one column of a sheet, less one, so that it is seen that there is more before it. */
+internal fun <T> List<ReorderGroup<T>>.indexInGrid(
+    item: String, itemKey: (T) -> String, collapsed: Set<String>, headed: Boolean, hasFooter: (ReorderGroup<T>) -> Boolean,
+): Int {
+    var before = 0
+    forEachIndexed { index, group ->
+        val foot = hasFooter(group)
+        val head = headed && (group.showHeader || foot)
+        // Its header, or the line that parts it from the group before.
+        if (head || index > 0) before++
+        if (!head || group.key !in collapsed) {
+            val at = group.items.indexOfFirst { itemKey(it) == item }
+            if (at >= 0) return (before + at - 1).coerceAtLeast(0)
+            before += group.items.size + if (foot) 1 else 0
+        }
+    }
+    return 0
 }
 
 private fun <T> List<T>.moved(from: Int, to: Int): List<T> = toMutableList().apply { add(to, removeAt(from)) }

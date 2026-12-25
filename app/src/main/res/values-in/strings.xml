@@ -20,8 +20,8 @@
     <string name="ungrouped">Tanpa grup</string>
     <string name="group_collapse">Ciutkan grup</string>
     <string name="group_expand">Luaskan grup</string>
-    <string name="tmux_title">Sesi tmux</string>
-    <string name="tmux_open">Sesi tmux</string>
+    <string name="tmux_title">Sesi jarak jauh di %1$s</string>
+    <string name="tmux_open">Sesi jarak jauh di host ini…</string>
     <string name="tmux_new">Sesi baru</string>
     <string name="tmux_attach">Buka</string>
     <string name="tmux_return">Kembali</string>
@@ -33,9 +33,14 @@
         <item quantity="other">%1$d jendela</item>
     </plurals>
     <plurals name="tmux_clients">
-        <item quantity="other">%1$d terhubung</item>
+        <item quantity="other">Terhubung di %1$d tempat lain</item>
     </plurals>
+    <string name="tmux_elsewhere">Terhubung di tempat lain</string>
     <string name="tmux_current">Saat ini</string>
+    <string name="tmux_opened">Terbuka</string>
+    <plurals name="tmux_more">
+        <item quantity="other">%1$d sesi jarak jauh lainnya</item>
+    </plurals>
     <string name="tmux_empty">Belum ada sesi tmux</string>
     <string name="tmux_name_hint">Nama sesi</string>
     <string name="tmux_refresh">Muat ulang sesi tmux</string>
@@ -80,7 +85,7 @@
     </plurals>
     <string name="tmux_remote_ended">Sesi jarak jauh berakhir</string>
     <string name="tmux_target_changed">Target koneksi berubah. Pilih sesi lagi.</string>
-    <string name="tmux_select_session">Pilih sesi</string>
+    <string name="tmux_select_session">Pilih sesi jarak jauh</string>
     <string name="tmux_left">Keluar dari tmux. Muat ulang untuk memeriksa sesi jarak jauh.</string>
     <string name="host_edit">Edit</string>
     <string name="host_duplicate">Duplikat</string>

@@ -27,8 +27,8 @@
     <string name="ungrouped">未分组</string>
     <string name="group_collapse">折叠分组</string>
     <string name="group_expand">展开分组</string>
-    <string name="tmux_title">tmux 会话</string>
-    <string name="tmux_open">tmux 会话</string>
+    <string name="tmux_title">%1$s 上的远端会话</string>
+    <string name="tmux_open">此主机的远端会话…</string>
     <string name="tmux_new">新建会话</string>
     <string name="tmux_attach">打开</string>
     <string name="tmux_return">返回</string>
@@ -42,7 +42,12 @@
     <plurals name="tmux_clients">
         <item quantity="other">%1$d 处已连接</item>
     </plurals>
+    <string name="tmux_elsewhere">别处已连接</string>
     <string name="tmux_current">当前</string>
+    <string name="tmux_opened">已打开</string>
+    <plurals name="tmux_more">
+        <item quantity="other">另有 %1$d 个远端会话</item>
+    </plurals>
     <string name="tmux_empty">暂无 tmux 会话</string>
     <string name="tmux_name_hint">会话名</string>
     <string name="tmux_refresh">刷新 tmux 会话</string>
@@ -87,7 +92,7 @@
     </plurals>
     <string name="tmux_remote_ended">远端会话已结束</string>
     <string name="tmux_target_changed">连接目标已更改，请重新选择。</string>
-    <string name="tmux_select_session">选择会话</string>
+    <string name="tmux_select_session">选择远端会话</string>
     <string name="tmux_left">已离开 tmux，请刷新查看远端状态。</string>
     <string name="host_edit">编辑</string>
     <string name="host_duplicate">创建副本</string>

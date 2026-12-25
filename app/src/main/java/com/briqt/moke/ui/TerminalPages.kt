@@ -13,10 +13,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -132,8 +132,6 @@ internal fun TerminalPage(app: AppPages, page: Screen.Terminal, ts: TermSession,
     val confirmClose by vm.confirmCloseSession.collectAsState()
     val remoteCloseAction by vm.remoteCloseAction.collectAsState()
     val keepScreenOn by vm.keepScreenOn.collectAsState()
-    val selecting = request?.mode == TmuxSheetMode.SELECT
-    var switching by remember(page.visit) { mutableStateOf(false) }
     val sessions by vm.sessions.sessions.collectAsState()
     TerminalScreen(
         ts = ts,
@@ -155,8 +153,8 @@ internal fun TerminalPage(app: AppPages, page: Screen.Terminal, ts: TermSession,
         panes = nav.room.panes,
         panelOpen = arrangement.side == Place.BESIDE,
         panelDocks = nav.room.side,
-        covered = selecting || switching || arrangement.side == Place.OVER || arrangement.list == Place.OVER,
-        onSwitchSession = if (nav.room.panes) null else ({ switching = true }),
+        covered = request != null || app.sheet != null || arrangement.side == Place.OVER || arrangement.list == Place.OVER,
+        onSwitchSession = if (nav.room.panes) null else ({ app.sheet = AppSheet.Sessions }),
         othersWant = sessions.filter { it !== ts }.wantAttention(),
         keyboardAway = app.keyboardAway === page.visit,
         onKeyboardAway = { app.keyboardAway = if (it) page.visit else null },
@@ -178,6 +176,7 @@ internal fun TerminalPage(app: AppPages, page: Screen.Terminal, ts: TermSession,
         onKeyboardMode = { vm.setKeyboardMode(it) },
         onToggleExtraKeys = { vm.setExtraKeysVisible(!extraKeysVisible) },
         onOpenPanel = { panel -> nav.change { open(panel, nav.room) } },
+        onOpenRemote = { app.openRemote(ts) },
         onTmuxRefresh = { vm.refreshTmux(ts) },
         onTmuxNew = { name -> app.requestSession("session:${ts.id}", page) { vm.tmuxNew(ts, name) } },
         onEndTmux = { selection, onlyIfAlone -> vm.tmuxEndCurrent(ts, selection, onlyIfAlone) },
@@ -198,8 +197,7 @@ internal fun TerminalPage(app: AppPages, page: Screen.Terminal, ts: TermSession,
         onPickAttachments = { pickAttachments(ts, it) },
         onAlerts = { vm.setTerminalAlerts(it) },
     )
-    if (selecting) TmuxPicker(app, page, ts, request)
-    if (switching) SessionSwitcher(app, onDismiss = { switching = false })
+    if (request != null) TmuxPicker(app, page, ts, request)
 }
 
 /** The choice that is offered right after a host with tmux was opened. */
@@ -208,8 +206,13 @@ private fun TmuxPicker(app: AppPages, page: Screen.Terminal, ts: TermSession, re
     val vm = app.vm
     val (state, refresh) = tmuxState(app, ts, request.serial)
     TmuxVisibility(ts, panel = true)
+    LaunchedEffect(request.serial) { vm.lookBeside(ts) }
+    val sessions by vm.sessions.sessions.collectAsState()
+    val viewers = remoteViewers(sessions)
+    val here = viewers.firstOrNull { it.id == ts.id }
     TmuxPickerDialog(
         state = state,
+        place = { row -> viewers.place(here, row, front = null) },
         targetLabel = tmuxTarget(ts),
         defaultName = Tmux.defaultSessionName(ts.host.displayName),
         onPick = { selection -> app.requestSession("session:${ts.id}", page) { vm.pickTmuxSession(request, selection) } },
@@ -240,41 +243,49 @@ private fun tmuxState(app: AppPages, ts: TermSession, serial: Any): Pair<com.bri
     return state.copy(refreshing = refreshing) to { feedback.refresh { app.vm.refreshTmux(ts) } }
 }
 
-/** The tmux sessions beside the terminal, or as a sheet over it. [onDone] closes it after a choice, where it is in the way. */
+/**
+ * What goes on at the host of [ts], told by its connection: in a sheet over any page, or without [held] in the column
+ * beside the terminal. [onDone] follows a choice that leads back to a terminal.
+ */
 @Composable
-internal fun TmuxSide(app: AppPages, terminal: Screen.Terminal, ts: TermSession, sheet: Boolean, onDone: () -> Unit, onClose: () -> Unit) {
+internal fun RemoteSessionList(app: AppPages, ts: TermSession, held: MutableState<Boolean>?, onBack: () -> Unit, onDone: () -> Unit) {
     val vm = app.vm
     val nav = app.nav
-    val asked by vm.tmuxSheet.collectAsState()
-    val request = tmuxRequest(app, ts, terminal.visit)
-    // The panel stays while sessions come and go, so it asks anew for each of them.
-    LaunchedEffect(ts, terminal.visit, asked == null) { if (asked == null) vm.openTmuxManagement(ts, terminal.visit) }
-    DisposableEffect(ts, terminal.visit) { onDispose { vm.tmuxSheet.value?.takeIf { it.visit === terminal.visit && it.mode == TmuxSheetMode.MANAGE }?.let(vm::dismissTmuxSheet) } }
+    LaunchedEffect(ts) { vm.refreshTmux(ts); vm.lookBeside(ts) }
     TmuxVisibility(ts, panel = true)
-    if (request == null) {
-        if (!sheet) PanelText(stringResource(R.string.tmux_checking))
-        return
-    }
-    val (state, refresh) = tmuxState(app, ts, request.serial)
+    val (state, refresh) = tmuxState(app, ts, ts)
+    val sessions by vm.sessions.sessions.collectAsState()
+    val viewers = remoteViewers(sessions)
+    val here = viewers.firstOrNull { it.id == ts.id }
     val page = nav.screen
+    // A document in the place of its terminal is not where a choice of that session leads.
+    val front = (page as? Screen.Terminal)?.sessionId
+    val key = "session:${ts.id}"
     val pick: suspend (TmuxSelection, Boolean) -> Boolean = { selection, alone ->
-        app.requestSession("session:${ts.id}", page) { vm.pickTmuxSession(request, selection, detachOthers = alone) }
+        app.requestSession(key, page) { vm.openTmuxSession(ts, selection, detachOthers = alone) }
     }
-    TmuxPanel(
+    val reveal: (Boolean) -> Boolean = { done -> done.also { if (shouldRevealTerminalAfterTmuxAction(it, ts.tmuxState.value)) onDone() } }
+    TmuxSessionList(
         state = state,
+        title = stringResource(R.string.tmux_title, ts.host.displayName),
         targetLabel = tmuxTarget(ts),
+        defaultName = "",
+        held = held,
         hostLabel = ts.host.displayName,
-        sheet = sheet,
-        onDismiss = onClose,
-        onDone = onDone,
+        onBack = onBack,
+        place = { row -> viewers.place(here, row, front) },
         onRefresh = refresh,
-        onAttach = { pick(it, false) },
-        onTakeOver = { pick(it, true) },
-        onRename = { selection, name -> vm.tmuxRename(ts, selection, name) },
-        onDetach = { selection -> vm.tmuxDetach(ts, selection).also { if (shouldRevealTerminalAfterTmuxAction(it, ts.tmuxState.value)) onDone() } },
-        onKill = { selection -> vm.tmuxKill(ts, selection).also { if (shouldRevealTerminalAfterTmuxAction(it, ts.tmuxState.value)) onDone() } },
-        onNew = { name -> app.requestSession("session:${ts.id}", page) { vm.createPickedTmuxSession(request, name) } },
-        onPresented = remember(request.serial) { { vm.tmuxSheetPresented(request) } },
+        onOpen = { pick(it, false) },
+        onOpened = onDone,
+        onNew = { name -> app.requestSession(key, page) { vm.tmuxNew(ts, name) } },
+        // Of what the connection is in, only the session in front is already where the choice leads.
+        onReturnCurrent = onDone.takeIf { front == ts.id },
+        management = TmuxManagement(
+            takeOver = { pick(it, true) },
+            rename = { selection, name -> vm.tmuxRename(ts, selection, name) },
+            detach = { reveal(vm.tmuxDetach(ts, it)) },
+            kill = { reveal(vm.tmuxKill(ts, it)) },
+        ),
     )
 }
 
@@ -309,7 +320,7 @@ internal fun SideColumn(app: AppPages, terminal: Screen.Terminal, ts: TermSessio
                         onSentToTerminal = { nav.go(terminal); if (over) onClose() },
                         onBack = onClose, openPath = openPath,
                     )
-                    panel == SidePanel.TMUX -> TmuxSide(app, terminal, ts, sheet = false, onDone = { if (over) onClose() }, onClose = onClose)
+                    panel == SidePanel.TMUX -> RemoteSessionList(app, ts, held = null, onBack = onClose, onDone = { if (over) onClose() })
                     else -> ForwardsSide(ts, sheet = false, onClose = onClose)
                 }
             }

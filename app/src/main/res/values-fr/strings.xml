@@ -20,8 +20,8 @@
     <string name="ungrouped">Sans groupe</string>
     <string name="group_collapse">Réduire le groupe</string>
     <string name="group_expand">Développer le groupe</string>
-    <string name="tmux_title">Sessions tmux</string>
-    <string name="tmux_open">Sessions tmux</string>
+    <string name="tmux_title">Sessions distantes sur %1$s</string>
+    <string name="tmux_open">Sessions distantes de cet hôte…</string>
     <string name="tmux_new">Nouvelle session</string>
     <string name="tmux_attach">Ouvrir</string>
     <string name="tmux_return">Revenir</string>
@@ -35,11 +35,18 @@
         <item quantity="other">%1$d fenêtres</item>
     </plurals>
     <plurals name="tmux_clients">
-        <item quantity="one">%1$d connecté</item>
-        <item quantity="many">%1$d connectés</item>
-        <item quantity="other">%1$d connectés</item>
+        <item quantity="one">Connectée à %1$d autre endroit</item>
+        <item quantity="many">Connectée à %1$d autres endroits</item>
+        <item quantity="other">Connectée à %1$d autres endroits</item>
     </plurals>
+    <string name="tmux_elsewhere">Connectée ailleurs</string>
     <string name="tmux_current">Actuelle</string>
+    <string name="tmux_opened">Ouverte</string>
+    <plurals name="tmux_more">
+        <item quantity="one">%1$d autre session distante</item>
+        <item quantity="many">%1$d autres sessions distantes</item>
+        <item quantity="other">%1$d autres sessions distantes</item>
+    </plurals>
     <string name="tmux_empty">Aucune session tmux</string>
     <string name="tmux_name_hint">Nom de la session</string>
     <string name="tmux_refresh">Actualiser les sessions tmux</string>
@@ -92,7 +99,7 @@
     </plurals>
     <string name="tmux_remote_ended">Session distante terminée</string>
     <string name="tmux_target_changed">La cible de connexion a changé. Sélectionnez à nouveau une session.</string>
-    <string name="tmux_select_session">Sélectionner une session</string>
+    <string name="tmux_select_session">Sélectionner une session distante</string>
     <string name="tmux_left">Vous avez quitté tmux. Actualisez pour vérifier la session distante.</string>
     <string name="host_edit">Modifier</string>
     <string name="host_duplicate">Dupliquer</string>

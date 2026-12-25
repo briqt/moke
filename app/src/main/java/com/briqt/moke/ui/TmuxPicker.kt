@@ -2,12 +2,13 @@ package com.briqt.moke.ui
 
 import androidx.compose.runtime.Composable
 import com.briqt.moke.terminal.TmuxSelection
+import com.briqt.moke.terminal.TmuxSession
 import com.briqt.moke.terminal.TmuxLaunchPolicy
 import com.briqt.moke.terminal.TmuxUiState
 
 /** Selecting an existing session and strictly creating a new one are separate operations. */
 @Composable
-fun TmuxPickerDialog(
+internal fun TmuxPickerDialog(
     state: TmuxUiState,
     targetLabel: String,
     defaultName: String,
@@ -16,6 +17,7 @@ fun TmuxPickerDialog(
     onRefresh: () -> Unit,
     onPlainShell: () -> Unit,
     onPresented: (() -> Unit)? = null,
+    place: (TmuxSession) -> RemotePlace = { RemotePlace() },
 ) {
     TmuxSessionSheet(
         state = state,
@@ -30,5 +32,6 @@ fun TmuxPickerDialog(
         onReturnCurrent = onPlainShell,
         onPlainShell = onPlainShell.takeIf { TmuxLaunchPolicy.offersPlainShell(state) },
         onPresented = onPresented,
+        place = place,
     )
 }

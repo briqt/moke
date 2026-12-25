@@ -15,22 +15,18 @@ internal suspend fun reportTmuxSheetPresented(visible: Flow<Boolean>, onPresente
     onPresented()
 }
 
-internal enum class TmuxSheetMode { SELECT, MANAGE }
-
 internal data class TmuxSheetRequest(
     val source: TmuxScope,
     val visit: Any,
     val serial: Long,
-    val mode: TmuxSheetMode,
     val presented: Boolean = false,
 ) {
     /** Connection readiness, not a successful tmux snapshot, admits the existing checking sheet. */
     fun visibleFor(source: TmuxScope, visit: Any, dataReady: Boolean, alive: Boolean, foreground: Boolean): Boolean =
-        this.source == source && this.visit === visit && dataReady && (alive || mode == TmuxSheetMode.MANAGE) &&
-            (foreground || presented)
+        this.source == source && this.visit === visit && dataReady && alive && (foreground || presented)
 }
 
-/** Main-thread owner of presentation only. Remote observations never create a request. */
+/** Main-thread owner of the choice that comes up after a host was opened. Remote observations never create a request. */
 internal class TmuxSheetController {
     private val _request = MutableStateFlow<TmuxSheetRequest?>(null)
     val request: StateFlow<TmuxSheetRequest?> = _request.asStateFlow()
@@ -53,7 +49,7 @@ internal class TmuxSheetController {
             return
         }
         enter(source, visit)
-        if (select) _request.value = TmuxSheetRequest(source, visit, ++serial, TmuxSheetMode.SELECT)
+        if (select) _request.value = TmuxSheetRequest(source, visit, ++serial)
     }
 
     fun enter(source: TmuxScope, visit: Any) {
@@ -67,15 +63,6 @@ internal class TmuxSheetController {
 
     fun leave(source: TmuxScope, visit: Any) {
         if (isVisit(source, visit)) clearVisit()
-    }
-
-    fun manage(source: TmuxScope, visit: Any) {
-        if (!isVisit(source, visit)) return
-        preparedSelections -= source
-        val current = _request.value
-        // Take over an automatic request in place, retaining its temporary-source ownership.
-        _request.value = current?.copy(mode = TmuxSheetMode.MANAGE)
-            ?: TmuxSheetRequest(source, visit, ++serial, TmuxSheetMode.MANAGE)
     }
 
     fun owns(request: TmuxSheetRequest): Boolean = _request.value?.let {
@@ -106,11 +93,10 @@ internal class TmuxSheetController {
         return request.source.takeIf { temporary && destinationId != it.connectionId }
     }
 
-    /** EOF withdraws the initial choice, not an explicit management sheet or its editor draft. */
+    /** Without a connection there is nothing to choose from. */
     fun dataEnded(source: TmuxScope) {
         preparedSelections -= source
-        val current = _request.value
-        if (current?.source == source && current.mode == TmuxSheetMode.SELECT) _request.value = null
+        if (_request.value?.source == source) _request.value = null
     }
 
     fun invalidate(source: TmuxScope) {

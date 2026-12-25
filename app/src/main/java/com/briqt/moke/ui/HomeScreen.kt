@@ -1,9 +1,10 @@
 package com.briqt.moke.ui
 
-import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.ui.platform.LocalWindowInfo
 
 import android.app.Activity
 import android.content.ClipData
@@ -54,6 +55,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -144,6 +146,7 @@ fun HomeScreen(
     onCloseEndedSessions: () -> Unit,
     onDuplicateSession: (String) -> Unit,
     onReorderSessions: (List<String>) -> Unit,
+    onListRemote: (String) -> Unit = {},
     keyboardMode: KeyboardMode,
     confirmClose: Boolean,
     remoteCloseAction: RemoteCloseAction = RemoteCloseAction.ASK,
@@ -281,7 +284,7 @@ fun HomeScreen(
         ) { currentTab ->
             when (currentTab) {
                 HomeTab.Connections -> ConnectionsContent(padding, (hostsState as? ListState.Ready)?.items ?: hosts, hostGroupOrder, hostCollapsedGroups, onToggleHostGroupCollapse, onReorderHostGroups, onReorderHosts, onEditHost, onOpenHostFiles, onDuplicateHost, { pendingDeleteHost = it }, onConnectHost, networks, networkLive, hostsState, networkState, keys, keyState, onRetryReads, addHostFabTop.takeIf { showAddHostFab }, sessions, shown.takeIf { place != Place.WHOLE })
-                HomeTab.Sessions -> SessionsContent(padding, sessions, sessionGroupBy, sessionSortBy, onSessionSortBy, sessionGroupOrder, sessionCollapsedGroups, onToggleSessionGroupCollapse, onReorderSessionGroups, onOpenSession, onOpenSessionFiles, closeRequest, onDuplicateSession, onReorderSessions, shown.sessionId.takeIf { place != Place.WHOLE })
+                HomeTab.Sessions -> SessionsContent(padding, sessions, sessionGroupBy, sessionSortBy, onSessionSortBy, sessionGroupOrder, sessionCollapsedGroups, onToggleSessionGroupCollapse, onReorderSessionGroups, onOpenSession, onOpenSessionFiles, closeRequest, onDuplicateSession, onReorderSessions, shown.sessionId.takeIf { place != Place.WHOLE }, RemoteActions(onListRemote))
                 HomeTab.Settings -> SettingsMenuContent(
                     padding, keyboardMode, updateInfo, onOpenAppearance, onOpenTerminalSettings, onOpenAbout,
                     networks, networkLive, onOpenNetworks, networkState, keys, keyState, onOpenKeys, onOpenSync, syncSubtitle,
@@ -761,9 +764,8 @@ fun ProtocolBadge(protocol: String) {
 // ---------- 会话 ----------
 
 /** The sessions, over the terminal of one of them. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SessionSwitcher(app: AppPages, onDismiss: () -> Unit) {
+internal fun ColumnScope.SessionSwitcher(app: AppPages, held: MutableState<Boolean>, onDismiss: () -> Unit) {
     val vm = app.vm
     val nav = app.nav
     val context = LocalContext.current
@@ -777,27 +779,35 @@ internal fun SessionSwitcher(app: AppPages, onDismiss: () -> Unit) {
     val close = rememberSessionCloser(sessions, confirmClose, remoteCloseAction, { vm.closeSession(it) },
         { id, selection, onlyIfAlone -> vm.sessions.get(id)?.let { vm.tmuxEndCurrent(it, selection, onlyIfAlone) } ?: false }, { id -> vm.sessions.get(id)?.let { vm.refreshTmux(it) } })
     val here = nav.screen.sessionId
-    val tallest = LocalWindowInfo.current.containerDpSize.height * 0.6f
-    MokeSheet(onDismissRequest = onDismiss) {
-        SheetTitle(stringResource(R.string.nav_sessions)) {
-            TextButton(onClick = { onDismiss(); nav.change { select(HomeTab.Connections, nav.room).go(Screen.Home) } }) {
-                Icon(MokeIcons.Dns, contentDescription = null, Modifier.size(20.dp))
-                Text(stringResource(R.string.nav_connections), Modifier.padding(start = 6.dp))
-            }
+    val page = nav.screen
+    LaunchedEffect(here) {
+        // One look at what goes on there. A host that has no such thing is not asked for it again.
+        val viewers = sessions.viewers()
+        viewers.firstOrNull { it.id == here }?.let(viewers::teller)?.let { vm.sessions.get(it.id) }?.let { vm.refreshTmux(it) }
+        here?.let(vm.sessions::get)?.let(vm::lookBeside)
+    }
+    DisposableEffect(held) { onDispose { held.value = false } }
+    val scope = rememberCoroutineScope()
+    val opener = remember(page) { RemoteOpener(scope, held) { id, session -> app.openRemote(id, session, page) } }
+    SheetTitle(stringResource(R.string.nav_sessions)) {
+        TextButton(onClick = { onDismiss(); nav.change { select(HomeTab.Connections, nav.room).go(Screen.Home) } }) {
+            Icon(MokeIcons.Dns, contentDescription = null, Modifier.size(20.dp))
+            Text(stringResource(R.string.nav_connections), Modifier.padding(start = 6.dp))
         }
-        // As high as its rows, which a list that can be reordered does not tell by itself.
-        Box(Modifier.fillMaxWidth().height((RowTwoLines * sessions.size + (72 + if (groupBy == GroupBy.NONE) 0 else sessions.size.coerceAtMost(4) * 40).dp).coerceAtMost(tallest))) {
-            SessionsContent(
-                PaddingValues(), sessions, groupBy, sortBy, { vm.setSessionSortBy(it) }, groupOrder, collapsed,
-                { vm.toggleSessionGroupCollapsed(it) }, { vm.setSessionGroupOrder(it) },
-                onOpen = { id -> onDismiss(); if (id != here) nav.change { show(id) } },
-                onOpenFiles = { ts -> onDismiss(); nav.change { (if (ts.id == here) this else show(ts.id)).open(SidePanel.FILES, nav.room) } },
-                onClose = close,
-                onDuplicate = { id -> onDismiss(); app.launchSessionRequest("duplicate:$id", nav.screen, context) { vm.duplicateSession(id) } },
-                onReorder = { vm.reorderSessions(it) },
-                marked = here,
-            )
-        }
+    }
+    Box(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+        SessionsContent(
+            PaddingValues(), sessions, groupBy, sortBy, { vm.setSessionSortBy(it) }, groupOrder, collapsed,
+            { vm.toggleSessionGroupCollapsed(it) }, { vm.setSessionGroupOrder(it) },
+            onOpen = { id -> onDismiss(); if (id != here) nav.change { show(id) } },
+            onOpenFiles = { ts -> onDismiss(); nav.change { (if (ts.id == here) this else show(ts.id)).open(SidePanel.FILES, nav.room) } },
+            onClose = close,
+            onDuplicate = { id -> onDismiss(); app.launchSessionRequest("duplicate:$id", nav.screen, context) { vm.duplicateSession(id) } },
+            onReorder = { vm.reorderSessions(it) },
+            marked = here,
+            remote = RemoteActions(onList = { id -> vm.sessions.get(id)?.let { app.openRemote(it, over = true) } }, opener),
+            whole = false,
+        )
     }
 }
 
@@ -818,6 +828,9 @@ private fun SessionsContent(
     onDuplicate: (String) -> Unit,
     onReorder: (List<String>) -> Unit,
     marked: String?,
+    remote: RemoteActions,
+    /** Fills the page, instead of being as high as its rows. */
+    whole: Boolean = true,
 ) {
     if (sessions.isEmpty()) {
         EmptyState(
@@ -841,7 +854,10 @@ private fun SessionsContent(
     val projection = remember(rows, groupBy, effectiveSort, groupOrder) {
         sessionProjection(rows, groupBy, effectiveSort, groupOrder)
     }
-    val groups = projection.sessionGroups(sessions, groupBy)
+    val remotes = if (groupBy == GroupBy.HOST) remoteSessions(remoteViewers(sessions), marked) else emptyList()
+    // Hosts of the same name share a group.
+    fun remotesOf(items: List<TermSession>) = remotes.filter { there -> items.any { it.id in there.viewers } }
+    val groups = projection.sessionGroups(sessions, groupBy).map { group -> if (remotesOf(group.items).isEmpty()) group else group.copy(showHeader = true) }
     val ungroupedLabel = stringResource(R.string.ungrouped)
     val headersById = remember(groups, projection.grouped, ungroupedLabel) {
         groups.headerLabels(projection.grouped, ungroupedLabel) { it.id }
@@ -870,9 +886,11 @@ private fun SessionsContent(
             val order = projection.dragOrder(ids, groupKey, newItems.map { it.id })
             commitOrder(order, projection.dragBase.map { ids[it.toInt()] })
         },
-        modifier = Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()),
+        modifier = (if (whole) Modifier.fillMaxSize() else Modifier.fillMaxWidth()).padding(top = padding.calculateTopPadding()),
         contentPadding = PaddingValues(start = RowSide, end = RowSide, top = 4.dp, bottom = 12.dp + listEnd(padding)),
         onItemHold = { menuFor = it.id },
+        startAt = marked.takeIf { !whole },
+        footer = { group -> remotesOf(group.items).takeIf { it.isNotEmpty() }?.let { there -> { RemoteRows(there, marked, remote) } } },
         header = if (projection.grouped) { group, dragging, handle ->
             val isCollapsed = group.key in collapsed
             GroupHeaderRow(

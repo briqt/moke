@@ -693,6 +693,9 @@ fun ListRow(
     /** Over, but still there to open. */
     faded: Boolean = false,
     enabled: Boolean = true,
+    onClickLabel: String? = null,
+    /** Where the title is cut. */
+    cut: TextOverflow = TextOverflow.Ellipsis,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
     val longClick: (() -> Unit)? = if (dragHandle != null) ({}) else onLongClick
@@ -702,8 +705,8 @@ fun ListRow(
             .then(if (dragging) Modifier.shadow(6.dp, MokeShapes.card) else Modifier)
             .then(if (dragging) Modifier.clip(MokeShapes.card).background(MaterialTheme.colorScheme.surfaceContainerHigh) else Modifier.segment(current))
             .then(
-                if (longClick != null) Modifier.combinedClickable(enabled, onClick = onClick, onLongClick = longClick)
-                else Modifier.clickable(enabled, onClick = onClick)
+                if (longClick != null) Modifier.combinedClickable(enabled, onClickLabel, onClick = onClick, onLongClick = longClick)
+                else Modifier.clickable(enabled, onClickLabel, onClick = onClick)
             )
             // 拖动检测要排在点击之后（更靠内，先拿到事件）：点击的长按判定一触发就吞掉后续事件，排在前面拖动就收不到。
             .then(dragHandle ?: Modifier)
@@ -722,7 +725,7 @@ fun ListRow(
                 fontWeight = if (strong) FontWeight.Medium else FontWeight.Normal,
                 color = if (faded) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                 maxLines = maxLines,
-                overflow = TextOverflow.Ellipsis,
+                overflow = cut,
             )
             if (subtitle != null) Text(
                 subtitle as? androidx.compose.ui.text.AnnotatedString ?: androidx.compose.ui.text.AnnotatedString(subtitle.toString()),

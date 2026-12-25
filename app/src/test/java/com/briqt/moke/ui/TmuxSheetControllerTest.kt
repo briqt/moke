@@ -1,7 +1,6 @@
 package com.briqt.moke.ui
 
 import com.briqt.moke.terminal.TmuxUiFixture
-import com.briqt.moke.core.uniffi.SessionTmuxPresence
 import com.briqt.moke.core.uniffi.TmuxPhase as CorePhase
 import com.briqt.moke.terminal.TmuxScope
 import kotlinx.coroutines.CompletableDeferred
@@ -38,7 +37,6 @@ class TmuxSheetControllerTest {
         assertNull(controller.request.value)
         controller.opened(source, visit)
         val request = controller.request.value!!
-        assertEquals(TmuxSheetMode.SELECT, request.mode)
         assertFalse(request.visible(ready = false)) // Includes connection and necessary TOFU.
         assertTrue(request.visible())
         assertFalse(request.visible(alive = false))
@@ -72,31 +70,6 @@ class TmuxSheetControllerTest {
         assertNull(controller.request.value)
     }
 
-    @Test fun manualTakeoverBeforeReadyUsesOneRequestAndRetainsSourceOwnership() {
-        val (controller, automatic) = automatic()
-        controller.manage(source, visit)
-        val manual = controller.request.value!!
-        assertEquals(TmuxSheetMode.MANAGE, manual.mode)
-        assertEquals(automatic.serial, manual.serial)
-        assertFalse(manual.visible(ready = false))
-        assertTrue(manual.visible())
-        controller.opened(source, visit) // A repeated opening result cannot replay SELECT.
-        assertEquals(manual, controller.request.value)
-        assertEquals(source, controller.finish(manual, other.connectionId))
-        assertNull(controller.request.value)
-    }
-
-    @Test fun manualTakeoverAfterPresentationKeepsTheSamePresentation() {
-        val (controller, automatic) = automatic()
-        controller.presented(automatic)
-        controller.manage(source, visit)
-        val manual = controller.request.value!!
-        assertTrue(manual.presented)
-        assertEquals(automatic.serial, manual.serial)
-        controller.manage(source, visit)
-        assertEquals(manual, controller.request.value)
-    }
-
     @Test fun dismissalBeforeAndAfterReadinessCannotBeReplayed() {
         for (ready in listOf(false, true)) {
             val (controller, request) = automatic()
@@ -106,8 +79,6 @@ class TmuxSheetControllerTest {
             controller.opened(source, visit)
             assertNull(controller.request.value)
             assertNull(controller.finish(request, other.connectionId))
-            controller.manage(source, visit)
-            assertNull(controller.finish(controller.request.value!!, other.connectionId))
         }
     }
 
@@ -122,16 +93,14 @@ class TmuxSheetControllerTest {
             assertNull(controller.request.value)
             assertFalse(request.visible(visit = returning))
             assertNull(controller.finish(request, other.connectionId))
-            controller.manage(source, returning)
-            assertNull(controller.finish(controller.request.value!!, other.connectionId))
         }
     }
 
     @Test fun switchingSessionsRejectsLateResultsAndOldDisposal() {
         val (controller, old) = automatic()
         val otherVisit = Any()
-        controller.enter(other, otherVisit)
-        controller.manage(other, otherVisit)
+        controller.prepareSelection(other)
+        controller.opened(other, otherVisit)
         val current = controller.request.value!!
         controller.leave(source, visit)
         controller.dismiss(old)
@@ -151,8 +120,8 @@ class TmuxSheetControllerTest {
         controller.prepareSelection(source)
         controller.opened(source, first)
         val old = controller.request.value!!
-        controller.enter(source, second)
-        controller.manage(source, second)
+        controller.prepareSelection(source)
+        controller.opened(source, second)
         val current = controller.request.value!!
         assertNotEquals(old.serial, current.serial)
         assertFalse(old.visible(visit = second))
@@ -167,8 +136,6 @@ class TmuxSheetControllerTest {
         val (controller, request) = automatic()
         for (replacement in listOf(source.copy(targetStamp = "edited"), source.copy(networkEpoch = 2))) {
             assertFalse(request.visible(source = replacement))
-            controller.manage(replacement, visit)
-            assertEquals(request, controller.request.value)
             controller.invalidate(replacement)
             assertEquals(request, controller.request.value)
         }
@@ -177,16 +144,14 @@ class TmuxSheetControllerTest {
     @Test fun lateBackgroundOpeningDoesNotStealCurrentVisitOrReplayOnReturn() {
         val controller = TmuxSheetController()
         controller.prepareSelection(source)
-        controller.enter(other, visit)
-        controller.manage(other, visit)
+        controller.prepareSelection(other)
+        controller.opened(other, visit)
         val current = controller.request.value!!
         controller.opened(source, null)
         assertEquals(current, controller.request.value)
         val returning = Any()
         controller.enter(source, returning)
         assertNull(controller.request.value)
-        controller.manage(source, returning)
-        assertNull(controller.finish(controller.request.value!!, other.connectionId))
     }
 
     @Test fun unconsumedOpeningCannotReplayThroughTheSessionList() {
@@ -196,8 +161,6 @@ class TmuxSheetControllerTest {
         assertNull(controller.request.value)
         controller.opened(source, visit)
         assertNull(controller.request.value)
-        controller.manage(source, visit)
-        assertNull(controller.finish(controller.request.value!!, other.connectionId))
     }
 
     @Test fun backgroundReadinessCannotOpenAPendingSheetAndForegroundDoesNotReplayIt() {
@@ -267,8 +230,8 @@ class TmuxSheetControllerTest {
         }
         controller.leave(source, visit)
         val returning = Any()
-        controller.enter(source, returning)
-        controller.manage(source, returning)
+        controller.prepareSelection(source)
+        controller.opened(source, returning)
         val current = controller.request.value!!
         visible.value = true
         report.await()
@@ -290,38 +253,7 @@ class TmuxSheetControllerTest {
         assertNull(controller.request.value)
     }
 
-    @Test fun naturalEndPreservesVisibleManagementEditorOwnerInForegroundAndBackground() = runBlocking {
-        for (background in listOf(false, true)) {
-            val controller = TmuxSheetController()
-            controller.enter(source, visit)
-            controller.manage(source, visit)
-            val request = controller.request.value!!
-            reportTmuxSheetPresented(MutableStateFlow(true)) { controller.presented(request) }
-            // The exact request instance owns the still-composed sheet and its in-progress rename
-            // draft. Natural EOF must not replace/remove that editor owner, even in the background.
-            val editorOwner = controller.request.value!!
-            val terminal = TmuxUiFixture(source)
-            terminal.refresh()
-            assertTrue(terminal.state.canManage)
-            assertTrue(terminal.state.canCreate)
-            if (background) controller.background(source, visit)
-            terminal.end()
-            controller.dataEnded(source)
-            assertSame(editorOwner, controller.request.value)
-            assertTrue(editorOwner.visible(alive = false, foreground = !background))
-            assertFalse(terminal.state.canManage)
-            assertFalse(terminal.state.canCreate)
-            assertTrue(terminal.state.presence is SessionTmuxPresence.Ended)
-            terminal.close()
-            // Repeated EOF/store/status emissions are not a user dismissal either.
-            controller.dataEnded(source)
-            assertSame(editorOwner, controller.request.value)
-            controller.invalidate(source)
-            assertNull(controller.request.value)
-        }
-    }
-
-    @Test fun dataEndRevokesPreparedAndSelectingRequestsButNotManagement() {
+    @Test fun dataEndRevokesPreparedAndShownChoices() {
         val prepared = TmuxSheetController()
         prepared.prepareSelection(source)
         prepared.dataEnded(source)
@@ -335,12 +267,6 @@ class TmuxSheetControllerTest {
             controller.presented(request)
             assertNull(controller.request.value)
         }
-        val controller = TmuxSheetController()
-        controller.enter(source, visit)
-        controller.manage(source, visit)
-        val manual = controller.request.value!!
-        controller.dataEnded(source)
-        assertSame(manual, controller.request.value)
     }
 
     @Test fun reconnectOrCloseInvalidatesPendingAndShownRequests() {
@@ -366,11 +292,6 @@ class TmuxSheetControllerTest {
         controller.dataEnded(source)
         assertNull(controller.request.value)
         assertNull(controller.finish(request, other.connectionId))
-        controller.manage(source, visit)
-        val manual = controller.request.value!!
-        assertFalse(manual.visible(ready = false, alive = false))
-        // A previously-established ended source is still explicitly manageable, as before.
-        assertTrue(manual.visible(ready = true, alive = false))
     }
 
     @Test fun removedSourcesLoseBothPresentationAndTemporaryOwnership() {
@@ -378,9 +299,6 @@ class TmuxSheetControllerTest {
         controller.retainSources(setOf(other))
         assertNull(controller.request.value)
         assertNull(controller.finish(request, other.connectionId))
-        controller.enter(source, visit)
-        controller.manage(source, visit)
-        assertNull(controller.finish(controller.request.value!!, other.connectionId))
     }
 
     @Test fun temporarySourceIsDisposedOnlyByItsOwnedSuccessfulChoice() {
@@ -391,11 +309,9 @@ class TmuxSheetControllerTest {
         assertNull(controller.request.value)
     }
 
-    @Test fun selectingTheSourceItselfAndOrdinaryManagementNeverDisposeIt() {
+    @Test fun selectingTheSourceItselfNeverDisposesIt() {
         val (controller, request) = automatic()
         assertNull(controller.finish(request, source.connectionId))
-        controller.manage(source, visit)
-        assertNull(controller.finish(controller.request.value!!, other.connectionId))
     }
 
     @Test fun staleCompletionCannotDisposeAnotherPickersTemporarySource() {
