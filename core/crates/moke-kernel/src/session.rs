@@ -12,6 +12,7 @@ mod local;
 mod mosh;
 mod predict;
 mod ssh;
+mod status;
 mod telnet;
 use crate::{
     control::*,
@@ -34,6 +35,7 @@ use moke_vt::{Size, Terminal, engine::Mutation};
 pub use mosh::{MoshOptions, MoshText};
 pub use ssh::{SshOptions, Start};
 pub(crate) use ssh::{address, command};
+pub use status::ProgramStatus;
 use std::sync::{Mutex, atomic::Ordering};
 use std::{pin::Pin, sync::Arc, time::Duration};
 pub use telnet::{TelnetCoding, TelnetOptions};
@@ -805,6 +807,9 @@ async fn serve(
             d.generated(bytes, Source::Login);
         }
         d.expire_predictions();
+        if d.status.settle(d.context.visible, d.now()) {
+            d.dirty();
+        }
         if std::mem::take(&mut d.unsettled) {
             let since = *unsettled.get_or_insert(d.now());
             next_resize = (d.now() + STAYS).min(since + AT_LAST);
@@ -886,6 +891,7 @@ async fn serve(
             .into_iter()
             .chain(defer.then_some(next_resize))
             .chain(d.prediction_due())
+            .chain(d.status.deadline())
             // Unless it waits for the link or for a size, which end by themselves.
             .chain(d.focus.deadline().filter(|_| !broken && !defer && writing.is_none()))
             .min()

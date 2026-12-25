@@ -3044,3 +3044,64 @@ async fn the_user_leaves_between_any_two_looks_at_the_clock() {
     })
     .await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_host_hears_of_a_program_once_its_state_stays() {
+    use moke_vt::status::ProgramState::*;
+    bounded(async {
+        let port = port();
+        let fake = Fake::new();
+        let session = open(&port, op(1), fake.connector()).await;
+        until(&port, op(1), ready(op(1))).await;
+        let state = async || {
+            let snapshot = session.turn(|d| d.snapshot(0)).await.unwrap();
+            (snapshot.program.map(|p| p.state), snapshot.percent)
+        };
+        let told = async || {
+            let start = tokio::time::Instant::now();
+            let mut after = session.turn(|d| d.snapshot(0).through).await.unwrap();
+            let before = state().await;
+            while state().await == before {
+                after = session.next(after).await.unwrap().through;
+            }
+            start.elapsed()
+        };
+        let second = Duration::from_secs(1);
+        fake.output(b"\x1b[?1004h\x1b]7501;state=blocked:kind=permission\x07\x1b]9;4;1;40\x07");
+        fake.consumed(1).await;
+        assert_eq!(state().await, (None, Some(40)));
+        assert_eq!(told().await, second);
+        assert_eq!(state().await.0, Some(Blocked));
+
+        // An answer of the terminal is no key, and neither is the wheel.
+        fake.output(b"\x1b[6n");
+        fake.wait_writes(3).await;
+        let wheel = |d: &mut Display| {
+            let source = Source::Scroll(d.token, d.snapshot(0).update.input_generation);
+            d.input(Input::Bytes(b"\x1b[A".to_vec()), source)
+        };
+        assert_eq!(session.turn(wheel).await.unwrap(), InputResult::Accepted);
+        assert_eq!(state().await.0, Some(Blocked));
+        // Nothing comes back for the key, and the host hears of it all the same.
+        let after = session.turn(|d| d.snapshot(0).through).await.unwrap();
+        press(&session, b'y').await;
+        let snapshot = session.next(after).await.unwrap();
+        assert_eq!(snapshot.program.map(|p| p.state), Some(Idle));
+
+        fake.output(b"\x1b]7501;state=done\x07");
+        fake.consumed(3).await;
+        assert_eq!(told().await, second);
+        assert_eq!(state().await.0, Some(Done));
+        look(&session, true).await;
+        assert_eq!(state().await.0, Some(Idle));
+
+        fake.push(Ok(Received::Draining));
+        fake.consumed(4).await;
+        assert_eq!(state().await, (None, None));
+        fake.end(None);
+        until(&port, op(1), terminal(op(1))).await;
+        assert_eq!(state().await, (None, None));
+        finish(&port, op(1), &session).await;
+    })
+    .await;
+}
