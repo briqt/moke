@@ -30,10 +30,12 @@ impl TmuxHub {
     }
     // Freeze each candidate once. A stale list after creation is a hint only,
     // so try verified lists first, preserving session order within each group.
+    // Those that were opened for it and never seen in there come last.
     fn candidates(&self, source: &TmuxScope, target: &TmuxSessionRef) -> VecDeque<TmuxSelection> {
         let origin = self.get(source).unwrap();
         let mut verified = VecDeque::new();
         let mut stale = VecDeque::new();
+        let mut unseen = VecDeque::new();
         for id in &self.order {
             let c = &self.connections[id];
             if c.terminated
@@ -54,9 +56,12 @@ impl TmuxHub {
                 } else {
                     stale.push_back(s);
                 }
+            } else if let Some(s) = c.awaited().filter(|s| tmux_same_object(&s.session, target)) {
+                unseen.push_back(s);
             }
         }
         verified.append(&mut stale);
+        verified.append(&mut unseen);
         verified
     }
 

@@ -52,13 +52,15 @@ impl TmuxHub {
         } else {
             selection.cloned()
         };
+        // A candidate comes from another list, and may have none of its own yet.
+        let candidate = matches!(j.phase, Phase::Candidate(_));
         if let Some(s) = &selection
             && (s.scope != key
                 || s.generation < 1
                 || c.view
                     .snapshot
                     .as_ref()
-                    .is_none_or(|snap| s.generation > snap.generation))
+                    .map_or(!candidate, |snap| s.generation > snap.generation))
         {
             c.view.problem = Some(Problem::ObjectChanged);
             self.publish(&key);

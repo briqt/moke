@@ -175,6 +175,20 @@ impl Connection {
         }
     }
 
+    /// The session it was opened for, until it is seen in one. Its first list
+    /// may be older than the attachment, so that only another read can tell.
+    pub fn awaited(&self) -> Option<TmuxSelection> {
+        let TmuxIntent::Open { target, .. } = &self.reg.intent else {
+            return None;
+        };
+        (self.reg.ready.is_some() && self.view.last_binding.is_none()).then(|| TmuxSelection {
+            scope: self.reg.scope.clone(),
+            generation: self.view.snapshot.as_ref().map_or(1, |s| s.generation),
+            session: target.clone(),
+            expected_client: None,
+        })
+    }
+
     /// How long to wait before the next read that nobody asked for. Each
     /// unfinished one leaves a record for as long as the connection lasts, so
     /// after a few of them the pause doubles up to about five minutes.

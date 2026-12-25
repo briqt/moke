@@ -277,6 +277,126 @@ fn stale_candidate_cannot_commit_or_return_as_a_reuse() {
     ));
 }
 
+/// The first read that this asks for finds what the seed `n` has.
+fn look(hub: &mut TmuxHub, b: TmuxBatch, n: usize, change: impl Fn(&str) -> bool) -> TmuxBatch {
+    let Some((step, plan)) = b.effects.into_iter().find_map(|e| match e {
+        E::Observe { step, plan, .. } => Some((step, plan)),
+        _ => None,
+    }) else {
+        panic!("nothing is read")
+    };
+    assert!(hub.claim(step.clone(), None).accepted);
+    let raw = seed(n, change).replace("|seed", &format!("|{}", plan.request_id));
+    complete(hub, step, Some(raw))
+}
+fn seed(n: usize, keep: impl Fn(&str) -> bool) -> String {
+    let row: V = serde_json::from_str(CHOICE.lines().nth(n - 1).unwrap()).unwrap();
+    let lines = text(&event(&row)["seed"]).lines().filter(|l| keep(l));
+    lines.map(|l| format!("{l}\n")).collect()
+}
+
+#[test]
+fn one_opened_for_a_session_is_asked_whether_it_got_there() {
+    let all = |_: &str| true;
+    let away = |l: &str| !l.contains("|CLIENT_PANE|82|");
+    let early = |l: &str| away(l) && !l.contains("|OWNER|");
+    // The list it has already, if any, may be older than its own terminal. The
+    // next one tells whether it is inside.
+    let before = [None, Some(seed(5, away)), Some(seed(5, early))];
+    for (list, inside) in before.iter().flat_map(|l| [(l, true), (l, false)]) {
+        for (ready, wanted, changed) in [
+            (true, "$0", false),
+            (false, "$0", false),
+            (true, "$1", false),
+            (true, "$0", true),
+        ] {
+            if list.is_some() && !ready {
+                continue;
+            }
+            let mut r = prefix(CHOICE, 4);
+            let (a, b) = (r.scopes["a"].clone(), r.scopes["b"].clone());
+            r.hub.dispatch(I::Eof { scope: a });
+            let (_, view) = r.hub.snapshot(&b).unwrap();
+            let snapshot = view.verified().unwrap();
+            let session = |id: &str| {
+                let o = &snapshot.observation;
+                let row = o.sessions.iter().find(|s| s.id == id).unwrap();
+                TmuxSessionRef {
+                    server: o.server.clone().unwrap(),
+                    id: row.id.clone(),
+                    created: row.created,
+                    name: row.name.clone(),
+                }
+            };
+            let selection = TmuxSelection {
+                scope: b.clone(),
+                generation: snapshot.generation,
+                session: session("$0"),
+                expected_client: None,
+            };
+            let late = TmuxScope {
+                connection_id: "late".into(),
+                ..b.clone()
+            };
+            let connection = TmuxRegistration {
+                scope: late.clone(),
+                host_id: "shared".into(),
+                network_id: None,
+                intent: TmuxIntent::Open {
+                    target: session(wanted),
+                    take_over: false,
+                },
+                ready: ready.then(|| TmuxReady {
+                    nonce: Some("c".repeat(32)),
+                    require_owner: false,
+                    capability: None,
+                }),
+                ticket: 0,
+                persistent: true,
+                uses_mosh: false,
+                ssh_fallback: false,
+            };
+            let registered = if let Some(list) = list {
+                r.hub.register_seeded(connection, list, "seed")
+            } else {
+                r.hub.dispatch(I::Register { connection })
+            };
+            assert!(registered.accepted);
+            assert!(r.hub.snapshot(&late).unwrap().1.current().is_none());
+            if changed {
+                r.hub.dispatch(I::RouteChanged {
+                    scope: late.clone(),
+                    stamp: Some("other".into()),
+                    epoch: b.network_epoch,
+                });
+            }
+            let mut done = r.hub.dispatch(I::Request {
+                scope: b.clone(),
+                action: A::Select {
+                    selection,
+                    take_over: false,
+                },
+            });
+            done = look(&mut r.hub, done, 3, all);
+            let asked = ready && wanted == "$0" && !changed;
+            if asked {
+                done = look(&mut r.hub, done, 5, |l| inside || away(l));
+            }
+            match done.effects.last() {
+                Some(E::Reuse { step, source }) => {
+                    assert!(asked && inside);
+                    assert_eq!((&step.scope, source), (&late, &b));
+                }
+                Some(E::OpenSession { step, target, .. }) => {
+                    assert!(!asked || !inside);
+                    assert_eq!((&step.scope, target.id.as_str()), (&b, "$0"));
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+}
+
 #[test]
 fn scroll_claim_rechecks_client_after_an_intervening_read() {
     let mut r = prefix(SCROLL, 18);
