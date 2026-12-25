@@ -366,7 +366,11 @@
     <string name="kbmode_ime">IME</string>
     <string name="kbmode_ime_desc">Çince, Japonca ve Korece giriş için</string>
     <string name="menu_confirm_close">Kapatmadan önce sor</string>
-    <string name="menu_confirm_close_desc">Bağlı bir oturumu kapatmadan önce sorar. tmux ile açılanlarda her zaman sorar.</string>
+    <string name="menu_confirm_close_desc">Bağlı bir oturumu kapatmadan önce sorar.</string>
+    <string name="menu_remote_close_action">Uzak oturumu kapatırken</string>
+    <string name="remote_close_ask">Her seferinde sor</string>
+    <string name="remote_close_end">Uzak oturumu sonlandır</string>
+    <string name="remote_close_end_warning">Uzak oturumdaki programları sormadan durdurur. Bu işlem geri alınamaz.</string>
     <string name="action_reveal">Göster</string>
     <string name="action_hide">Gizle</string>
     <string name="scheme_follows_theme">Uygulama temasını izle</string>

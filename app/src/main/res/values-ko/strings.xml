@@ -360,7 +360,11 @@
     <string name="kbmode_ime">IME</string>
     <string name="kbmode_ime_desc">한국어·중국어·일본어 입력용</string>
     <string name="menu_confirm_close">닫기 전 확인</string>
-    <string name="menu_confirm_close_desc">연결된 세션을 닫기 전에 확인합니다. tmux로 연 세션은 항상 묻습니다.</string>
+    <string name="menu_confirm_close_desc">연결된 세션을 닫기 전에 확인합니다.</string>
+    <string name="menu_remote_close_action">원격 세션을 닫을 때</string>
+    <string name="remote_close_ask">매번 묻기</string>
+    <string name="remote_close_end">원격 세션 종료</string>
+    <string name="remote_close_end_warning">묻지 않고 원격 세션의 프로그램을 즉시 중지합니다. 이 작업은 되돌릴 수 없습니다.</string>
     <string name="action_reveal">표시</string>
     <string name="action_hide">숨기기</string>
     <string name="scheme_follows_theme">앱 테마 따르기</string>

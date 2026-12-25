@@ -96,6 +96,7 @@ internal fun SettingsPage(app: AppPages, page: Screen, onBack: () -> Unit) {
             val keepScreenOn by vm.keepScreenOn.collectAsState()
             val backgroundWakeLock by vm.backgroundWakeLock.collectAsState()
             val confirmClose by vm.confirmCloseSession.collectAsState()
+            val remoteCloseAction by vm.remoteCloseAction.collectAsState()
             val autoTrustNewHostKey by vm.autoTrustNewHostKey.collectAsState()
             val terminalAlerts by vm.terminalAlerts.collectAsState()
             val extraKeysLayout by vm.extraKeysLayout.collectAsState()
@@ -105,6 +106,7 @@ internal fun SettingsPage(app: AppPages, page: Screen, onBack: () -> Unit) {
                 keepScreenOn = keepScreenOn,
                 backgroundWakeLock = backgroundWakeLock,
                 confirmClose = confirmClose,
+                remoteCloseAction = remoteCloseAction,
                 autoTrustNewHostKey = autoTrustNewHostKey,
                 terminalAlerts = terminalAlerts,
                 onTerminalAlerts = { vm.setTerminalAlerts(it) },
@@ -113,6 +115,7 @@ internal fun SettingsPage(app: AppPages, page: Screen, onBack: () -> Unit) {
                 onKeepScreenOn = { vm.setKeepScreenOn(it) },
                 onBackgroundWakeLock = { vm.setBackgroundWakeLock(it) },
                 onConfirmClose = { vm.setConfirmCloseSession(it) },
+                onRemoteCloseAction = { vm.setRemoteCloseAction(it) },
                 onAutoTrustNewHostKey = { vm.setAutoTrustNewHostKey(it) },
                 extraKeysLayout = extraKeysLayout,
                 onOpenExtraKeys = { nav.go(Screen.ExtraKeysSettings) },

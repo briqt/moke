@@ -130,6 +130,7 @@ internal fun TerminalPage(app: AppPages, page: Screen.Terminal, ts: TermSession,
     val extraKeysLayout by vm.extraKeysLayout.collectAsState()
     val keyboardMode by vm.keyboardMode.collectAsState()
     val confirmClose by vm.confirmCloseSession.collectAsState()
+    val remoteCloseAction by vm.remoteCloseAction.collectAsState()
     val keepScreenOn by vm.keepScreenOn.collectAsState()
     val selecting = request?.mode == TmuxSheetMode.SELECT
     var switching by remember(page.visit) { mutableStateOf(false) }
@@ -148,6 +149,7 @@ internal fun TerminalPage(app: AppPages, page: Screen.Terminal, ts: TermSession,
         extraKeysLayout = extraKeysLayout,
         keyboardMode = keyboardMode,
         confirmClose = confirmClose,
+        remoteCloseAction = remoteCloseAction,
         keepScreenOn = keepScreenOn,
         resolveTypeface = vm.fonts::resolveTypeface,
         panes = nav.room.panes,
@@ -178,7 +180,7 @@ internal fun TerminalPage(app: AppPages, page: Screen.Terminal, ts: TermSession,
         onOpenPanel = { panel -> nav.change { open(panel, nav.room) } },
         onTmuxRefresh = { vm.refreshTmux(ts) },
         onTmuxNew = { name -> app.requestSession("session:${ts.id}", page) { vm.tmuxNew(ts, name) } },
-        onEndTmux = { vm.tmuxEndCurrent(ts, it) },
+        onEndTmux = { selection, onlyIfAlone -> vm.tmuxEndCurrent(ts, selection, onlyIfAlone) },
         canPreviewPath = previewable.first,
         directoryEvidence = { vm.terminalDirectory(ts) },
         previewTarget = previewable.second,

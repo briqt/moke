@@ -257,6 +257,7 @@ private fun ListPage(app: AppPages, arrangement: PaneLayout, sessions: List<com.
     val sessionCollapsedGroups by vm.sessionCollapsedGroups.collectAsState()
     val keyboardMode by vm.keyboardMode.collectAsState()
     val confirmClose by vm.confirmCloseSession.collectAsState()
+    val remoteCloseAction by vm.remoteCloseAction.collectAsState()
     val updateInfo by vm.updateInfo.collectAsState()
     val networks by vm.networks.collectAsState()
     val networkLive by vm.networkLive.collectAsState()
@@ -307,6 +308,7 @@ private fun ListPage(app: AppPages, arrangement: PaneLayout, sessions: List<com.
         onReorderSessions = { vm.reorderSessions(it) },
         keyboardMode = keyboardMode,
         confirmClose = confirmClose,
+        remoteCloseAction = remoteCloseAction,
         updateInfo = updateInfo,
         onOpenAppearance = { nav.leave { go(Screen.Appearance) } },
         onOpenTerminalSettings = { nav.leave { go(Screen.TerminalSettings) } },
@@ -328,7 +330,7 @@ private fun ListPage(app: AppPages, arrangement: PaneLayout, sessions: List<com.
         hostsState = hostsState,
         networkState = networksState,
         onRetryReads = vm::retryNetworkReads,
-        onEndTmux = { id, selection -> vm.sessions.get(id)?.let { vm.tmuxEndCurrent(it, selection) } ?: false },
+        onEndTmux = { id, selection, onlyIfAlone -> vm.sessions.get(id)?.let { vm.tmuxEndCurrent(it, selection, onlyIfAlone) } ?: false },
         onTmuxRefresh = { id -> vm.sessions.get(id)?.let { vm.refreshTmux(it) } },
     )
 }

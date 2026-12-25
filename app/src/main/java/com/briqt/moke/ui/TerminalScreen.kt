@@ -107,6 +107,7 @@ import com.briqt.moke.core.uniffi.SessionCloseAction
 import com.briqt.moke.core.uniffi.TextAction
 import com.briqt.moke.core.uniffi.TextEntity
 import com.briqt.moke.data.KeyboardMode
+import com.briqt.moke.data.RemoteCloseAction
 import com.briqt.moke.data.ScrollMode
 import com.briqt.moke.data.SessionPersistence
 import com.briqt.moke.net.NetworkRecovery
@@ -182,6 +183,7 @@ fun TerminalScreen(
     extraKeysLayout: String,
     keyboardMode: KeyboardMode,
     confirmClose: Boolean,
+    remoteCloseAction: RemoteCloseAction = RemoteCloseAction.ASK,
     keepScreenOn: Boolean,
     resolveTypeface: (String, String) -> android.graphics.Typeface,
     onBack: () -> Unit,
@@ -225,7 +227,7 @@ fun TerminalScreen(
     previewTarget: String? = null,
     /** Working directory the session can vouch for without a remote probe, or null. */
     directoryEvidence: () -> com.briqt.moke.terminal.TerminalDirectory? = { null },
-    onEndTmux: suspend (TmuxSelection) -> Boolean = { false },
+    onEndTmux: suspend (TmuxSelection, Boolean) -> Boolean = { _, _ -> false },
     attachmentUploads: AttachmentUploads,
     onPickAttachments: (images: Boolean) -> Unit,
     onAlerts: (Boolean) -> Unit = {},
@@ -273,10 +275,18 @@ fun TerminalScreen(
     var showNewTmux by remember(ts.id) { mutableStateOf(false) }
     fun requestClose() {
         keyboard?.hide()
+        if (closeTarget != null) return
         val now = ts.tmuxState.value
-        if (sessionCloseAction(now, confirmClose, observeCurrent = observeCurrent, alive = alive) != SessionCloseAction.CLOSE) {
-            closeTarget = freezeSessionCloseTarget(now, title, tmuxTargetLabel, observeCurrent)
-        } else onClose()
+        when (val action = sessionCloseAction(now, confirmClose, remoteCloseAction, observeCurrent, alive)) {
+            SessionCloseAction.CLOSE -> onClose()
+            SessionCloseAction.ASK, SessionCloseAction.END_REMOTE -> closeTarget = freezeSessionCloseTarget(
+                now,
+                title,
+                tmuxTargetLabel,
+                observeCurrent,
+                autoEnd = action == SessionCloseAction.END_REMOTE,
+            )
+        }
     }
     // Plain SSH (including non-POSIX hosts) is not auto-probed. Explicit tmux requests/panels
     // observe only while visible; stopping the UI loop never closes a terminal or its network.

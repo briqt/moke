@@ -409,7 +409,11 @@
 
     <!-- 关闭会话二次确认 -->
     <string name="menu_confirm_close">关闭前询问</string>
-    <string name="menu_confirm_close_desc">关闭已连接的会话前先确认。通过 tmux 打开的会话始终询问。</string>
+    <string name="menu_confirm_close_desc">关闭已连接的会话前先确认。</string>
+    <string name="menu_remote_close_action">关闭远端会话时</string>
+    <string name="remote_close_ask">每次询问</string>
+    <string name="remote_close_end">结束远端会话</string>
+    <string name="remote_close_end_warning">不询问，直接终止远端会话中的程序。此操作无法撤销。</string>
 
     <!-- 凭据显隐 -->
     <string name="action_reveal">显示</string>

@@ -415,7 +415,11 @@
 
     <!-- 关闭会话二次确认 -->
     <string name="menu_confirm_close">Ask before closing</string>
-    <string name="menu_confirm_close_desc">Confirms before closing a connected session. Sessions opened with tmux always ask.</string>
+    <string name="menu_confirm_close_desc">Confirms before closing a connected session.</string>
+    <string name="menu_remote_close_action">When closing a remote session</string>
+    <string name="remote_close_ask">Ask every time</string>
+    <string name="remote_close_end">End remote session</string>
+    <string name="remote_close_end_warning">Stops programs in the remote session without asking. This can\'t be undone.</string>
 
     <!-- 凭据显隐 -->
     <string name="action_reveal">Show</string>

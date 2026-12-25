@@ -87,6 +87,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.briqt.moke.R
 import com.briqt.moke.data.KeyboardMode
+import com.briqt.moke.data.RemoteCloseAction
 import com.briqt.moke.data.ScrollMode
 import com.briqt.moke.data.ThemeMode
 import com.briqt.moke.net.NetworkRecovery
@@ -410,6 +411,12 @@ fun themeModeLabel(m: ThemeMode): Int = when (m) {
     ThemeMode.SYSTEM -> R.string.theme_system
     ThemeMode.LIGHT -> R.string.theme_light
     ThemeMode.DARK -> R.string.theme_dark
+}
+
+fun remoteCloseActionLabel(action: RemoteCloseAction): Int = when (action) {
+    RemoteCloseAction.ASK -> R.string.remote_close_ask
+    RemoteCloseAction.DISCONNECT -> R.string.session_disconnect
+    RemoteCloseAction.END -> R.string.remote_close_end
 }
 
 /** 统一弹出菜单：浮层底色、12dp 圆角、1dp 细边。[MenuLine] 把它切成一组一块。 */
@@ -768,6 +775,7 @@ fun DropdownSettingRow(
     onSelect: (String) -> Unit,
     missingTitle: String = "—",
     subtitle: String = "",
+    subtitleError: Boolean = false,
     enabled: Boolean = true,
     /** Before each option that is not chosen. */
     optionIcon: ImageVector? = null,
@@ -777,12 +785,24 @@ fun DropdownSettingRow(
     var open by remember { mutableStateOf(false) }
     val selected = options.firstOrNull { it.id == selectedId }
     val valueMaxWidth = if (rememberWindowAdaptiveSpec().constrainReadableWidth) 280.dp else 168.dp
-    // 大字号下名称和当前值并排会互相挤碎：当前值改放名称下面。
+    // Under large text the current value moves under the title, and any note follows below it.
     val valueBelow = largeText()
-    val below = listOf(subtitle, if (valueBelow) selected?.title ?: missingTitle else "").filter { it.isNotEmpty() }
-    SettingsRowShell(onClick = { open = true }.takeIf { enabled }, lines = below.size + 1) {
+    val lines = 1 + (if (valueBelow) 1 else 0) + (if (subtitle.isNotEmpty()) 1 else 0)
+    SettingsRowShell(onClick = { open = true }.takeIf { enabled }, lines = lines) {
         RowGlyph(icon)
-        SettingsRowText(title, below.joinToString("\n"))
+        Column(modifier = Modifier.weight(1f).padding(start = RowIconTextGap, end = 8.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+            if (valueBelow) {
+                Text(selected?.title ?: missingTitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (subtitle.isNotEmpty()) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (subtitleError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         Box {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (!valueBelow) Text(

@@ -360,7 +360,11 @@
     <string name="kbmode_ime">IME</string>
     <string name="kbmode_ime_desc">Untuk input bahasa Tionghoa, Jepang, dan Korea</string>
     <string name="menu_confirm_close">Tanya sebelum menutup</string>
-    <string name="menu_confirm_close_desc">Meminta konfirmasi sebelum menutup sesi aktif, selalu untuk sesi yang dibuka dengan tmux.</string>
+    <string name="menu_confirm_close_desc">Meminta konfirmasi sebelum menutup sesi aktif.</string>
+    <string name="menu_remote_close_action">Saat menutup sesi jarak jauh</string>
+    <string name="remote_close_ask">Tanya setiap kali</string>
+    <string name="remote_close_end">Akhiri sesi jarak jauh</string>
+    <string name="remote_close_end_warning">Menghentikan program di sesi jarak jauh tanpa bertanya. Tindakan ini tidak dapat dibatalkan.</string>
     <string name="action_reveal">Tampilkan</string>
     <string name="action_hide">Sembunyikan</string>
     <string name="scheme_follows_theme">Ikuti tema aplikasi</string>

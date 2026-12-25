@@ -29,6 +29,7 @@ import com.briqt.moke.terminal.TmuxSelection
 import com.briqt.moke.data.FilesSort
 import com.briqt.moke.data.GroupBy
 import com.briqt.moke.data.KeyboardMode
+import com.briqt.moke.data.RemoteCloseAction
 import com.briqt.moke.data.SortBy
 import com.briqt.moke.data.KeyEntry
 import com.briqt.moke.data.ListState
@@ -294,6 +295,8 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
     val confirmCloseSession: StateFlow<Boolean> = settings.confirmCloseSession
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+    val remoteCloseAction: StateFlow<RemoteCloseAction> = settings.remoteCloseAction
+        .stateIn(viewModelScope, SharingStarted.Eagerly, RemoteCloseAction.ASK)
     val keepScreenOn: StateFlow<Boolean> = settings.keepScreenOn
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
     val backgroundWakeLock: StateFlow<Boolean> = settings.backgroundWakeLock
@@ -818,8 +821,8 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     suspend fun tmuxKill(ts: TermSession, selection: TmuxSelection): Boolean = sessions.tmux.kill(ts, selection)
 
-    suspend fun tmuxEndCurrent(ts: TermSession, selection: TmuxSelection): Boolean =
-        sessions.tmux.endCurrent(ts, selection)
+    suspend fun tmuxEndCurrent(ts: TermSession, selection: TmuxSelection, onlyIfAlone: Boolean = false): Boolean =
+        sessions.tmux.endCurrent(ts, selection, onlyIfAlone)
 
     suspend fun openTmuxSession(source: TermSession, target: TmuxSelection, detachOthers: Boolean = false): String? =
         sessions.tmux.select(source, target, detachOthers)
@@ -1089,6 +1092,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     fun setTmuxScrollSetup(on: Boolean) = viewModelScope.launch { settings.setTmuxScrollSetup(on) }
 
     fun setConfirmCloseSession(on: Boolean) = viewModelScope.launch { settings.setConfirmCloseSession(on) }
+    fun setRemoteCloseAction(action: RemoteCloseAction) = viewModelScope.launch { settings.setRemoteCloseAction(action) }
 
     fun setAutoTrustNewHostKey(on: Boolean) = viewModelScope.launch { settings.setAutoTrustNewHostKey(on) }
 

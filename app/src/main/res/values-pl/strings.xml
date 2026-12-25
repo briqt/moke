@@ -378,7 +378,11 @@
     <string name="kbmode_ime">IME</string>
     <string name="kbmode_ime_desc">Do pisma chińskiego, japońskiego i koreańskiego</string>
     <string name="menu_confirm_close">Pytaj przed zamknięciem</string>
-    <string name="menu_confirm_close_desc">Pyta przed zamknięciem aktywnej sesji, a przy otwartych w tmux zawsze.</string>
+    <string name="menu_confirm_close_desc">Pyta przed zamknięciem aktywnej sesji.</string>
+    <string name="menu_remote_close_action">Przy zamykaniu zdalnej sesji</string>
+    <string name="remote_close_ask">Pytaj za każdym razem</string>
+    <string name="remote_close_end">Zakończ zdalną sesję</string>
+    <string name="remote_close_end_warning">Zatrzymuje programy w zdalnej sesji bez pytania. Tej operacji nie można cofnąć.</string>
     <string name="action_reveal">Pokaż</string>
     <string name="action_hide">Ukryj</string>
     <string name="scheme_follows_theme">Zgodnie z motywem aplikacji</string>

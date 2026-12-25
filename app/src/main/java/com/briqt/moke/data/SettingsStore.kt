@@ -75,6 +75,8 @@ class SettingsStore internal constructor(
     private val tmuxScrollSetupKey = booleanPreferencesKey("tmux_scroll_setup")
     // 关闭会话前二次确认（误触保护）。
     private val confirmCloseKey = booleanPreferencesKey("confirm_close_session")
+    // Default action when closing a session attached to a remote tmux session.
+    private val remoteCloseActionKey = stringPreferencesKey("remote_close_action")
     // 终端页是否保持屏幕常亮（看长任务输出方便，但耗电）。
     private val keepScreenOnKey = booleanPreferencesKey("keep_screen_on")
     // 退到后台后是否持有唤醒锁（及 Android 11–13 的高性能 Wi-Fi 锁）。
@@ -237,6 +239,11 @@ class SettingsStore internal constructor(
     /** 关闭会话前是否二次确认（默认开）。 */
     val confirmCloseSession: Flow<Boolean> = safeData.map { prefs ->
         prefs[confirmCloseKey] ?: true
+    }
+
+    /** Action when closing a session attached to a remote tmux session (defaults to asking). */
+    val remoteCloseAction: Flow<RemoteCloseAction> = safeData.map { prefs ->
+        RemoteCloseAction.fromName(prefs[remoteCloseActionKey], RemoteCloseAction.ASK)
     }
 
     /** 终端页保持屏幕常亮（默认开——与历史行为一致；关掉更省电）。 */
@@ -415,6 +422,10 @@ class SettingsStore internal constructor(
         preferencesStore.edit { it[confirmCloseKey] = on }
     }
 
+    suspend fun setRemoteCloseAction(action: RemoteCloseAction) {
+        preferencesStore.edit { it[remoteCloseActionKey] = action.name }
+    }
+
     suspend fun setKeepScreenOn(on: Boolean) {
         preferencesStore.edit { it[keepScreenOnKey] = on }
     }
@@ -477,7 +488,8 @@ class SettingsStore internal constructor(
      * 防止设备专属状态（下载目录授权、更新检查记录、导入字体清单、迁移标记、已废弃的滚动键）被误带走。
      */
     private val syncableStrings = listOf(colorSchemeKey, lightColorSchemeKey, primaryFontKey, fallbackFontKey,
-        sessionGroupByKey, sessionSortByKey, extraKeysLayoutKey, themeModeKey, toneKey, keyboardModeKey, filesSortKey)
+        sessionGroupByKey, sessionSortByKey, extraKeysLayoutKey, themeModeKey, toneKey, keyboardModeKey,
+        remoteCloseActionKey, filesSortKey)
     private val syncableBooleans = listOf(schemeFollowsThemeKey, cursorBlinkKey, extraKeysVisibleKey, dynamicColorKey,
         tmuxScrollSetupKey, confirmCloseKey, keepScreenOnKey, backgroundWakeLockKey, autoTrustNewHostKeyKey, terminalAlertsKey,
         includePrereleaseKey, filesShowHiddenKey)

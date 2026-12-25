@@ -378,7 +378,11 @@
     <string name="kbmode_ime">IME</string>
     <string name="kbmode_ime_desc">Для китайского, японского и корейского</string>
     <string name="menu_confirm_close">Спрашивать перед закрытием</string>
-    <string name="menu_confirm_close_desc">Спрашивает перед закрытием активной сессии. Открытой в tmux — всегда.</string>
+    <string name="menu_confirm_close_desc">Спрашивает перед закрытием активной сессии.</string>
+    <string name="menu_remote_close_action">При закрытии удалённой сессии</string>
+    <string name="remote_close_ask">Спрашивать каждый раз</string>
+    <string name="remote_close_end">Завершить удалённую сессию</string>
+    <string name="remote_close_end_warning">Останавливает программы в удалённой сессии без подтверждения. Это действие нельзя отменить.</string>
     <string name="action_reveal">Показать</string>
     <string name="action_hide">Скрыть</string>
     <string name="scheme_follows_theme">Как у темы приложения</string>

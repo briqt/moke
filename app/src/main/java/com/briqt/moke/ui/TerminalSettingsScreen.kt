@@ -12,6 +12,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import com.briqt.moke.R
 import com.briqt.moke.data.KeyboardMode
+import com.briqt.moke.data.RemoteCloseAction
 import com.briqt.moke.terminal.BackgroundKeepalive
 import com.briqt.moke.terminal.MokeSessionService
 import com.briqt.moke.ui.theme.MokeDimens
@@ -31,6 +32,7 @@ fun TerminalSettingsScreen(
     keepScreenOn: Boolean,
     backgroundWakeLock: Boolean,
     confirmClose: Boolean,
+    remoteCloseAction: RemoteCloseAction,
     autoTrustNewHostKey: Boolean,
     terminalAlerts: Boolean,
     extraKeysLayout: String,
@@ -41,6 +43,7 @@ fun TerminalSettingsScreen(
     onKeepScreenOn: (Boolean) -> Unit,
     onBackgroundWakeLock: (Boolean) -> Unit,
     onConfirmClose: (Boolean) -> Unit,
+    onRemoteCloseAction: (RemoteCloseAction) -> Unit,
     onAutoTrustNewHostKey: (Boolean) -> Unit,
     onBack: (() -> Unit)?,
 ) {
@@ -175,6 +178,22 @@ fun TerminalSettingsScreen(
                     subtitle = stringResource(R.string.menu_confirm_close_desc),
                     checked = confirmClose,
                     onCheckedChange = onConfirmClose,
+                )
+                DropdownSettingRow(
+                    icon = MokeIcons.LinkOff,
+                    title = stringResource(R.string.menu_remote_close_action),
+                    subtitle = if (remoteCloseAction == RemoteCloseAction.END) stringResource(R.string.remote_close_end_warning) else "",
+                    subtitleError = remoteCloseAction == RemoteCloseAction.END,
+                    options = RemoteCloseAction.entries.map { action ->
+                        DropdownOption(
+                            id = action.name,
+                            title = stringResource(remoteCloseActionLabel(action)),
+                        )
+                    },
+                    selectedId = remoteCloseAction.name,
+                    onSelect = { name ->
+                        RemoteCloseAction.entries.firstOrNull { it.name == name }?.let(onRemoteCloseAction)
+                    },
                 )
             }
             SectionHeader(stringResource(R.string.section_host_verification))

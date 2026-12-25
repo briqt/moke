@@ -360,7 +360,11 @@
     <string name="kbmode_ime">輸入法</string>
     <string name="kbmode_ime_desc">適合輸入中文、日文與韓文</string>
     <string name="menu_confirm_close">關閉前詢問</string>
-    <string name="menu_confirm_close_desc">關閉已連線的工作階段前先確認。透過 tmux 開啟的工作階段一律詢問。</string>
+    <string name="menu_confirm_close_desc">關閉已連線的工作階段前先確認。</string>
+    <string name="menu_remote_close_action">關閉遠端工作階段時</string>
+    <string name="remote_close_ask">每次詢問</string>
+    <string name="remote_close_end">結束遠端工作階段</string>
+    <string name="remote_close_end_warning">不詢問，直接停止遠端工作階段中的程式。此操作無法復原。</string>
     <string name="action_reveal">顯示</string>
     <string name="action_hide">隱藏</string>
     <string name="scheme_follows_theme">跟隨應用程式主題</string>

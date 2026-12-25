@@ -372,7 +372,11 @@
     <string name="kbmode_ime">IME</string>
     <string name="kbmode_ime_desc">Para entrada em chinês, japonês e coreano</string>
     <string name="menu_confirm_close">Perguntar antes de fechar</string>
-    <string name="menu_confirm_close_desc">Confirma antes de fechar uma sessão conectada; nas abertas com tmux, sempre.</string>
+    <string name="menu_confirm_close_desc">Confirma antes de fechar uma sessão conectada.</string>
+    <string name="menu_remote_close_action">Ao fechar uma sessão remota</string>
+    <string name="remote_close_ask">Perguntar sempre</string>
+    <string name="remote_close_end">Encerrar sessão remota</string>
+    <string name="remote_close_end_warning">Finaliza os programas na sessão remota sem perguntar. Esta ação não pode ser desfeita.</string>
     <string name="action_reveal">Mostrar</string>
     <string name="action_hide">Ocultar</string>
     <string name="scheme_follows_theme">Seguir tema do app</string>

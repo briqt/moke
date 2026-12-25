@@ -360,7 +360,11 @@
     <string name="kbmode_ime">IME</string>
     <string name="kbmode_ime_desc">日本語・中国語・韓国語の入力向け</string>
     <string name="menu_confirm_close">閉じる前に確認</string>
-    <string name="menu_confirm_close_desc">接続中のセッションを閉じる前に確認します。tmux で開いたセッションでは常に確認します。</string>
+    <string name="menu_confirm_close_desc">接続中のセッションを閉じる前に確認します。</string>
+    <string name="menu_remote_close_action">リモートセッションを閉じるとき</string>
+    <string name="remote_close_ask">毎回確認</string>
+    <string name="remote_close_end">リモートセッションを終了</string>
+    <string name="remote_close_end_warning">確認せずにリモートセッション内のプログラムを停止します。この操作は取り消せません。</string>
     <string name="action_reveal">表示</string>
     <string name="action_hide">非表示</string>
     <string name="scheme_follows_theme">アプリのテーマに合わせる</string>

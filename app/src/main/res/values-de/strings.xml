@@ -366,7 +366,11 @@
     <string name="kbmode_ime">IME</string>
     <string name="kbmode_ime_desc">Für Chinesisch, Japanisch und Koreanisch</string>
     <string name="menu_confirm_close">Vor Schließen fragen</string>
-    <string name="menu_confirm_close_desc">Fragt vor dem Schließen verbundener Sitzungen, bei mit tmux geöffneten immer.</string>
+    <string name="menu_confirm_close_desc">Fragt vor dem Schließen verbundener Sitzungen.</string>
+    <string name="menu_remote_close_action">Beim Schließen einer entfernten Sitzung</string>
+    <string name="remote_close_ask">Jedes Mal fragen</string>
+    <string name="remote_close_end">Entfernte Sitzung beenden</string>
+    <string name="remote_close_end_warning">Stoppt Programme in der entfernten Sitzung ohne Rückfrage. Dies kann nicht rückgängig gemacht werden.</string>
     <string name="action_reveal">Anzeigen</string>
     <string name="action_hide">Ausblenden</string>
     <string name="scheme_follows_theme">App-Design folgen</string>

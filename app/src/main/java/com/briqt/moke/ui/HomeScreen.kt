@@ -79,11 +79,12 @@ import androidx.compose.foundation.layout.PaddingValues
 import com.briqt.moke.Language
 import com.briqt.moke.LocaleManager
 import com.briqt.moke.R
-import com.briqt.moke.core.uniffi.SessionCloseAction
 import com.briqt.moke.core.uniffi.projectHosts
 import com.briqt.moke.data.GroupBy
 import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.KeySummary
+import com.briqt.moke.core.uniffi.SessionCloseAction
+import com.briqt.moke.data.RemoteCloseAction
 import com.briqt.moke.data.SessionPersistence
 import com.briqt.moke.data.ListState
 import com.briqt.moke.data.usesKeyStore
@@ -145,6 +146,7 @@ fun HomeScreen(
     onReorderSessions: (List<String>) -> Unit,
     keyboardMode: KeyboardMode,
     confirmClose: Boolean,
+    remoteCloseAction: RemoteCloseAction = RemoteCloseAction.ASK,
     updateInfo: UpdateInfo?,
     onOpenAppearance: () -> Unit,
     onOpenTerminalSettings: () -> Unit,
@@ -162,10 +164,10 @@ fun HomeScreen(
     hostsState: ListState<HostSummary> = if (credentialsUnreadable) ListState.Unreadable else ListState.Ready(hosts),
     networkState: ListState<NetworkSummary> = ListState.Ready(networks),
     onRetryReads: () -> Unit = {},
-    onEndTmux: suspend (String, TmuxSelection) -> Boolean = { _, _ -> false },
+    onEndTmux: suspend (String, TmuxSelection, Boolean) -> Boolean = { _, _, _ -> false },
     onTmuxRefresh: (String) -> Unit = {},
 ) {
-    val closeRequest = rememberSessionCloser(sessions, confirmClose, onCloseSession, onEndTmux, onTmuxRefresh)
+    val closeRequest = rememberSessionCloser(sessions, confirmClose, remoteCloseAction, onCloseSession, onEndTmux, onTmuxRefresh)
     // 删除主机无法恢复：一律二次确认（危险操作不走"撤销"），连带删掉的东西见 [removedWithHost]。
     var pendingDeleteHost by remember { mutableStateOf<HostSummary?>(null) }
     val canAddHost = tab == HomeTab.Connections && hostsState is ListState.Ready
@@ -322,12 +324,16 @@ fun HomeScreen(
 /** Closes a session, after asking about what would go on without it or, if the user wants that, always. */
 @Composable
 private fun rememberSessionCloser(
-    sessions: List<TermSession>, confirmClose: Boolean, onClose: (String) -> Unit,
-    onEndTmux: suspend (String, TmuxSelection) -> Boolean, onTmuxRefresh: (String) -> Unit,
+    sessions: List<TermSession>, confirmClose: Boolean, remoteCloseAction: RemoteCloseAction, onClose: (String) -> Unit,
+    onEndTmux: suspend (String, TmuxSelection, Boolean) -> Boolean, onTmuxRefresh: (String) -> Unit,
 ): (String) -> Unit {
     // Capture the actual current client/session at the request, not a later title or selection.
     val resources = LocalResources.current
     var pending by remember { mutableStateOf<Pair<String, SessionCloseTarget>?>(null) }
+    LaunchedEffect(pending, sessions) {
+        val activeId = pending?.first ?: return@LaunchedEffect
+        if (sessions.none { it.id == activeId }) pending = null
+    }
     fun observes(session: TermSession) =
         observesCurrentTmux(session.usesMosh, session.host.persistence == SessionPersistence.TMUX, session.tmuxIntent)
     pending?.let { (id, target) ->
@@ -338,20 +344,33 @@ private fun rememberSessionCloser(
                 target = target,
                 state = sessionClosePresentationState(state, target, observes(session)),
                 onDisconnect = { pending = null; onClose(id) },
-                onEnd = { selection -> onEndTmux(id, selection) },
+                onEnd = { selection, onlyIfAlone -> onEndTmux(id, selection, onlyIfAlone) },
                 onDismiss = { pending = null },
                 onRefresh = { onTmuxRefresh(id) },
             )
         }
     }
     return { id ->
-        sessions.firstOrNull { it.id == id }?.let { session ->
-            val state = session.tmuxState.value
-            if (sessionCloseAction(state, confirmClose, observeCurrent = observes(session), alive = session.alive.value) != SessionCloseAction.CLOSE) {
-                val viaJump = session.jumpHost?.let { resources.getString(R.string.tmux_via_jump, it.displayName) }.orEmpty()
-                val label = tmuxTargetLabel(session.protocol, session.host.username, session.host.host, session.host.port, viaJump)
-                pending = id to freezeSessionCloseTarget(state, session.displayTitle.value, label, observes(session))
-            } else onClose(id)
+        val active = pending
+        if (active == null || sessions.none { it.id == active.first }) {
+            sessions.firstOrNull { it.id == id }?.let { session ->
+                val state = session.tmuxState.value
+                val observe = observes(session)
+                when (val action = sessionCloseAction(state, confirmClose, remoteCloseAction, observe, session.alive.value)) {
+                    SessionCloseAction.CLOSE -> onClose(id)
+                    SessionCloseAction.ASK, SessionCloseAction.END_REMOTE -> {
+                        val viaJump = session.jumpHost?.let { resources.getString(R.string.tmux_via_jump, it.displayName) }.orEmpty()
+                        val label = tmuxTargetLabel(session.protocol, session.host.username, session.host.host, session.host.port, viaJump)
+                        pending = id to freezeSessionCloseTarget(
+                            state,
+                            session.displayTitle.value,
+                            label,
+                            observe,
+                            autoEnd = action == SessionCloseAction.END_REMOTE,
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -754,8 +773,9 @@ internal fun SessionSwitcher(app: AppPages, onDismiss: () -> Unit) {
     val groupOrder by vm.sessionGroupOrder.collectAsState()
     val collapsed by vm.sessionCollapsedGroups.collectAsState()
     val confirmClose by vm.confirmCloseSession.collectAsState()
-    val close = rememberSessionCloser(sessions, confirmClose, { vm.closeSession(it) },
-        { id, selection -> vm.sessions.get(id)?.let { vm.tmuxEndCurrent(it, selection) } ?: false }, { id -> vm.sessions.get(id)?.let { vm.refreshTmux(it) } })
+    val remoteCloseAction by vm.remoteCloseAction.collectAsState()
+    val close = rememberSessionCloser(sessions, confirmClose, remoteCloseAction, { vm.closeSession(it) },
+        { id, selection, onlyIfAlone -> vm.sessions.get(id)?.let { vm.tmuxEndCurrent(it, selection, onlyIfAlone) } ?: false }, { id -> vm.sessions.get(id)?.let { vm.refreshTmux(it) } })
     val here = nav.screen.sessionId
     val tallest = LocalWindowInfo.current.containerDpSize.height * 0.6f
     MokeSheet(onDismissRequest = onDismiss) {

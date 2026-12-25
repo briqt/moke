@@ -30,7 +30,18 @@ import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
 import com.briqt.moke.terminal.TmuxSelection
 import com.briqt.moke.terminal.TmuxUiState
+import com.briqt.moke.terminal.ref
+import com.briqt.moke.terminal.sameInstance
 import kotlinx.coroutines.launch
+
+private fun liveOtherClients(state: TmuxUiState, target: SessionCloseTarget): Int {
+    val selected = target.selection ?: return target.otherClients
+    val snapshot = state.snapshot?.takeIf { it.verified && it.scope == selected.scope } ?: return target.otherClients
+    val server = snapshot.observation.server?.takeIf { it == selected.session.server } ?: return target.otherClients
+    val row = snapshot.observation.sessions.singleOrNull { it.ref(server).sameInstance(selected.session) }
+        ?: return target.otherClients
+    return (row.clients - 1).coerceAtLeast(0)
+}
 
 /** This choice layer is the confirmation. Its frozen end target never follows a later client switch. */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
@@ -39,15 +50,43 @@ internal fun SessionCloseDialog(
     target: SessionCloseTarget,
     state: TmuxUiState,
     onDisconnect: () -> Unit,
-    onEnd: suspend (TmuxSelection) -> Boolean,
+    onEnd: suspend (TmuxSelection, Boolean) -> Boolean,
     onDismiss: () -> Unit,
     onRefresh: (() -> Unit)? = null,
 ) {
-    var submitting by remember(target) { mutableStateOf(false) }
-    var failed by remember(target) { mutableStateOf(false) }
+    val selection = target.selection
+    val otherClients = liveOtherClients(state, target)
+    val startImmediately = target.autoEnd && selection != null
+    var submitting by remember(target) { mutableStateOf(startImmediately) }
+    var autoEndStopped by remember(target) { mutableStateOf(false) }
+    var manualFailed by remember(target) { mutableStateOf(false) }
     val cancelFocus = remember(target) { FocusRequester() }
     val scope = rememberCoroutineScope()
-    val selection = target.selection
+
+    LaunchedEffect(target, autoEndStopped, otherClients) {
+        if (autoEndStopped && otherClients > 0) autoEndStopped = false
+    }
+
+    suspend fun runEnd(selected: TmuxSelection, onlyIfAlone: Boolean) {
+        try {
+            completeTmuxUiAction(
+                action = { onEnd(selected, onlyIfAlone) },
+                onSuccess = onDisconnect,
+                onFailure = {
+                    if (onlyIfAlone) autoEndStopped = true else manualFailed = true
+                },
+            )
+        } finally {
+            submitting = false
+        }
+    }
+
+    LaunchedEffect(target) {
+        if (startImmediately) {
+            runEnd(selection, onlyIfAlone = true)
+        }
+    }
+
     DialogSurface(onDismissRequest = { if (!submitting) onDismiss() }) {
         Text(stringResource(R.string.close_connection), style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
         Column(
@@ -64,13 +103,13 @@ internal fun SessionCloseDialog(
                 }),
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (selection != null && target.otherClients > 0) {
+            if (selection != null && otherClients > 0) {
                 Text(
-                    pluralStringResource(R.plurals.tmux_close_other_clients, target.otherClients, target.otherClients),
+                    pluralStringResource(R.plurals.tmux_close_other_clients, otherClients, otherClients),
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (failed || state.message != null) {
+            if (manualFailed || (autoEndStopped && otherClients == 0) || state.message != null) {
                 InfoNote(state.message ?: stringResource(R.string.tmux_action_failed), error = true, modifier = Modifier.padding(top = 4.dp))
             }
         }
@@ -78,8 +117,8 @@ internal fun SessionCloseDialog(
             TextButton(onClick = onDismiss, enabled = !submitting, modifier = Modifier.focusRequester(cancelFocus)) {
                 Text(stringResource(R.string.action_cancel))
             }
-            // Request inside the dialog composition, after the Cancel focus node is attached.
-            LaunchedEffect(target) { cancelFocus.requestFocus() }
+            // Request inside the dialog composition once Cancel is enabled.
+            LaunchedEffect(target, submitting) { if (!submitting) cancelFocus.requestFocus() }
             if (selection == null && target.unknown) {
                 TextButton(onClick = { onRefresh?.invoke() }, enabled = onRefresh != null && !submitting && !state.busy) {
                     Text(stringResource(R.string.action_refresh))
@@ -91,12 +130,9 @@ internal fun SessionCloseDialog(
                 onClick = {
                     if (!submitting) {
                         submitting = true
-                        failed = false
-                        scope.launch {
-                            try {
-                                completeTmuxUiAction({ onEnd(selection) }, onDisconnect, { failed = true })
-                            } finally { submitting = false }
-                        }
+                        autoEndStopped = false
+                        manualFailed = false
+                        scope.launch { runEnd(selection, onlyIfAlone = false) }
                     }
                 },
             ) {
