@@ -66,6 +66,17 @@ Install `mosh-server` on the remote host and make sure the device can reach its 
 - **SSH jump hosts**: the jump host only carries the SSH connection that starts mosh. UDP traffic goes straight from the device to the target, which must be directly reachable.
 - **Scrollback**: mosh synchronizes the current screen, so output that scrolls by quickly may be missing from the local history. Use tmux on the remote host to keep the full history.
 
+## Know when a program is waiting
+
+When a program rings the terminal bell or sends a notification in a session you are not viewing, the app marks that session in the list and sends you a notification. Alerts are on by default. You can turn them off with **Alert notifications** under **Settings → Terminal & input**. Android also has to allow notifications from the app.
+
+If a program is waiting and you get no alert:
+
+- **Have the program ring the bell**: many programs do not do so by default. Look for the notification method in the program's own settings and choose the terminal bell. With default settings, tmux and mosh pass on the bell but drop other notifications.
+- **Test it**: run `sleep 5; printf '\a'` and switch to another session or app before it finishes. If you get an alert, the program is not ringing the bell.
+- **tmux options**: if you changed `bell-action` or `visual-bell`, set them back to the defaults, `any` and `off`.
+- **Connection**: no alert arrives while the session is disconnected. See the next section.
+
 ## Stay connected in the background
 
 How long a session lasts depends on the network and on Android background restrictions. If sessions drop in the background or with the screen off, make sure **Ignore battery optimizations** and **Keep awake in background** are on under **Settings → Terminal & input**.
