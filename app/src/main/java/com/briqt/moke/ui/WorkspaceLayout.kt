@@ -33,7 +33,6 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -64,6 +63,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
+import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.extra
 
@@ -148,7 +148,11 @@ private fun BoxScope.Over(visible: Boolean, onDismiss: () -> Unit, beside: Modif
         enter = slideInHorizontally(tween(200, easing = LinearOutSlowInEasing)) { sign * it / 3 } + fadeIn(tween(120)),
         exit = slideOutHorizontally(tween(140)) { sign * it / 3 } + fadeOut(tween(120)),
     ) {
-        Box(Modifier.width(width).fillMaxHeight().background(MaterialTheme.colorScheme.background).consumeWindowInsets(insets)) { content() }
+        Box(
+            Modifier.width(width).fillMaxHeight().background(MaterialTheme.colorScheme.background)
+                .then(if (atEnd) Modifier.startHairline() else Modifier.endHairline())
+                .consumeWindowInsets(insets),
+        ) { content() }
     }
 }
 
@@ -169,35 +173,44 @@ internal fun WorkspaceRail(
     /** Whether there is a place for the button, also while there is nothing to open. */
     corner: Boolean,
 ) {
-    Box(Modifier.background(MaterialTheme.extra.ground).endHairline().windowInsetsPadding(railInsets()).width(WorkspaceRoom.RAIL.dp)) { NavigationRail(
-        containerColor = MaterialTheme.extra.ground,
-        windowInsets = WindowInsets.systemBars.only(WindowInsetsSides.Vertical),
-        header = if (!corner) null else ({
-            Box(Modifier.height(48.dp)) {
+    Column(
+        Modifier.background(MaterialTheme.extra.ground).endHairline().fillMaxHeight()
+            .windowInsetsPadding(railInsets()).width(WorkspaceRoom.RAIL.dp)
+            .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Vertical)),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        if (corner) {
+            Box(Modifier.height(MokeDimens.topBarHeight), contentAlignment = Alignment.Center) {
                 if (listOpen != null) CornerButton(listOpen, atEnd = false, onToggleList)
             }
-        }),
-    ) {
-        Column(Modifier.weight(1f).padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            entries.forEach { entry ->
-                if (entry.tab == HomeTab.Settings) Spacer(Modifier.weight(1f))
-                NavigationRailItem(
-                    selected = selected == entry.tab,
-                    onClick = { onSelect(entry.tab) },
-                    icon = { NavIcon(entry) },
-                    modifier = Modifier.describeNews(entry),
-                    label = { Text(entry.label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium) },
-                    colors = NavigationRailItemDefaults.colors(
-                        selectedIconColor = MaterialTheme.colorScheme.onSurface,
-                        selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                        indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
-                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    ),
-                )
+            Spacer(Modifier.height(8.dp))
+        }
+        NavigationRail(
+            modifier = Modifier.weight(1f),
+            containerColor = MaterialTheme.extra.ground,
+            windowInsets = WindowInsets(0),
+        ) {
+            Column(Modifier.weight(1f).padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                entries.forEach { entry ->
+                    if (entry.tab == HomeTab.Settings) Spacer(Modifier.weight(1f))
+                    NavigationRailItem(
+                        selected = selected == entry.tab,
+                        onClick = { onSelect(entry.tab) },
+                        icon = { NavIcon(entry) },
+                        modifier = Modifier.describeNews(entry),
+                        label = { Text(entry.label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium) },
+                        colors = NavigationRailItemDefaults.colors(
+                            selectedIconColor = MaterialTheme.colorScheme.onSurface,
+                            selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                            indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        ),
+                    )
+                }
             }
         }
-    } }
+    }
 }
 
 /** What the rail keeps clear of, over its own ground. */

@@ -55,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -78,6 +79,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -764,15 +766,20 @@ fun StateDot(on: Boolean, broken: Boolean = false) {
 @Composable
 fun Modifier.startHairline(): Modifier {
     val color = MaterialTheme.colorScheme.outlineVariant
-    return drawBehind { drawLine(color, Offset(0.5.dp.toPx(), 0f), Offset(0.5.dp.toPx(), size.height), strokeWidth = 1.dp.toPx()) }
+    return drawWithContent {
+        drawContent()
+        val x = if (layoutDirection == LayoutDirection.Ltr) 0.5.dp.toPx() else size.width - 0.5.dp.toPx()
+        drawLine(color, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1.dp.toPx())
+    }
 }
 
 /** 右沿 1px 细线（侧边导航栏与内容分界）。 */
 @Composable
 fun Modifier.endHairline(): Modifier {
     val color = MaterialTheme.colorScheme.outlineVariant
-    return drawBehind {
-        val x = size.width - 0.5.dp.toPx()
+    return drawWithContent {
+        drawContent()
+        val x = if (layoutDirection == LayoutDirection.Ltr) size.width - 0.5.dp.toPx() else 0.5.dp.toPx()
         drawLine(color, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1.dp.toPx())
     }
 }
