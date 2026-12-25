@@ -44,9 +44,20 @@ internal abstract class KernelTerminal(context: Context) {
     private val health = MutableStateFlow<MoshHealth?>(null)
     internal val moshHealth = health.asStateFlow()
 
-    internal fun projectHealth(value: MoshHealth?) {
+    private val programs = MutableStateFlow<ProgramStatus?>(null)
+    /** What the programs here report of themselves, or null. Its message is private. */
+    internal val program = programs.asStateFlow()
+    private val progress = MutableStateFlow<UByte?>(null)
+    /** How far a program says its work is, which says nothing of its state. */
+    internal val percent = progress.asStateFlow()
+
+    /** Null once nothing of the terminal lasts but its screen. */
+    internal fun project(next: TerminalProjection?) {
         synchronized(health) {
-            health.value = if (closed.get()) null else value
+            val open = next.takeUnless { closed.get() }
+            health.value = open?.mosh
+            programs.value = open?.program
+            progress.value = open?.percent
         }
     }
 
@@ -185,7 +196,7 @@ internal abstract class KernelTerminal(context: Context) {
                     if (!closed.get()) failed(session, failure)
                 }
             } finally {
-                projectHealth(null)
+                project(null)
                 ready = false
                 commandPump?.cancel()
                 exit()
@@ -209,7 +220,7 @@ internal abstract class KernelTerminal(context: Context) {
         if (closed.get()) return
         val code = if (ready) 1 else -1
         ready = false
-        projectHealth(null)
+        project(null)
         owner.cancel()
         session.onProjectedEnd(code)
     }
@@ -365,7 +376,7 @@ internal abstract class KernelTerminal(context: Context) {
     /** Ends the terminal and releases what it holds. Calls after the first do nothing. */
     fun close() {
         if (!closed.compareAndSet(false, true)) return
-        projectHealth(null)
+        project(null)
         ready = false
         owner.cancel()
         synchronized(pendingControl) {

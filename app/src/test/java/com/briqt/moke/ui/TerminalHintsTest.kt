@@ -97,6 +97,28 @@ class TerminalHintsTest {
         }
     }
 
+    @Test fun aProgramStateReachesTheHostAloneAndEndsWithTheTerminal() {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
+        val transport = RecordingTerminal(app)
+        val session = HostTerminalSession(transport, TerminalController(app))
+        val blocked = ProgramStatus(ProgramState.BLOCKED, ProgramNeed.PERMISSION, "tool", "", "approve", 5uL)
+        try {
+            session.updateSize(40, 10, 8, 16)
+            val screen = session.emulator as KernelScreen
+            val first = frame(screen)
+            screen.project(handle, first) {}
+            assertNull(transport.program.value)
+            // Nothing else is new, as when a state has only stayed long enough.
+            val quiet = first.update.copy(events = emptyList())
+            screen.project(handle, first.copy(through = 2u, update = quiet, program = blocked, percent = 40u)) {}
+            assertEquals(blocked to 40u.toUByte(), transport.program.value to transport.percent.value)
+        } finally {
+            session.dispose()
+        }
+        assertNull(transport.program.value)
+        assertNull(transport.percent.value)
+    }
+
     @Test fun aSendFailureJoinsTheWaitInOneHint() {
         val offline = waiting.copy(sendFailure = MoshSendFailure.NO_NETWORK)
         for ((health, hint) in listOf(

@@ -8,9 +8,10 @@ use moke_kernel::{
     control::{Admission, OperationId},
     udp::{MoshHealth, MoshSendFailure, MoshStatus},
     rules::{Context as TerminalContext, InputResult, Source, Stage},
-    session::{Connector, Input, Membership, Seed, Session, SshOptions, Text as TerminalText},
+    session::{self, Connector, Input, Membership, Seed, Session, SshOptions, Text as TerminalText},
 };
 use moke_ssh::HostKeys;
+use moke_vt::status::{ProgramNeed, ProgramState};
 use std::sync::Arc;
 
 #[uniffi::remote(Enum)]
@@ -104,6 +105,54 @@ pub enum MoshSendFailure {
     HostUnreachable,
 }
 
+#[uniffi::remote(Enum)]
+pub enum ProgramState {
+    Idle,
+    Working,
+    Blocked,
+    Done,
+    Failed,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ProgramNeed {
+    Permission,
+    Answer,
+    Login,
+}
+
+/// What the programs in a terminal report of themselves, as one state. It has
+/// stayed for a moment, and ends by itself: hosts only show it.
+#[derive(uniffi::Record)]
+pub struct ProgramStatus {
+    /// `Idle` has no mark. It tells that programs report here themselves, so
+    /// that a bell adds nothing.
+    pub state: ProgramState,
+    /// What a blocked program waits for, if it says so.
+    pub need: Option<ProgramNeed>,
+    /// A stable name of the program, or empty. Only a label.
+    pub app: String,
+    pub title: String,
+    /// One line of plain text, or empty. It is private, as it may hold a whole
+    /// command, so a locked screen must not show it.
+    pub message: String,
+    /// When the state began, in milliseconds since the device started. On a
+    /// system without such a clock, since the kernel did.
+    pub since_ms: u64,
+}
+impl From<session::ProgramStatus> for ProgramStatus {
+    fn from(s: session::ProgramStatus) -> Self {
+        Self {
+            state: s.state,
+            need: s.need,
+            app: s.app,
+            title: s.title,
+            message: s.message,
+            since_ms: s.since.as_millis() as u64,
+        }
+    }
+}
+
 #[derive(uniffi::Record)]
 pub struct TerminalProjection {
     pub routes: Vec<VtScrollRoute>,
@@ -122,6 +171,12 @@ pub struct TerminalProjection {
     /// The number of the question the server asks, or 0 without one.
     #[uniffi(default = 0)]
     pub question: u64,
+    /// None while no program reports a state.
+    #[uniffi(default = None)]
+    pub program: Option<ProgramStatus>,
+    /// How far a program says its work is. It says nothing of its state.
+    #[uniffi(default = None)]
+    pub percent: Option<u8>,
 }
 
 #[derive(uniffi::Object)]
@@ -236,6 +291,8 @@ impl TerminalHandle {
             failure_key: s.failure_key,
             mosh: s.mosh,
             question: s.question,
+            program: s.program.map(Into::into),
+            percent: s.percent,
         })
     }
     pub async fn cancel_approval(&self) -> Result<(), KernelError> {
