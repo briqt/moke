@@ -240,6 +240,7 @@ impl StoreEdit {
                 entry.last_connected_at = 0;
                 entry.tmux_session_name.clear();
                 entry.tmux_target_stamp.clear();
+                entry.ssh_config = None;
                 value = Some(put_host(
                     &mut list,
                     Stored {

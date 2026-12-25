@@ -144,6 +144,41 @@ codes!(
 macro_rules! fields {
     ($o:ident, $($k:literal:$v:expr),* $(,)?)=>{$($o.insert($k.into(),json!($v));)*}
 }
+const ORIGIN: &str = "sshConfig";
+
+fn place_fields(place: &ConfigPlace) -> Object {
+    let mut o = Object::new();
+    fields!(o,"host":&place.address,"port":place.port,"username":&place.username);
+    o
+}
+/// The import of a host, only written for hosts that have one. One that cannot be read stays
+/// among the unknown fields.
+fn origin(o: &mut Object) -> Option<ConfigOrigin> {
+    let place = |v: &Value| {
+        Some(ConfigPlace {
+            address: v["host"].as_str()?.to_owned(),
+            port: v["port"].as_i64()?.try_into().ok()?,
+            username: v["username"].as_str()?.to_owned(),
+        })
+    };
+    let v = o.get(ORIGIN)?;
+    let names = v["names"].as_array()?.iter();
+    let origin = ConfigOrigin {
+        names: names
+            .map(|n| Some(n.as_str()?.to_owned()))
+            .collect::<Option<_>>()?,
+        place: place(v)?,
+        via: v["via"]
+            .as_array()?
+            .iter()
+            .map(place)
+            .collect::<Option<_>>()?,
+        key_path: v["keyPath"].as_str()?.to_owned(),
+        imported_at: v["importedAt"].as_i64()?,
+    };
+    o.remove(ORIGIN);
+    Some(origin)
+}
 impl Record for RestoreHost {
     fn id(&self) -> &str {
         &self.id
@@ -180,6 +215,7 @@ impl Record for RestoreHost {
             forward_ports: ssh(o, "forwardPorts"),
             telnet_charset: RestoreTelnetCharset::read(&text(o, "telnetCharset")),
             telnet_backspace: RestoreTelnetBackspace::read(&text(o, "telnetBackspace")),
+            ssh_config: origin(o),
         })
     }
     fn encode(&self, o: &mut Object) {
@@ -191,6 +227,12 @@ impl Record for RestoreHost {
         "lastConnectedAt":self.last_connected_at,"persistence":self.persistence.code(),"tmuxSessionName":&self.tmux_session_name,
         "tmuxTargetStamp":&self.tmux_target_stamp,"forwardPorts":&self.forward_ports,"telnetCharset":self.telnet_charset.code(),
         "telnetBackspace":self.telnet_backspace.code());
+        if let Some(from) = &self.ssh_config {
+            let mut origin = place_fields(&from.place);
+            fields!(origin,"names":&from.names,"via":from.via.iter().map(place_fields).collect::<Vec<_>>(),
+            "keyPath":&from.key_path,"importedAt":from.imported_at);
+            o.insert(ORIGIN.into(), Value::Object(origin));
+        }
     }
 }
 impl Record for RestoreKey {

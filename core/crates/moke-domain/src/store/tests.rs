@@ -276,3 +276,59 @@ fn portable_bundle_matches_the_frozen_body_and_strips_local_fields() {
     input["format"] = json!(2);
     assert!(matches!(decode(&input), Err(BundleError::Newer)));
 }
+
+#[test]
+fn what_an_import_remembers_travels_in_backups() {
+    let place = json!({"host":"10.0.0.2","port":22,"username":"u"});
+    let mut origin = json!({"names":["a","b"],"via":[place],"keyPath":"~/k","importedAt":5});
+    let fields = place.as_object().unwrap().clone();
+    origin.as_object_mut().unwrap().extend(fields);
+    let host = sample::<RestoreHost>(json!({"id":"h","host":"10.0.0.2","sshConfig":origin}));
+    let snapshot = |host: &RestoreHost| RestoreSnapshot {
+        hosts: vec![host.clone()],
+        networks: vec![],
+        keys: vec![],
+        fingerprints: vec![],
+        group_order: vec![],
+        collapsed_groups: vec![],
+    };
+    let bundle = Bundle {
+        snapshot: snapshot(&host.record),
+        meta: json!({}),
+        settings: json!({}),
+        language: None,
+    };
+    let raw = bundle.encode();
+    // Known to be absent or present without a new format: older versions pass over it.
+    assert_eq!(
+        (&raw["format"], &raw["hosts"]["items"][0]["sshConfig"]),
+        (&json!(1), &origin)
+    );
+    let describe = |_: &str, _: &str| unreachable!();
+    let read = |raw: &Value| {
+        let raw = raw.to_string();
+        let id = |_: &str, _: &str| String::new();
+        decode_bundle(raw.as_bytes(), "", id, describe, |_, _, _| unreachable!()).unwrap()
+    };
+    assert!(read(&raw).snapshot.hosts == [host.record.clone()]);
+
+    // A backup from such a version does not make this device forget it.
+    let mut old = raw;
+    old["hosts"]["items"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("sshConfig");
+    old["hosts"]["items"][0]["label"] = json!("renamed");
+    let options = RestoreOptions {
+        replace: true,
+        hosts: true,
+        networks: true,
+        keys: true,
+        fingerprints: true,
+        default_device_name: String::new(),
+    };
+    let plan = restore_plan(&read(&old).snapshot, &snapshot(&host.record), &options);
+    let result = &plan.hosts.unwrap().result[0];
+    assert_eq!(result.label, "renamed");
+    assert!(result.ssh_config == host.record.ssh_config);
+}

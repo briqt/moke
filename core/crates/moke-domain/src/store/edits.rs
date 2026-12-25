@@ -141,6 +141,10 @@ pub fn put_host(
             merge_credentials(&base, draft, live)?
         }
         draft.last_connected_at = live.last_connected_at;
+        // The editor does not know of it.
+        if draft.ssh_config.is_none() {
+            draft.ssh_config.clone_from(&live.ssh_config);
+        }
         if draft.persistence == RestoreSessionPersistence::Tmux
             && live.persistence == draft.persistence
             && same_tmux_target(&route_host(live), &route_host(draft))
@@ -174,17 +178,18 @@ pub fn forget(rows: &mut [Stored<RestoreHost>], network: &str) -> Result<(), Err
     Ok(())
 }
 
-pub(super) fn same_name(a: &str, b: &str) -> bool {
+/// A name the way names are compared: without outer blanks and case.
+pub(crate) fn folded(name: &str) -> impl Iterator<Item = char> {
     fn fold(c: char) -> char {
         let mut upper = c.to_uppercase();
         let first = upper.next().unwrap_or(c);
         let single = if upper.next().is_none() { first } else { c };
         single.to_lowercase().next().unwrap_or(single)
     }
-    a.trim_matches(whitespace)
-        .chars()
-        .map(fold)
-        .eq(b.trim_matches(whitespace).chars().map(fold))
+    name.trim_matches(whitespace).chars().map(fold)
+}
+pub(super) fn same_name(a: &str, b: &str) -> bool {
+    folded(a).eq(folded(b))
 }
 pub fn put_network(
     rows: &mut Vec<Stored<RestoreNetwork>>,

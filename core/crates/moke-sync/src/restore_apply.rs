@@ -361,6 +361,7 @@ mod tests {
             tmux_target_stamp: String::new(),
             telnet_charset: RestoreTelnetCharset::Utf8,
             telnet_backspace: RestoreTelnetBackspace::Del,
+            ssh_config: None,
         }
     }
 
