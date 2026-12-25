@@ -460,8 +460,13 @@
     <string name="field_forward_ports_hint">5173, 8080</string>
     <string name="field_forward_ports_invalid">인식할 수 없음: %1$s</string>
     <string name="alert_channel_name">터미널 알림</string>
-    <string name="menu_terminal_alerts">벨 알림</string>
-    <string name="menu_terminal_alerts_desc">원격 프로그램이 벨이나 알림을 보낼 때 알립니다(보고 있는 세션 제외).</string>
+    <string name="menu_terminal_alerts">주의 알림</string>
+    <string name="menu_terminal_alerts_desc">원격 프로그램에 확인이 필요하거나 벨 또는 알림을 보낼 때 알립니다(보고 있는 세션 제외).</string>
+    <string name="alerts_not_received">알림이 오지 않나요?</string>
+    <string name="alerts_offer_title">백그라운드에서도 알림 받기</string>
+    <string name="alerts_offer_body">원격 프로그램에 확인이 필요하면 알림으로 알려 줍니다.</string>
+    <string name="action_not_again">다시 표시 안 함</string>
+    <string name="action_allow">허용</string>
     <string name="route_missing_host">이 호스트가 더 이상 존재하지 않습니다.</string>
     <string name="route_missing_jump">이 호스트의 점프 호스트가 삭제되었습니다. 호스트를 편집하여 다른 호스트를 선택하십시오.</string>
     <string name="route_missing_network">이 호스트의 네트워크가 삭제되었습니다. 호스트를 편집하여 다른 네트워크를 선택하십시오.</string>

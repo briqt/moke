@@ -481,8 +481,13 @@
     <string name="field_forward_ports_hint">5173, 8080</string>
     <string name="field_forward_ports_invalid">Nie rozpoznano: %1$s</string>
     <string name="alert_channel_name">Alerty terminala</string>
-    <string name="menu_terminal_alerts">Powiadomienia dzwonka</string>
-    <string name="menu_terminal_alerts_desc">Powiadamia o dzwonku lub alercie z programu, poza otwartą sesją.</string>
+    <string name="menu_terminal_alerts">Powiadomienia o alertach</string>
+    <string name="menu_terminal_alerts_desc">Powiadamia, gdy zdalny program wymaga uwagi, użyje dzwonka lub wyśle powiadomienie, poza otwartą sesją.</string>
+    <string name="alerts_not_received">Brak alertów?</string>
+    <string name="alerts_offer_title">Alerty także w tle</string>
+    <string name="alerts_offer_body">Powiadomienie pojawia się, gdy zdalny program wymaga uwagi.</string>
+    <string name="action_not_again">Nie pokazuj ponownie</string>
+    <string name="action_allow">Zezwól</string>
     <string name="route_missing_host">Ten host już nie istnieje.</string>
     <string name="route_missing_jump">Host przesiadkowy tego hosta został usunięty. Edytuj host, aby wybrać inny.</string>
     <string name="route_missing_network">Sieć tego hosta została usunięta. Edytuj host, aby wybrać inną.</string>

@@ -10,6 +10,7 @@ import androidx.core.net.toUri
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
 import com.briqt.moke.terminal.sftp.RemotePath
+import com.briqt.moke.update.UpdateChecker
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -41,6 +42,11 @@ fun openWebUrl(context: Context, url: String) {
         Toast.makeText(context, context.getString(R.string.link_open_failed), Toast.LENGTH_SHORT).show()
     }
 }
+
+/** How a program is set to say that it waits, in the readme that is nearest to [language]. */
+internal fun alertHelpUrl(language: String): String = UpdateChecker.REPO_URL +
+    if (language == "zh") "/blob/main/README.zh-CN.md#%E7%A8%8B%E5%BA%8F%E7%AD%89%E4%BD%A0%E6%97%B6%E6%94%B6%E5%88%B0%E6%8F%90%E9%86%92"
+    else "/blob/main/README.md#know-when-a-program-is-waiting"
 
 /**
  * Shares a temporary cached remote file as strictly read-only (`FLAG_GRANT_READ_URI_PERMISSION`)

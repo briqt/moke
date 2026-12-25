@@ -183,6 +183,7 @@ internal fun TerminalPage(app: AppPages, page: Screen.Terminal, ts: TermSession,
         },
         attachmentUploads = vm.sessions.attachmentUploads,
         onPickAttachments = { pickAttachments(ts, it) },
+        onAlerts = { vm.setTerminalAlerts(it) },
     )
     if (selecting) TmuxPicker(app, page, ts, request)
     if (switching) SessionSwitcher(app, onDismiss = { switching = false })

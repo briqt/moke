@@ -1,37 +1,21 @@
 package com.briqt.moke.ui
 
-import android.Manifest
-import android.os.Build
-import android.os.SystemClock
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.core.app.ActivityCompat
-import androidx.core.app.NotificationManagerCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import com.briqt.moke.R
 import com.briqt.moke.data.KeyboardMode
-import com.briqt.moke.terminal.AlertToggleAction
 import com.briqt.moke.terminal.BackgroundKeepalive
 import com.briqt.moke.terminal.MokeSessionService
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeIcons
-import kotlinx.coroutines.delay
 
 private data class NotificationSystemState(
     val appAllowed: Boolean,
@@ -61,15 +45,11 @@ fun TerminalSettingsScreen(
     onBack: (() -> Unit)?,
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     val extraKeyConfig = remember(extraKeysLayout) { ExtraKeyLayout.parseConfig(extraKeysLayout) }
-    var refreshTick by remember { mutableIntStateOf(0) }
-    var pendingEnableAlerts by rememberSaveable { mutableStateOf(false) }
-    var wasRationaleBefore by rememberSaveable { mutableStateOf(false) }
-    var launchElapsedMs by rememberSaveable { mutableLongStateOf(0L) }
+    val switchAlerts = rememberAlertSwitch(onTerminalAlerts)
 
     val ignoringBatteryOptimizations = rememberIgnoringBatteryOptimizations()
-    val notifState = rememberSystemState(refreshTick) { ctx ->
+    val notifState = rememberSystemState { ctx ->
         NotificationSystemState(
             appAllowed = BackgroundKeepalive.areAppNotificationsAllowed(ctx),
             sessionChannelEnabled = BackgroundKeepalive.isSessionNotificationChannelEnabled(ctx),
@@ -77,81 +57,16 @@ fun TerminalSettingsScreen(
         )
     }
 
+    val alertsOn = BackgroundKeepalive.effectiveTerminalAlertsChecked(
+        prefEnabled = terminalAlerts,
+        appNotificationsAllowed = notifState.appAllowed,
+        alertChannelEnabled = notifState.alertChannelEnabled,
+    )
+
     LaunchedEffect(notifState.sessionChannelEnabled) {
         if (notifState.sessionChannelEnabled) {
             MokeSessionService.syncOngoingNotificationIfRunning()
         }
-    }
-
-    LaunchedEffect(pendingEnableAlerts, notifState.appAllowed, notifState.alertChannelEnabled) {
-        if (pendingEnableAlerts && notifState.appAllowed && notifState.alertChannelEnabled) {
-            pendingEnableAlerts = false
-            onTerminalAlerts(true)
-        }
-    }
-
-    LaunchedEffect(pendingEnableAlerts, lifecycleOwner) {
-        if (!pendingEnableAlerts) return@LaunchedEffect
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            delay(950)
-            if (pendingEnableAlerts &&
-                !(BackgroundKeepalive.areAppNotificationsAllowed(context) &&
-                    BackgroundKeepalive.isAlertNotificationChannelEnabled(context))
-            ) {
-                pendingEnableAlerts = false
-            }
-        }
-    }
-
-    fun applyAlertAction(action: AlertToggleAction, launchPermission: () -> Unit) {
-        when (action) {
-            AlertToggleAction.ENABLE -> {
-                pendingEnableAlerts = false
-                onTerminalAlerts(true)
-            }
-            AlertToggleAction.DISABLE -> {
-                pendingEnableAlerts = false
-                onTerminalAlerts(false)
-            }
-            AlertToggleAction.REQUEST_PERMISSION -> launchPermission()
-            AlertToggleAction.OPEN_APP_NOTIFICATION_SETTINGS -> {
-                pendingEnableAlerts = true
-                BackgroundKeepalive.openAppNotificationSettings(context)
-            }
-            AlertToggleAction.OPEN_ALERT_CHANNEL_SETTINGS -> {
-                pendingEnableAlerts = true
-                BackgroundKeepalive.openAlertNotificationChannelSettings(context)
-            }
-        }
-    }
-
-    val notifPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        refreshTick++
-        if (granted) {
-            MokeSessionService.syncOngoingNotificationIfRunning()
-        }
-        val elapsedMs = SystemClock.elapsedRealtime() - launchElapsedMs
-        val isRationaleAfter = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            BackgroundKeepalive.findActivity(context)?.let { activity ->
-                ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.POST_NOTIFICATIONS)
-            } == true
-        } else {
-            false
-        }
-        val rationaleEverSeen = BackgroundKeepalive.wasNotifRationaleEverSeen(context)
-        BackgroundKeepalive.recordNotifRationaleIfSeen(context, wasRationaleBefore || isRationaleAfter)
-        val action = BackgroundKeepalive.decideAlertPermissionResult(
-            granted = granted,
-            systemNotificationsEnabled = runCatching { NotificationManagerCompat.from(context).areNotificationsEnabled() }.getOrDefault(false),
-            alertChannelEnabled = BackgroundKeepalive.isAlertNotificationChannelEnabled(context),
-            wasRationaleBefore = wasRationaleBefore,
-            isRationaleAfter = isRationaleAfter,
-            rationaleEverSeen = rationaleEverSeen,
-            elapsedMs = elapsedMs,
-        )
-        applyAlertAction(action) {}
     }
 
     Scaffold(
@@ -228,34 +143,8 @@ fun TerminalSettingsScreen(
                     icon = MokeIcons.NotificationsActive,
                     title = stringResource(R.string.menu_terminal_alerts),
                     subtitle = stringResource(R.string.menu_terminal_alerts_desc),
-                    checked = BackgroundKeepalive.effectiveTerminalAlertsChecked(
-                        prefEnabled = terminalAlerts,
-                        appNotificationsAllowed = notifState.appAllowed,
-                        alertChannelEnabled = notifState.alertChannelEnabled,
-                    ),
-                    onCheckedChange = { wantChecked ->
-                        val action = BackgroundKeepalive.decideAlertToggle(
-                            wantChecked = wantChecked,
-                            permissionGranted = BackgroundKeepalive.isPostNotificationsPermissionGranted(context),
-                            systemNotificationsEnabled = runCatching {
-                                NotificationManagerCompat.from(context).areNotificationsEnabled()
-                            }.getOrDefault(false),
-                            alertChannelEnabled = BackgroundKeepalive.isAlertNotificationChannelEnabled(context),
-                        )
-                        applyAlertAction(action) {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                wasRationaleBefore = BackgroundKeepalive.findActivity(context)?.let { activity ->
-                                    ActivityCompat.shouldShowRequestPermissionRationale(
-                                        activity,
-                                        Manifest.permission.POST_NOTIFICATIONS,
-                                    )
-                                } == true
-                                BackgroundKeepalive.recordNotifRationaleIfSeen(context, wasRationaleBefore)
-                                launchElapsedMs = SystemClock.elapsedRealtime()
-                                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            }
-                        }
-                    },
+                    checked = alertsOn,
+                    onCheckedChange = switchAlerts,
                 )
                 if (notifState.appAllowed) {
                     SwitchRow(
@@ -267,6 +156,10 @@ fun TerminalSettingsScreen(
                         },
                     )
                 }
+            }
+            if (alertsOn) {
+                val language = LocalConfiguration.current.locales[0].language
+                RowsNote(stringResource(R.string.alerts_not_received)) { openWebUrl(context, alertHelpUrl(language)) }
             }
             SectionHeader(stringResource(R.string.section_sessions))
             SettingsGroup {

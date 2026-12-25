@@ -518,10 +518,15 @@ fun InfoNote(text: String, modifier: Modifier = Modifier, error: Boolean = false
     }
 }
 
-/** What there is to say about the rows above it. */
+/** What there is to say about the rows above it, or with [onClick] where more is said. */
 @Composable
-internal fun RowsNote(text: String, modifier: Modifier = Modifier) {
-    Text(text, modifier.padding(horizontal = RowPad, vertical = 6.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+internal fun RowsNote(text: String, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
+    Text(
+        text,
+        modifier.then(if (onClick != null) Modifier.clip(MokeShapes.control).clickable(onClick = onClick) else Modifier).padding(horizontal = RowPad, vertical = 6.dp),
+        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textDecoration = if (onClick != null) androidx.compose.ui.text.style.TextDecoration.Underline else null,
+    )
 }
 
 /** 墨色提示圆点（有新的、待处理的设置项）：直接采用 M3 官方 6dp 无字 Badge（确保在 BadgedBox 内命中右上角 6dp 标准圆点锚位，不触发大胶囊内缩）。 */

@@ -21,14 +21,18 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * 终端提醒：远端程序响铃（BEL）或发出通知序列（OSC 9 / OSC 777）时，若用户此刻不在这个会话里，
- * 发一条系统通知。只实现通用终端协议，不针对任何特定程序（交互原则 P6）；设置开关默认关闭。
+ * 发一条系统通知。只实现通用终端协议，不针对任何特定程序（交互原则 P6）；设置开关默认打开。
  *
  * 状态放在进程作用域：回调来自终端（任意会话、可能没有界面），不能依赖 ViewModel 活着。
  */
 object TerminalAlerts {
 
-    /** 设置「响铃与通知提醒」的镜像（`MokeApplication` 维护）。默认关闭。 */
-    @Volatile var enabled: Boolean = false
+    /** 设置「提醒通知」的镜像（`MokeApplication` 维护）。默认打开。 */
+    @Volatile var enabled: Boolean = true
+
+    /** Whether the user would be told of a session if only the system allowed it. */
+    internal fun lacksPermission(context: Context): Boolean =
+        enabled && !BackgroundKeepalive.isPostNotificationsPermissionGranted(context)
 
     // Same main-thread turn as the lifecycle or active-session transition, even without output.
     private val visibilityListeners = mutableSetOf<Runnable>()
@@ -108,20 +112,24 @@ object TerminalAlerts {
     /** 同一会话两次提醒的最小间隔：程序连响几下只算一次，不刷屏。 */
     private const val MIN_INTERVAL_MS = 5_000L
 
-    private val lastPostedAt = HashMap<String, Long>()
+    private class Posted(val at: Long, val silent: Boolean)
+    private val lastPosted = HashMap<String, Posted>()
 
     /**
      * 远端程序请求提醒。[title] / [body] 来自 OSC 777 / OSC 9；响铃时二者皆为 null。
-     * 用户正看着这个会话时不打扰——提醒本来就是为"你不在场"准备的。
+     * 用户正看着这个会话时不打扰——提醒本来就是为"你不在场"准备的。应用在前台、看着别处时只静静进通知栏：
+     * 界面上已有记号，弹出的横幅反而会盖住终端标题。
      */
     fun post(context: Context, sessionId: String, sessionTitle: String, title: String?, body: String?) {
         if (!enabled) return
         if (appVisible && visibleSessionId == sessionId) return
         val now = SystemClock.elapsedRealtime()
-        synchronized(lastPostedAt) {
-            val last = lastPostedAt[sessionId]
-            if (last != null && now - last < MIN_INTERVAL_MS) return
-            lastPostedAt[sessionId] = now
+        val silent = appVisible
+        synchronized(lastPosted) {
+            val last = lastPosted[sessionId]
+            // One that nobody could hear does not hold back the first one after the user left.
+            if (last != null && now - last.at < MIN_INTERVAL_MS && (silent || !last.silent)) return
+            lastPosted[sessionId] = Posted(now, silent)
         }
         val nm = NotificationManagerCompat.from(context)
         if (!nm.areNotificationsEnabled()) return
@@ -135,6 +143,7 @@ object TerminalAlerts {
         ) return
         val headline = title?.takeIf { it.isNotBlank() }
         val message = body?.takeIf { it.isNotBlank() }
+            ?: if (headline == null) context.localized(R.string.session_bell) else null
         val intent = Intent(context, MainActivity::class.java)
             .setAction(MainActivity.ACTION_OPEN_SESSIONS)
             .putExtra(MainActivity.EXTRA_SESSION_ID, sessionId)
@@ -144,6 +153,15 @@ object TerminalAlerts {
             .setContentTitle(headline ?: sessionTitle)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setSilent(silent)
+            // What a program says can hold a whole command, which a lock screen may be set to hide.
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(
+                NotificationCompat.Builder(context, CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_notification)
+                    .setContentTitle(context.localized(R.string.sessions_need_you))
+                    .build()
+            )
             .apply {
                 if (message != null) setContentText(message)
                 if (headline != null) setSubText(sessionTitle)
@@ -162,7 +180,7 @@ object TerminalAlerts {
     /** 进入会话 / 会话关闭时收起它的提醒。 */
     fun cancel(context: Context, sessionId: String) {
         runCatching { NotificationManagerCompat.from(context).cancel(notificationId(sessionId)) }
-        synchronized(lastPostedAt) { lastPostedAt.remove(sessionId) }
+        synchronized(lastPosted) { lastPosted.remove(sessionId) }
     }
 
     /**

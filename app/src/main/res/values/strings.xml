@@ -532,8 +532,13 @@
     <string name="field_forward_ports_invalid">Not recognized: %1$s</string>
     <!-- 终端提醒 -->
     <string name="alert_channel_name">Terminal alerts</string>
-    <string name="menu_terminal_alerts">Bell notifications</string>
-    <string name="menu_terminal_alerts_desc">Notifies on remote bells or alerts, except in the session you\'re viewing.</string>
+    <string name="menu_terminal_alerts">Alert notifications</string>
+    <string name="menu_terminal_alerts_desc">Notifies when a remote program needs attention, rings the bell or sends a notification, except in the session you\'re viewing.</string>
+    <string name="alerts_not_received">Not getting alerts?</string>
+    <string name="alerts_offer_title">Get alerts in the background</string>
+    <string name="alerts_offer_body">Get a notification when a remote program needs attention.</string>
+    <string name="action_not_again">Don\'t show again</string>
+    <string name="action_allow">Allow</string>
     <!-- D10 网络：文案草稿，待第 5 步文案批次确认 -->
     <string name="route_missing_host">This host no longer exists.</string>
     <string name="route_missing_jump">This host\'s jump host was deleted. Edit the host to choose another.</string>

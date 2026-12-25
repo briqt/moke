@@ -467,8 +467,13 @@
     <string name="field_forward_ports_hint">5173, 8080</string>
     <string name="field_forward_ports_invalid">Tanınmadı: %1$s</string>
     <string name="alert_channel_name">Terminal uyarıları</string>
-    <string name="menu_terminal_alerts">Zil bildirimleri</string>
-    <string name="menu_terminal_alerts_desc">Uzak program zil çaldığında veya uyardığında bildirir, açık oturum hariç.</string>
+    <string name="menu_terminal_alerts">Uyarı bildirimleri</string>
+    <string name="menu_terminal_alerts_desc">Uzak program ilgi gerektirdiğinde, zil çaldığında veya bildirim gönderdiğinde haber verir, açık oturum hariç.</string>
+    <string name="alerts_not_received">Uyarı gelmiyor mu?</string>
+    <string name="alerts_offer_title">Arka planda da uyarı al</string>
+    <string name="alerts_offer_body">Uzak program ilgi gerektirdiğinde bildirim gönderilir.</string>
+    <string name="action_not_again">Bir daha gösterme</string>
+    <string name="action_allow">İzin ver</string>
     <string name="route_missing_host">Bu sunucu artık mevcut değil.</string>
     <string name="route_missing_jump">Bu sunucunun atlama sunucusu silindi. Başka bir tane seçmek için sunucuyu düzenleyin.</string>
     <string name="route_missing_network">Bu sunucunun ağı silindi. Başka bir ağ seçmek için sunucuyu düzenleyin.</string>

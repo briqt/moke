@@ -223,6 +223,7 @@ fun TerminalScreen(
     onEndTmux: suspend (TmuxSelection) -> Boolean = { false },
     attachmentUploads: AttachmentUploads,
     onPickAttachments: (images: Boolean) -> Unit,
+    onAlerts: (Boolean) -> Unit = {},
     onRecover: (NetworkRecovery) -> Unit = { recovery ->
         when (recovery.kind) {
             RecoveryKind.LOGIN_NETWORK, RecoveryKind.VIEW_NETWORK, RecoveryKind.EDIT_NETWORK -> recovery.network?.let(onLoginNetwork)
@@ -873,6 +874,13 @@ fun TerminalScreen(
                                 swipeMode = ScrollMode.SMART
                                 view.setMokeScrollMode(ScrollMode.SMART.ordinal)
                             },
+                        )
+                        AlertOffer(
+                            ts,
+                            // The lower half stays in sight: that is where a program asks.
+                            clear = hints && viewportHeightPx >= with(LocalDensity.current) { 240.sp.toPx() },
+                            onAlerts = onAlerts,
+                            modifier = Modifier.align(Alignment.TopCenter).padding(horizontal = 12.dp, vertical = 8.dp),
                         )
                     },
                     search = {

@@ -460,8 +460,13 @@
     <string name="field_forward_ports_hint">5173, 8080</string>
     <string name="field_forward_ports_invalid">Tidak dikenali: %1$s</string>
     <string name="alert_channel_name">Peringatan terminal</string>
-    <string name="menu_terminal_alerts">Notifikasi bel</string>
-    <string name="menu_terminal_alerts_desc">Memberi tahu bel atau notifikasi jarak jauh, kecuali sesi yang dibuka.</string>
+    <string name="menu_terminal_alerts">Notifikasi peringatan</string>
+    <string name="menu_terminal_alerts_desc">Memberi tahu saat program jarak jauh perlu ditangani, membunyikan bel, atau mengirim notifikasi, kecuali sesi yang dibuka.</string>
+    <string name="alerts_not_received">Tidak menerima peringatan?</string>
+    <string name="alerts_offer_title">Terima peringatan di latar belakang</string>
+    <string name="alerts_offer_body">Notifikasi muncul saat program jarak jauh perlu ditangani.</string>
+    <string name="action_not_again">Jangan tampilkan lagi</string>
+    <string name="action_allow">Izinkan</string>
     <string name="route_missing_host">Host ini sudah tidak ada.</string>
     <string name="route_missing_jump">Host perantara untuk host ini telah dihapus. Edit host untuk memilih yang lain.</string>
     <string name="route_missing_network">Jaringan untuk host ini telah dihapus. Edit host untuk memilih yang lain.</string>

@@ -474,8 +474,13 @@
     <string name="field_forward_ports_hint">5173, 8080</string>
     <string name="field_forward_ports_invalid">Non reconnu : %1$s</string>
     <string name="alert_channel_name">Alertes du terminal</string>
-    <string name="menu_terminal_alerts">Notifications de sonnerie</string>
-    <string name="menu_terminal_alerts_desc">Notifie les sonneries ou alertes distantes, sauf pour la session affichée.</string>
+    <string name="menu_terminal_alerts">Notifications d\'alerte</string>
+    <string name="menu_terminal_alerts_desc">Notifie quand un programme distant requiert votre attention, sonne ou envoie une notification, sauf pour la session affichée.</string>
+    <string name="alerts_not_received">Aucune alerte reçue ?</string>
+    <string name="alerts_offer_title">Recevoir les alertes en arrière-plan</string>
+    <string name="alerts_offer_body">Une notification signale qu\'un programme distant requiert votre attention.</string>
+    <string name="action_not_again">Ne plus afficher</string>
+    <string name="action_allow">Autoriser</string>
     <string name="route_missing_host">Cet hôte n’existe plus.</string>
     <string name="route_missing_jump">L’hôte de rebond de cet hôte a été supprimé. Modifiez l’hôte pour en choisir un autre.</string>
     <string name="route_missing_network">Le réseau de cet hôte a été supprimé. Modifiez l’hôte pour en choisir un autre.</string>

@@ -131,6 +131,8 @@ class TermSession internal constructor(
     val disconnected = MutableStateFlow(false)
     /** Whether or not notifications are on. [SessionManager.seen] and the end of the session clear it. */
     val attention = MutableStateFlow<Attention?>(null)
+    /** It asked for the user once when the system let no notification through. */
+    val unheard = MutableStateFlow(false)
     val endedInBackground = MutableStateFlow(false)
     /** It ended in the background after the system had kept this app from its network. */
     val endedByRestraint = MutableStateFlow(false)
@@ -336,6 +338,7 @@ class SessionManager internal constructor(
         controller.onAlert = { title, body ->
             if (!controller.isForegroundVisible()) {
                 ts.attention.value = Attention(listOf(body, title).firstOrNull { !it.isNullOrBlank() })
+                if (TerminalAlerts.lacksPermission(appContext)) ts.unheard.value = true
                 TerminalAlerts.post(appContext, ts.id, ts.displayTitle.value, title, body)
             }
         }

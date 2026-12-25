@@ -460,8 +460,13 @@
     <string name="field_forward_ports_hint">5173, 8080</string>
     <string name="field_forward_ports_invalid">無法識別：%1$s</string>
     <string name="alert_channel_name">終端機提醒</string>
-    <string name="menu_terminal_alerts">響鈴通知</string>
-    <string name="menu_terminal_alerts_desc">遠端程式響鈴或發出通知時提醒，正在檢視的工作階段除外。</string>
+    <string name="menu_terminal_alerts">提醒通知</string>
+    <string name="menu_terminal_alerts_desc">遠端程式需要處理、響鈴或發出通知時提醒，正在檢視的工作階段除外。</string>
+    <string name="alerts_not_received">未收到提醒？</string>
+    <string name="alerts_offer_title">在背景也收到提醒</string>
+    <string name="alerts_offer_body">遠端程式需要處理時，透過通知提醒。</string>
+    <string name="action_not_again">不再提示</string>
+    <string name="action_allow">允許</string>
     <string name="route_missing_host">此主機已不存在。</string>
     <string name="route_missing_jump">此主機的跳板機已刪除。編輯主機以選擇其他跳板機。</string>
     <string name="route_missing_network">此主機的網路已刪除。編輯主機以選擇其他網路。</string>

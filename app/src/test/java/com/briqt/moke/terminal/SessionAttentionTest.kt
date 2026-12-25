@@ -1,31 +1,39 @@
 package com.briqt.moke.terminal
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationManager
+import android.os.Build
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
+import com.briqt.moke.R
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.summary
 import com.briqt.moke.ui.finishTerminalApplication
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
 
 /** Which sessions ask for the user, and until when. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = MokeApplication::class)
 class SessionAttentionTest {
     private val app = ApplicationProvider.getApplicationContext<MokeApplication>()
-    private val notifications get() = app.getSystemService(NotificationManager::class.java).activeNotifications.size
+    private val shownNotifications get() = app.getSystemService(NotificationManager::class.java).activeNotifications.map { it.notification }
+    private val notifications get() = shownNotifications.size
     private fun open() = app.sessions.open(Host(label = "Box", host = "box.example", username = "u").summary(),
         refusal = "unavailable", networkEpoch = 0, ephemeral = true)
 
@@ -35,7 +43,7 @@ class SessionAttentionTest {
     }
 
     @After fun finish() {
-        TerminalAlerts.enabled = false
+        TerminalAlerts.enabled = true
         TerminalAlerts.visibleSessionId = null
         TerminalAlerts.resetVisibilityForTest()
         finishTerminalApplication()
@@ -73,6 +81,65 @@ class SessionAttentionTest {
         assertNull(first.attention.value)
         assertEquals(Attention(null), second.attention.value)
         assertEquals(1, notifications)
+    }
+
+    /** Rings until it shows: the application sets the switch from the settings whenever it has read them. */
+    private fun ring(ts: TermSession): Notification = runBlocking { withTimeout(20_000) {
+        while (true) {
+            TerminalAlerts.enabled = true
+            ts.controller.onBell()
+            shownNotifications.singleOrNull()?.let { return@withTimeout it }
+            yield()
+        }
+        error("unreachable")
+    } }
+
+    /** Whether it only goes to the list of notifications, without a banner, a sound or a vibration. */
+    private val Notification.silent get() = groupAlertBehavior == Notification.GROUP_ALERT_SUMMARY && flags and Notification.FLAG_GROUP_SUMMARY == 0
+
+    @Test fun aNotificationIsSilentWhileTheAppIsInFrontAndHeardOnceTheUserIsAway() {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val looked = open()
+        val other = open()
+        TerminalAlerts.visibleSessionId = looked.id
+        assertTrue("another session", ring(other).silent)
+        looked.controller.onBell()
+        assertEquals("the one looked at", 1, notifications)
+
+        // At once, although the silent one was just now.
+        TerminalAlerts.onAppStopped()
+        TerminalAlerts.enabled = true
+        other.controller.onNotification(null, "Waiting for approval")
+        val heard = shownNotifications.single()
+        assertFalse("in the background", heard.silent)
+        assertEquals("Waiting for approval", heard.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+    }
+
+    @Test fun notificationsAreOnForWhoeverNeverTouchedTheSwitch() {
+        assertTrue(runBlocking { withTimeout(20_000) { app.settingsStore.terminalAlerts.first() } })
+    }
+
+    @Test fun beforeAndroid13NoPermissionIsMissing() {
+        val now = Build.VERSION.SDK_INT
+        ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", Build.VERSION_CODES.S_V2)
+        try {
+            TerminalAlerts.onAppStopped()
+            val ts = open()
+            assertFalse(ring(ts).silent)
+            assertFalse(ts.unheard.value)
+        } finally {
+            ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", now)
+        }
+    }
+
+    @Test fun aLockScreenThatHidesContentsLearnsOnlyThatSomethingWaits() {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val shown = ring(open())
+        assertEquals(app.getString(R.string.session_bell), shown.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        assertEquals(Notification.VISIBILITY_PRIVATE, shown.visibility)
+        val public = shown.publicVersion.extras
+        assertEquals(app.getString(R.string.sessions_need_you), public.getCharSequence(Notification.EXTRA_TITLE).toString())
+        for (more in listOf(Notification.EXTRA_TEXT, Notification.EXTRA_SUB_TEXT)) assertNull(more, public.getCharSequence(more))
     }
 
     @Test fun theEndTellsALostConnectionFromAnExitAndLeavesNothingToAnswer() {

@@ -481,8 +481,13 @@
     <string name="field_forward_ports_hint">5173, 8080</string>
     <string name="field_forward_ports_invalid">Не распознано: %1$s</string>
     <string name="alert_channel_name">Оповещения терминала</string>
-    <string name="menu_terminal_alerts">Уведомления о звонке</string>
-    <string name="menu_terminal_alerts_desc">Уведомляет о звонке и оповещениях программ, кроме открытой сессии.</string>
+    <string name="menu_terminal_alerts">Уведомления о событиях</string>
+    <string name="menu_terminal_alerts_desc">Уведомляет, когда удалённая программа требует внимания, подаёт звонок или отправляет уведомление, кроме открытой сессии.</string>
+    <string name="alerts_not_received">Не приходят оповещения?</string>
+    <string name="alerts_offer_title">Получать оповещения в фоне</string>
+    <string name="alerts_offer_body">Уведомление приходит, когда удалённая программа требует внимания.</string>
+    <string name="action_not_again">Больше не показывать</string>
+    <string name="action_allow">Разрешить</string>
     <string name="route_missing_host">Этот хост больше не существует.</string>
     <string name="route_missing_jump">Jump-хост этого хоста удалён. Измените хост и выберите другой.</string>
     <string name="route_missing_network">Сеть этого хоста удалена. Измените хост и выберите другую.</string>

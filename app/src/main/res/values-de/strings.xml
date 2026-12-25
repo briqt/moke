@@ -467,8 +467,13 @@
     <string name="field_forward_ports_hint">5173, 8080</string>
     <string name="field_forward_ports_invalid">Nicht erkannt: %1$s</string>
     <string name="alert_channel_name">Terminal-Hinweise</string>
-    <string name="menu_terminal_alerts">Signalton-Benachrichtigungen</string>
-    <string name="menu_terminal_alerts_desc">Meldet Signaltöne oder Hinweise, außer in der aktuell geöffneten Sitzung.</string>
+    <string name="menu_terminal_alerts">Hinweis-Benachrichtigungen</string>
+    <string name="menu_terminal_alerts_desc">Meldet, wenn ein entferntes Programm eine Aktion erfordert, einen Signalton oder eine Benachrichtigung sendet, außer in der aktuell geöffneten Sitzung.</string>
+    <string name="alerts_not_received">Keine Hinweise erhalten?</string>
+    <string name="alerts_offer_title">Hinweise auch im Hintergrund</string>
+    <string name="alerts_offer_body">Benachrichtigt, wenn ein entferntes Programm eine Aktion erfordert.</string>
+    <string name="action_not_again">Nicht mehr anzeigen</string>
+    <string name="action_allow">Zulassen</string>
     <string name="route_missing_host">Dieser Host existiert nicht mehr.</string>
     <string name="route_missing_jump">Der Jump-Host dieses Hosts wurde gelöscht. Host bearbeiten, um einen anderen zu wählen.</string>
     <string name="route_missing_network">Das Netzwerk dieses Hosts wurde gelöscht. Host bearbeiten, um ein anderes zu wählen.</string>

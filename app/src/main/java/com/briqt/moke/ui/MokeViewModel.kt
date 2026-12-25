@@ -1084,9 +1084,9 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setAutoTrustNewHostKey(on: Boolean) = viewModelScope.launch { settings.setAutoTrustNewHostKey(on) }
 
-    /** 「响铃与通知提醒」（默认关闭）；镜像到 TerminalAlerts.enabled 由 MokeApplication 维护。 */
+    /** 「提醒通知」（默认打开）；镜像到 TerminalAlerts.enabled 由 MokeApplication 维护。 */
     val terminalAlerts: StateFlow<Boolean> = settings.terminalAlerts
-        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
     fun setTerminalAlerts(on: Boolean) = viewModelScope.launch { settings.setTerminalAlerts(on) }
 
     fun setKeepScreenOn(on: Boolean) = viewModelScope.launch { settings.setKeepScreenOn(on) }

@@ -474,8 +474,13 @@
     <string name="field_forward_ports_hint">5173, 8080</string>
     <string name="field_forward_ports_invalid">Não reconhecido: %1$s</string>
     <string name="alert_channel_name">Alertas do terminal</string>
-    <string name="menu_terminal_alerts">Notificações de campainha</string>
-    <string name="menu_terminal_alerts_desc">Avisa quando há campainha ou alerta remoto, exceto na sessão aberta.</string>
+    <string name="menu_terminal_alerts">Notificações de alerta</string>
+    <string name="menu_terminal_alerts_desc">Avisa quando um programa remoto requer atenção, toca a campainha ou envia uma notificação, exceto na sessão aberta.</string>
+    <string name="alerts_not_received">Não recebe alertas?</string>
+    <string name="alerts_offer_title">Receber alertas em segundo plano</string>
+    <string name="alerts_offer_body">Uma notificação avisa quando um programa remoto requer atenção.</string>
+    <string name="action_not_again">Não mostrar novamente</string>
+    <string name="action_allow">Permitir</string>
     <string name="route_missing_host">Este host não existe mais.</string>
     <string name="route_missing_jump">O host de salto deste host foi excluído. Edite o host para escolher outro.</string>
     <string name="route_missing_network">A rede deste host foi excluída. Edite o host para escolher outra.</string>

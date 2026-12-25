@@ -525,8 +525,13 @@
     <string name="field_forward_ports_invalid">无法识别：%1$s</string>
     <!-- 终端提醒 -->
     <string name="alert_channel_name">终端提醒</string>
-    <string name="menu_terminal_alerts">响铃通知</string>
-    <string name="menu_terminal_alerts_desc">远端程序响铃或发出通知时提醒，正在查看的会话除外。</string>
+    <string name="menu_terminal_alerts">提醒通知</string>
+    <string name="menu_terminal_alerts_desc">远端程序需要处理、响铃或发出通知时提醒，正在查看的会话除外。</string>
+    <string name="alerts_not_received">未收到提醒？</string>
+    <string name="alerts_offer_title">在后台也收到提醒</string>
+    <string name="alerts_offer_body">远端程序需要处理时，通过通知提醒。</string>
+    <string name="action_not_again">不再提示</string>
+    <string name="action_allow">允许</string>
     <!-- D10 网络：文案草稿，待第 5 步文案批次确认 -->
     <string name="route_missing_host">此主机已不存在。</string>
     <string name="route_missing_jump">此主机的跳板机已删除，请编辑主机并重新选择。</string>

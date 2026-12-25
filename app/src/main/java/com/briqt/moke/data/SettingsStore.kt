@@ -426,8 +426,8 @@ class SettingsStore internal constructor(
         preferencesStore.edit { it[autoTrustNewHostKeyKey] = on }
     }
 
-    /** 响铃与通知提醒：默认关闭（通用终端能力，按需开启）。 */
-    val terminalAlerts: Flow<Boolean> = safeData.map { prefs -> prefs[terminalAlertsKey] ?: false }
+    /** Notifications for sessions that want the user. On until turned off. */
+    val terminalAlerts: Flow<Boolean> = safeData.map { prefs -> prefs[terminalAlertsKey] ?: true }
 
     suspend fun setTerminalAlerts(on: Boolean) {
         preferencesStore.edit { it[terminalAlertsKey] = on }
