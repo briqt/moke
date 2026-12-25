@@ -202,7 +202,7 @@ mod tests {
     done
     [ -n "$moke_stub_start" ] || return 1
     : > "$moke_stub_socket"
-    printf 'bind-key -T root WheelUpPane send-keys -M\n'
+    printf 'bind-key  -T root WheelUpPane send-keys -M\n'
 }"#;
 
     /// A directory this test created itself, removed with it. Its path is

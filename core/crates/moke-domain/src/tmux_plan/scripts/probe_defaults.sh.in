@@ -1,3 +1,10 @@
+# The latest versions leave a second space where -r would be.
+moke_binding() {
+    case "$1" in
+        'bind-key  -T '*) moke_bound="bind-key ${1#bind-key  }";;
+        *) moke_bound=$1;;
+    esac
+}
 # A private server without any config: never the user's server, socket or files.
 # Its socket lives in a private directory that goes with it; a server leaves its socket behind.
 moke_probe() {
@@ -23,6 +30,7 @@ __MOKE_TMUX_V1__|PROBE_EXIT|0!') moke_probe_out=${moke_probe_out%'
 __MOKE_TMUX_V1__|PROBE_EXIT|0!'};;
         *) return 1;;
     esac
+    moke_binding "$moke_probe_out"; moke_probe_out=$moke_bound
     case "$moke_probe_out" in
         "bind-key -T $moke_probe_table $moke_probe_key "?*@@nl@@) :;;
         *) return 1;;

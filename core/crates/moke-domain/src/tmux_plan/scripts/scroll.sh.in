@@ -36,6 +36,7 @@ __MOKE_TMUX_V1__|SCROLL_EXIT|1!' ]; then
                         else @@uncertain@@; fi;;
                 esac
                 if [ -n "${2-}" ]; then
+                    moke_binding "$moke_scroll_out"; moke_scroll_out=$moke_bound
                     # Check the one-key response envelope, without interpreting its command body.
                     case "$moke_scroll_out" in *@@nl@@) :;; *) @@uncertain@@;; esac
                     moke_scroll_line=${moke_scroll_out%@@nl@@}
