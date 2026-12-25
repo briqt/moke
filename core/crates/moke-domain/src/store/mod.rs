@@ -7,6 +7,7 @@ mod migrate;
 pub use migrate::*;
 mod records;
 pub use edits::*;
+pub(crate) use edits::folded;
 pub use records::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
