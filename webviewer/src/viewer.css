@@ -12,7 +12,7 @@
 
 :root,
 html[data-theme="dark"] {
-  --moke-bg: #111111;
+  --moke-bg: #0D0D0D;
   --moke-surface: #171717;
   --moke-surface-low: #141414;
   --moke-control: #262626;
@@ -37,7 +37,7 @@ html[data-theme="dark"] {
 }
 
 html[data-theme="light"] {
-  --moke-bg: #F7F7F7;
+  --moke-bg: #F2F2F2;
   --moke-surface: #FBFBFB;
   --moke-surface-low: #F9F9F9;
   --moke-control: #EBEBEB;

@@ -64,7 +64,7 @@ class CrashActivity : Activity() {
         val uploaderConfigured = CrashUploader.isConfigured()
 
         val dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-        val bgColor = if (dark) Color.parseColor("#111111") else Color.parseColor("#F2F2F2")
+        val bgColor = if (dark) Color.parseColor("#0D0D0D") else Color.parseColor("#F2F2F2")
         val surfaceColor = if (dark) Color.parseColor("#171717") else Color.parseColor("#FBFBFB")
         val hairlineColor = if (dark) Color.parseColor("#272727") else Color.parseColor("#E4E4E4")
         val textColor = if (dark) Color.parseColor("#EAEAEA") else Color.parseColor("#1A1A1A")

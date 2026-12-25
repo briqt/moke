@@ -1368,7 +1368,7 @@ private fun TerminalTopBar(
                 ) {
                     Text(
                         title,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         // Most often it ends with the folder one is in.
@@ -1585,7 +1585,7 @@ internal fun TerminalTopBarOverflowMenu(
                 )
                 Text(
                     stringResource(R.string.font_size),
-                    style = MaterialTheme.typography.bodyLarge,
+                    style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

@@ -175,7 +175,7 @@ internal fun SectionHeader(
 ) {
     Text(
         text,
-        style = MaterialTheme.typography.labelMedium,
+        style = MaterialTheme.typography.titleSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = modifier.padding(start = startPadding, top = topPadding, bottom = 4.dp).semantics { heading() },
     )
@@ -211,7 +211,8 @@ internal fun <T : Any> androidx.compose.foundation.lazy.LazyListScope.segments(i
 @Composable
 internal fun Modifier.segment(current: Boolean = false): Modifier {
     val shape = LocalSegment.current
-    return clip(shape ?: MokeShapes.card).then(if (shape != null && !current) Modifier.background(MaterialTheme.rowGround) else Modifier).current(current)
+    val ground = shape != null && !current && !LocalRaised.current
+    return clip(shape ?: MokeShapes.card).then(if (ground) Modifier.background(MaterialTheme.rowGround) else Modifier).current(current)
 }
 
 /** The ground of a row that is shown in the middle, or was picked: filled, with a short bar at its start. */

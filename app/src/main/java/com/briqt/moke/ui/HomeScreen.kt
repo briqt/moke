@@ -586,7 +586,7 @@ private fun SessionListMenu(
 private fun MenuSectionLabel(text: String) {
     Text(
         text,
-        style = MaterialTheme.typography.labelMedium,
+        style = MaterialTheme.typography.titleSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
     )
@@ -627,14 +627,14 @@ internal fun GroupHeaderRow(
             Text(
                 name,
                 modifier = Modifier.weight(1f, fill = false).semantics { heading() },
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 count.toString(),
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Normal,
                 color = MaterialTheme.colorScheme.outline,
                 maxLines = 1,

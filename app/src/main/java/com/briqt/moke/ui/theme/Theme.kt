@@ -67,13 +67,16 @@ data class MokeExtraColors(
     val ok: Color,
     /** Under the list and the side of a wide window. */
     val ground: Color,
+    /** Under a row that lies on the page. */
+    val row: Color,
 )
 
-private fun extras(dark: Boolean, ground: Color) =
-    if (dark) MokeExtraColors(InkSeal, SealFill, OnSealFill, InkOk, ground)
-    else MokeExtraColors(PaperSeal, SealFill, OnSealFill, PaperOk, ground)
+/** On a dark page a row is only just lighter than what it lies on, or a list becomes a stack of grey blocks. */
+private fun extras(dark: Boolean, scheme: ColorScheme) =
+    if (dark) MokeExtraColors(InkSeal, SealFill, OnSealFill, InkOk, ground = scheme.surface, row = scheme.onSurface.copy(alpha = .045f))
+    else MokeExtraColors(PaperSeal, SealFill, OnSealFill, PaperOk, ground = scheme.background, row = scheme.surfaceContainerLow)
 
-private val LocalMokeColors = staticCompositionLocalOf { extras(true, Tone.INK.dark.pane) }
+private val LocalMokeColors = staticCompositionLocalOf { extras(true, scheme(Tone.INK.dark, true)) }
 
 /** 品牌扩展色：`MaterialTheme.extra.ok` 等。 */
 val MaterialTheme.extra: MokeExtraColors
@@ -89,13 +92,10 @@ private val MokeMaterialShapes = Shapes(
 )
 
 /**
- * One size below Material's own, which suits a tool more than a reading app: a row is 15 with 13 under it, a page's
- * title 18, a dialog's 17. Letters stand closer than by default, which is set for Latin and too loose for Chinese.
- */
-/**
- * The five sizes of Material, a step smaller: 22, 16, 14, 12 and 11 are 18, 15, 13, 12 and 11 here. Every role keeps its
- * meaning, so that a component of Material has the size that ours have: the title of a page is large, what a row, a field
- * or a dialog is called is 15, what explains it is 13. Nothing sets a size of its own but the keys and the terminal.
+ * The five sizes of Material: 16, 14, 12 and 11 as they are, and 18 in place of 22 for the title of a page, which has little
+ * to say in a tool. What a row, a field or a dialog is called is 16; what explains it, the name of a group, a button and an
+ * entry of a menu are 14. Nothing sets a size of its own but the keys and the terminal. Letters stand closer than by
+ * default, which is set for Latin and too loose for Chinese.
  */
 private val MokeTypography: Typography = Typography().let { t ->
     fun TextStyle.set(size: Int, line: Int, weight: FontWeight = FontWeight.Normal) =
@@ -103,12 +103,12 @@ private val MokeTypography: Typography = Typography().let { t ->
     t.copy(
         headlineSmall = t.headlineSmall.set(18, 24, FontWeight.SemiBold),
         titleLarge = t.titleLarge.set(18, 24, FontWeight.SemiBold),
-        titleMedium = t.titleMedium.set(15, 22, FontWeight.SemiBold),
-        titleSmall = t.titleSmall.set(13, 19, FontWeight.SemiBold),
-        bodyLarge = t.bodyLarge.set(15, 22),
-        bodyMedium = t.bodyMedium.set(13, 19),
+        titleMedium = t.titleMedium.set(16, 24, FontWeight.SemiBold),
+        titleSmall = t.titleSmall.set(14, 20, FontWeight.Medium),
+        bodyLarge = t.bodyLarge.set(16, 24),
+        bodyMedium = t.bodyMedium.set(14, 20),
         bodySmall = t.bodySmall.set(12, 17),
-        labelLarge = t.labelLarge.set(13, 19, FontWeight.Medium),
+        labelLarge = t.labelLarge.set(14, 20, FontWeight.Medium),
         labelMedium = t.labelMedium.set(12, 16, FontWeight.Medium),
         labelSmall = t.labelSmall.set(11, 15, FontWeight.Medium),
     )
@@ -119,7 +119,7 @@ val LocalRaised = staticCompositionLocalOf { false }
 
 /** Under a row of a group, a field and what else can be picked. On a dialog or a sheet it is worked out from that. */
 val MaterialTheme.rowGround: Color
-    @Composable get() = if (LocalRaised.current) colorScheme.onSurface.copy(alpha = .06f) else colorScheme.surfaceContainerLow
+    @Composable get() = if (LocalRaised.current) colorScheme.onSurface.copy(alpha = .06f) else extra.row
 
 /** The same, for the one that is picked. */
 val MaterialTheme.pickedGround: Color
@@ -183,8 +183,7 @@ fun MokeTheme(
             it.copy(scrim = if (darkTheme) Color(0x70000000) else Color(0x3314161A), surface = it.surfaceContainerLow, background = it.surface, primary = it.onSurface, onPrimary = it.surface)
         } else scheme(palette, darkTheme)
     }
-    val ground = if (darkTheme) scheme.surface else scheme.background
-    val extra = extras(darkTheme, ground)
+    val extra = extras(darkTheme, scheme)
     MaterialTheme(
         colorScheme = scheme,
         shapes = MokeMaterialShapes,

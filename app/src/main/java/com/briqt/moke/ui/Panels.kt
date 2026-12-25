@@ -169,7 +169,7 @@ internal fun PanelFoot(content: @Composable ColumnScope.() -> Unit) {
 @Composable
 internal fun PanelAction(icon: ImageVector, text: String, enabled: Boolean = true, onClick: () -> Unit) {
     Surface(
-        onClick = onClick, enabled = enabled, shape = MokeShapes.card, color = MaterialTheme.pickedGround,
+        onClick = onClick, enabled = enabled, shape = MokeShapes.card, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .09f),
         contentColor = MaterialTheme.colorScheme.onSurface, modifier = Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.5f),
     ) {
         Row(Modifier.heightIn(min = 48.dp).padding(horizontal = RowPad), verticalAlignment = Alignment.CenterVertically) {
@@ -292,7 +292,7 @@ internal fun MenuItem(
     enabled: Boolean = true,
     /** What [modifier] keeps free at the sides, so that all of a menu starts at one line. */
     inset: Dp = 0.dp,
-) = DropdownMenuItem({ ProvideTextStyle(MaterialTheme.typography.bodyLarge, text) }, onClick, modifier,
+) = DropdownMenuItem({ ProvideTextStyle(MaterialTheme.typography.labelLarge, text) }, onClick, modifier,
     leadingIcon = leadingIcon?.let { { Box(Modifier.size(RowIcon), propagateMinConstraints = true) { it() } } }, enabled = enabled,
     contentPadding = PaddingValues(horizontal = 12.dp - inset))
 
