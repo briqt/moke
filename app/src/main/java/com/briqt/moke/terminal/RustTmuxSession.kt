@@ -28,7 +28,11 @@ internal class RustTmuxSession(
     val state = view.asStateFlow()
     /** Follows [state], but changes only with what was found. For what is always on show. */
     val shown = settled.asStateFlow()
+    /** When the list was last read, to tell which of several connections to a host knows best. */
+    @Volatile var readAt = 0L
+        private set
     private fun update(next: TmuxUiState) {
+        if (next.snapshot?.generation != view.value.snapshot?.generation) readAt = System.nanoTime()
         view.value = next
         settled.value = next.settled()
     }
