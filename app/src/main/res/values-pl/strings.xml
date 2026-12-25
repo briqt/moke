@@ -558,6 +558,7 @@
     <string name="device_name_hint">Nazwa tego urządzenia w tailnet. Zostaw puste, aby użyć domyślnej.</string>
     <string name="action_login">Zaloguj</string>
     <string name="action_save_and_login">Zapisz i zaloguj</string>
+    <string name="action_save_and_connect">Zapisz i połącz</string>
     <string name="field_login_method">Metoda logowania</string>
     <string name="login_method_browser">Przeglądarka</string>
     <string name="field_auth_key">Klucz autoryzacji</string>

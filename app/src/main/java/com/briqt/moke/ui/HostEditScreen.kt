@@ -91,7 +91,8 @@ fun HostEditScreen(
     keyState: ListState<KeySummary> = ListState.Ready(keys),
     keyEditor: @Composable (initial: KeySummary?, mode: KeyCreateMode, onClose: (String?) -> Unit) -> Unit = { _, _, _ -> },
     loadDevices: suspend (NetworkSummary) -> List<TailnetDevice> = { emptyList() },
-    onSaved: () -> Unit = {},
+    /** The host as it is stored, and whether to connect to it now. */
+    onSaved: (Host, connect: Boolean) -> Unit = { _, _ -> },
     networkState: ListState<NetworkSummary> = ListState.Ready(networks),
     hostStoreState: ListState<HostSummary> = ListState.Ready(allHosts),
     onRetryNetworks: () -> Unit = {},
@@ -129,6 +130,7 @@ fun HostEditScreen(
     val isTelnet = hostProtocol == HostProtocol.TELNET
     var submitted by remember(base.id) { mutableStateOf(false) }
     var submitting by remember(base.id) { mutableStateOf(false) }
+    var saved by remember(base.id) { mutableStateOf(false) }
     var failure by remember(base.id) { mutableStateOf<StoreFailure?>(null) }
     val scope = rememberCoroutineScope()
     val targets = remember(base.id) { List(8) { EditorTarget() } }
@@ -225,7 +227,7 @@ fun HostEditScreen(
             telnetCharset = telnetCharset, telnetBackspace = telnetBackspace,
         )
     }
-    fun save() {
+    fun save(connect: Boolean) {
         if (submitting) return
         submitted = true
         failure = null
@@ -241,7 +243,7 @@ fun HostEditScreen(
                 val result = onSave(draft)
                 currentCoroutineContext().ensureActive()
                 when (result) {
-                    is StoreResult.Saved -> onSaved()
+                    is StoreResult.Saved -> { saved = true; onSaved(result.value, connect) }
                     is StoreResult.Failed -> { failure = result.reason; targets[7].reveal(false) }
                 }
             } catch (cancelled: CancellationException) {
@@ -277,7 +279,8 @@ fun HostEditScreen(
     val tailnets = loadedNetworks.filter { it.kind == NetworkKind.TAILSCALE }
     EditorScaffold(
         title = stringResource(if (initial == null) R.string.add_host else R.string.host_edit_title),
-        dirty = { rawDraft() != baseline }, submitting = submitting, onLeave = onCancel, onSave = ::save,
+        dirty = { rawDraft() != baseline }, saved = { saved }, submitting = submitting, onLeave = onCancel, onSave = { save(connect = false) },
+        also = SaveAction(stringResource(R.string.action_save_and_connect)) { save(connect = true) },
     ) { padding ->
         CenteredScrollColumn(
             contentPadding = padding,

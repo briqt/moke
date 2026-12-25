@@ -542,6 +542,7 @@
     <string name="device_name_hint">Bu cihazın tailnet içindeki adı. Varsayılan için boş bırakın.</string>
     <string name="action_login">Oturum aç</string>
     <string name="action_save_and_login">Kaydet ve oturum aç</string>
+    <string name="action_save_and_connect">Kaydet ve bağlan</string>
     <string name="field_login_method">Oturum açma yöntemi</string>
     <string name="login_method_browser">Tarayıcı</string>
     <string name="field_auth_key">Kimlik anahtarı</string>

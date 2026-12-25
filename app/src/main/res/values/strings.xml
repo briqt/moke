@@ -609,6 +609,7 @@
     <string name="device_name_hint">This device\'s name in the tailnet. Leave empty to use the default.</string>
     <string name="action_login">Log in</string>
     <string name="action_save_and_login">Save and log in</string>
+    <string name="action_save_and_connect">Save and connect</string>
     <string name="field_login_method">Login method</string>
     <string name="login_method_browser">Browser</string>
     <string name="field_auth_key">Auth key</string>

@@ -542,6 +542,7 @@
     <string name="device_name_hint">Name dieses Geräts im Tailnet. Für den Standard leer lassen.</string>
     <string name="action_login">Anmelden</string>
     <string name="action_save_and_login">Speichern &amp; anmelden</string>
+    <string name="action_save_and_connect">Speichern &amp; verbinden</string>
     <string name="field_login_method">Anmeldemethode</string>
     <string name="login_method_browser">Browser</string>
     <string name="field_auth_key">Auth-Schlüssel</string>

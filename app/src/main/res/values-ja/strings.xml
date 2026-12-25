@@ -534,6 +534,7 @@
     <string name="device_name_hint">tailnet 内でのこの端末の名前です。空欄にするとデフォルトになります。</string>
     <string name="action_login">ログイン</string>
     <string name="action_save_and_login">保存してログイン</string>
+    <string name="action_save_and_connect">保存して接続</string>
     <string name="field_login_method">ログイン方法</string>
     <string name="login_method_browser">ブラウザ</string>
     <string name="field_auth_key">認証キー</string>

@@ -550,6 +550,7 @@
     <string name="device_name_hint">Nom de cet appareil dans le tailnet. Laissez vide pour la valeur par défaut.</string>
     <string name="action_login">Se connecter</string>
     <string name="action_save_and_login">Enregistrer et se connecter</string>
+    <string name="action_save_and_connect">Enregistrer et se connecter</string>
     <string name="field_login_method">Mode de connexion</string>
     <string name="login_method_browser">Navigateur</string>
     <string name="field_auth_key">Clé d’authentification</string>

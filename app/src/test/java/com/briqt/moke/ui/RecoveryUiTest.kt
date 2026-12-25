@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -703,6 +704,26 @@ class RecoveryUiTest {
             val send = all.single { node -> SemanticsActions.OnClick in node.config && nodes(node).any { it.text() == app.getString(R.string.composer_send_enter) } }
             val bottom = (send.positionInRoot.y + send.size.height) / app.resources.displayMetrics.density
             assertTrue("$bottom", bottom in 100f..300f - 44 - 24 - 68)
+        }
+    }
+
+    /** The page is still there for a moment after it was left, and what comes next must not be held up by it. */
+    @Test fun aSavedFormHasNoDraftToAskAbout() {
+        val nav = Navigator()
+        val went = mutableListOf<Boolean>()
+        steps({
+            CompositionLocalProvider(LocalNavigator provides nav) {
+                HostEditScreen(
+                    initial = Host(host = "server", username = "me"), allHosts = emptyList(), onSave = { StoreResult.Saved(it) }, onCancel = {},
+                    onSaved = { _, connect -> nav.ask(kept = { error("asked about a draft") }) { went += connect } },
+                )
+            }
+        }) { rendered ->
+            rendered().first { it.config.getOrNull(SemanticsProperties.EditableText)?.text == "server" }
+                .config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("other"))
+            rendered().tap(R.string.action_save_and_connect)
+            rendered()
+            assertEquals(listOf(true), went)
         }
     }
 

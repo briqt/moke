@@ -193,7 +193,10 @@ internal fun EditPage(app: AppPages, page: Screen) {
                     initial = initial,
                     allHosts = hosts,
                     onSave = { vm.saveHost(it, editing = initial != null, original = initial) },
-                    onSaved = { app.leave(page, page.back) },
+                    onSaved = { host, connect ->
+                        app.leave(page, page.back)
+                        if (connect) app.connector.open(host.summary())
+                    },
                     onCancel = { app.leave(page, page.back) },
                     savedFingerprint = { vm.savedFingerprint(it.summary()) },
                     onClearFingerprint = { host, expected -> vm.clearFingerprint(host.summary(), expected) },

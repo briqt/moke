@@ -550,6 +550,7 @@
     <string name="device_name_hint">Nome deste dispositivo na tailnet. Deixe vazio para usar o padrão.</string>
     <string name="action_login">Entrar</string>
     <string name="action_save_and_login">Salvar e entrar</string>
+    <string name="action_save_and_connect">Salvar e conectar</string>
     <string name="field_login_method">Método de login</string>
     <string name="login_method_browser">Navegador</string>
     <string name="field_auth_key">Chave de autenticação</string>

@@ -534,6 +534,7 @@
     <string name="device_name_hint">Nama perangkat ini di tailnet. Kosongkan untuk memakai default.</string>
     <string name="action_login">Masuk</string>
     <string name="action_save_and_login">Simpan dan masuk</string>
+    <string name="action_save_and_connect">Simpan dan hubungkan</string>
     <string name="field_login_method">Metode login</string>
     <string name="login_method_browser">Browser</string>
     <string name="field_auth_key">Kunci autentikasi</string>

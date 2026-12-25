@@ -558,6 +558,7 @@
     <string name="device_name_hint">Имя этого устройства в tailnet. Оставьте пустым для значения по умолчанию.</string>
     <string name="action_login">Войти</string>
     <string name="action_save_and_login">Сохранить и войти</string>
+    <string name="action_save_and_connect">Сохранить и подключиться</string>
     <string name="field_login_method">Способ входа</string>
     <string name="login_method_browser">Браузер</string>
     <string name="field_auth_key">Ключ авторизации</string>

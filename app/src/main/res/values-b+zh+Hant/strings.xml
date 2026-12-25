@@ -534,6 +534,7 @@
     <string name="device_name_hint">本機在 tailnet 中顯示的名稱，留空則使用預設值。</string>
     <string name="action_login">登入</string>
     <string name="action_save_and_login">儲存並登入</string>
+    <string name="action_save_and_connect">儲存並連線</string>
     <string name="field_login_method">登入方式</string>
     <string name="login_method_browser">瀏覽器</string>
     <string name="field_auth_key">驗證金鑰</string>

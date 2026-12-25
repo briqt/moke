@@ -1,22 +1,6 @@
 package com.briqt.moke.ui
 
-import android.app.Activity
-import android.content.ClipData
-import android.content.Intent
 import android.net.Uri
-import android.os.Looper
-import android.view.inspector.WindowInspector
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
-import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.ui.node.RootForTest
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.state.ToggleableState
-import androidx.compose.ui.text.AnnotatedString
-import androidx.core.view.allViews
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
@@ -24,12 +8,8 @@ import com.briqt.moke.core.uniffi.SshConfigFile
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.KeyEntry
 import com.briqt.moke.data.StoreResult.Saved
-import com.briqt.moke.ui.theme.MokeTheme
-import java.time.Duration
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -38,13 +18,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import org.robolectric.shadows.ShadowActivity
-import org.robolectric.shadows.ShadowChoreographer
 
 /** The whole application, from the form for a new host to the hosts that a configuration left in the list. */
 @RunWith(RobolectricTestRunner::class)
@@ -71,79 +48,15 @@ class SshConfigImportScreenTest {
         app.kernelStores.removeKey("k")
     }
 
-    private class Page(private val activity: ComponentActivity) {
-        private fun nodes(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::nodes)
-        private fun all() = WindowInspector.getGlobalWindowViews().flatMap { it.allViews.filterIsInstance<RootForTest>() }.flatMap {
-            it.measureAndLayoutForTest()
-            it.updateSemanticsForTest()
-            nodes(it.semanticsOwner.unmergedRootSemanticsNode)
-        }
-        private fun SemanticsNode.says() = config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
-            config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
-        private fun find(text: String, has: (SemanticsNode) -> Boolean) = all().lastOrNull { node -> has(node) && nodes(node).any { text in it.says() } }
-        private fun button(text: String) = find(text) { SemanticsActions.OnClick in it.config }
-        private fun fields() = all().filter { SemanticsActions.SetText in it.config }
-        fun shows(text: String) = all().any { text in it.says() }
-        fun open(text: String) = button(text).let { it != null && SemanticsProperties.Disabled !in it.config }
-        fun checked(name: String) = find(name) { SemanticsProperties.ToggleableState in it.config }?.config?.get(SemanticsProperties.ToggleableState) == ToggleableState.On
-
-        suspend fun until(done: () -> Boolean) = withTimeout(20_000) {
-            while (!done()) {
-                Snapshot.sendApplyNotifications()
-                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32))
-                yield()
-            }
-        }
-        suspend fun see(text: String) = try { until { shows(text) } } catch (late: Exception) {
-            throw AssertionError("no $text in " + all().flatMap { it.says() }, late)
-        }
-        suspend fun tap(text: String) {
-            see(text)
-            until { open(text) }
-            assertTrue(checkNotNull(button(text)).config[SemanticsActions.OnClick].action!!.invoke())
-        }
-        /** Answers the file picker, which was opened for several files of any type. */
-        suspend fun choose(vararg files: Uri) {
-            var asked: ShadowActivity.IntentForResult? = null
-            until { asked = asked ?: shadowOf(activity).nextStartedActivityForResult; asked != null }
-            val intent = checkNotNull(asked).intent
-            assertEquals("*/*", intent.type)
-            assertTrue(intent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false))
-            val clip = ClipData.newRawUri(null, files.first())
-            files.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
-            shadowOf(activity).receiveResult(intent, Activity.RESULT_OK, Intent().apply { clipData = clip })
-        }
-        /** Into the field that was opened last. */
-        suspend fun type(text: String) {
-            until { fields().isNotEmpty() }
-            assertTrue(fields().last().config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(text)))
-            until { fields().last().config.getOrNull(SemanticsProperties.EditableText)?.text == text }
-        }
-    }
-
-    private suspend fun Page.paste(content: String) {
+    private suspend fun ShownApplication.paste(content: String) {
         tap(text(R.string.ssh_import_paste))
         type(content)
         tap(text(R.string.ssh_import_read))
         until { !shows(text(R.string.ssh_import_read)) }
     }
 
-    private fun onPage(work: suspend Page.() -> Unit): Unit = runBlocking {
-        ShadowChoreographer.setPaused(true)
-        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
-        val vm = MokeViewModel(app)
-        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        try {
-            activity.get().setContent { MokeTheme { MokeApp(vm) } }
-            Page(activity.get()).work()
-        } finally {
-            activity.pause().stop().destroy()
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32))
-        }
-    }
-
     @Test(timeout = 90_000)
-    fun pastedTextBecomesHosts() = onPage {
+    fun pastedTextBecomesHosts() = onApplication {
         tap(text(R.string.add_host))
         see(text(R.string.host_section_connection))
         type("half filled in")
@@ -201,7 +114,7 @@ class SshConfigImportScreenTest {
     }
 
     @Test(timeout = 90_000)
-    fun hostsThatChangedMeanwhileAreShownBeforeAnythingIsImported() = onPage {
+    fun hostsThatChangedMeanwhileAreShownBeforeAnythingIsImported() = onApplication {
         tap(text(R.string.add_host))
         tap(text(R.string.ssh_import_title))
         paste("Host web\n  HostName 10.0.0.1\n  User me\nHost db\n  User me\n")
@@ -228,7 +141,7 @@ class SshConfigImportScreenTest {
     }
 
     @Test(timeout = 90_000)
-    fun aFileThatIsReferredToCanBeAddedLater() = onPage {
+    fun aFileThatIsReferredToCanBeAddedLater() = onApplication {
         fun plural(id: Int, count: Int, vararg parts: Any) = app.resources.getQuantityString(id, count, *parts)
         tap(text(R.string.add_host))
         tap(text(R.string.ssh_import_title))

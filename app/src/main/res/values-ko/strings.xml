@@ -534,6 +534,7 @@
     <string name="device_name_hint">tailnet에 표시되는 이 기기의 이름입니다. 비워 두면 기본값이 사용됩니다.</string>
     <string name="action_login">로그인</string>
     <string name="action_save_and_login">저장 후 로그인</string>
+    <string name="action_save_and_connect">저장 후 연결</string>
     <string name="field_login_method">로그인 방법</string>
     <string name="login_method_browser">브라우저</string>
     <string name="field_auth_key">인증 키</string>
