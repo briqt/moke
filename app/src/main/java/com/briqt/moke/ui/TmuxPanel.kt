@@ -375,7 +375,7 @@ private fun TmuxSessionRow(
     ) {
         RowGlyph(MokeIcons.DashboardFill)
         Column(
-            Modifier.weight(1f).heightIn(min = 56.dp).padding(vertical = 6.dp, horizontal = 14.dp),
+            Modifier.weight(1f).heightIn(min = RowTwoLines).padding(vertical = 6.dp, horizontal = 14.dp),
             verticalArrangement = Arrangement.Center,
         ) {
             Text(

@@ -173,7 +173,7 @@ internal fun PanelAction(icon: ImageVector, text: String, enabled: Boolean = tru
         onClick = onClick, enabled = enabled, shape = MokeShapes.card, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .09f),
         contentColor = MaterialTheme.colorScheme.onSurface, modifier = Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.5f),
     ) {
-        Row(Modifier.heightIn(min = 48.dp).padding(horizontal = RowPad), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.heightIn(min = RowOneLine).padding(horizontal = RowPad), verticalAlignment = Alignment.CenterVertically) {
             RowGlyph(icon)
             Text(text, Modifier.padding(start = 14.dp), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }

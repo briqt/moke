@@ -163,8 +163,8 @@ internal val RowIcon = 20.dp
 internal val RowsPadding = androidx.compose.foundation.layout.PaddingValues(start = RowSide, end = RowSide, bottom = 24.dp)
 internal val FormPadding = androidx.compose.foundation.layout.PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 24.dp)
 private val RowIconTextGap = 14.dp
-private val RowOneLine = 48.dp
-private val RowTwoLines = 56.dp
+internal val RowOneLine = 56.dp
+internal val RowTwoLines = 64.dp
 
 @Composable
 internal fun SectionHeader(

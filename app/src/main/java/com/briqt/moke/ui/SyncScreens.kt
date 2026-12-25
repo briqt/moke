@@ -776,7 +776,7 @@ private fun CategoryRow(title: String, detail: String, checked: Boolean, enabled
     Row(
         modifier = Modifier.fillMaxWidth().clip(MokeShapes.card)
             .toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = onChange)
-            .heightIn(min = 48.dp).padding(horizontal = RowPad, vertical = 6.dp),
+            .heightIn(min = RowOneLine).padding(horizontal = RowPad, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(RowIcon), contentAlignment = Alignment.Center) {
@@ -908,7 +908,7 @@ private fun RestoreResultView(
                 val phase = live.phase(e.id)
                 Row(
                     modifier = Modifier.fillMaxWidth()
-                        .heightIn(min = 56.dp).padding(start = RowPad, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        .heightIn(min = RowTwoLines).padding(start = RowPad, end = 6.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     RowGlyph(MokeIcons.Hub)

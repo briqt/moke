@@ -159,7 +159,7 @@ fun LicensesScreen(onBack: () -> Unit) {
                                     .fillMaxWidth()
                                     .clip(MokeShapes.card)
                                     .clickable { selected = row }
-                                    .heightIn(min = 48.dp)
+                                    .heightIn(min = RowOneLine)
                                     .padding(horizontal = RowPad, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {

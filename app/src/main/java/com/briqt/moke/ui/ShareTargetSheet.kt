@@ -255,7 +255,7 @@ private fun ShareTargetRow(target: ShareTarget, selected: Boolean, enabled: Bool
     Row(
         Modifier.fillMaxWidth().clip(MokeShapes.card).current(selected)
             .then(action)
-            .heightIn(min = 56.dp).padding(horizontal = RowPad, vertical = 6.dp),
+            .heightIn(min = RowTwoLines).padding(horizontal = RowPad, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RowGlyph(MokeIcons.Terminal)

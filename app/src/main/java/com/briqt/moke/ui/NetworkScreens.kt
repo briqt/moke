@@ -420,7 +420,7 @@ fun NetworkEditScreen(
                     if (controlLocked) {
                         FormSectionHeader(stringResource(R.string.field_control))
                         Row(
-                            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = RowPad, vertical = 6.dp),
+                            Modifier.fillMaxWidth().heightIn(min = RowTwoLines).padding(horizontal = RowPad, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             RowGlyph(MokeIcons.Hub)
@@ -564,7 +564,7 @@ private fun TailnetLoginPanel(
         when (phase) {
             TailnetPhase.CHECKING -> {
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = RowPad, vertical = 6.dp),
+                    Modifier.fillMaxWidth().heightIn(min = RowOneLine).padding(horizontal = RowPad, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     CircularProgressIndicator(modifier = Modifier.size(RowIcon), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -600,7 +600,7 @@ private fun TailnetLoginPanel(
             }
             TailnetPhase.CONNECTING, TailnetPhase.WAITING_APPROVAL -> {
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = RowPad, vertical = 6.dp),
+                    Modifier.fillMaxWidth().heightIn(min = RowOneLine).padding(horizontal = RowPad, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (phase == TailnetPhase.CONNECTING) {
@@ -616,7 +616,7 @@ private fun TailnetLoginPanel(
             }
             TailnetPhase.WAITING_BROWSER -> {
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = RowPad, vertical = 6.dp),
+                    Modifier.fillMaxWidth().heightIn(min = RowOneLine).padding(horizontal = RowPad, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     RowGlyph(MokeIcons.Hub, tailnetPhaseColor(phase))
@@ -631,7 +631,7 @@ private fun TailnetLoginPanel(
                 FormSectionHeader(stringResource(R.string.action_login))
                 val detail = status?.let { listOf(it.loginName, it.tailnet).filter { s -> s.isNotBlank() }.distinct().joinToString(" · ") }.orEmpty()
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = if (detail.isNotEmpty()) 56.dp else 48.dp).padding(horizontal = RowPad, vertical = 6.dp),
+                    Modifier.fillMaxWidth().heightIn(min = if (detail.isNotEmpty()) RowTwoLines else RowOneLine).padding(horizontal = RowPad, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     RowGlyph(MokeIcons.Check, tailnetPhaseColor(phase))
@@ -644,7 +644,7 @@ private fun TailnetLoginPanel(
                 }
                 if (status != null && status.ips.isNotEmpty()) {
                     Row(
-                        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = RowPad, vertical = 6.dp),
+                        Modifier.fillMaxWidth().heightIn(min = RowOneLine).padding(horizontal = RowPad, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         RowGlyph(MokeIcons.Hub)
@@ -662,7 +662,7 @@ private fun TailnetLoginPanel(
                 Row(
                     Modifier.fillMaxWidth().clip(MokeShapes.card)
                         .clickable(enabled, role = Role.Button, onClick = onLogout)
-                        .heightIn(min = 48.dp).padding(horizontal = RowPad),
+                        .heightIn(min = RowOneLine).padding(horizontal = RowPad),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     RowGlyph(MokeIcons.Close, logoutColor)

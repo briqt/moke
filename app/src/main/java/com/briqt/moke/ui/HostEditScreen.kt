@@ -597,7 +597,7 @@ private fun AddItem(text: Int, enabled: Boolean = true, onClick: () -> Unit) = M
 private fun ExpandRow(text: String, open: Boolean, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clip(MokeShapes.card).clickable(role = Role.Button, onClick = onClick)
-            .semantics { if (open) collapse { onClick(); true } else expand { onClick(); true } }.heightIn(min = 48.dp).padding(horizontal = RowPad),
+            .semantics { if (open) collapse { onClick(); true } else expand { onClick(); true } }.heightIn(min = RowOneLine).padding(horizontal = RowPad),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))

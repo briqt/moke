@@ -780,7 +780,7 @@ private fun KeyMetadataSummary(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 56.dp)
+                    .heightIn(min = RowTwoLines)
                     .padding(horizontal = RowPad, vertical = 6.dp),
                 verticalArrangement = Arrangement.Center,
             ) {
@@ -802,7 +802,7 @@ private fun KeyMetadataSummary(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 56.dp)
+                    .heightIn(min = RowTwoLines)
                     .padding(start = RowPad, end = 2.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

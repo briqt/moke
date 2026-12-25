@@ -318,7 +318,7 @@ internal fun FormNote(text: String, error: Boolean = false) = InfoNote(text, Mod
 internal fun RemoveRow(text: String, enabled: Boolean, onClick: () -> Unit) {
     val color = MaterialTheme.colorScheme.error.copy(alpha = if (enabled) 1f else 0.38f)
     Row(
-        Modifier.padding(top = 12.dp).fillMaxWidth().clip(MokeShapes.card).clickable(enabled, role = Role.Button, onClick = onClick).heightIn(min = 48.dp).padding(horizontal = RowPad),
+        Modifier.padding(top = 12.dp).fillMaxWidth().clip(MokeShapes.card).clickable(enabled, role = Role.Button, onClick = onClick).heightIn(min = RowOneLine).padding(horizontal = RowPad),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RowGlyph(MokeIcons.Delete, color)

@@ -151,7 +151,7 @@ private fun ForwardRow(
 ) {
     val active = entry.state == PortForwards.State.ACTIVE
     val address = entry.target.address
-    Row(Modifier.fillMaxWidth().segment().heightIn(min = 56.dp).padding(start = RowPad), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().segment().heightIn(min = RowTwoLines).padding(start = RowPad), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(RowIcon), contentAlignment = Alignment.Center) {
             if (active) StateDot(true) else Icon(MokeIcons.Error, contentDescription = null, Modifier.size(RowIcon), tint = MaterialTheme.colorScheme.error)
         }

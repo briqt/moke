@@ -793,7 +793,7 @@ internal fun SessionSwitcher(app: AppPages, onDismiss: () -> Unit) {
             }
         }
         // As high as its rows, which a list that can be reordered does not tell by itself.
-        Box(Modifier.fillMaxWidth().height((sessions.size * 56 + 72 + if (groupBy == GroupBy.NONE) 0 else sessions.size.coerceAtMost(4) * 40).dp.coerceAtMost(tallest))) {
+        Box(Modifier.fillMaxWidth().height((RowTwoLines * sessions.size + (72 + if (groupBy == GroupBy.NONE) 0 else sessions.size.coerceAtMost(4) * 40).dp).coerceAtMost(tallest))) {
             SessionsContent(
                 PaddingValues(), sessions, groupBy, sortBy, { vm.setSessionSortBy(it) }, groupOrder, collapsed,
                 { vm.toggleSessionGroupCollapsed(it) }, { vm.setSessionGroupOrder(it) },
