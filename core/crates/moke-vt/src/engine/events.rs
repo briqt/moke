@@ -5,7 +5,7 @@ use super::{
     input::{format_id, mouse},
     *,
 };
-use crate::{Change, Effect, Event, Palette, Point, Size};
+use crate::{Change, Effect, Event, Palette, Point, Size, status::ProgramSignal};
 
 pub enum Mutation {
     Feed {
@@ -112,11 +112,13 @@ pub struct EngineUpdate {
     /// none. That of a killed program stands: nothing that a shell sets is
     /// unlike what a program may set again while it runs.
     pub focus_request: u64,
+    pub programs: Vec<ProgramSignal>,
 }
 
 #[derive(Debug)]
 pub(crate) enum Signal {
     Host(Effect),
+    Program(ProgramSignal),
     Directory {
         uri: String,
         point: Point,
@@ -152,6 +154,8 @@ pub(crate) struct Lifecycle {
     pub(crate) bound: bool,
     /// How often focus reports were asked for.
     pub(crate) focus_requests: u64,
+    /// What `ProgramSignal::Holds` said last.
+    pub(crate) holds: bool,
 }
 
 impl Terminal {
@@ -256,6 +260,7 @@ impl Terminal {
             } else {
                 0
             },
+            programs: change.programs,
         })
     }
     fn mutate(&mut self, mutation: Mutation) -> Result<Change> {
@@ -329,6 +334,7 @@ impl Terminal {
             version: self.version,
             events: vec![],
             stream: vec![],
+            programs: vec![],
             anchor: None,
         })
     }
@@ -337,6 +343,7 @@ impl Terminal {
         use EngineEffect as E;
         self.version += 1;
         let mut stream = Vec::new();
+        let mut programs = Vec::new();
         let mut events = Vec::new();
         let formal = self.life.formal;
         let mut sequence = self.sequence;
@@ -354,6 +361,10 @@ impl Terminal {
             let legacy = match signal {
                 Signal::Failed => return Err(Error::Native),
                 Signal::Host(host) => host,
+                Signal::Program(signal) => {
+                    programs.push(signal);
+                    continue;
+                }
                 Signal::Directory {
                     uri,
                     point,
@@ -411,6 +422,14 @@ impl Terminal {
                     let reset = matches!(op, 3 | 7 | 8);
                     if reset || changed & 128 != 0 {
                         self.life.screen_epoch += 1;
+                    }
+                    let holds = state & (4 | 128) != 0 || mouse(state) != 0;
+                    if holds != self.life.holds {
+                        self.life.holds = holds;
+                        programs.push(ProgramSignal::Holds(holds));
+                    }
+                    if matches!(op, 7 | 8) {
+                        programs.push(ProgramSignal::Reset);
                     }
                     if !reset && changed & 32 != 0 {
                         self.frames.palette_version += 1
@@ -501,6 +520,7 @@ impl Terminal {
             version: self.version,
             events,
             stream,
+            programs,
             anchor,
         })
     }

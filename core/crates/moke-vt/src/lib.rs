@@ -11,6 +11,7 @@ pub use osc::MAX_CLIPBOARD;
 mod packed;
 pub mod replica;
 mod reply;
+pub mod status;
 mod text;
 use engine::{Lifecycle, Signal};
 use native::Native;
@@ -85,6 +86,7 @@ pub struct Change {
     pub version: u64,
     pub events: Vec<Event>,
     stream: Vec<engine::EngineEvent>,
+    programs: Vec<status::ProgramSignal>,
     pub anchor: Option<Point>,
 }
 
