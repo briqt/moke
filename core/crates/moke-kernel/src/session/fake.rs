@@ -2773,3 +2773,271 @@ async fn a_session_that_cannot_predict_only_stops_predicting() {
     })
     .await;
 }
+
+/// What the program heard of the user by now. Nothing else was written but sizes.
+async fn heard_of_focus(fake: &Fake) -> Vec<&'static str> {
+    // Everything that is due is on its way.
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    let name = |w: &Write| match w {
+        Write::Data(bytes, Source::Focus) if bytes == b"\x1b[O" => Some("left"),
+        Write::Data(bytes, Source::Focus) if bytes == b"\x1b[I" => Some("back"),
+        Write::Resize { .. } => None,
+        other => panic!("{other:?}"),
+    };
+    fake.writes().iter().filter_map(name).collect()
+}
+async fn look(session: &Session, visible: bool) {
+    let seen = session.turn(move |d| {
+        let epoch = d.context.epoch + 1;
+        d.context(Context { visible, epoch, ..d.context }, 0)
+    });
+    seen.await.unwrap().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_program_that_asked_hears_that_the_user_left_and_came_back() {
+    const ON: &[u8] = b"\x1b[?2004h\x1b[?1004h";
+    const OFF: &[u8] = b"\x1b[?2004l\x1b[?1004l";
+    enum Step {
+        Look(bool),
+        Feed(&'static [u8]),
+    }
+    use Step::*;
+    bounded(async {
+        let port = port();
+        let fake = Fake::new();
+        let session = open(&port, op(1), fake.connector()).await;
+        until(&port, op(1), ready(op(1))).await;
+        let mut reads = 0;
+        let mut expected = Vec::new();
+        for (step, wait, told) in [
+            // A shell hears nothing.
+            (Look(true), 5000, ""),
+            (Look(false), 5000, ""),
+            (Look(true), 5000, ""),
+            // The program takes the user to be there.
+            (Feed(ON), 5000, ""),
+            (Look(false), 998, ""),
+            (Look(true), 1, ""),
+            (Look(false), 998, ""),
+            (Look(true), 1, ""),
+            (Look(false), 998, ""),
+            (Feed(b"output"), 1, "left"),
+            (Look(false), 500_000, ""),
+            // It sets its modes again, which comes in two parts.
+            (Feed(b"\x1b[?2004h"), 10, ""),
+            (Feed(b"\x1b[?1004h"), 5000, ""),
+            (Look(true), 0, "back"),
+            (Look(true), 5000, ""),
+            // Gone before it is said, and another one starts meanwhile.
+            (Look(false), 500, ""),
+            (Feed(OFF), 5000, ""),
+            (Feed(b"$ "), 5000, ""),
+            (Feed(ON), 0, "left"),
+            (Feed(OFF), 0, ""),
+            (Feed(ON), 0, "left"),
+            // Nothing to take back after a reset.
+            (Feed(b"\x1bc"), 0, ""),
+            (Look(true), 5000, ""),
+        ] {
+            match step {
+                Look(visible) => look(&session, visible).await,
+                Feed(bytes) => {
+                    reads += 1;
+                    fake.output(bytes);
+                    fake.consumed(reads).await;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            expected.extend((!told.is_empty()).then_some(told));
+            assert_eq!(heard_of_focus(&fake).await, expected);
+        }
+        fake.end(None);
+        until(&port, op(1), terminal(op(1))).await;
+        look(&session, false).await;
+        tokio::time::sleep(Duration::from_secs(9)).await;
+        assert_eq!(heard_of_focus(&fake).await, expected);
+        finish(&port, op(1), &session).await;
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_report_of_focus_waits_for_all_else_and_ends_no_guess() {
+    let focus = || Write::Data(b"\x1b[O".to_vec(), Source::Focus);
+    bounded(async {
+        let port = port();
+        let fake = Fake::new();
+        let session = open(&port, op(1), fake.connector()).await;
+        until(&port, op(1), ready(op(1))).await;
+        fake.wait_writes(1).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let start = tokio::time::Instant::now();
+        resize(&session, 81).await;
+        fake.wait_writes(2).await;
+        resize(&session, 82).await;
+        fake.output(b"\x1b[?1004h");
+        fake.consumed(1).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        resize(&session, 83).await;
+        let writes = fake.wait_writes(4).await;
+        assert_eq!(writes[1..], [size(81, false), size(83, false), focus()]);
+        assert_eq!(start.elapsed(), Duration::from_millis(100));
+
+        // The program ends while a size is on its way. Another asks then.
+        fake.output(b"\x1b[?1004l");
+        fake.hold(true);
+        resize(&session, 84).await;
+        fake.wait_writes(5).await;
+        fake.output(b"\x1b[?1004h");
+        fake.consumed(3).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        fake.output(b"\x1b[?1004l$ ");
+        fake.consumed(4).await;
+        fake.hold(false);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(fake.writes()[4..], [size(84, false)]);
+        fake.end(None);
+        until(&port, op(1), terminal(op(1))).await;
+        finish(&port, op(1), &session).await;
+
+        let (fake, session, mut peer) = proven(&port, 2, 90).await;
+        let online = session.turn(|d| {
+            let status = crate::udp::MoshStatus::Online;
+            d.hear(d.mosh.map(|health| crate::udp::MoshHealth { status, ..health }));
+        });
+        online.await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        type_key(&fake, &session, 'c').await;
+        assert!(shows(&session, "abc").await);
+        let asks = b"b\x1b[?1004h";
+        assert!(peer.draw((&fake, &session), asks, Some((Some(2), 90))).await);
+        let writes = fake.wait_writes(5).await;
+        assert_eq!(writes[4], focus());
+        assert!(shows(&session, "abc").await);
+        // It counts as taken like all else, so guessing goes on.
+        type_key(&fake, &session, 'd').await;
+        assert!(shows(&session, "abcd").await);
+        fake.end(None);
+        until(&port, op(2), terminal(op(2))).await;
+        finish(&port, op(2), &session).await;
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_peer_out_of_touch_says_what_is_new_before_it_hears_of_focus() {
+    use crate::udp::{
+        MoshSendFailure::NoNetwork,
+        MoshStatus::{NoContact, Online},
+    };
+    bounded(async {
+        for ended in [false, true] {
+            let port = port();
+            let fake = Fake::new();
+            let (control, health) = crate::udp::test_health();
+            assert!(fake.presentation.set(control).is_ok());
+            let session = open(&port, op(1), fake.connector()).await;
+            until(&port, op(1), ready(op(1))).await;
+            let status = |status| health.send_modify(|h| h.status = status);
+            status(Online);
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            fake.output(b"\x1b[?1004h");
+            assert_eq!(heard_of_focus(&fake).await, ["left"]);
+            status(NoContact);
+            assert_eq!(heard_of_focus(&fake).await, ["left"]);
+            look(&session, true).await;
+            tokio::time::sleep(Duration::from_secs(500)).await;
+            assert_eq!(heard_of_focus(&fake).await, ["left"]);
+            status(Online);
+            assert_eq!(heard_of_focus(&fake).await, ["left"]);
+            if ended {
+                fake.output(b"\x1b[?1004l$ ");
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let heard = if ended { vec!["left"] } else { vec!["left", "back"] };
+            assert_eq!(heard_of_focus(&fake).await, heard);
+            fake.end(None);
+            until(&port, op(1), terminal(op(1))).await;
+            finish(&port, op(1), &session).await;
+        }
+        // The device knows that it has no network long before the peer is out
+        // of touch. Only what is still so in the end is told then.
+        for returns in [true, false] {
+            let port = port();
+            let fake = Fake::new();
+            let (control, health) = crate::udp::test_health();
+            assert!(fake.presentation.set(control).is_ok());
+            let session = open(&port, op(1), fake.connector()).await;
+            until(&port, op(1), ready(op(1))).await;
+            health.send_modify(|h| h.status = Online);
+            look(&session, true).await;
+            fake.output(b"\x1b[?1004h");
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            health.send_modify(|h| h.send_failure = Some(NoNetwork));
+            assert_eq!(heard_of_focus(&fake).await, [""; 0]);
+            look(&session, false).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            look(&session, returns).await;
+            assert_eq!(heard_of_focus(&fake).await, [""; 0]);
+            health.send_modify(|h| h.status = NoContact);
+            tokio::time::sleep(Duration::from_secs(500)).await;
+            health.send_modify(|h| (h.status, h.send_failure) = (Online, None));
+            assert_eq!(heard_of_focus(&fake).await, [""; 0]);
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let heard = if returns { vec![] } else { vec!["left"] };
+            assert_eq!(heard_of_focus(&fake).await, heard);
+            fake.end(None);
+            until(&port, op(1), terminal(op(1))).await;
+            finish(&port, op(1), &session).await;
+        }
+    })
+    .await;
+}
+
+/// Looks at the clock may lie apart, as on a device that has just woken up.
+struct Leaps {
+    start: tokio::time::Instant,
+    /// The looks that come before a second is gone.
+    before: AtomicUsize,
+}
+impl crate::clock::Clock for Leaps {
+    fn sample(&self) -> crate::clock::Sample {
+        let looks = |n: usize| (n < usize::MAX).then(|| n.saturating_sub(1));
+        let before = self.before.try_update(Ordering::AcqRel, Ordering::Acquire, looks);
+        let gone = if before == Ok(0) { 1 } else { 0 };
+        let elapsed = self.start.elapsed() + Duration::from_secs(gone);
+        crate::clock::Sample {
+            elapsed,
+            runnable: elapsed,
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_user_leaves_between_any_two_looks_at_the_clock() {
+    bounded(async {
+        for before in 0..40 {
+            let clock = Arc::new(Leaps {
+                start: tokio::time::Instant::now(),
+                before: AtomicUsize::new(usize::MAX),
+            });
+            let port = Port::start(&tokio::runtime::Handle::current(), 1, clock.clone());
+            let fake = Fake::new();
+            let session = open(&port, op(1), fake.connector()).await;
+            until(&port, op(1), ready(op(1))).await;
+            look(&session, true).await;
+            fake.output(b"\x1b[?1004h");
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            look(&session, false).await;
+            clock.before.store(before, Ordering::Release);
+            fake.output(b"x");
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            assert_eq!(heard_of_focus(&fake).await, ["left"], "{before}");
+            fake.end(None);
+            until(&port, op(1), terminal(op(1))).await;
+            finish(&port, op(1), &session).await;
+        }
+    })
+    .await;
+}

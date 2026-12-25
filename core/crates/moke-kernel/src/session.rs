@@ -744,7 +744,7 @@ async fn serve(
     }
     d.presentation = live.link.presentation();
     let mut health = d.presentation.as_ref().map(crate::udp::Control::health);
-    d.mosh = health.as_mut().map(|rx| *rx.borrow_and_update());
+    d.hear(health.as_mut().map(|rx| *rx.borrow_and_update()));
     if d.presentation.is_some() {
         d.predictor = Some(Default::default());
         d.enter_drawn_mode()?;
@@ -817,10 +817,12 @@ async fn serve(
             d.queue.discard_stale_attachments(d.context);
         }
         let defer = writable && d.queue.can_defer_resize() && d.now() < next_resize;
-        if writable
-            && !defer
-            && let Some(item) = d.queue.take(d.context)
-        {
+        // Reports of focus come last, once all else is written: what was read
+        // meanwhile may say that nobody asks any more.
+        let next = (writable && !defer)
+            .then(|| d.queue.take(d.context).or_else(|| d.report_focus()))
+            .flatten();
+        if let Some(item) = next {
             if let Write::Resize { forced, .. } = item {
                 let now = d.now();
                 d.terminal().told(now < told + ANSWERS);
@@ -884,6 +886,8 @@ async fn serve(
             .into_iter()
             .chain(defer.then_some(next_resize))
             .chain(d.prediction_due())
+            // Unless it waits for the link or for a size, which end by themselves.
+            .chain(d.focus.deadline().filter(|_| !broken && !defer && writing.is_none()))
             .min()
             .map(|v| v.saturating_sub(d.now()));
         let read = reading.get_or_insert_with(|| live.link.clone().read());
@@ -893,10 +897,8 @@ async fn serve(
             result = async { health.as_mut().unwrap().changed().await }, if health.is_some() => {
                 if result.is_err() {
                     health = None;
-                    d.mosh = None;
-                } else {
-                    d.mosh = health.as_mut().map(|rx| *rx.borrow_and_update());
                 }
+                d.hear(health.as_mut().map(|rx| *rx.borrow_and_update()));
                 d.dirty();
             }
             Some(job)=inbox.rx.recv()=>perform(d,job)?,

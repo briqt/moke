@@ -70,6 +70,9 @@ pub enum Source {
     Submit,
     Login,
     Reply,
+    /// The user left or came back, for a program that wants to hear of it. It
+    /// is never queued, as the program may be gone when its turn comes.
+    Focus,
     Scroll(u64, i64),
     Attachment(Context),
 }
@@ -243,6 +246,74 @@ fn settle(items: &mut VecDeque<Write>, item: Write) {
         return;
     }
     items.push_back(item);
+}
+
+/// Shorter than this nobody has left: a view may be made anew, or the user
+/// only looks at another session.
+const LEAVES: Duration = Duration::from_secs(1);
+
+/// Tells a program that the user left and came back. It takes the user to be
+/// there until it hears otherwise.
+#[derive(Default)]
+pub struct Focus {
+    /// The program that asks, as `EngineUpdate::focus_request` numbers it.
+    request: u64,
+    /// The one that was told last that the user left, or 0. It may ask again
+    /// under the same number after it seemed to be gone.
+    told: u64,
+    /// Since when nobody looks at the terminal.
+    left: Option<Duration>,
+    /// Since when the peer is in touch again. None while it is not: whatever
+    /// asked may be gone by the time it is.
+    reached: Option<Duration>,
+}
+impl Focus {
+    /// Nobody looks yet, and the peer is in touch.
+    pub fn new(now: Duration) -> Self {
+        Self {
+            left: Some(now),
+            reached: Some(Duration::ZERO),
+            ..Self::default()
+        }
+    }
+    pub fn asked(&mut self, request: u64) {
+        self.request = request;
+    }
+    pub fn seen(&mut self, seen: bool, now: Duration) {
+        since(&mut self.left, !seen, now);
+    }
+    pub fn reached(&mut self, reached: bool, now: Duration) {
+        since(&mut self.reached, reached, now);
+    }
+    /// When there is something to tell.
+    pub fn deadline(&self) -> Option<Duration> {
+        if self.request == 0 {
+            return None;
+        }
+        let due = match (self.left, self.told == self.request) {
+            (Some(left), false) => left + LEAVES,
+            (None, true) => Duration::ZERO,
+            _ => return None,
+        };
+        // What the peer has to say comes first, as the program may have ended.
+        Some(due.max(self.reached? + LEAVES))
+    }
+    /// What to tell by now. It counts as told, so it has to go out at once.
+    pub fn due(&mut self, now: Duration) -> Option<&'static [u8]> {
+        if now < self.deadline()? {
+            return None;
+        }
+        let back = self.told == self.request;
+        self.told = if back { 0 } else { self.request };
+        Some(if back { b"\x1b[I" } else { b"\x1b[O" })
+    }
+}
+fn since(at: &mut Option<Duration>, holds: bool, now: Duration) {
+    if holds {
+        at.get_or_insert(now);
+    } else {
+        *at = None;
+    }
 }
 
 #[derive(Default)]

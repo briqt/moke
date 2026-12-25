@@ -169,6 +169,7 @@ pub struct Display {
     pub(super) established: bool,
     pub(super) presentation: Option<crate::udp::Control>,
     pub(super) mosh: Option<crate::udp::MoshHealth>,
+    pub(super) focus: Focus,
     /// None shows only what the peer sent, for the rest of the session.
     pub(super) predictor: Option<Predictor>,
     /// The bytes of all input that left the queue for the link.
@@ -236,6 +237,7 @@ impl Display {
         let mut terminal = Terminal::new(spec.size, 2000.max(spec.size.rows as usize))?;
         let update =
             terminal.apply_mutation(spec.id.clone(), Mutation::CursorStyle(spec.cursor))?;
+        let now = port.clock.sample().elapsed;
         let mut d = Self {
             approval_cancelled: false,
             insert: None,
@@ -245,6 +247,7 @@ impl Display {
             established: false,
             presentation: None,
             mosh: None,
+            focus: Focus::new(now),
             predictor: None,
             handed: 0,
             #[cfg(test)]
@@ -374,6 +377,7 @@ impl Display {
         }
         self.queue
             .invalidate_scroll(self.token, update.input_generation);
+        self.focus.asked(update.focus_request);
         self.update = update;
         self.dirty();
         Ok(())
@@ -384,6 +388,18 @@ impl Display {
             visible: self.context.visible,
             visibility_epoch: self.context.epoch,
         })
+    }
+    pub(super) fn report_focus(&mut self) -> Option<Write> {
+        let report = self.focus.due(self.now())?;
+        Some(Write::Data(report.to_vec(), Source::Focus))
+    }
+    pub(super) fn hear(&mut self, health: Option<crate::udp::MoshHealth>) {
+        if let Some(health) = health {
+            let online = health.status == crate::udp::MoshStatus::Online;
+            let reached = online && health.send_failure.is_none();
+            self.focus.reached(reached, self.now());
+        }
+        self.mosh = health;
     }
     fn layout(&self) -> moke_vt::replica::Layout {
         moke_vt::replica::Layout {
@@ -483,6 +499,7 @@ impl Display {
                     p.pasted(bytes, end, now, screen);
                 });
             }
+            Source::Focus => {}
             Source::Submit
             | Source::Login
             | Source::Reply
@@ -601,6 +618,7 @@ impl Display {
             let _ = receipt.send(InputResult::Stale);
         }
         self.context = context;
+        self.focus.seen(context.visible, self.now());
         if visibility {
             self.publish_view();
         }
