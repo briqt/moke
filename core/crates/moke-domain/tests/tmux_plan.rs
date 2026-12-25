@@ -81,7 +81,6 @@ fn command_bytes_match_reference() {
         case("detach", detach(&t));
         case("kill", kill(&t));
         case("scroll", scroll_setup(&t, &client));
-        case("pane", pane_cwd(&t, &client));
         case("open", open(&t, false, Some("bad term"), false));
         case("take", open(&t, true, Some("custom"), true));
         case(
@@ -128,16 +127,10 @@ fn reject_invalid_inputs_before_execution() {
         created: 66,
         tty: "/dev/pts/8".into(),
     };
-    let bad_tty = TmuxWireClientId {
-        tty: "/dev/pts/8;bad".into(),
-        ..client.clone()
-    };
     let bad_pid = TmuxWireClientId {
         pid: 0,
         ..client.clone()
     };
-    assert!(pane_cwd(&t, &bad_tty).is_none());
-    assert!(pane_cwd(&t, &bad_pid).is_none());
     assert!(scroll_setup(&t, &bad_pid).is_none());
 
     let weak_servers: &[fn(&mut TmuxWireServer)] = &[
@@ -160,7 +153,6 @@ fn reject_invalid_inputs_before_execution() {
         );
         assert!(open(&bad, false, None, false).is_none(), "{bad:?}");
         assert!(scroll_setup(&bad, &client).is_none(), "{bad:?}");
-        assert!(pane_cwd(&bad, &client).is_none(), "{bad:?}");
     }
     let bad_id = TmuxSessionRef {
         id: "$4;other".into(),

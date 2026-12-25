@@ -595,23 +595,6 @@ pub fn tmux_parse_operation(output: &str) -> Option<TmuxWireOperation> {
     })
 }
 
-/// The attached client's active pane directory, or `None`.
-pub fn tmux_parse_pane_cwd(output: &str) -> Option<String> {
-    let rows = frame(output, "CWD_BEGIN", "CWD_END|0")?;
-    let mut path: Option<String> = None;
-    for row in &rows {
-        if row == "SKIP" {
-            continue;
-        }
-        let value = row.strip_prefix("PATH|")?;
-        if path.is_some() || !text(value) || !value.starts_with('/') {
-            return None;
-        }
-        path = Some(value.to_owned());
-    }
-    path
-}
-
 /// The witnessed non-tmux shell's directory, only when the owner proof matches.
 pub fn tmux_parse_shell_cwd(
     output: &str,

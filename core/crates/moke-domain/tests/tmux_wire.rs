@@ -185,32 +185,3 @@ fn operations_and_directories() {
     assert!(tmux_parse_shell_cwd(&shell, NONCE, Some(&other)).is_none());
     assert!(tmux_parse_shell_cwd(&shell, &NONCE.replace('0', "1"), None).is_none());
 }
-
-#[test]
-fn pane_path_requires_one_complete_unambiguous_frame() {
-    let cwd = |rows: &[&str]| wrap("CWD_BEGIN", rows, "CWD_END|0");
-    let path = "/home/中文 | it's #work/ folder";
-    let row = format!("PATH|{path}");
-    let good = cwd(&["SKIP", &row, "SKIP"]);
-    assert_eq!(tmux_parse_pane_cwd(&good).as_deref(), Some(path));
-    for bad in [
-        String::new(),
-        "just a path\n".into(),
-        cwd(&["SKIP"]),
-        cwd(&["UNAVAILABLE"]),
-        cwd(&["INVALID"]),
-        cwd(&["PATH|"]),
-        cwd(&["PATH|relative/path"]),
-        cwd(&[&row, &row]),
-        cwd(&["PATH|/bad\tpath"]),
-        cwd(&["PATH|/bad\x1bpath"]),
-        cwd(&["PATH|/bad\npath"]),
-        cwd(&[&row, "STRANGER|x"]),
-        good.repeat(2),
-        good.trim_end().into(),
-        good.split_once("CWD_END").unwrap().0.into(),
-        good.replace("CWD_END|0", "CWD_END|1"),
-    ] {
-        assert!(tmux_parse_pane_cwd(&bad).is_none(), "{bad:?}");
-    }
-}

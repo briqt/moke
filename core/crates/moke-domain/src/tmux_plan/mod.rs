@@ -7,8 +7,8 @@
 mod observe;
 mod scroll;
 
-use crate::tmux_wire::{name, session_id, term, text, tty};
-use crate::{TmuxSessionRef, TmuxWireClientId, TmuxWireServer, tmux_strong_server};
+use crate::tmux_wire::{name, session_id, term, text};
+use crate::{TmuxSessionRef, TmuxWireServer, tmux_strong_server};
 pub use observe::{capability, guard_peer, launch, observe, shell_cwd};
 pub use scroll::scroll_setup;
 
@@ -248,42 +248,4 @@ pub fn restore(
         ],
     );
     Some(shell(&format!("{CORE}\n{FALLBACK}{body}"), &[value]))
-}
-
-pub fn pane_cwd(t: &TmuxSessionRef, client: &TmuxWireClientId) -> Option<String> {
-    if client.pid <= 1 || client.created <= 0 || !tty(&client.tty) {
-        return None;
-    }
-    let frozen = frozen(t)?;
-    let id = quote(&t.id);
-    let guard = condition(t);
-    let matches = render(
-        "#{&&:@@guard@@,#{&&:#{==:#{client_pid},@@pid@@},#{&&:#{==:#{client_created},@@birth@@},#{==:#{client_tty},@@tty@@}}}}",
-        &[
-            ("guard", &guard),
-            ("pid", &client.pid.to_string()),
-            ("birth", &client.created.to_string()),
-            ("tty", &client.tty),
-        ],
-    );
-    let path = "#{?#{m/r:[[:cntrl:]],#{pane_current_path}},__MOKE_TMUX_V1__|INVALID,#{?#{m/r:^/,#{pane_current_path}},__MOKE_TMUX_V1__|PATH|#{pane_current_path},__MOKE_TMUX_V1__|INVALID}}";
-    let read = quote(&format!(
-        "list-clients -F {}",
-        quote(&format!("#{{?{matches},{path},__MOKE_TMUX_V1__|SKIP}}"))
-    ));
-    let guard = quote(&guard);
-    let reject = quote("display-message -p '__MOKE_TMUX_V1__|UNAVAILABLE'");
-    let unavailable = r#"printf '__MOKE_TMUX_V1__|CWD_BEGIN\n__MOKE_TMUX_V1__|UNAVAILABLE\n__MOKE_TMUX_V1__|CWD_END|0\n'; exit 0"#;
-    Some(shell(
-        &format!(
-            r#"{CORE}
-{frozen}unset TMUX TMUX_PANE
-moke_verify || {{ {unavailable}; }}
-moke_out=$(tmux -N -u -S "$moke_socket" if-shell -F -t {id} {guard} {read} {reject} 2>/dev/null)
-moke_rc=$?
-[ "$moke_rc" -eq 0 ] && moke_verify || {{ {unavailable}; }}
-printf '__MOKE_TMUX_V1__|CWD_BEGIN\n%s\n__MOKE_TMUX_V1__|CWD_END|0\n' "$moke_out""#
-        ),
-        &[],
-    ))
 }
