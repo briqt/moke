@@ -627,6 +627,8 @@ func TestProxyEndToEndAndAuthFailureCode(t *testing.T) {
 	if e == nil || e.Code != codes.ProxyAuth || strings.Contains(e.Detail, "hunter22") {
 		t.Fatalf("recorded %+v", e)
 	}
+	// The dial answers first and gives its lease back right after.
+	waitUntil(t, func() bool { return tb.leaseCount("web") == 0 })
 	if _, err := tb.openUDPRelay(`{"id":"r1","networkID":"web","targetHost":"203.0.113.5"}`); codeOf(t, err) != codes.ProxyNoUDP {
 		t.Fatal("UDP through an HTTP proxy accepted")
 	}
