@@ -18,14 +18,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 const SAVED: &str = "saved secret";
 /// Prompts the saved password answers.
-const LOGIN: [&str; 7] = [
+const LOGIN: [&str; 5] = [
     "Password: ",
     "password:",
     "u@host's password: ",
     "Enter login password for u:\t",
     "Welcome\nPassword:",
-    "New password: ",
-    "Enter one-time password for u:",
 ];
 /// Prompts for the user, who only presses Enter here.
 const OTHER: [&str; 7] = [
@@ -220,6 +218,8 @@ struct Script {
     key: Verdict,
     password: Verdict,
     rounds: Vec<Vec<Prompt>>,
+    /// What it says besides, for the first of the rounds.
+    told: &'static [&'static str],
     /// How often a round is asked once more after a wrong answer.
     again: usize,
     end: Verdict,
@@ -254,7 +254,7 @@ impl Server {
         let prompts = round.iter().map(|p| (Cow::Borrowed(p.text), p.echo));
         server::Auth::Partial {
             name: "Sign in".into(),
-            instructions: "Two steps".into(),
+            instructions: self.script.told.get(self.round).map_or("Two steps", |t| t).into(),
             prompts: Cow::Owned(prompts.collect()),
         }
     }
@@ -519,6 +519,7 @@ impl Random {
             key: REFUSED,
             password,
             rounds: rounds.collect(),
+            told: &[],
             again: self.of(&[0, 0, 1, 3, 40]),
             end: self.of(&[Verdict::Accept, Verdict::Accept, Verdict::Accept, REFUSED]),
             slow: Duration::ZERO,
@@ -581,6 +582,7 @@ fn script(rounds: Vec<Vec<Prompt>>) -> Script {
         key: ACCEPTED_FIRST,
         password: NOT_TAKEN,
         rounds,
+        told: &[],
         again: 0,
         end: Verdict::Accept,
         slow: Duration::ZERO,
@@ -663,6 +665,61 @@ fn the_user_answers_what_is_not_saved() {
     let (result, sent) = block_on(play(script(rounds), Some(&nobody)));
     assert_eq!(result, Err(SshError::AuthInput));
     assert_eq!(sent, [password, start, sent_answers(&[SAVED])]);
+}
+
+/// It had been sent for each of these before.
+#[test]
+fn another_secret_than_the_password_is_asked_for() {
+    const OTHERS: [&str; 5] = [
+        "One-time password: ",
+        "Enter one-time password for u:",
+        "Current password:",
+        "New password: ",
+        "Retype new password: ",
+    ];
+    // The password first, as with every host that wants two steps.
+    let mut rounds = vec![vec![ASK]];
+    rounds.extend(OTHERS.map(|text| vec![hidden(text, "typed")]));
+    let person = Arc::new(user(Some(&["typed"; OTHERS.len()])));
+    let (result, sent) = block_on(play(script(rounds.clone()), Some(&person)));
+    assert_eq!(result, Ok(()));
+    assert_eq!(answered(&sent), (1, 1 + OTHERS.len()));
+    let texts: Vec<_> = asked(&person).into_iter().map(|(_, text, _)| text).collect();
+    assert_eq!(texts, OTHERS);
+    // A connection without a user stops there instead.
+    let nobody = Arc::new(user(None));
+    let (result, sent) = block_on(play(script(rounds), Some(&nobody)));
+    assert_eq!(result, Err(SshError::AuthInput));
+    assert_eq!(answered(&sent), (1, 1));
+}
+
+/// The question alone looks like the one for the password. What the server says
+/// with it tells them apart.
+#[test]
+fn a_code_asked_for_as_a_password_is_for_the_user() {
+    const TOLD: [&[&str]; 2] = [
+        &["Only for those who work here.", "Enter the one-time password."],
+        &["The code of conduct applies.", "Enter your authenticator code."],
+    ];
+    for told in TOLD {
+        for text in ["Password: ", "Enter the password for u:"] {
+            let script = Script {
+                told,
+                ..script(vec![vec![ASK], vec![hidden(text, "246810")]])
+            };
+            let person = Arc::new(user(Some(&["246810"])));
+            let (result, sent) = block_on(play(script.clone(), Some(&person)));
+            assert_eq!(result, Ok(()), "{told:?} {text:?}");
+            assert_eq!(answered(&sent), (1, 2));
+            let lead = format!("Sign in\n{}", told[1]);
+            assert_eq!(asked(&person), [(lead, text.into(), false)]);
+            // A connection without a user stops there instead.
+            let nobody = Arc::new(user(None));
+            let (result, sent) = block_on(play(script, Some(&nobody)));
+            assert_eq!(result, Err(SshError::AuthInput));
+            assert_eq!(answered(&sent), (1, 1));
+        }
+    }
 }
 
 /// Signs in from a terminal whose user enters `answers`. Returns what the

@@ -390,13 +390,14 @@ async fn converse<H: Handler>(
                 prompts,
             } => (name, instructions, prompts),
         };
-        let saved = |p: &Prompt| password.filter(|_| password_prompt(&p.prompt, p.echo));
+        let mut lead = format!("{name}\n{instructions}");
+        let password = password.filter(|_| !another_secret(&lead));
+        let saved = |p: &Prompt| password.filter(|_| password_prompt(&p.prompt, p.echo, peer.user));
         password_rounds += usize::from(prompts.iter().any(|p| saved(p).is_some()));
         question_rounds += usize::from(!prompts.is_empty());
         if password_rounds > PASSWORD_ROUNDS || question_rounds > QUESTION_ROUNDS {
             return Err(SshError::AuthFailed);
         }
-        let mut lead = format!("{name}\n{instructions}");
         let mut answers = Vec::with_capacity(prompts.len());
         for prompt in prompts {
             if let Some(password) = saved(&prompt) {
@@ -420,22 +421,110 @@ async fn converse<H: Handler>(
     }
 }
 
-/// Preserve the existing response policy: hidden prompts matching
-/// `.*[pP]assword(?: for .*)?:\s?\z`, with newlines allowed in the prefix.
-fn password_prompt(prompt: &str, echo: bool) -> bool {
-    if echo {
+/// Whether the server speaks of a secret that is not the password of the login.
+/// It may well ask for that with no more than `Password:`.
+fn another_secret(said: &str) -> bool {
+    /// Whole words. A welcome has some of them too, such as a code of conduct.
+    const PHRASES: [&str; 29] = [
+        "otp",
+        "totp",
+        "one time password",
+        "one time passcode",
+        "one time code",
+        "one time pin",
+        "onetime password",
+        "passcode",
+        "pin",
+        "token",
+        "tokencode",
+        "access code",
+        "authentication code",
+        "authenticator code",
+        "digit code",
+        "factor code",
+        "mfa code",
+        "security code",
+        "sms code",
+        "verification code",
+        "enter code",
+        "enter a code",
+        "enter the code",
+        "enter your code",
+        "code from your",
+        "code sent",
+        "code was sent",
+        "sent a code",
+        "new password",
+    ];
+    const CHINESE: [&str; 9] = [
+        "一次性",
+        "令牌",
+        "动态口令",
+        "动态密码",
+        "动态码",
+        "動態密碼",
+        "校验码",
+        "验证码",
+        "驗證碼",
+    ];
+    let lower = said.to_lowercase();
+    let words = lower.split(|c: char| !c.is_ascii_alphanumeric());
+    let words: Vec<_> = words.filter(|w| !w.is_empty()).collect();
+    let words = format!(" {} ", words.join(" "));
+    PHRASES.iter().any(|p| words.contains(&format!(" {p} ")))
+        || CHINESE.iter().any(|p| said.contains(p))
+}
+
+/// Whether a hidden prompt plainly asks `user` for the password of the login.
+/// One that says anything else may want another secret, such as a code or a new
+/// password, so that is for the user to answer.
+fn password_prompt(prompt: &str, echo: bool, user: &str) -> bool {
+    if another_secret(prompt) {
         return false;
     }
-    let prompt = prompt
+    let line = prompt
         .strip_suffix([' ', '\t', '\n', '\r', '\x0b', '\x0c'])
-        .unwrap_or(prompt);
-    let Some(stem) = prompt.strip_suffix(':') else {
+        .unwrap_or(prompt)
+        .rsplit(['\n', '\r'])
+        .next()
+        .unwrap_or_default();
+    let Some(question) = line.strip_suffix(':').filter(|_| !echo) else {
         return false;
     };
-    stem.ends_with("Password")
-        || stem.ends_with("password")
-        || stem.contains("Password for ")
-        || stem.contains("password for ")
+    // `CORP\u`, `u` and `u@host` are the same user, and `OTHER\u` is another.
+    let account = |name: &str| {
+        let name = name.to_lowercase();
+        let (domain, name) = match name.rsplit_once('\\') {
+            Some((domain, name)) => (Some(domain.to_owned()), name.to_owned()),
+            None => (None, name),
+        };
+        let name = name.split('@').next().unwrap_or_default().to_owned();
+        (domain, name)
+    };
+    let is_user = |name: &str| {
+        let (asked, own) = (account(name), account(user));
+        asked.1 == own.1 && (asked.0.is_none() || own.0.is_none() || asked.0 == own.0)
+    };
+    let question = match question.rsplit_once(" for ") {
+        Some((question, name)) => {
+            let name = name.strip_prefix("user ").unwrap_or(name);
+            if !is_user(name.trim_matches(['\'', '"', '`'])) {
+                return false;
+            }
+            question
+        }
+        None => question,
+    };
+    let mut words = question.split_whitespace().rev();
+    matches!(words.next(), Some("Password" | "password"))
+        && words.all(|word| {
+            let name = match word.strip_prefix('(') {
+                Some(word) => word.strip_suffix(')'),
+                None => word.strip_suffix("'s"),
+            };
+            ["please", "enter", "the", "your", "login", "ldap"].contains(&&*word.to_lowercase())
+                || name.is_some_and(is_user)
+        })
 }
 
 #[cfg(test)]
@@ -646,15 +735,29 @@ mod tests {
     }
 
     #[test]
-    fn password_only_answers_matching_hidden_prompts() {
+    fn the_password_answers_only_what_plainly_asks_for_it() {
         for prompt in [
             "Password: ",
             "password:",
+            "\r\nPassword:",
+            "Welcome\nPassword:",
+            "Enter password: ",
+            "Please enter your password:",
+            "LDAP Password: ",
             "login password for user:\t",
-            "x\nPassword:",
+            "Password for user@host.example:",
+            "Password for 'user':",
+            "user's Password: ",
+            "user@host's password: ",
+            "(user@host) Password: ",
+            "Enter the password for user:",
+            "Please enter the login password for user@host:",
+            "Password for user user: ",
+            "Only for those who work here. See the code of conduct.\nPassword: ",
         ] {
-            assert!(password_prompt(prompt, false), "{prompt:?}");
-            assert!(!password_prompt(prompt, true));
+            assert!(password_prompt(prompt, false, "user"), "{prompt:?}");
+            assert!(password_prompt(prompt, false, "CORP\\user"), "{prompt:?}");
+            assert!(!password_prompt(prompt, true, "user"), "{prompt:?}");
         }
         for prompt in [
             "",
@@ -664,8 +767,81 @@ mod tests {
             "Password for:",
             "OTP:",
             "PIN: ",
+            "One-time password:",
+            "One-time password for user:",
+            "Enter one-time password: ",
+            "New password: ",
+            "Enter new password:",
+            "Retype new password: ",
+            "Current password:",
+            "(current) UNIX password: ",
+            "Password for vpn:",
+            "Password for user of vpn:",
+            "other@host's password: ",
+            "(vpn) Password:",
+            "Password:\nCode:",
+            "One-time\nPassword:",
+            "New\nPassword: ",
+            "Enter the 6-digit code.\nPassword:",
+            "Enter the vpn password for user:",
+            "Password for the user:",
         ] {
-            assert!(!password_prompt(prompt, false), "{prompt:?}");
+            assert!(!password_prompt(prompt, false, "user"), "{prompt:?}");
+        }
+        // The same name in two domains is two users.
+        for (user, asks) in [
+            ("CORP\\u", true),
+            ("corp\\U", true),
+            ("u", true),
+            ("OTHER\\u", false),
+        ] {
+            for prompt in ["Password for CORP\\u:", "(CORP\\u@host) Password: "] {
+                assert_eq!(
+                    password_prompt(prompt, false, user),
+                    asks,
+                    "{user} {prompt:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_welcome_speaks_of_no_other_secret() {
+        for said in [
+            "\n",
+            "Sign in\nTwo steps",
+            "Welcome to build-7\nLast login: Mon Dec 21 09:12:44 from 192.0.2.7",
+            "Unauthorized access is a violation of 18 U.S. Code 1030.",
+            "Authorized users only. The code of conduct applies.",
+            "Nobody can sign in from more than five places at one time.",
+            "This server wants two-factor authentication.",
+            "Typing is recorded. Report what you find to security.",
+            "Do not copy code from this server. Code reviews are on Monday.",
+            "欢迎使用\n您的密码将在 5 天后过期",
+        ] {
+            assert!(!another_secret(said), "{said:?}");
+        }
+        for said in [
+            "Enter your OTP",
+            "One-time password",
+            "Enter the one time code",
+            "RSA SecurID\nEnter PASSCODE",
+            "Sign in\nToken:",
+            "Type the PIN of your card",
+            "A verification code is on its way to you",
+            "Enter the 6-digit code from the app",
+            "Enter the code that we sent to ***0000",
+            "Enter your authenticator code.",
+            "Google Authenticator code",
+            "Two-factor code",
+            "MFA code required",
+            "Type in the code from your phone",
+            "Your password has expired. Choose a new password.",
+            "请输入动态口令",
+            "短信验证码已发送",
+            "請輸入驗證碼",
+        ] {
+            assert!(another_secret(said), "{said:?}");
         }
     }
 }
