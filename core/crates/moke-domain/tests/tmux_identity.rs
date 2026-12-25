@@ -35,6 +35,7 @@ fn frame() -> TmuxWireObservation {
             windows: 1,
             clients: 1,
             created: 1_700_000_001,
+            doing: None,
         }],
         clients: vec![TmuxWireClient {
             identity: TmuxWireClientId {

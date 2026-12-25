@@ -150,6 +150,10 @@ impl Drop for Place {
     }
 }
 
+fn doing(seen: &TmuxWireObservation, id: &str) -> Option<String> {
+    seen.sessions.iter().find(|s| s.id == id)?.doing.clone()
+}
+
 #[test]
 fn every_command_does_its_work_and_no_other_starts_a_server() {
     let Some(place) = Place::new() else {
@@ -220,7 +224,14 @@ fn every_command_does_its_work_and_no_other_starts_a_server() {
         assert_eq!((pane.id.as_str(), pane.title.as_str()), (id.trim(), title));
         assert_eq!(pane.path, Some(format!("{}/a|b%7C é", place.dir)));
         assert!(pane.command.is_some() && !pane.in_mode && pane.window_panes == 1);
+        assert_eq!(doing(&seen, &target.id).as_deref(), Some(title));
     }
+    // A session that no program gave a title tells where its shell is.
+    let told = doing(&place.read(None, None), &other.created.as_ref().unwrap().id);
+    assert!(
+        told.as_ref().is_some_and(|t| t.starts_with('/')),
+        "{told:?}"
+    );
     // A field that nobody can show withdraws the pane alone.
     place.run("mkdir \"$(printf 'a\\nb')\"");
     let inside = format!("cd {}/a*/a*b", place.dir);
@@ -231,7 +242,7 @@ fn every_command_does_its_work_and_no_other_starts_a_server() {
     ));
     let withdrawn = (0..100).any(|_| {
         let (o, _) = place.attached(TOKENS[0]);
-        o.clients.iter().all(|c| c.pane.is_none())
+        o.clients.iter().all(|c| c.pane.is_none()) && doing(&o, &target.id).is_none()
     });
     assert!(withdrawn);
     place.tmux(&format!("send-keys -t '{}' 'cd ..' Enter", target.id));
@@ -246,6 +257,7 @@ fn every_command_does_its_work_and_no_other_starts_a_server() {
     assert!((0..100).any(|_| length() > 100_000));
     let (o, _) = place.attached(TOKENS[0]);
     assert!(o.clients.iter().all(|c| c.pane.is_none()));
+    assert_eq!(doing(&o, id), Some("%".repeat(128)));
     place.tmux(&format!("select-pane -t '{id}' -T short"));
 
     // The scripts of another system find nothing here.

@@ -52,6 +52,55 @@ fn ready_observation_decodes_every_record() {
 }
 
 #[test]
+fn a_session_tells_what_goes_on_in_it() {
+    let doing = |title: &str, path: &str, command: &str| {
+        let mut rows = ready_rows();
+        rows.insert(
+            5,
+            format!("SESSION_PANE|$0|1700000001|{title}|{path}|{command}"),
+        );
+        let seen = observation(&rows).expect("the list stands");
+        seen.sessions[0].doing.clone()
+    };
+    let long = "x".repeat(300);
+    for (title, path, command, expected) in [
+        ("⚠ a%7Cb 50%25", "/srv", "node", Some("⚠ a|b 50%")),
+        ("", "/srv", "make", Some("make")),
+        ("  ", "/srv", "/usr/bin/psql", Some("psql")),
+        ("", "/srv/docs", "bash", Some("/srv/docs")),
+        ("", "/srv/docs", "-zsh", Some("/srv/docs")),
+        ("", "", "fish", None),
+        ("", "", "", None),
+        // What cannot be shown gives way to the next.
+        ("a\u{2028}b", "/srv", "make", Some("make")),
+        ("a%zz", "/srv", "make", Some("make")),
+        ("", "relative", "sh", None),
+        (&long, "/srv", "make", Some(&long[..200])),
+    ] {
+        let told = doing(title, path, command);
+        assert_eq!(told.as_deref(), expected, "{title:?} {path:?} {command:?}");
+    }
+    assert_eq!(observation(&ready_rows()).unwrap().sessions[0].doing, None);
+}
+
+#[test]
+fn what_goes_on_never_costs_the_list() {
+    // Another session, the same one born again, too few fields and too many.
+    for row in [
+        "SESSION_PANE|$9|1700000001|t|/srv|make",
+        "SESSION_PANE|$0|1700000009|t|/srv|make",
+        "SESSION_PANE|$0|1700000001|t",
+        "SESSION_PANE|$0|1700000001|t|/srv|make|1",
+        "SESSION_PANE|$0||t|/srv|make",
+        "SESSION_PANE",
+    ] {
+        let mut rows = ready_rows();
+        rows.insert(5, row.into());
+        assert_eq!(observation(&rows).expect(row).sessions[0].doing, None);
+    }
+}
+
+#[test]
 fn any_inconsistency_rejects_the_whole_frame() {
     let base = ready_rows();
     let mutate = |i: usize, row: &str| {

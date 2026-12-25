@@ -32,6 +32,9 @@ pub struct TmuxWireSession {
     pub windows: i32,
     pub clients: i32,
     pub created: i64,
+    /// What goes on in its current pane, for the eye only: the title that a
+    /// program gave it, or else that program, or the directory of a shell.
+    pub doing: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -301,7 +304,41 @@ fn session(row: &str) -> Option<TmuxWireSession> {
         windows: positive(p[2]).and_then(|v| i32::try_from(v).ok())?,
         clients: uint(p[3]).and_then(|v| i32::try_from(v).ok())?,
         created: positive(p[1])?,
+        doing: None,
     })
+}
+
+const DOING_LIMIT: usize = 200;
+const SHELLS: [&str; 18] = [
+    "sh", "ash", "bash", "dash", "ksh", "mksh", "oksh", "pdksh", "yash", "zsh", "fish", "csh",
+    "tcsh", "nu", "elvish", "xonsh", "pwsh", "login",
+];
+
+/// The session of a row and what goes on in it. The list does not depend on
+/// it, so that a field that makes no sense is only left out.
+fn doing(row: &str) -> Option<(&str, i64, String)> {
+    let p: Vec<&str> = row.split('|').collect();
+    let [id, created, title, path, command] = p[..] else {
+        return None;
+    };
+    let field = |value| {
+        decode_pane_field(value)
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty() && tmux_safe_text(text, TMUX_TEXT_LIMIT))
+    };
+    let program = || {
+        let command = field(command)?;
+        let name = command.rsplit('/').next()?.trim_start_matches('-');
+        (!name.is_empty() && !SHELLS.contains(&name)).then(|| name.to_owned())
+    };
+    let text = field(title)
+        .or_else(program)
+        .or_else(|| field(path).filter(|path| path.starts_with('/')))?;
+    Some((
+        id,
+        positive(created)?,
+        text.chars().take(DOING_LIMIT).collect(),
+    ))
 }
 
 fn kind(value: &str) -> Option<TmuxWireKind> {
@@ -355,6 +392,7 @@ pub fn tmux_parse_observation(output: &str, request_id: &str) -> Option<TmuxWire
     let mut error: Option<String> = None;
     let mut sessions = Vec::new();
     let mut clients = Vec::new();
+    let mut doings = HashMap::new();
     for row in &rows {
         // KIND is the final record, including non-READY results.
         if kind_seen.is_some() {
@@ -401,6 +439,11 @@ pub fn tmux_parse_observation(output: &str, request_id: &str) -> Option<TmuxWire
                 server_seen = Some(server(value)?);
             }
             "SESSION" => sessions.push(session(value)?),
+            "SESSION_PANE" => {
+                if let Some((id, created, text)) = doing(value) {
+                    doings.insert((id.to_owned(), created), text);
+                }
+            }
             "CLIENT" => {
                 let p: Vec<&str> = value.splitn(4, '|').collect();
                 if p.len() != 4 || !session_id(p[2]) || !tty(p[3]) {
@@ -533,6 +576,10 @@ pub fn tmux_parse_observation(output: &str, request_id: &str) -> Option<TmuxWire
             .is_some_and(|&session| c.session_created.is_none_or(|client| session == client))
     }) {
         return None;
+    }
+    // The list may have changed between the two reads, so that some fit none.
+    for session in &mut sessions {
+        session.doing = doings.remove(&(session.id.clone(), session.created));
     }
     Some(TmuxWireObservation {
         kind: kind_seen,

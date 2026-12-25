@@ -21,6 +21,7 @@ pub struct TmuxWireSession {
     pub windows: i32,
     pub clients: i32,
     pub created: i64,
+    pub doing: Option<String>,
 }
 
 #[uniffi::remote(Record)]

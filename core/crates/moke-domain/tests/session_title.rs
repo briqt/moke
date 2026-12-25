@@ -51,6 +51,7 @@ fn row(id: &str, name: &str, clients: i32, created: i64) -> TmuxWireSession {
         windows: 1,
         clients,
         created,
+        doing: None,
     }
 }
 

@@ -29,8 +29,8 @@ import com.briqt.moke.core.uniffi.TmuxSnapshot as CoreSnapshot
 
 internal fun TmuxServerId.core() = TmuxWireServer(pid, started, socketPath, bootId, startedTicks, socketDevice, socketInode)
 internal fun TmuxWireServer.id() = TmuxServerId(pid, started, socketPath, bootId, startedTicks, socketDevice, socketInode)
-internal fun TmuxSession.core() = TmuxWireSession(id, name, windows, clients, created)
-internal fun TmuxWireSession.session() = TmuxSession(id, name, windows, clients, created)
+internal fun TmuxSession.core() = TmuxWireSession(id, name, windows, clients, created, doing)
+internal fun TmuxWireSession.session() = TmuxSession(id, name, windows, clients, created, doing)
 internal fun TmuxOwnerProof.core() = TmuxWireOwner(nonce, pid, uid, startedTicks, tty)
 internal fun TmuxWireOwner.proof() = TmuxOwnerProof(nonce, pid, uid, startedTicks, tty)
 internal fun TmuxClientId.core() = TmuxWireClientId(pid, created, tty)

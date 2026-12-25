@@ -11,6 +11,8 @@ data class TmuxSession(
     /** 当前附加到该会话的 tmux client 数。 */
     val clients: Int,
     val created: Long,   // epoch 秒
+    /** What goes on in it, in the words of its program where it has any. Only to be shown. */
+    val doing: String? = null,
 )
 
 enum class TmuxPhase {

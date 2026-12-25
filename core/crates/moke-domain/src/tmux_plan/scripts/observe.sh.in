@@ -38,6 +38,9 @@ moke_server
 @@outcome@@
 moke_before=$moke_server_row
 moke_sessions=$(tmux $moke_no_start -u -S "$moke_socket" list-sessions -F '#{?#{m:*[[:cntrl:]]*,#{session_name}},__MOKE_TMUX_V1__|INVALID,__MOKE_TMUX_V1__|SESSION|#{session_id}|#{session_created}|#{session_windows}|#{session_attached}|#{session_name}}' 2>/dev/null) || moke_finish ERROR
+# What goes on in each is for the eye only: whatever is wrong with it, the list stands without it.
+moke_doing=$(tmux $moke_no_start -u -S "$moke_socket" list-sessions -F @@doing@@ 2>/dev/null | sed 's/%/%25/g; s/|/%7C/g; s/@@tab@@/|/g')
+[ "${#moke_doing}" -le 65536 ] || moke_doing=''
 # No field has a tab of its own. The id of the pane, which comes before all that is free text, stays as it is.
 moke_rows() {
     moke_clients=$(tmux $moke_no_start -u -S "$moke_socket" list-clients -F "$1" 2>/dev/null) &&
@@ -49,4 +52,5 @@ moke_rows @@panes@@ || moke_finish ERROR
 moke_server && [ "$moke_before" = "$moke_server_row" ] || moke_finish ERROR
 printf '__MOKE_TMUX_V1__|SERVER|%s\n' "$moke_before"
 [ -z "$moke_sessions" ] || printf '%s\n' "$moke_sessions"
+[ -z "$moke_doing" ] || printf '%s\n' "$moke_doing"
 [ -z "$moke_clients" ] || printf '%s\n' "$moke_clients"

@@ -144,8 +144,6 @@ fn previous(s: &TmuxWireServer, system: Option<TmuxSystem>) -> String {
 /// fields: none has one, as an unsafe pane field withdraws the pane, but never
 /// the verified client.
 fn client_formats() -> [String; 2] {
-    let row = |fields: &[&str]| format!("__MOKE_TMUX_V1__\t{}", fields.join("\t"));
-    let safe = |field: &str| format!("#{{==:#{{m:*[[:cntrl:]]*,#{{{field}}}}},0}}");
     let [pid, created, session, tty] = [
         "#{client_pid}",
         "#{client_created}",
@@ -167,13 +165,26 @@ fn client_formats() -> [String; 2] {
         "#{pane_current_command}",
         "#{window_panes}",
     ]);
-    let safe = format!(
-        "#{{&&:#{{&&:{},{}}},{}}}",
-        safe("pane_title"),
-        safe("pane_current_path"),
-        safe("pane_current_command")
-    );
-    [format!("#{{?{safe},{pane},{client}}}"), client]
+    [format!("#{{?{},{pane},{client}}}", safe_pane()), client]
+}
+
+fn row(fields: &[&str]) -> String {
+    format!("__MOKE_TMUX_V1__\t{}", fields.join("\t"))
+}
+
+/// Whether what a program can set there has no control character, such as the end of a line.
+fn safe_pane() -> String {
+    let all = "#{pane_title}#{pane_current_path}#{pane_current_command}";
+    format!("#{{==:#{{m:*[[:cntrl:]]*,{all}}},0}}")
+}
+
+/// Rows of all sessions with what their current pane is about. The title is
+/// left out unless a program gave it: until then it is the name of the host.
+fn doing_format() -> String {
+    let title = "#{?#{==:#{pane_title},#{host}},,#{=128:pane_title}}";
+    let pane = [title, "#{pane_current_path}", "#{pane_current_command}"].join("\t");
+    let pane = format!("#{{?{},{pane},\t\t}}", safe_pane());
+    row(&["SESSION_PANE", "#{session_id}", "#{session_created}", &pane])
 }
 
 pub fn observe(
@@ -213,6 +224,7 @@ pub fn observe(
             ("outcome", outcome),
             ("panes", &quote(&panes)),
             ("clients", &quote(&clients)),
+            ("doing", &quote(&doing_format())),
             ("tab", "\t"),
         ],
     );
