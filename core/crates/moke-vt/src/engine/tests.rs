@@ -767,49 +767,35 @@ fn feed_event(t: &mut Terminal, data: &[u8], visible: bool, visibility_epoch: i6
     .unwrap()
 }
 
-/// Only a program that clears the history takes rows away. Output that fills
-/// it, also in one piece, and other sizes leave what was drawn as it was.
 #[test]
-fn a_request_for_focus_ends_with_its_program_even_if_that_was_killed() {
+fn a_request_for_focus_stands_until_it_is_taken_back() {
     let mut t = with_history(20, 5, 10);
-    let mut now = 0;
-    // What is fed, how long after the last, and the request that stands then.
-    let mut follow = |steps: &[(&str, u64, u64)]| {
-        for (i, &(fed, wait, request)) in steps.iter().enumerate() {
-            now += wait;
-            t.at(std::time::Duration::from_millis(now));
-            let update = feed_event(&mut t, fed.as_bytes(), false, 1);
-            assert_eq!(update.focus_request, request, "{i}: {fed:?}");
-        }
-    };
-    let (prompt, enter) = ("\r\n$ \x1b[?2004h", "\x1b[?2004l\r\n");
-    follow(&[
-        (prompt, 0, 0),
-        (enter, 5000, 0),
-        // It leaves in order, and another one starts at once.
-        ("\x1b[?1049h\x1b[?2004h\x1b[?1004h", 10, 1),
-        ("\x1b[?2004l\x1b[?1004l\x1b[?1049l", 5000, 0),
-        (prompt, 1, 0),
-        (enter, 5000, 0),
-        ("\x1b[?1004h\x1b[?2004h", 10, 2),
-        ("\x1b[?1004l\x1b[?1004h", 5000, 3),
-        // The same one sets its modes again, in either order.
-        ("\x1b[?1004h", 5000, 3),
-        ("\x1b[?2004h", 999, 3),
-        ("\x1b[?2004h\x1b[?1004h", 5000, 3),
-        // It turns bracketed paste off for a while.
-        ("\x1b[?2004l", 5000, 3),
-        ("\x1b[?2004h", 5000, 3),
-        // Killed: the shell reads a line, and the mode is still on.
-        (prompt, 5000, 0),
-        (enter, 5000, 0),
-        ("text", 1, 0),
-        ("\x1b[?2004h\x1b[?1004h", 5000, 4),
-        ("\x1bc", 10, 0),
-        ("\x1b[?1004h", 10, 5),
-    ]);
+    // What is fed, and the request that stands then.
+    for (i, (fed, request)) in [
+        ("$ \x1b[?2004h", 0),
+        ("\x1b[?2004l\r\n\x1b[?2004h\x1b[?1004h", 1),
+        // Some set their modes again with the first key after a while.
+        ("\x1b[?2004h", 1),
+        ("\x1b[?1049h\x1b[?1000h\x1b[?1006h", 1),
+        ("\x1b[?2004h\x1b[?1000h\x1b[?1006h", 1),
+        ("\x1b[?1004h", 1),
+        ("\x1b[?1004l\x1b[?1004h", 2),
+        ("\x1b[?2004l\x1b[?1004l\x1b[?1049l", 0),
+        ("\r\n$ \x1b[?2004h", 0),
+        ("\x1b[?1004h", 3),
+        ("\x1bc", 0),
+        ("\x1b[?1004h", 4),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let update = feed_event(&mut t, fed.as_bytes(), false, 1);
+        assert_eq!(update.focus_request, request, "{i}: {fed:?}");
+    }
 }
 
+/// Only a program that clears the history takes rows away. Output that fills
+/// it, also in one piece, and other sizes leave what was drawn as it was.
 #[test]
 fn a_cleared_history_is_told_from_one_that_moved() {
     let lines = |n: usize| "text\r\n".repeat(n);

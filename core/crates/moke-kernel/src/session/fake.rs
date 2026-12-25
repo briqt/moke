@@ -2824,8 +2824,11 @@ async fn only_a_program_that_asked_hears_that_the_user_left_and_came_back() {
             (Look(false), 998, ""),
             (Feed(b"output"), 1, "left"),
             (Look(false), 500_000, ""),
-            // It sets its modes again, which comes in two parts.
-            (Feed(b"\x1b[?2004h"), 10, ""),
+            // It sets its modes again, with or without this one.
+            (Feed(b"\x1b[?2004h"), 5000, ""),
+            (Look(true), 5000, "back"),
+            (Feed(b"\x1b[?2004h"), 5000, ""),
+            (Look(false), 5000, "left"),
             (Feed(b"\x1b[?1004h"), 5000, ""),
             (Look(true), 0, "back"),
             (Look(true), 5000, ""),
