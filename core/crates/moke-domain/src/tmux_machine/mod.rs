@@ -125,6 +125,14 @@ impl TmuxHub {
     pub fn new() -> Self {
         Self::default()
     }
+    /// An empty one in place of this. It counts the choices of each host on, so
+    /// a terminal that is about to open with an earlier one still can.
+    pub fn successor(&self) -> Self {
+        Self {
+            tickets: self.tickets.clone(),
+            ..Self::default()
+        }
+    }
     fn get(&self, scope: &TmuxScope) -> Option<&Connection> {
         self.connections
             .get(&scope.connection_id)
@@ -141,16 +149,12 @@ impl TmuxHub {
     }
     pub fn reconnect_intent(&self, scope: &TmuxScope) -> Option<TmuxIntent> {
         let c = self.get(scope)?;
-        Some(match (&c.view.last_binding, &c.reg.intent) {
-            (Some(b), _) => TmuxIntent::Open {
+        Some(match &c.view.last_binding {
+            Some(b) => TmuxIntent::Open {
                 target: b.session.clone(),
                 take_over: false,
             },
-            (_, TmuxIntent::Open { target, .. }) => TmuxIntent::Open {
-                target: target.clone(),
-                take_over: false,
-            },
-            (_, intent) => intent.clone(),
+            None => c.reg.intent.clone().for_reconnect(),
         })
     }
     pub fn claim(&mut self, step: TmuxStep, route: Option<TmuxRoute>) -> TmuxBatch {

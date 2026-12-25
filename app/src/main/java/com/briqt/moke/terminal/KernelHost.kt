@@ -3,6 +3,7 @@ package com.briqt.moke.terminal
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.*
 import com.briqt.moke.data.*
@@ -585,8 +586,15 @@ internal class KernelHost(
                     is Notice.Terminal -> ended.add(item.op)
                     is Notice.Result -> Unit
                     is Notice.Tmux -> if (item.sequence > delivered) {
-                        val delivery = checkNotNull(kernel.tmuxDelivery(item.sequence))
-                        checkNotNull(multiplexer).deliver(kernel, delivery)
+                        // What tmux shows is not worth the only control reader, and every terminal with it.
+                        try {
+                            val delivery = checkNotNull(kernel.tmuxDelivery(item.sequence))
+                            checkNotNull(multiplexer).deliver(kernel, delivery)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            Log.w("moke-terminal", "tmux update lost", failure)
+                        }
                         delivered = item.sequence
                     }
                 }

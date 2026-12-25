@@ -528,7 +528,7 @@ async fn admission_follows_how_a_session_joins_the_multiplexer() {
     bounded(async {
         let port = port();
         port.tmux_start().await.unwrap();
-        let batches = || port.dispatch(|l, _| l.tmux.as_ref().unwrap().batches());
+        let batches = || port.dispatch(|l, _| l.tmux.driver().batches());
         // Outside the multiplexer: admitted, and the hub never hears of it.
         let before = batches().await.unwrap();
         let fake = Fake::new();
@@ -605,6 +605,141 @@ async fn admission_follows_how_a_session_joins_the_multiplexer() {
             scope: other.scope(),
         };
         assert!(port.tmux_fact(host_eof).await.unwrap().accepted);
+    })
+    .await;
+}
+
+// The writer would end the process, and the tests with it.
+#[tokio::test(start_paused = true)]
+async fn a_panic_over_tmux_costs_no_terminal() {
+    use crate::tmux::TmuxDelivery;
+    use moke_domain::{TmuxIntent, TmuxScope, tmux_machine::*};
+    /// Everything there is for the host, acknowledged.
+    async fn delivered(port: &Port) -> Vec<TmuxDelivery> {
+        let mut all = Vec::new();
+        while port.dispatch(|l, _| l.has_delivery()).await.unwrap() {
+            let batch = port.next_control().await.unwrap();
+            for item in &batch.items {
+                if let Notice::Tmux { sequence } = item {
+                    all.push(port.tmux_delivery(*sequence).await.unwrap().unwrap());
+                }
+            }
+            assert!(port.ack(batch.instance, batch.sequence).await.unwrap());
+        }
+        all
+    }
+    async fn fail_next(port: &Port) {
+        port.dispatch(|l, _| l.tmux.fail_after(0)).await.unwrap();
+    }
+    async fn terminal(port: &Port, serial: u64, name: &str) -> (Arc<Fake>, Session, TmuxScope) {
+        let mut seed = seed();
+        seed.id = name.into();
+        let scope = seed.scope();
+        let connection = TmuxRegistration {
+            scope: scope.clone(),
+            host_id: "s".into(),
+            network_id: None,
+            intent: TmuxIntent::Restore {
+                name: "work".into(),
+                socket_path: None,
+            },
+            ready: Some(TmuxReady {
+                nonce: None,
+                capability: None,
+                require_owner: false,
+            }),
+            ticket: 0,
+            persistent: false,
+            uses_mosh: false,
+            ssh_fallback: false,
+        };
+        let register = port.tmux_fact(TmuxInput::Register { connection }).await;
+        assert!(register.unwrap().accepted);
+        let fake = Fake::new();
+        let member = Membership::Data(SshExecutor::new(port.handle.clone()));
+        let admitted = port.open_session(op(serial), seed, member, fake.connector());
+        assert_eq!(admitted.await.unwrap(), Admission::Accepted);
+        let session = port.session(op(serial)).await.unwrap().unwrap();
+        fake.wait_writes(1).await;
+        (fake, session, scope)
+    }
+    /// What it sends arrives, and so does what it is sent.
+    async fn talks(fake: &Fake, session: &Session) {
+        let writes = fake.writes().len();
+        let typed = session.turn(|d| d.input(Input::Bytes(b"x".to_vec()), Source::User));
+        assert_eq!(typed.await.unwrap(), InputResult::Accepted);
+        fake.wait_writes(writes + 1).await;
+        fake.output(format!("answer {writes}.").as_bytes());
+        while !text(session).await.contains(&format!("answer {writes}.")) {
+            tokio::task::yield_now().await;
+        }
+    }
+    let refresh = async |port: &Port, serial, scope: &TmuxScope| {
+        let asked = port.tmux_submit(op(serial), scope.clone(), TmuxAction::Refresh);
+        asked.await.unwrap()
+    };
+    bounded(async {
+        let port = port();
+        port.tmux_start().await.unwrap();
+        let (fake, first, scope) = terminal(&port, 1, "a").await;
+        let (other_fake, second, other) = terminal(&port, 2, "b").await;
+        delivered(&port).await;
+        // Its read does not start as long as the network is looked at again.
+        first.begin_resume(1);
+        assert_eq!(refresh(&port, 11, &scope).await, Admission::Accepted);
+        let waiting = tokio::spawn({
+            let port = port.clone();
+            async move { port.tmux_result(op(11)).await.unwrap() }
+        });
+
+        // The next request meets the panic, and hears that nothing came of it.
+        // So does the one that waited.
+        fail_next(&port).await;
+        assert_eq!(refresh(&port, 12, &other).await, Admission::Invalid);
+        let shown = delivered(&port).await;
+        assert!(waiting.await.unwrap().is_none());
+        first.reconcile_resume(1, true);
+        for scope in [&scope, &other] {
+            let mut views = shown.iter().flat_map(|d| &d.views);
+            let last = views.rfind(|v| v.scope == *scope).unwrap();
+            assert_eq!(last.phase, TmuxPhase::Error);
+            assert_eq!(last.problem, Some(TmuxProblem::ProbeUnavailable));
+        }
+        talks(&fake, &first).await;
+        talks(&other_fake, &second).await;
+        // Their panels stay like that. What comes in their place still knows
+        // what to open.
+        assert_eq!(refresh(&port, 13, &scope).await, Admission::Invalid);
+        assert!(port.tmux_snapshot(scope.clone()).await.unwrap().is_none());
+        let intent = port.tmux_intent(scope.clone()).await.unwrap();
+        assert!(matches!(intent, Some(TmuxIntent::Restore { name, .. }) if name == "work"));
+
+        // A connection made from now on is looked after as ever.
+        let (_, _, third) = terminal(&port, 3, "c").await;
+        delivered(&port).await;
+        assert_eq!(refresh(&port, 14, &third).await, Admission::Accepted);
+
+        // A panic over a registration, a ticket or a passing moment.
+        fail_next(&port).await;
+        let (fake, fourth, scope) = terminal(&port, 4, "d").await;
+        talks(&fake, &fourth).await;
+        fail_next(&port).await;
+        let host_id = "s".into();
+        let issued = port.tmux_fact(TmuxInput::Issue { host_id }).await.unwrap();
+        assert!(issued.ticket.is_some());
+        fail_next(&port).await;
+        let looked = port.tmux_fact(TmuxInput::Tick { now_ns: u64::MAX }).await;
+        assert!(!looked.unwrap().accepted);
+        for (fake, session) in [(&fake, &fourth), (&other_fake, &second)] {
+            talks(fake, session).await;
+        }
+        let closed = port.tmux_fact(TmuxInput::Close { scope }).await;
+        assert!(closed.unwrap().accepted);
+        for session in [first, second, fourth] {
+            session.stop();
+        }
+        delivered(&port).await;
+        assert!(port.tmux_finish().await.unwrap());
     })
     .await;
 }

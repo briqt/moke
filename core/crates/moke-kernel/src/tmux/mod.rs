@@ -4,6 +4,7 @@
 //! One ordered executor per application. Only the final storage check bypasses
 //! the port, under the same short, poisoning lock as the state transition.
 mod api;
+mod contained;
 #[cfg(feature = "vt")]
 mod ssh;
 use crate::{
@@ -14,6 +15,7 @@ use TmuxEffect as E;
 use TmuxInput as I;
 use moke_domain::{TmuxBinding, TmuxIntent, TmuxScope, tmux_machine::*};
 use moke_ssh::HostKeys;
+pub(crate) use contained::{Contained, Published, remember};
 #[cfg(feature = "vt")]
 pub(crate) use ssh::Lifecycle;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -136,10 +138,12 @@ struct Packet {
     delivery: TmuxDelivery,
     done: Vec<(u64, TmuxOutcome)>,
 }
-#[derive(Default)]
 struct Link {
+    scope: TmuxScope,
     #[cfg(feature = "vt")]
     native: Option<ssh::Native>,
+    /// Opened only to create a session.
+    temporary: bool,
     intended: bool,
     attachment: AttachmentKey,
     sample: u64,
@@ -161,14 +165,21 @@ impl Link {
     fn registered_link(connection: &TmuxRegistration, start: Option<OperationId>) -> Self {
         let intended = !matches!(connection.intent, TmuxIntent::None);
         Self {
+            scope: connection.scope.clone(),
+            #[cfg(feature = "vt")]
+            native: None,
+            temporary: start.is_some(),
             mosh: connection.uses_mosh,
             intended,
             attachment: AttachmentKey {
                 missing_pane: intended,
                 ..Default::default()
             },
+            sample: 0,
             start,
-            ..Default::default()
+            scroll: None,
+            unbound: false,
+            tracked: None,
         }
     }
 
@@ -202,6 +213,8 @@ pub(crate) struct Driver {
     next: u64,
     high: u64,
     last: u64,
+    /// Where the count of the batches of this hub begins.
+    base: u64,
     time: Duration,
     pending: HashMap<u64, Pending>,
     // Preserve the original validation step: the hub has already recorded
@@ -213,6 +226,11 @@ pub(crate) struct Driver {
     // Each native read holds a receiver through its last ledger call, even
     // if its waiter retires before the task runs.
     observations: watch::Sender<()>,
+    published: Published,
+    lost: contained::Lost,
+    /// The hub panics after so many more turns.
+    #[cfg(test)]
+    fault: Option<usize>,
 }
 
 impl Driver {
@@ -224,6 +242,7 @@ impl Driver {
             next: 0,
             high: 0,
             last: 0,
+            base: 0,
             time: Duration::ZERO,
             pending: HashMap::new(),
             deferred_tracks: VecDeque::new(),
@@ -231,6 +250,10 @@ impl Driver {
             out: VecDeque::new(),
             delivered: watch::channel(0).0,
             observations: watch::Sender::new(()),
+            published: Published::default(),
+            lost: contained::Lost::default(),
+            #[cfg(test)]
+            fault: None,
         }
     }
     pub(crate) fn front(&self) -> Option<u64> {
@@ -285,11 +308,11 @@ impl Driver {
         if !self.deferred_tracks.is_empty() {
             return Some(self.time);
         }
-        self.hub
-            .lock()
-            .unwrap()
-            .deadline()
-            .map(Duration::from_nanos)
+        match self.hub.lock() {
+            Ok(hub) => hub.deadline().map(Duration::from_nanos),
+            // Its next turn finds out, so that comes at once.
+            Err(_) => Some(Duration::ZERO),
+        }
     }
     pub(crate) fn advance(&mut self, now: Duration) {
         self.time = now;
@@ -302,13 +325,28 @@ impl Driver {
         self.input(I::Tick { now_ns });
     }
     fn input(&mut self, input: I) -> TmuxReceipt {
-        let b = self.hub.lock().unwrap().dispatch(input);
+        #[cfg(test)]
+        self.trip();
+        let mut hub = self.hub.lock().unwrap();
+        let b = hub.dispatch(input);
+        drop(hub);
         let reply = TmuxReceipt {
             accepted: b.accepted,
             ticket: b.ticket,
         };
         self.deliver(b);
         reply
+    }
+
+    #[cfg(test)]
+    fn trip(&mut self) {
+        if let Some(turns) = &mut self.fault {
+            let left = turns.checked_sub(1);
+            *turns = left.unwrap_or_else(|| {
+                let _hub = self.hub.lock();
+                panic!("injected failure")
+            });
+        }
     }
 
     fn register(&mut self, connection: TmuxRegistration) -> TmuxReceipt {
@@ -410,10 +448,10 @@ impl Driver {
     }
 
     fn deliver(&mut self, b: TmuxBatch) {
-        assert_eq!(self.last + 1, b.batch_seq);
-        self.last = b.batch_seq;
+        assert_eq!(self.last + 1, self.base + b.batch_seq);
+        self.last += 1;
         let mut delivery = TmuxDelivery {
-            sequence: b.batch_seq,
+            sequence: self.last,
             ..Default::default()
         };
         let mut done = Vec::new();
@@ -510,22 +548,21 @@ impl Driver {
         }
     }
     fn resource(&mut self, event: TmuxResource) {
-        if let Some(p) = self
-            .out
-            .back_mut()
-            .filter(|p| p.delivery.sequence == self.last)
-        {
-            p.delivery.resources.push(event);
-        } else {
+        self.append(|d| d.resources.push(event));
+    }
+    /// Adds to what the latest batch delivers.
+    fn append(&mut self, add: impl FnOnce(&mut TmuxDelivery)) {
+        let sequence = self.last;
+        if self.out.back().is_none_or(|p| p.delivery.sequence != sequence) {
             self.out.push_back(Packet {
                 delivery: TmuxDelivery {
-                    sequence: self.last,
-                    resources: vec![event],
+                    sequence,
                     ..Default::default()
                 },
                 done: vec![],
             });
         }
+        add(&mut self.out.back_mut().unwrap().delivery);
     }
     fn start_temp(&mut self, id: OperationId, scope: &TmuxScope) -> bool {
         if self.hub.lock().unwrap().assigned(scope).is_none() {
@@ -600,6 +637,7 @@ impl Driver {
     ) -> bool {
         self.tick();
         let Some(p) = self.lookup(id) else {
+            self.late(id, answer.temporary());
             return false;
         };
         if p.execution != execution
@@ -647,6 +685,8 @@ impl Driver {
                 | TmuxAnswer::Failed,
             ) if execution.is_some() => {
                 let _pending = self.pending.remove(&id.serial).unwrap();
+                #[cfg(test)]
+                self.trip();
                 let accepted = prepared.is_some_and(|mut reply| {
                     let batch = self.hub.lock().unwrap().apply(&mut reply);
                     let accepted = batch.accepted;

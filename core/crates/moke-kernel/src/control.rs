@@ -169,7 +169,7 @@ impl Entry {
 
 pub(crate) struct Ledger {
     pub(crate) gates: crate::store::TrustGates,
-    pub(crate) tmux: Option<crate::tmux::Driver>,
+    pub(crate) tmux: crate::tmux::Contained,
     instance: u64,
     high: u64,
     generation: u64,
@@ -194,7 +194,7 @@ impl Ledger {
             instance,
             gates: Default::default(),
             high: 0,
-            tmux: None,
+            tmux: Default::default(),
             generation: 0,
             sequence: 0,
             slots,
@@ -438,7 +438,7 @@ impl Ledger {
     pub(crate) fn has_delivery(&self) -> bool {
         self.outstanding.is_some()
             || !self.waiting.is_empty()
-            || self.tmux.as_ref().and_then(|t| t.front()).is_some()
+            || self.tmux.front().is_some()
     }
     pub(crate) fn state(&self, op: OperationId) -> Option<OperationState> {
         self.entries.get(&op).map(Entry::state)
@@ -449,13 +449,11 @@ impl Ledger {
             .values()
             .filter(|e| e.outcome == Outcome::Pending && e.deadline != Duration::MAX)
             .map(|e| e.deadline)
-            .chain(self.tmux.as_ref().and_then(|t| t.deadline()))
+            .chain(self.tmux.deadline())
             .min()
     }
     pub(crate) fn expire(&mut self, now: Duration) {
-        if let Some(t) = self.tmux.as_mut() {
-            t.advance(now);
-        }
+        self.tmux.run(|t| t.advance(now));
         let due: Vec<_> = self
             .entries
             .values()
@@ -479,10 +477,9 @@ impl Ledger {
 
     pub(crate) fn close(&mut self, op: OperationId, reason: Outcome) {
         #[cfg(feature = "vt")]
-        if self.sessions.contains_key(&op)
-            && let Some(t) = &mut self.tmux
-        {
-            t.lifecycle(op, crate::tmux::Lifecycle::Ended);
+        if self.sessions.contains_key(&op) {
+            self.tmux
+                .run(|t| t.lifecycle(op, crate::tmux::Lifecycle::Ended));
         }
         let Some(e) = self.entries.get_mut(&op) else {
             return;
@@ -609,7 +606,7 @@ impl Ledger {
         if self.outstanding.is_some() {
             return self.outstanding.clone();
         }
-        let tmux = self.tmux.as_ref().and_then(|t| t.front());
+        let tmux = self.tmux.front();
         if self.waiting.is_empty() && tmux.is_none() {
             return None;
         }
@@ -658,7 +655,7 @@ impl Ledger {
         };
         for item in batch.items {
             if let Notice::Tmux { sequence } = item {
-                self.tmux.as_mut().unwrap().ack(sequence);
+                self.tmux.run(|t| t.ack(sequence));
                 continue;
             }
             let op = item.owner().unwrap();

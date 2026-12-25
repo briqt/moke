@@ -362,15 +362,13 @@ impl Port {
         }
         let port = self.clone();
         self.launch(move |l| {
-            if let Some(t) = &l.tmux {
-                let admitted = match &membership {
-                    Membership::Absent => !t.listed(&seed),
-                    Membership::Data(_) => t.registered(&seed, false),
-                    Membership::Control(_) => t.registered(&seed, true),
-                };
-                if !admitted {
-                    return Admission::Invalid;
-                }
+            let admitted = l.tmux.run(|t| match &membership {
+                Membership::Absent => !t.listed(&seed),
+                Membership::Data(_) => t.registered(&seed, false),
+                Membership::Control(_) => t.registered(&seed, true),
+            });
+            if admitted == Some(false) {
+                return Admission::Invalid;
             }
             let result = match &companion {
                 None => l.open_screen(op),
@@ -408,15 +406,15 @@ impl Port {
                     forwards: forwards.clone(),
                 },
             );
-            if let Some(t) = &mut l.tmux {
-                let joined = match membership {
-                    Membership::Absent => None,
-                    Membership::Data(executor) => Some((executor, false)),
-                    Membership::Control(executor) => Some((executor, true)),
-                };
-                if let Some((executor, mosh)) = joined {
-                    t.attach(op, &seed, l.sessions[&op].clone(), port.clone(), executor, mosh);
-                }
+            let joined = match membership {
+                Membership::Absent => None,
+                Membership::Data(executor) => Some((executor, false)),
+                Membership::Control(executor) => Some((executor, true)),
+            };
+            if let Some((executor, mosh)) = joined {
+                let session = l.sessions[&op].clone();
+                l.tmux
+                    .run(|t| t.attach(op, &seed, session, port.clone(), executor, mosh));
             }
             let task = port.handle.spawn(run_screen(
                 port.clone(),
@@ -491,8 +489,8 @@ async fn run_screen(
     let elsewhere = matches!(display.failure, Some(SshError::OtherHostKey));
     let _ = port
         .dispatch(move |l, _| {
-            if elsewhere && let Some(t) = &mut l.tmux {
-                t.lifecycle(op, Lifecycle::OtherServer);
+            if elsewhere {
+                l.tmux.run(|t| t.lifecycle(op, Lifecycle::OtherServer));
             }
             l.close(op, outcome)
         })
@@ -775,8 +773,9 @@ async fn serve(
     live.login.ready(d.now());
     port.dispatch(move |l, _| {
         l.connected(op);
-        if let (Some(t), Some(ready)) = (&mut l.tmux, ready) {
-            t.lifecycle(op, Lifecycle::Ready(ready, dial));
+        if let Some(ready) = ready {
+            l.tmux
+                .run(|t| t.lifecycle(op, Lifecycle::Ready(ready, dial)));
         }
     })
     .await
@@ -974,9 +973,7 @@ async fn serve(
 
 async fn end_observation(port: &Port, op: OperationId) -> moke_vt::Result<()> {
     port.dispatch(move |l, _| {
-        if let Some(t) = &mut l.tmux {
-            t.lifecycle(op, Lifecycle::Ended);
-        }
+        l.tmux.run(|t| t.lifecycle(op, Lifecycle::Ended));
     })
     .await
     .map_err(|_| moke_vt::Error::Closed)
@@ -1046,7 +1043,7 @@ mod tests {
             instance: 1,
             serial: 1,
         };
-        assert!(port.dispatch(|l, _| l.tmux.is_none()).await.unwrap());
+        assert!(port.dispatch(|l, _| !l.tmux.started()).await.unwrap());
         port.tmux_start().await.unwrap();
         // Even if the start producer wins, it cannot emit an unregistered Ready.
         assert_eq!(
@@ -1200,7 +1197,7 @@ mod tests {
                 };
                 assert!(port.ack(op.instance, request.sequence).await.unwrap());
                 port.dispatch(move |l, _| l.connected(op)).await.unwrap();
-                assert!(port.dispatch(|l, _| l.tmux.is_none()).await.unwrap());
+                assert!(port.dispatch(|l, _| !l.tmux.started()).await.unwrap());
                 let ready = port.next_control().await.unwrap();
                 assert!(port.ack(op.instance, ready.sequence).await.unwrap());
                 assert!(

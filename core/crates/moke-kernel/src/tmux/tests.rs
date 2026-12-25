@@ -200,7 +200,7 @@ async fn a_control_replay_does_not_duplicate_work_or_consume_screen_slots() {
         1,
         Arc::new(crate::port::SystemClock(tokio::time::Instant::now())),
     );
-    assert!(port.dispatch(|l, _| l.tmux.is_none()).await.unwrap());
+    assert!(port.dispatch(|l, _| !l.tmux.started()).await.unwrap());
     port.tmux_start().await.unwrap();
     let connection = reg("a");
     let scope = connection.scope.clone();
@@ -285,10 +285,7 @@ async fn nothing_is_opened_for_a_connection_whose_server_is_not_known() {
     let create = TmuxAction::Create { name: "x".into() };
     let admitted = port.tmux_submit(op(1), scope, create).await.unwrap();
     assert_eq!(admitted, Admission::Accepted);
-    let id = port
-        .dispatch(|l, _| task(l.tmux.as_ref().unwrap()))
-        .await
-        .unwrap();
+    let id = port.dispatch(|l, _| task(l.tmux.driver())).await.unwrap();
     let saved = route().map(|target| TmuxClaimRoute { target, lineage: 0 });
     assert_eq!(
         port.tmux_claim(id, saved).await.unwrap(),
@@ -331,14 +328,9 @@ fn saturation_preserves_one_scroll_attempt_until_capacity_returns() {
     while let Some(n) = t.front() {
         t.ack(n);
     }
-    t.links.insert(
-        "a".into(),
-        Link {
-            scroll: Some(true),
-            mosh: true,
-            ..Default::default()
-        },
-    );
+    let mut link = Link::registered_link(&reg("a"), None);
+    link.scroll = Some(true);
+    t.links.insert("a".into(), link);
     let batch = t
         .hub
         .lock()
@@ -460,7 +452,7 @@ async fn retiring_before_delivery_reclaims_only_the_cancelled_step() {
             port.tmux_retire(op(1), waiter_only).await.unwrap();
             let counts = port
                 .dispatch(|ledger, _| {
-                    let t = ledger.tmux.as_ref().unwrap();
+                    let t = ledger.tmux.driver();
                     (t.pending.len(), t.waiters.len(), t.links.len())
                 })
                 .await
@@ -672,7 +664,7 @@ async fn finish_waits_for_a_native_observation_after_close() {
         assert!(port.tmux_fact(I::Close { scope }).await.unwrap().accepted);
         port.tmux_retire(op(2), true).await.unwrap();
         port.dispatch(|l, _| {
-            let t = l.tmux.as_ref().unwrap();
+            let t = l.tmux.driver();
             assert!(t.links.is_empty() && t.waiters.is_empty());
             assert!(t.out.iter().all(|p| p.delivery.tasks.is_empty()));
             assert!(matches!(
@@ -693,7 +685,7 @@ async fn finish_waits_for_a_native_observation_after_close() {
         // A timeout must leave the original driver in place for the late answer.
         assert!(!port.tmux_finish().await.unwrap());
         assert!(
-            port.dispatch(|l, _| l.tmux.as_ref().unwrap().pending.len() == 1)
+            port.dispatch(|l, _| l.tmux.driver().pending.len() == 1)
                 .await
                 .unwrap()
         );
@@ -709,4 +701,271 @@ async fn finish_waits_for_a_native_observation_after_close() {
     })
     .await
     .expect("native observation did not settle");
+}
+
+#[cfg(feature = "vt")]
+#[test]
+fn a_replaced_driver_leaves_nothing_with_the_host() {
+    let mut contained = Contained::default();
+    contained.start(1, Duration::from_nanos(10), Published::default());
+    let (scope, answered, late) = contained
+        .run(|t| {
+            // A temporary connection is there, and another is being opened.
+            let ended = |t: &mut Driver, name: &str| {
+                let scope = reg(name).scope;
+                assert!(t.register(reg(name)).accepted);
+                t.input(I::Eof {
+                    scope: scope.clone(),
+                });
+                let create = TmuxAction::Create { name: "x".into() };
+                let serial = t.high + 1;
+                t.submit(op(serial), scope, create);
+                let opening = |p: &&Pending| p.execution.is_none();
+                let id = t.pending.values().find(opening).unwrap().task.id;
+                (id, t.claim_current(id, route()))
+            };
+            let (id, execution) = ended(t, "a");
+            let mut connection = reg("temporary");
+            connection.ready = None;
+            let scope = connection.scope.clone();
+            let answer = TmuxAnswer::Temporary { connection };
+            assert!(t.answer(id, execution, answer, None));
+            (scope, id, ended(t, "b"))
+        })
+        .unwrap();
+    // A write runs on its own connection.
+    let (cancel, cancelled) = watch::channel(false);
+    contained.run(|t| {
+        let step = t.pending[&late.0.serial].step.clone();
+        let effect = t.pending[&late.0.serial].task.effect.clone();
+        t.queue(&mut TmuxDelivery::default(), step, effect);
+        let write = OwnedWrite {
+            root: op(42),
+            approval: cancel,
+        };
+        let next = t.next;
+        t.pending.get_mut(&next).unwrap().write = Some(write);
+    });
+    let write = op(contained.driver().next);
+    let front = contained.front().unwrap();
+    let before = contained.driver().last;
+
+    contained.run(|_| panic!("injected failure"));
+    // What the host may be reading stays in place, without its work.
+    assert_eq!(contained.front(), Some(front));
+    let seen = |contained: &mut Contained| {
+        let mut resources = Vec::new();
+        while let Some(n) = contained.front() {
+            let packet = contained.driver().out[0].delivery.clone();
+            assert!(packet.tasks.is_empty());
+            resources.extend(packet.resources);
+            contained.run(|t| t.ack(n)).unwrap();
+        }
+        resources
+    };
+    let released = |resources: &[TmuxResource], scope: &TmuxScope| {
+        let release =
+            |r: &&TmuxResource| matches!(r, TmuxResource::Release { scope: s } if s == scope);
+        resources.iter().filter(release).count()
+    };
+    let resources = seen(&mut contained);
+    assert_eq!(released(&resources, &scope), 1);
+    // The host closes it without a word, so nothing may wait for one.
+    let known = |id: &str| contained.driver().lost.listed(id);
+    assert!(known("a") && known("b") && !known(&scope.connection_id));
+    assert!(*cancelled.borrow());
+    // New work is never taken for the old. The host counts on as well.
+    assert!(contained.driver().last > before);
+    let ids = contained.run(|t| {
+        t.register(reg("c"));
+        t.submit(op(99), reg("c").scope, TmuxAction::Refresh);
+        (task(t), t.high)
+    });
+    let (id, high) = ids.unwrap();
+    assert!(id.serial > write.serial && id != answered && high == 99);
+    // The answers to what was under way still end it.
+    contained.run(|t| {
+        let mut connection = reg("late");
+        connection.ready = None;
+        let answer = TmuxAnswer::Temporary { connection };
+        assert!(!t.answer(late.0, late.1, answer, None));
+        assert!(t.lost.writing());
+        assert!(!t.answer(write, Some(1), TmuxAnswer::Failed, None));
+        assert!(!t.lost.writing());
+    });
+    let packets = contained.run(|t| std::mem::take(&mut t.out)).unwrap();
+    let resources: Vec<_> = packets
+        .into_iter()
+        .flat_map(|p| p.delivery.resources)
+        .collect();
+    assert_eq!(released(&resources, &reg("late").scope), 1);
+    let finished =
+        |r: &TmuxResource| matches!(r, TmuxResource::Finished { root } if *root == op(42));
+    assert!(resources.iter().any(finished));
+}
+
+#[test]
+fn a_panic_in_the_storage_is_found_at_the_next_turn() {
+    let mut contained = Contained::default();
+    contained.start(1, Duration::from_nanos(10), Published::default());
+    contained.run(|t| assert!(t.register(reg("a")).accepted));
+    let hub = contained.driver().hub.clone();
+    let poison = std::thread::spawn(move || {
+        let _hub = hub.lock().unwrap();
+        panic!("injected failure")
+    });
+    assert!(poison.join().is_err());
+    let hub = contained.driver().hub.clone();
+    let check = TmuxRememberCheck {
+        step: TmuxStep {
+            scope: reg("a").scope,
+            op_id: 1,
+            step_id: 1,
+        },
+        host_id: "host".into(),
+        route_stamp: "t".into(),
+        network_epoch: 4,
+        persistent: true,
+        saved_stamp: String::new(),
+        saved_name: String::new(),
+    };
+    assert!(!remember(&hub, check, "x"));
+    assert_eq!(contained.deadline(), Some(Duration::ZERO));
+    assert!(
+        contained
+            .run(|t| t.advance(Duration::from_nanos(20)))
+            .is_none()
+    );
+    assert_eq!(contained.deadline(), None);
+    assert!(contained.run(|t| t.register(reg("b")).accepted).unwrap());
+}
+
+/// The host answers once. What it keeps for the step ends with that, wherever
+/// the panic comes.
+#[cfg(feature = "vt")]
+#[test]
+fn an_answer_that_meets_a_panic_still_ends_what_the_host_keeps() {
+    let resources = |contained: &mut Contained| {
+        let packets = contained.run(|t| std::mem::take(&mut t.out)).unwrap();
+        let resources = packets.into_iter().flat_map(|p| p.delivery.resources);
+        resources.collect::<Vec<_>>()
+    };
+    for turns in 0..2 {
+        // A write that has run.
+        let mut contained = Contained::default();
+        contained.start(1, Duration::from_nanos(10), Published::default());
+        let scope = reg("a").scope;
+        let (write, execution) = contained
+            .run(|t| {
+                let mut hub = t.hub.lock().unwrap();
+                let batch = hub.register_seeded(reg("a"), &frame(1, "seed"), "seed");
+                drop(hub);
+                t.deliver(batch);
+                let v = t.hub.lock().unwrap().snapshot(&scope).unwrap().1;
+                let selection = TmuxSelection {
+                    scope: scope.clone(),
+                    generation: 1,
+                    session: v.current().unwrap().session.clone(),
+                    expected_client: None,
+                };
+                t.submit(op(7), scope.clone(), TmuxAction::Kill { selection });
+                let read = task(t);
+                let execution = t.claim_current(read, None).unwrap();
+                assert!(complete(t, read, execution, 6));
+                let write = task(t);
+                let execution = t.claim_current(write, None).unwrap();
+                t.pending.get_mut(&write.serial).unwrap().write = Some(OwnedWrite {
+                    root: op(42),
+                    approval: watch::channel(false).0,
+                });
+                (write, execution)
+            })
+            .unwrap();
+        contained.fail_after(turns);
+        assert!(!contained.answer(write, Some(execution), TmuxAnswer::Failed, None));
+        let finished =
+            |r: &&TmuxResource| matches!(r, TmuxResource::Finished { root } if *root == op(42));
+        let left = resources(&mut contained);
+        assert_eq!(left.iter().filter(finished).count(), 1, "{turns}");
+        assert!(!contained.driver().lost.writing());
+
+        // A temporary connection that has been opened.
+        let mut contained = Contained::default();
+        contained.start(1, Duration::from_nanos(10), Published::default());
+        let (id, execution) = contained
+            .run(|t| {
+                t.register(reg("a"));
+                t.input(I::Eof {
+                    scope: scope.clone(),
+                });
+                let create = TmuxAction::Create { name: "x".into() };
+                t.submit(op(1), scope.clone(), create);
+                let id = task(t);
+                (id, t.claim_current(id, route()))
+            })
+            .unwrap();
+        let mut connection = reg("temporary");
+        connection.ready = None;
+        let temporary = connection.scope.clone();
+        contained.fail_after(turns);
+        let answer = TmuxAnswer::Temporary { connection };
+        assert!(!contained.answer(id, execution, answer, None));
+        let released =
+            |r: &&TmuxResource| matches!(r, TmuxResource::Release { scope } if *scope == temporary);
+        let left = resources(&mut contained);
+        assert_eq!(left.iter().filter(released).count(), 1, "{turns}");
+    }
+}
+
+#[test]
+fn a_connection_after_a_panic_turns_nobody_out_again() {
+    let mut contained = Contained::default();
+    contained.start(1, Duration::from_nanos(10), Published::default());
+    let mut connection = reg("a");
+    let scope = connection.scope.clone();
+    let mut hub = TmuxHub::new();
+    assert!(
+        hub.register_seeded(reg("a"), &frame(1, "seed"), "seed")
+            .accepted
+    );
+    let target = hub
+        .snapshot(&scope)
+        .unwrap()
+        .1
+        .current()
+        .unwrap()
+        .session
+        .clone();
+    let open = |take_over| TmuxIntent::Open {
+        target: target.clone(),
+        take_over,
+    };
+    connection.intent = open(true);
+    // It opened without tmux, with what it was to take over.
+    contained.fail_after(0);
+    let input = I::Register { connection };
+    assert!(contained.run(|t| t.tick()).is_none());
+    assert!(contained.run(|t| t.again(input)).unwrap().accepted);
+    let intent = contained.run(|t| t.lost.intent(&scope)).unwrap();
+    assert_eq!(intent, Some(open(false)));
+}
+
+#[test]
+fn a_ticket_from_before_a_panic_still_opens_its_terminal() {
+    let mut contained = Contained::default();
+    contained.start(1, Duration::from_nanos(10), Published::default());
+    let host_id = || "host".to_owned();
+    let issue = |t: &mut Driver| t.input(I::Issue { host_id: host_id() }).ticket;
+    assert_eq!(contained.run(issue), Some(Some(1)));
+    contained.run(|_| panic!("injected failure"));
+    let mut early = reg("a");
+    early.ticket = 1;
+    assert!(contained.run(|t| t.register(early).accepted).unwrap());
+    // One from now on is another, and the later choice.
+    assert_eq!(contained.run(issue), Some(Some(2)));
+    let mut late = reg("b");
+    late.ticket = 1;
+    assert!(contained.run(|t| t.register(late).accepted).unwrap());
+    let hub = contained.driver().hub.lock().unwrap();
+    assert!(hub.is_current("host", 2) && !hub.is_current("host", 1));
 }

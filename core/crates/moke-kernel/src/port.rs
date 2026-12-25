@@ -37,7 +37,7 @@ pub struct Port {
     #[cfg(feature = "vt")]
     pub(crate) frame_budget: Arc<tokio::sync::Semaphore>,
     pub(crate) default_control: Arc<std::sync::OnceLock<String>>,
-    pub(crate) store_hub: Arc<std::sync::Mutex<std::sync::Weak<std::sync::Mutex<moke_domain::tmux_machine::TmuxHub>>>>,
+    pub(crate) store_hub: crate::tmux::Published,
     pub(crate) gates: crate::store::TrustGates,
     pub(crate) lineage: Arc<std::sync::atomic::AtomicU64>,
     pub(crate) clock: Arc<dyn Clock>,

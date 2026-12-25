@@ -52,10 +52,12 @@ impl Driver {
     /// A data connection joins only as a secure shell link, a control
     /// connection only as a mosh link.
     pub(crate) fn registered(&self, seed: &Seed, mosh: bool) -> bool {
-        self.links
-            .get(&seed.id)
-            .is_some_and(|l| l.mosh == mosh && l.native.is_none())
-            && self.hub.lock().unwrap().assigned(&seed.scope()).is_some()
+        self.lost.listed(&seed.id)
+            || self
+                .links
+                .get(&seed.id)
+                .is_some_and(|l| l.mosh == mosh && l.native.is_none())
+                && self.hub.lock().unwrap().assigned(&seed.scope()).is_some()
     }
 
     pub(crate) fn attach(
@@ -135,12 +137,13 @@ impl Native {
             let port = self.port.clone();
             let Some(execution) = port
                 .dispatch(move |l, _| {
-                    let t = l.tmux.as_mut()?;
-                    if !self.session.approved() {
-                        t.answer(id, None, TmuxAnswer::Failed, None);
-                        return None;
-                    }
-                    t.claim_current(id, None)
+                    l.tmux.run(|t| {
+                        if !self.session.approved() {
+                            t.answer(id, None, TmuxAnswer::Failed, None);
+                            return None;
+                        }
+                        t.claim_current(id, None)
+                    })?
                 })
                 .await
                 .ok()
@@ -232,14 +235,11 @@ impl Native {
 impl Port {
     pub async fn tmux_cancel_approval(&self, id: OperationId) -> Result<(), Closed> {
         self.dispatch(move |l, _| {
-            if let Some(write) = l
-                .tmux
-                .as_ref()
-                .and_then(|t| t.lookup(id))
-                .and_then(|p| p.write.as_ref())
-            {
-                write.approval.send_replace(true);
-            }
+            l.tmux.run(|t| {
+                if let Some(write) = t.lookup(id).and_then(|p| p.write.as_ref()) {
+                    write.approval.send_replace(true);
+                }
+            });
         })
         .await
     }
@@ -256,12 +256,12 @@ impl Port {
         }
         let work = self
             .dispatch(move |l, _| {
-                let t = l.tmux.as_ref()?;
-                let pending = t.lookup(id)?;
-                let E::Operate { step, plan } = &pending.task.effect else {
-                    return None;
-                };
-                Some((t.native(&step.scope)?, plan.clone()))
+                l.tmux.run(|t| {
+                    let E::Operate { step, plan } = &t.lookup(id)?.task.effect else {
+                        return None;
+                    };
+                    Some((t.native(&step.scope)?, plan.clone()))
+                })?
             })
             .await?;
         let Some((native, plan)) = work else {
@@ -272,23 +272,26 @@ impl Port {
         };
         let port = self.clone();
         self.dispatch(move |l, _| {
-            let Some(t) = l.tmux.as_mut() else {
-                return TmuxWrite::Rejected;
-            };
             if !native.session.approved() {
                 return TmuxWrite::Rejected;
             }
-            let execution = match t.claim(id, route, &port.lineage, None) {
-                TmuxClaim::Claimed { execution, .. } => execution,
-                TmuxClaim::Rejected => return TmuxWrite::Rejected,
-                TmuxClaim::Stale => return TmuxWrite::Stale,
+            let (cancel, rx) = watch::channel(false);
+            let claimed = l.tmux.run(|t| {
+                let claimed = t.claim(id, route, &port.lineage, None);
+                if let TmuxClaim::Claimed { .. } = claimed {
+                    t.pending.get_mut(&id.serial).unwrap().write = Some(OwnedWrite {
+                        root,
+                        approval: cancel.clone(),
+                    });
+                }
+                claimed
+            });
+            let execution = match claimed {
+                Some(TmuxClaim::Claimed { execution, .. }) => execution,
+                Some(TmuxClaim::Stale) => return TmuxWrite::Stale,
+                Some(TmuxClaim::Rejected) | None => return TmuxWrite::Rejected,
             };
             let handle = port.handle.clone();
-            let (cancel, rx) = watch::channel(false);
-            t.pending.get_mut(&id.serial).unwrap().write = Some(OwnedWrite {
-                root,
-                approval: cancel.clone(),
-            });
             let task = handle.spawn(async move { native.owned(root, script, cancel, rx).await });
             handle.spawn(async move {
                 let output = task.await.unwrap_or(Err(Unreached::Failed));

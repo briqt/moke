@@ -2,67 +2,77 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 impl Port {
     pub async fn tmux_start(&self) -> Result<Arc<Mutex<TmuxHub>>, Closed> {
         let instance = self.instance();
         let store_hub = self.store_hub.clone();
         self.dispatch(move |l, now| {
-            let t = l.tmux.get_or_insert_with(|| Driver::new(instance));
-            t.time = now;
-            *store_hub.lock().unwrap() = Arc::downgrade(&t.hub);
-            t.hub.clone()
+            l.tmux.start(instance, now, store_hub)
         })
         .await
     }
     pub async fn tmux_fact(&self, input: I) -> Result<TmuxReceipt, Closed> {
         self.dispatch(move |l, _| {
-            let t = l.tmux.as_mut().ok_or(Closed)?;
-            t.tick();
-            Ok(match input {
-                I::Register { connection } => t.register(connection),
-                I::Close { ref scope } => {
-                    let id = scope.connection_id.clone();
-                    let receipt = t.input(input);
-                    if receipt.accepted {
-                        t.links.remove(&id);
+            if !l.tmux.started() {
+                return Err(Closed);
+            }
+            let again = input.clone();
+            let receipt = l.tmux.run(|t| {
+                t.tick();
+                match input {
+                    I::Register { connection } => t.register(connection),
+                    I::Close { ref scope } => {
+                        let id = scope.connection_id.clone();
+                        let mut receipt = t.input(input);
+                        if receipt.accepted {
+                            t.links.remove(&id);
+                        }
+                        receipt.accepted |= t.lost.close(&id);
+                        receipt
                     }
-                    receipt
-                }
-                I::Request {
-                    scope,
-                    action: TmuxAction::Track { enabled },
-                } => {
-                    if let Some(link) = t.links.get_mut(&scope.connection_id) {
-                        link.scroll = Some(enabled);
-                        let view = t.hub.lock().unwrap().snapshot(&scope);
-                        if let Some(i) = view.and_then(|(_, v)| t.follow(&v)) {
-                            t.input(i);
+                    I::Request {
+                        scope,
+                        action: TmuxAction::Track { enabled },
+                    } => {
+                        if let Some(link) = t.links.get_mut(&scope.connection_id) {
+                            link.scroll = Some(enabled);
+                            let view = t.hub.lock().unwrap().snapshot(&scope);
+                            if let Some(i) = view.and_then(|(_, v)| t.follow(&v)) {
+                                t.input(i);
+                            }
+                        }
+                        TmuxReceipt {
+                            accepted: true,
+                            ticket: None,
                         }
                     }
-                    TmuxReceipt {
-                        accepted: true,
-                        ticket: None,
+                    I::Ready { ref scope, .. } | I::Eof { ref scope } if t.served(scope) => {
+                        TmuxReceipt {
+                            accepted: false,
+                            ticket: None,
+                        }
                     }
-                }
-                I::Ready { ref scope, .. } | I::Eof { ref scope } if t.served(scope) => {
-                    TmuxReceipt {
+                    I::Issue { .. }
+                    | I::Visibility { .. }
+                    | I::SessionOrder { .. }
+                    | I::NetworkInvalidated { .. }
+                    | I::RouteChanged { .. }
+                    | I::Ready { .. }
+                    | I::Eof { .. } => t.input(input),
+                    _ => TmuxReceipt {
                         accepted: false,
                         ticket: None,
-                    }
+                    },
                 }
-                I::Issue { .. }
-                | I::Visibility { .. }
-                | I::SessionOrder { .. }
-                | I::NetworkInvalidated { .. }
-                | I::RouteChanged { .. }
-                | I::Ready { .. }
-                | I::Eof { .. } => t.input(input),
-                _ => TmuxReceipt {
+            });
+            Ok(receipt
+                .or_else(|| l.tmux.run(|t| t.again(again)))
+                .unwrap_or(TmuxReceipt {
                     accepted: false,
                     ticket: None,
-                },
-            })
+                }))
         })
         .await?
     }
@@ -74,14 +84,14 @@ impl Port {
     ) -> Result<Admission, Closed> {
         self.dispatch(move |l, _| {
             l.tmux
-                .as_mut()
-                .map_or(Admission::Invalid, |t| t.submit(id, scope, action))
+                .run(|t| t.submit(id, scope, action))
+                .unwrap_or(Admission::Invalid)
         })
         .await
     }
     pub async fn tmux_result(&self, id: OperationId) -> Result<Option<TmuxOutcome>, Closed> {
         let Some(mut rx) = self
-            .dispatch(move |l, _| Some(l.tmux.as_ref()?.waiters.get(&id)?.result.subscribe()))
+            .dispatch(move |l, _| l.tmux.run(|t| Some(t.waiters.get(&id)?.result.subscribe()))?)
             .await?
         else {
             return Ok(None);
@@ -94,71 +104,67 @@ impl Port {
     }
     pub async fn tmux_retire(&self, id: OperationId, waiter_only: bool) -> Result<(), Closed> {
         self.dispatch(move |l, _| {
-            if let Some(t) = &mut l.tmux
-                && let Some(w) = t.waiters.remove(&id)
-                && w.result.borrow().is_none()
-            {
-                let cancelled = t.input(I::Cancelled {
-                    scope: w.source,
-                    op_id: w.job,
-                    waiter_only,
-                });
-                if cancelled.accepted && !waiter_only {
-                    // Only a step still awaiting its claim belongs to this waiter.
-                    // An admitted write retains its own owner until completion.
-                    let retired: Vec<_> = t
-                        .pending
-                        .extract_if(|_, p| p.step.op_id == w.job && p.execution.is_none())
-                        .map(|(_, p)| p.task.id)
-                        .collect();
-                    for id in retired {
-                        t.resource(TmuxResource::Retired { id });
+            l.tmux.run(|t| {
+                if let Some(w) = t.waiters.remove(&id)
+                    && w.result.borrow().is_none()
+                {
+                    let cancelled = t.input(I::Cancelled {
+                        scope: w.source,
+                        op_id: w.job,
+                        waiter_only,
+                    });
+                    if cancelled.accepted && !waiter_only {
+                        // Only a step still awaiting its claim belongs to this waiter.
+                        // An admitted write retains its own owner until completion.
+                        let retired: Vec<_> = t
+                            .pending
+                            .extract_if(|_, p| p.step.op_id == w.job && p.execution.is_none())
+                            .map(|(_, p)| p.task.id)
+                            .collect();
+                        for id in retired {
+                            t.resource(TmuxResource::Retired { id });
+                        }
                     }
                 }
-            }
+            });
         })
         .await
     }
     pub async fn tmux_delivery(&self, sequence: u64) -> Result<Option<TmuxDelivery>, Closed> {
         self.dispatch(move |l, _| {
-            Some(
-                l.tmux
-                    .as_ref()?
-                    .out
-                    .front()
-                    .filter(|p| p.delivery.sequence == sequence)?
-                    .delivery
-                    .clone(),
-            )
+            l.tmux.run(|t| {
+                let front = t.out.front();
+                let packet = front.filter(|p| p.delivery.sequence == sequence)?;
+                Some(packet.delivery.clone())
+            })?
         })
         .await
     }
     pub async fn tmux_intent(&self, scope: TmuxScope) -> Result<Option<TmuxIntent>, Closed> {
         self.dispatch(move |l, _| {
-            l.tmux
-                .as_ref()?
-                .hub
-                .lock()
-                .unwrap()
-                .reconnect_intent(&scope)
+            l.tmux.run(|t| {
+                let intent = t.hub.lock().unwrap().reconnect_intent(&scope);
+                intent.or_else(|| t.lost.intent(&scope))
+            })?
         })
         .await
     }
     pub async fn tmux_start_temp(&self, id: OperationId, scope: TmuxScope) -> Result<bool, Closed> {
-        self.dispatch(move |l, _| l.tmux.as_mut().is_some_and(|t| t.start_temp(id, &scope)))
+        self.dispatch(move |l, _| l.tmux.run(|t| t.start_temp(id, &scope)) == Some(true))
             .await
     }
     /// A host may reconnect a projection only after earlier invalidations.
     pub async fn tmux_snapshot(&self, scope: TmuxScope) -> Result<Option<TmuxView>, Closed> {
         let Some((view, mut delivered, through)) = self
             .dispatch(move |l, _| {
-                let t = l.tmux.as_ref()?;
-                let (_, view) = t.hub.lock().unwrap().snapshot(&scope)?;
-                Some((
-                    view,
-                    t.delivered.subscribe(),
-                    t.out.back().map_or(0, |p| p.delivery.sequence),
-                ))
+                l.tmux.run(|t| {
+                    let (_, view) = t.hub.lock().unwrap().snapshot(&scope)?;
+                    Some((
+                        view,
+                        t.delivered.subscribe(),
+                        t.out.back().map_or(0, |p| p.delivery.sequence),
+                    ))
+                })?
             })
             .await?
         else {
@@ -174,7 +180,7 @@ impl Port {
         // Native observations have no host worker. Wait outside the ledger so
         // they can settle, then include any deliveries their answers produced.
         let Some(observations) = self
-            .dispatch(|l, _| Some(l.tmux.as_ref()?.observations.clone()))
+            .dispatch(|l, _| l.tmux.run(|t| t.observations.clone()))
             .await?
         else {
             return Ok(true);
@@ -184,11 +190,11 @@ impl Port {
             let owner = observations.clone();
             let pending = self
                 .dispatch(move |l, _| {
-                    let t = l
-                        .tmux
-                        .as_ref()
-                        .filter(|t| t.observations.same_channel(&owner))?;
-                    Some((t.delivered.subscribe(), t.out.back()?.delivery.sequence))
+                    l.tmux.run(|t| {
+                        let last = t.out.back()?.delivery.sequence;
+                        let same = t.observations.same_channel(&owner);
+                        same.then(|| (t.delivered.subscribe(), last))
+                    })?
                 })
                 .await?;
             if let Some((mut rx, last)) = pending {
@@ -207,17 +213,19 @@ impl Port {
             Err(_) => return Ok(false),
         }
         self.dispatch(move |l, _| {
-            let idle = l.tmux.as_ref().is_none_or(|t| {
-                t.observations.same_channel(&observations)
-                    && t.observations.is_closed()
-                    && t.pending.is_empty()
-                    && t.deferred_tracks.is_empty()
-                    && t.out.is_empty()
-                    && t.waiters.is_empty()
-                    && t.links.is_empty()
-            });
+            let idle = !l.tmux.started()
+                || l.tmux.run(|t| {
+                    t.observations.same_channel(&observations)
+                        && t.observations.is_closed()
+                        && t.pending.is_empty()
+                        && t.deferred_tracks.is_empty()
+                        && t.out.is_empty()
+                        && t.waiters.is_empty()
+                        && t.links.is_empty()
+                        && !t.lost.writing()
+                }) == Some(true);
             if idle {
-                l.tmux = None;
+                l.tmux.stop();
             }
             idle
         })
@@ -230,35 +238,35 @@ impl Port {
     ) -> Result<TmuxClaim, Closed> {
         let lineage = self.lineage.clone();
         self.dispatch(move |l, _| {
-            let Some(t) = l.tmux.as_mut() else {
-                return TmuxClaim::Rejected;
-            };
-            let Some(pending) = t.lookup(id) else {
-                return TmuxClaim::Rejected;
-            };
-            // Reads and writes on a connection the kernel serves stay with the kernel.
-            if matches!(pending.task.effect, E::Observe { .. } | E::Operate { .. })
-                && t.served(&pending.step.scope)
-            {
-                return TmuxClaim::Rejected;
-            }
-            // A connection opened on behalf of another one goes where that one
-            // is. Without a proof of where, there is nothing to open.
-            let server = match pending.task.effect {
-                E::OpenTemp { .. } | E::OpenSession { .. } => {
-                    let Some(server) = t.server(&pending.step.scope) else {
-                        return TmuxClaim::Rejected;
-                    };
-                    Some(server)
+            let claimed = l.tmux.run(|t| {
+                let Some(pending) = t.lookup(id) else {
+                    return TmuxClaim::Rejected;
+                };
+                // Reads and writes on a connection the kernel serves stay with the kernel.
+                if matches!(pending.task.effect, E::Observe { .. } | E::Operate { .. })
+                    && t.served(&pending.step.scope)
+                {
+                    return TmuxClaim::Rejected;
                 }
-                _ => None,
-            };
-            t.claim(id, route, &lineage, server)
+                // A connection opened on behalf of another one goes where that one
+                // is. Without a proof of where, there is nothing to open.
+                let server = match pending.task.effect {
+                    E::OpenTemp { .. } | E::OpenSession { .. } => {
+                        let Some(server) = t.server(&pending.step.scope) else {
+                            return TmuxClaim::Rejected;
+                        };
+                        Some(server)
+                    }
+                    _ => None,
+                };
+                t.claim(id, route, &lineage, server)
+            });
+            claimed.unwrap_or(TmuxClaim::Rejected)
         })
         .await
     }
     pub async fn tmux_execution(&self, id: OperationId) -> Result<Option<u64>, Closed> {
-        self.dispatch(move |l, _| l.tmux.as_ref()?.lookup(id)?.execution)
+        self.dispatch(move |l, _| l.tmux.run(|t| t.lookup(id)?.execution)?)
             .await
     }
     pub async fn tmux_answer(
@@ -277,16 +285,21 @@ impl Port {
             ) {
             let decoder = self
                 .dispatch(move |l, _| {
-                    let t = l.tmux.as_ref()?;
-                    let p = t.lookup(id)?;
-                    if p.execution != execution {
-                        return None;
-                    }
-                    t.hub.lock().unwrap().decoder(p.step.clone())
+                    l.tmux.run(|t| {
+                        let p = t.lookup(id)?;
+                        if p.execution != execution {
+                            return None;
+                        }
+                        t.hub.lock().unwrap().decoder(p.step.clone())
+                    })?
                 })
                 .await?;
             decoder.map(|d| match &answer {
-                TmuxAnswer::Output { text } => d.prepare(text.as_deref()),
+                // Whatever the remote wrote, the step gets an answer.
+                TmuxAnswer::Output { text } => {
+                    let read = AssertUnwindSafe(|| d.prepare(text.as_deref()));
+                    catch_unwind(read).unwrap_or_else(|_| d.prepare(None))
+                }
                 TmuxAnswer::OtherServer => d.other_server(),
                 TmuxAnswer::Unfinished => d.unfinished(),
                 _ => d.prepare(None),
@@ -295,9 +308,7 @@ impl Port {
             None
         };
         self.dispatch(move |l, _| {
-            l.tmux
-                .as_mut()
-                .is_some_and(|t| t.answer(id, execution, answer, prepared))
+            l.tmux.answer(id, execution, answer, prepared)
         })
         .await
     }

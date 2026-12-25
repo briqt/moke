@@ -2,6 +2,7 @@ package com.briqt.moke.terminal
 
 import com.briqt.moke.data.kernel.StoredRoute
 import android.content.Context
+import android.util.Log
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.*
 import com.briqt.moke.core.uniffi.TmuxScope as CoreScope
@@ -101,9 +102,18 @@ internal class KernelTmuxBackend(
     private var position = 0
     override suspend fun deliver(kernel: Kernel, packet: TmuxDelivery) {
         var index = 0
-        suspend fun item(body: suspend () -> Unit) {
+        suspend fun item(failed: suspend () -> Unit = {}, body: suspend () -> Unit) {
             if (index++ < position) return
-            body()
+            // Each stands for itself: a view that cannot be shown must not keep a connection or an owner.
+            // The kernel does not tell twice, so it hears of what it would wait for.
+            try {
+                body()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Log.w("moke-terminal", "tmux update lost", failure)
+                withContext(NonCancellable) { runCatching { failed() } }
+            }
             position++
         }
         packet.views.forEachIndexed { i, view ->
@@ -122,7 +132,9 @@ internal class KernelTmuxBackend(
             }
         }
         for (view in packet.views) item { links[view.scope]?.publish(view) }
-        for (resource in packet.resources) item {
+        for (resource in packet.resources) item({
+            if (resource is TmuxResource.Handoff) post(TmuxInput.Eof(resource.scope))
+        }) {
             when (resource) {
                 is TmuxResource.CheckRoute -> links[resource.scope]?.let { link ->
                     link.tracker?.let { parent ->
@@ -139,18 +151,17 @@ internal class KernelTmuxBackend(
                     withContext(Dispatchers.Main.immediate) {
                         if (!live() || !kernel.tmuxStartTemp(resource.id, resource.scope)) return@withContext
                         if (!live()) return@withContext
-                        runCatching { ts.session.updateSize(resource.columns.toInt(), resource.rows.toInt(), 0, 0) }
-                            .onFailure { post(TmuxInput.Eof(resource.scope)) }
+                        ts.session.updateSize(resource.columns.toInt(), resource.rows.toInt(), 0, 0)
                     }
                 }
             }
         }
-        for (task in packet.tasks) item {
+        for (task in packet.tasks) item({ kernel.tmuxAnswer(task.id, null, TmuxAnswer.Failed) }) {
             // Register before scheduling: retirement can arrive before the worker runs.
             val worker = scope.launch(start = CoroutineStart.LAZY) { execute(kernel, task) }
             workers[task.id] = worker
             worker.invokeOnCompletion { workers.remove(task.id, worker) }
-            worker.start()
+            check(worker.start())
         }
         position = 0
     }

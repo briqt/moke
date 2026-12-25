@@ -69,6 +69,20 @@ pub enum TmuxIntent {
     },
 }
 
+impl TmuxIntent {
+    /// For a connection in place of the one with this intent. Others may have
+    /// come to the session since, and none of them is turned out again.
+    pub fn for_reconnect(self) -> Self {
+        match self {
+            Self::Open { target, .. } => Self::Open {
+                target,
+                take_over: false,
+            },
+            other => other,
+        }
+    }
+}
+
 fn session_ref(server: &TmuxWireServer, s: &TmuxWireSession) -> TmuxSessionRef {
     TmuxSessionRef {
         server: server.clone(),
