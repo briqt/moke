@@ -70,6 +70,27 @@ pub enum RestoreProxyType {
     Https,
 }
 
+/// Where a connection leads.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ConfigPlace {
+    pub address: String,
+    pub port: i32,
+    pub username: String,
+}
+
+/// What an SSH configuration said of a host when it was last imported from there.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ConfigOrigin {
+    /// The names on its `Host` line. None for a jump host that is only named by others.
+    pub names: Vec<String>,
+    pub place: ConfigPlace,
+    /// The jump hosts on the way, the first one first.
+    pub via: Vec<ConfigPlace>,
+    /// The private key file, empty if there was none.
+    pub key_path: String,
+    pub imported_at: i64,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct RestoreHost {
     pub id: String,
@@ -96,6 +117,7 @@ pub struct RestoreHost {
     pub tmux_target_stamp: String,
     pub telnet_charset: RestoreTelnetCharset,
     pub telnet_backspace: RestoreTelnetBackspace,
+    pub ssh_config: Option<ConfigOrigin>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -225,6 +247,11 @@ fn wipe_hosts(rows: &mut [RestoreHost]) {
         row.startup_command.zeroize();
         row.login_command.zeroize();
         row.forward_ports.zeroize();
+        if let Some(origin) = &mut row.ssh_config {
+            for place in origin.via.iter_mut().chain([&mut origin.place]) {
+                place.username.zeroize();
+            }
+        }
     }
 }
 
@@ -695,6 +722,10 @@ fn plan_hosts(
             next.network_id = mapped(&h.network_id, networks).to_owned();
         }
         update_host_memory(&mut next, old);
+        // A version that does not know the import leaves it out of its backups.
+        if next.ssh_config.is_none() {
+            next.ssh_config = old.and_then(|h| h.ssh_config.clone());
+        }
         if let Some(v) = old {
             if !same_synced_host(v, &next) {
                 updated.push(next.clone());
@@ -1207,6 +1238,7 @@ mod tests {
             tmux_target_stamp: String::new(),
             telnet_charset: RestoreTelnetCharset::Utf8,
             telnet_backspace: RestoreTelnetBackspace::Del,
+            ssh_config: None,
         }
     }
 
