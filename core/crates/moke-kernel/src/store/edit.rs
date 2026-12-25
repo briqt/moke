@@ -24,7 +24,7 @@ impl From<Error> for StoreResult {
         .into()
     }
 }
-fn random_id() -> Result<String, Error> {
+pub(super) fn random_id() -> Result<String, Error> {
     let mut bytes = [0; 16];
     getrandom::getrandom(&mut bytes).map_err(|_| Error::Unreadable)?;
     bytes[6] = bytes[6] & 15 | 64;
@@ -176,8 +176,10 @@ impl StoreEdit {
             | Maintain { .. }
             | NetworkPrepare { .. }
             | NetworkLogout { .. }
-            | NetworkDelete { .. } => unreachable!(),
+            | NetworkDelete { .. }
+            | SshConfigImport { .. } => unreachable!(),
             EpochAdvance { .. } => return (vec![], None),
+            HostKeyUse { .. } => return (vec![Hosts, Keys], Some(Hosts)),
             HostPut { .. }
             | HostDuplicate { .. }
             | HostRemove { .. }
@@ -199,6 +201,10 @@ impl StoreEdit {
     pub(super) fn retryable(&self) -> bool {
         !matches!(self, Self::TmuxRemember { .. } | Self::TrustSet { .. })
     }
+    #[allow(
+        clippy::result_large_err,
+        reason = "A refusal is the answer itself, and moves once."
+    )]
     pub(super) fn evaluate(&self, cache: &Cache, port: &Port) -> Result<Change, StoreResult> {
         use StoreEdit::*;
         let name = self.blocks().1.expect("persistent edit");
@@ -212,6 +218,7 @@ impl StoreEdit {
             | NetworkPrepare { .. }
             | NetworkLogout { .. }
             | NetworkDelete { .. }
+            | SshConfigImport { .. }
             | EpochAdvance { .. } => unreachable!(),
             HostPut {
                 entry,
@@ -250,6 +257,15 @@ impl StoreEdit {
                     false,
                     None,
                 )?);
+                encode(&list)
+            }
+            HostKeyUse { ids, key_id } => {
+                let keys = credentials(cache.raw(Block::Keys))?;
+                if !keys.iter().any(|k| k.record.id == *key_id) {
+                    return Err(Error::Missing.into());
+                }
+                let mut list = hosts(raw)?;
+                use_key(&mut list, ids, key_id)?;
                 encode(&list)
             }
             HostRemove { id } => {

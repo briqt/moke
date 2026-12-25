@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::Kernel;
-use moke_domain::{RouteHost, RouteNetwork, tmux_machine::TmuxStep};
+use moke_domain::{
+    RouteHost, RouteNetwork, SshConfigImport, SshConfigImported, tmux_machine::TmuxStep,
+};
 use moke_kernel::{
     control::{Admission, OperationId},
     store::*,
@@ -174,6 +176,13 @@ pub enum StoreEdit {
     EpochAdvance {
         network: String,
     },
+    SshConfigImport {
+        request: SshConfigImport,
+    },
+    HostKeyUse {
+        ids: Vec<String>,
+        key_id: String,
+    },
 }
 #[uniffi::remote(Enum)]
 pub enum StoreStatus {
@@ -218,6 +227,8 @@ pub struct StoreResult {
     pub status: StoreStatus,
     pub value: Option<StoreBytes>,
     pub epoch: Option<u64>,
+    #[uniffi(default = None)]
+    pub imported: Option<SshConfigImported>,
 }
 #[uniffi::remote(Enum)]
 pub enum ReadState {

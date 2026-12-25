@@ -1,7 +1,10 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use moke_domain::{RouteHost, RouteNetwork, tmux_machine::TmuxStep};
+use moke_domain::{
+    RouteHost, RouteNetwork, SshConfigImport, SshConfigImported, SshConfigPreview,
+    tmux_machine::TmuxStep,
+};
 use std::{collections::HashMap, sync::Arc};
 use zeroize::Zeroizing;
 
@@ -220,6 +223,27 @@ pub enum StoreEdit {
     EpochAdvance {
         network: String,
     },
+    /// Hosts of an SSH configuration, as chosen from a preview.
+    SshConfigImport {
+        request: SshConfigImport,
+    },
+    /// A saved key for several hosts at once.
+    HostKeyUse {
+        ids: Vec<String>,
+        key_id: String,
+    },
+}
+
+#[derive(Clone)]
+pub enum SshConfigReply {
+    Ready {
+        preview: SshConfigPreview,
+    },
+    /// The text is no configuration anybody uses.
+    TooLarge,
+    /// The saved hosts cannot be read, so nobody can tell which are new.
+    Unreadable,
+    Unavailable,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -265,6 +289,7 @@ pub struct StoreResult {
     pub status: StoreStatus,
     pub value: Option<StoreBytes>,
     pub epoch: Option<u64>,
+    pub imported: Option<SshConfigImported>,
 }
 impl From<StoreStatus> for StoreResult {
     fn from(status: StoreStatus) -> Self {
@@ -275,6 +300,7 @@ impl From<StoreStatus> for StoreResult {
             status,
             value: None,
             epoch: None,
+            imported: None,
         }
     }
 }
