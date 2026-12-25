@@ -107,6 +107,7 @@ class SettingsStore internal constructor(
         // 空回退沿用系统字体；主字体默认值由 FontCatalog.DEFAULT_ID 定义。
         const val DEFAULT_FALLBACK_FONT_ID = ""
         const val DEFAULT_BACKGROUND_WAKE_LOCK = true
+        val DEFAULT_SESSION_GROUP_BY = GroupBy.HOST
 
         /** 把任意字号规整到 0.5 网格并夹到范围内（避免浮点漂移）。 */
         fun snapFontSize(v: Float): Float =
@@ -313,9 +314,9 @@ class SettingsStore internal constructor(
     val hostCollapsedGroups: Flow<Set<String>> = safeData.map { prefs ->
         decodeStringList(prefs[hostCollapsedGroupsKey]).toSet()
     }
-    /** 会话页分组维度（默认按项目）。 */
+    /** Session list grouping mode (defaults to grouping by host). */
     val sessionGroupBy: Flow<GroupBy> = safeData.map { prefs ->
-        GroupBy.fromName(prefs[sessionGroupByKey], GroupBy.PROJECT)
+        GroupBy.fromName(prefs[sessionGroupByKey], DEFAULT_SESSION_GROUP_BY)
     }
     /** 会话页排序维度（默认按创建时间）。 */
     val sessionSortBy: Flow<SortBy> = safeData.map { prefs ->

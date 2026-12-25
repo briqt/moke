@@ -1,15 +1,23 @@
 package com.briqt.moke.ui
 
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -18,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
@@ -27,22 +36,31 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toOffset
 import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.zIndex
+import com.briqt.moke.ui.theme.LocalRaised
+import com.briqt.moke.ui.theme.MokeShapes
 
-/** 一个分组：稳定的组键 + 组内有序条目。 */
-data class ReorderGroup<T>(val key: String, val items: List<T>, val label: String = key)
+/** A group with a stable key, ordered items, and whether its own header row is drawn. */
+data class ReorderGroup<T>(
+    val key: String,
+    val items: List<T>,
+    val label: String = key,
+    val showHeader: Boolean = true,
+)
 
 /** The least width of a row, at the usual size of type: what is wider than two of them has two columns. */
 private const val COLUMN = 340
+private val GroupGap = 8.dp
+private val TwoColumnGroupBreak = 12.dp
 
 /**
- * 可折叠、长按拖动重排的分组列表，宽度够就分成几列。
+ * Collapsible, long-press reorderable grouped list that adapts to multiple columns when wide enough.
  *
- *  - 长按 [header] 提供的 `handle` 拖动 → 调整分组之间的顺序（整块移动，松手回调 [onReorderGroups] 交新组键序）。
- *  - 长按 [itemContent] 提供的 `handle` 拖动 → 只在本组内重排（松手回调 [onReorderItems] 交该组新条目序）。
- *  - 长按条目后原地松手（没移出触摸容差）→ [onItemHold]，行用它弹出菜单，与桌面图标的长按一致。
- *  - 没有 [header] 时不画组头；[collapsed] 内的组只有组头。
- *
- * 被拖项的中心进到哪一格就换到那一格，松手前只改内部副本，不落库。
+ *  - Long-press and drag a group [header] to reorder groups ([onReorderGroups]).
+ *  - Long-press and drag a headerless single-item group to reorder it among groups, or release in place for [onItemHold].
+ *  - Long-press and drag an item inside a headered or ungrouped list to reorder within its group ([onReorderItems]),
+ *    or release in place for [onItemHold].
+ *  - Optional [attached] content stays bound to its item and is not draggable; optional [footer] content spans full
+ *    width at the end of its group, forces the group header to show, and does not participate in reordering.
  */
 @Composable
 fun <T> ReorderableGroups(
@@ -55,6 +73,8 @@ fun <T> ReorderableGroups(
     collapsed: Set<String> = emptySet(),
     onReorderGroups: (List<String>) -> Unit = {},
     header: (@Composable (group: ReorderGroup<T>, dragging: Boolean, handle: Modifier) -> Unit)? = null,
+    footer: ((ReorderGroup<T>) -> (@Composable () -> Unit)?)? = null,
+    attached: ((T) -> (@Composable () -> Unit)?)? = null,
     itemContent: @Composable (item: T, dragging: Boolean, handle: Modifier) -> Unit,
 ) {
     val grid = rememberLazyGridState()
@@ -65,37 +85,63 @@ fun <T> ReorderableGroups(
     val reorderGroups by rememberUpdatedState(onReorderGroups)
     val reorderItems by rememberUpdatedState(onReorderItems)
     val hold by rememberUpdatedState(onItemHold)
+    val currentItemKey by rememberUpdatedState(itemKey)
+    val currentFooter by rememberUpdatedState(footer)
+    val raised = LocalRaised.current
 
-    // 外部数据变化时同步，拖动中不打断。
+    // Sync external updates while idle so an active drag is never interrupted.
     LaunchedEffect(groups, dragged) { if (dragged == null) working = groups }
 
-    /** [places] are the keys of what [key] can change places with, in the group [of]. */
-    fun handle(key: String, of: String, places: () -> List<String>, move: (from: Int, to: Int) -> Unit, drop: (moved: Boolean) -> Unit) =
-        Modifier.pointerInput(key, of) {
-            var travel = 0f
-            fun end() { dragged = null; offset = Offset.Zero }
-            detectDragGesturesAfterLongPress(
-                onDragStart = { dragged = key; offset = Offset.Zero; travel = 0f },
-                onDragEnd = { drop(travel >= viewConfiguration.touchSlop); end() },
-                onDragCancel = { end() },
-                onDrag = { change, amount ->
-                    change.consume()
-                    travel += amount.getDistance()
-                    val shown = grid.layoutInfo
-                    // With nothing beside it a row only goes up and down.
-                    offset += if (shown.maxSpan > 1 && !isHeaderKey(key)) amount else Offset(0f, amount.y)
-                    val own = shown.visibleItemsInfo.firstOrNull { it.key == key } ?: return@detectDragGesturesAfterLongPress
-                    val middle = Rect(own.offset.toOffset() + offset, own.size.toSize()).center
-                    val order = places()
-                    val target = shown.visibleItemsInfo.firstOrNull {
-                        it.key != key && it.key in order && Rect(it.offset.toOffset(), it.size.toSize()).contains(middle)
-                    } ?: return@detectDragGesturesAfterLongPress
-                    move(order.indexOf(key), order.indexOf(target.key))
-                    // 换格后它落在 target 的位置，位移跟着校正，仍在手指下。
-                    offset += (own.offset - target.offset).toOffset()
-                },
-            )
-        }
+    fun groupHasHeader(group: ReorderGroup<T>): Boolean =
+        header != null && (group.showHeader || currentFooter?.invoke(group) != null)
+
+    fun groupAnchor(group: ReorderGroup<T>): String? =
+        group.dragAnchor(currentItemKey, groupHasHeader(group))
+
+    /** [places] are the keys that [key] may swap with in [of]. */
+    fun handle(
+        key: String,
+        of: String,
+        groupDrag: Boolean,
+        fullWidth: Boolean,
+        places: () -> List<String>,
+        move: (fromKey: String, toKey: String) -> Unit,
+        drop: (moved: Boolean, startOrder: List<String>) -> Unit,
+    ) = Modifier.pointerInput(key, of, groupDrag, fullWidth) {
+        var travel = 0f
+        var startOrder = emptyList<String>()
+        fun end() { dragged = null; offset = Offset.Zero }
+        detectDragGesturesAfterLongPress(
+            onDragStart = {
+                dragged = key
+                offset = Offset.Zero
+                travel = 0f
+                startOrder = working.map { it.key }
+            },
+            onDragEnd = { drop(travel >= viewConfiguration.touchSlop, startOrder); end() },
+            onDragCancel = { end() },
+            onDrag = { change, amount ->
+                change.consume()
+                travel += amount.getDistance()
+                val shown = grid.layoutInfo
+                val moveX = shown.maxSpan > 1 && !fullWidth
+                // Full-width rows and single-column rows only move vertically.
+                offset += if (moveX) amount else Offset(0f, amount.y)
+                val own = shown.visibleItemsInfo.firstOrNull { it.key == key } ?: return@detectDragGesturesAfterLongPress
+                val middle = Rect(own.offset.toOffset() + offset, own.size.toSize()).center
+                val order = places()
+                val target = shown.visibleItemsInfo.firstOrNull { info ->
+                    if (info.key == key || info.key !in order) return@firstOrNull false
+                    val rect = Rect(info.offset.toOffset(), info.size.toSize())
+                    if (fullWidth) middle.y >= rect.top && middle.y < rect.bottom else rect.contains(middle)
+                } ?: return@detectDragGesturesAfterLongPress
+                move(key, target.key as String)
+                // Re-anchor under the finger after swapping slots.
+                offset += if (moveX) (own.offset - target.offset).toOffset()
+                    else Offset(0f, (own.offset.y - target.offset.y).toFloat())
+            },
+        )
+    }
 
     val aside by remember { derivedStateOf { grid.layoutInfo.maxSpan > 1 } }
     val lifted = { key: String ->
@@ -107,34 +153,136 @@ fun <T> ReorderableGroups(
         modifier = modifier,
         contentPadding = contentPadding,
     ) {
-        working.forEach { group ->
-            if (header != null) {
+        working.forEachIndexed { groupIndex, group ->
+            val groupFooter = footer?.invoke(group)
+            val showsHeader = header != null && (group.showHeader || groupFooter != null)
+            val isCollapsed = showsHeader && group.key in collapsed
+            if (!aside && raised && groupIndex > 0 && !showsHeader) {
+                item(key = breakKeyOf(group.key), span = { GridItemSpan(maxLineSpan) }) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = RowPad, vertical = 6.dp),
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+                    )
+                }
+            }
+            if (showsHeader) {
                 val key = headerKeyOf(group.key)
                 item(key = key, span = { GridItemSpan(maxLineSpan) }) {
                     Box(lifted(key)) {
-                        header(group, key == dragged, handle(
-                            key, group.key,
-                            places = { working.map { headerKeyOf(it.key) } },
-                            move = { from, to -> working = working.moved(from, to) },
-                            drop = { reorderGroups(working.map { it.key }) },
+                        checkNotNull(header)(group, key == dragged, handle(
+                            key = key,
+                            of = group.key,
+                            groupDrag = true,
+                            fullWidth = true,
+                            places = { working.mapNotNull(::groupAnchor) },
+                            move = { fromKey, toKey ->
+                                working = working.moveGroupByAnchor(fromKey, toKey, ::groupAnchor)
+                            },
+                            drop = { moved, startOrder ->
+                                val next = working.map { it.key }
+                                if (moved && next != startOrder) reorderGroups(next)
+                            },
                         ))
                     }
                 }
             }
-            if (group.key !in collapsed) itemsIndexed(group.items, key = { _, item -> itemKey(item) }) { index, item ->
-                val key = itemKey(item)
-                fun siblings() = working.first { it.key == group.key }.items
-                Box(lifted(key).then(if (aside) Modifier.padding(start = 4.dp, end = 4.dp, bottom = 8.dp) else Modifier)) {
-                    // Beside each other they do not make up one group.
-                    Segment(if (aside) 0 else index, if (aside) 1 else group.items.size) {
-                        itemContent(item, key == dragged, handle(
-                            key, group.key,
-                            places = { siblings().map(itemKey) },
-                            move = { from, to ->
-                                working = working.map { if (it.key == group.key) it.copy(items = it.items.moved(from, to)) else it }
+            if (!isCollapsed) {
+                itemsIndexed(group.items, key = { _, item -> itemKey(item) }) { index, item ->
+                    val key = itemKey(item)
+                    val dragsAsGroup = header != null && !showsHeader && group.items.size == 1
+                    val itemAttached = attached?.invoke(item)
+                    fun siblings() = working.first { it.key == group.key }.items
+                    val dragHandle = if (dragsAsGroup) {
+                        handle(
+                            key = key,
+                            of = group.key,
+                            groupDrag = true,
+                            fullWidth = false,
+                            places = { working.mapNotNull(::groupAnchor) },
+                            move = { fromKey, toKey ->
+                                working = working.moveGroupByAnchor(fromKey, toKey, ::groupAnchor)
                             },
-                            drop = { moved -> if (moved) reorderItems(group.key, siblings()) else hold(item) },
-                        ))
+                            drop = { moved, startOrder ->
+                                if (moved) {
+                                    val next = working.map { it.key }
+                                    if (next != startOrder) reorderGroups(next)
+                                } else {
+                                    hold(item)
+                                }
+                            },
+                        )
+                    } else {
+                        handle(
+                            key = key,
+                            of = group.key,
+                            groupDrag = false,
+                            fullWidth = false,
+                            places = { siblings().map(currentItemKey) },
+                            move = { fromKey, toKey ->
+                                working = working.map { g ->
+                                    if (g.key != group.key) g else {
+                                        val from = g.items.indexOfFirst { currentItemKey(it) == fromKey }
+                                        val to = g.items.indexOfFirst { currentItemKey(it) == toKey }
+                                        if (from >= 0 && to >= 0 && from != to) g.copy(items = g.items.moved(from, to)) else g
+                                    }
+                                }
+                            },
+                            drop = { moved, _ -> if (moved) reorderItems(group.key, siblings()) else hold(item) },
+                        )
+                    }
+                    val outerGap = when {
+                        aside -> Modifier.padding(start = 4.dp, end = 4.dp, bottom = 8.dp)
+                        !raised && groupIndex > 0 && !showsHeader && index == 0 -> Modifier.padding(top = GroupGap)
+                        else -> Modifier
+                    }
+                    val first = aside || index == 0
+                    val last = aside || (index == group.items.lastIndex && groupFooter == null)
+                    Box(outerGap.then(lifted(key))) {
+                        if (itemAttached == null) {
+                            SegmentSlot(first = first, last = last) {
+                                itemContent(item, key == dragged, dragHandle)
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier.padding(top = if (first) 0.dp else SegmentGap),
+                                verticalArrangement = Arrangement.spacedBy(SegmentGap),
+                            ) {
+                                CompositionLocalProvider(LocalSegment provides segmentShape(first = first, last = false)) {
+                                    itemContent(item, key == dragged, dragHandle)
+                                }
+                                Box(Modifier.fillMaxWidth().clip(segmentShape(first = false, last = last))) {
+                                    CompositionLocalProvider(LocalSegment provides MokeShapes.xs) {
+                                        itemAttached()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (groupFooter != null) {
+                    item(key = footerKeyOf(group.key), span = { GridItemSpan(maxLineSpan) }) {
+                        val boxMod = if (aside) {
+                            Modifier.padding(start = 4.dp, end = 4.dp, bottom = 8.dp)
+                                .fillMaxWidth()
+                                .clip(segmentShape(first = true, last = true))
+                        } else {
+                            Modifier.padding(top = SegmentGap)
+                                .fillMaxWidth()
+                                .clip(segmentShape(first = false, last = true))
+                        }
+                        Box(boxMod) {
+                            CompositionLocalProvider(LocalSegment provides MokeShapes.xs) {
+                                groupFooter()
+                            }
+                        }
+                    }
+                }
+                if (aside && showsHeader) {
+                    val next = working.getOrNull(groupIndex + 1)
+                    if (next != null && !groupHasHeader(next)) {
+                        item(key = breakKeyOf(group.key), span = { GridItemSpan(maxLineSpan) }) {
+                            Spacer(Modifier.height(TwoColumnGroupBreak))
+                        }
                     }
                 }
             }
@@ -142,9 +290,33 @@ fun <T> ReorderableGroups(
     }
 }
 
+/** Drag anchor of a group: its header key when shown, or its sole item key when headerless. */
+internal fun <T> ReorderGroup<T>.dragAnchor(
+    itemKey: (T) -> String,
+    showsHeader: Boolean = showHeader,
+): String? = when {
+    showsHeader -> headerKeyOf(key)
+    items.size == 1 -> itemKey(items.first())
+    else -> null
+}
+
+/** Moves the group owning [fromAnchor] to the position of the group owning [toAnchor]. */
+internal fun <T> List<ReorderGroup<T>>.moveGroupByAnchor(
+    fromAnchor: String,
+    toAnchor: String,
+    anchorOf: (ReorderGroup<T>) -> String?,
+): List<ReorderGroup<T>> {
+    val from = indexOfFirst { anchorOf(it) == fromAnchor }
+    val to = indexOfFirst { anchorOf(it) == toAnchor }
+    return if (from >= 0 && to >= 0 && from != to) moved(from, to) else this
+}
+
 private fun <T> List<T>.moved(from: Int, to: Int): List<T> = toMutableList().apply { add(to, removeAt(from)) }
 
-// 分组头的稳定键：带控制符前缀，绝不与条目键（主机 id 的 UUID）冲突，且可进 Bundle。
+// Control-prefixed grid keys never collide with UUID item keys and remain Bundle-safe.
 private const val GROUP_HEADER_PREFIX = "\u0000moke-hdr\u0000"
-private fun headerKeyOf(group: String): String = GROUP_HEADER_PREFIX + group
-private fun isHeaderKey(key: String): Boolean = key.startsWith(GROUP_HEADER_PREFIX)
+private const val GROUP_FOOTER_PREFIX = "\u0000moke-ftr\u0000"
+private const val GROUP_BREAK_PREFIX = "\u0000moke-brk\u0000"
+internal fun headerKeyOf(group: String): String = GROUP_HEADER_PREFIX + group
+private fun footerKeyOf(group: String): String = GROUP_FOOTER_PREFIX + group
+private fun breakKeyOf(group: String): String = GROUP_BREAK_PREFIX + group

@@ -183,7 +183,13 @@ internal fun SectionHeader(
 
 /** The shape of a row within its group, or null for a row on the page itself, which has no ground. */
 internal val LocalSegment = androidx.compose.runtime.compositionLocalOf<androidx.compose.ui.graphics.Shape?> { null }
-private val SegmentGap = 2.dp
+internal val SegmentGap = 2.dp
+
+internal fun segmentShape(first: Boolean, last: Boolean): RoundedCornerShape {
+    val top = if (first) MokeShapes.card.topStart else MokeShapes.xs.topStart
+    val bottom = if (last) MokeShapes.card.topStart else MokeShapes.xs.topStart
+    return RoundedCornerShape(top, top, bottom, bottom)
+}
 
 /** 设置分组：相邻的 [NavRow] / [SwitchRow]。 */
 @Composable
@@ -194,15 +200,18 @@ fun SettingsGroup(modifier: Modifier = Modifier, content: @Composable ColumnScop
     }
 }
 
-/** One of the [count] rows of a group in a lazy list. */
+/** One row slot within a segmented group in a lazy list. */
 @Composable
-internal fun Segment(index: Int, count: Int, content: @Composable () -> Unit) {
-    val top = if (index == 0) MokeShapes.card.topStart else MokeShapes.xs.topStart
-    val bottom = if (index == count - 1) MokeShapes.card.topStart else MokeShapes.xs.topStart
-    Box(Modifier.padding(top = if (index == 0) 0.dp else SegmentGap)) {
-        CompositionLocalProvider(LocalSegment provides androidx.compose.foundation.shape.RoundedCornerShape(top, top, bottom, bottom), content)
+internal fun SegmentSlot(first: Boolean, last: Boolean, content: @Composable () -> Unit) {
+    Box(Modifier.padding(top = if (first) 0.dp else SegmentGap)) {
+        CompositionLocalProvider(LocalSegment provides segmentShape(first, last), content)
     }
 }
+
+/** One of the [count] rows of a group in a lazy list. */
+@Composable
+internal fun Segment(index: Int, count: Int, content: @Composable () -> Unit) =
+    SegmentSlot(first = index == 0, last = index == count - 1, content = content)
 
 internal fun <T : Any> androidx.compose.foundation.lazy.LazyListScope.segments(items: List<T>, key: (T) -> Any, row: @Composable (T) -> Unit) =
     items(items.size, key = { key(items[it]) }) { index -> Segment(index, items.size) { row(items[index]) } }

@@ -615,6 +615,7 @@ internal fun GroupHeaderRow(
     onToggle: () -> Unit,
     dragHandle: Modifier,
     dragging: Boolean,
+    wanted: Boolean = false,
 ) {
     Row(
         modifier = Modifier
@@ -649,6 +650,9 @@ internal fun GroupHeaderRow(
                 color = MaterialTheme.colorScheme.outline,
                 maxLines = 1,
             )
+        }
+        if (collapsed && wanted) {
+            AttentionMark(R.string.sessions_need_you)
         }
         Icon(
             if (collapsed) MokeIcons.KeyboardArrowDown else MokeIcons.KeyboardArrowUp,
@@ -858,7 +862,11 @@ private fun SessionsContent(
     val projection = remember(rows, groupBy, effectiveSort, groupOrder) {
         sessionProjection(rows, groupBy, effectiveSort, groupOrder)
     }
-    val groups = projection.groups(sessions)
+    val groups = projection.sessionGroups(sessions, groupBy)
+    val ungroupedLabel = stringResource(R.string.ungrouped)
+    val headersById = remember(groups, projection.grouped, ungroupedLabel) {
+        groups.headerLabels(projection.grouped, ungroupedLabel) { it.id }
+    }
     val switchedToManual = stringResource(R.string.sessions_sorted_manually)
 
     // 任何排序下手势都一致：长按后拖动 = 换位。非手动排序时换位即切到「手动」，并以当前所见顺序为准保存。
@@ -887,18 +895,20 @@ private fun SessionsContent(
         contentPadding = PaddingValues(start = RowSide, end = RowSide, top = 4.dp, bottom = 12.dp + listEnd(padding)),
         onItemHold = { menuFor = it.id },
         header = if (projection.grouped) { group, dragging, handle ->
+            val isCollapsed = group.key in collapsed
             GroupHeaderRow(
-                name = group.label.ifBlank { stringResource(R.string.ungrouped) },
+                name = group.label.ifBlank { ungroupedLabel },
                 count = group.items.size,
-                collapsed = group.key in collapsed,
+                collapsed = isCollapsed,
                 onToggle = { onToggleCollapse(group.key) },
                 dragHandle = handle,
                 dragging = dragging,
+                wanted = isCollapsed && group.items.wantAttention(),
             )
         } else null,
     ) { ts, dragging, handle ->
         SessionCard(
-            ts, header = groups.takeIf { projection.grouped }?.firstOrNull { ts in it.items }?.label, onOpen = { onOpen(ts.id) }, onOpenFiles = { onOpenFiles(ts) }, onClose = { onClose(ts.id) },
+            ts, header = headersById[ts.id], onOpen = { onOpen(ts.id) }, onOpenFiles = { onOpenFiles(ts) }, onClose = { onClose(ts.id) },
             onDuplicate = { onDuplicate(ts.id) }, onTitle = { editingTitleId = ts.id },
             menuOpen = menuFor == ts.id, onMenu = { menuFor = if (it) ts.id else null },
             dragHandle = handle, dragging = dragging, current = ts.id == marked,

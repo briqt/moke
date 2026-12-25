@@ -399,7 +399,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
     // 会话页：分组 / 排序两个正交维度，均持久化。
     val sessionGroupBy: StateFlow<GroupBy> = settings.sessionGroupBy
-        .stateIn(viewModelScope, SharingStarted.Eagerly, GroupBy.PROJECT)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, SettingsStore.DEFAULT_SESSION_GROUP_BY)
     val sessionSortBy: StateFlow<SortBy> = settings.sessionSortBy
         .stateIn(viewModelScope, SharingStarted.Eagerly, SortBy.CREATED)
 

@@ -116,6 +116,112 @@ class GroupHeaderRowTest {
         }
     }
 
+    @Test
+    fun headerlessGroupReordersAmongGroupsAndHoldsInPlace() {
+        val initial = listOf(
+            ReorderGroup("web", listOf("api", "agent"), label = "web-01", showHeader = true),
+            ReorderGroup("nas", listOf("backup"), label = "nas", showHeader = false),
+        )
+        val fixture = Fixture(initial.map { it.key })
+        val itemBounds = mutableMapOf<String, Rect>()
+        val held = mutableListOf<String>()
+        MokeActivityFixture.open().use { activityFixture ->
+            activityFixture.onActivity { activity ->
+                activity.setContent {
+                    val density = LocalDensity.current
+                    CompositionLocalProvider(
+                        LocalDensity provides Density(density.density, 1f),
+                        LocalLayoutDirection provides LayoutDirection.Ltr,
+                    ) {
+                        MokeTheme {
+                            SideEffect { fixture.density = density.density }
+                            var currentGroups by remember { mutableStateOf(initial) }
+                            Box(
+                                modifier = Modifier.fillMaxSize().safeDrawingPadding(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                ReorderableGroups(
+                                    groups = currentGroups,
+                                    itemKey = { it },
+                                    onReorderGroups = { order ->
+                                        val byKey = currentGroups.associateBy { it.key }
+                                        currentGroups = order.map { byKey.getValue(it) }
+                                        fixture.order = order
+                                        fixture.reorderCalls++
+                                    },
+                                    onReorderItems = { _, _ -> fail("Headerless group drag must not reorder items") },
+                                    onItemHold = { held += it },
+                                    contentPadding = PaddingValues(0.dp),
+                                    modifier = Modifier.width(280.dp).height(460.dp),
+                                    header = { group, dragging, handle ->
+                                        Box(Modifier.fillMaxWidth().onGloballyPositioned {
+                                            fixture.headers[group.key] = it.unclippedBoundsInWindow()
+                                        }) {
+                                            GroupHeaderRow(
+                                                name = group.label,
+                                                count = group.items.size,
+                                                collapsed = false,
+                                                onToggle = {},
+                                                dragHandle = handle.onGloballyPositioned {
+                                                    fixture.handles[group.key] = it.unclippedBoundsInWindow()
+                                                },
+                                                dragging = dragging,
+                                            )
+                                        }
+                                    },
+                                ) { item, _, handle ->
+                                    Box(
+                                        Modifier.fillMaxWidth().height(64.dp).then(handle).onGloballyPositioned {
+                                            itemBounds[item] = it.unclippedBoundsInWindow()
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            awaitUi("Headered and headerless rows must be laid out") {
+                fixture.handles.containsKey("web") && itemBounds.containsKey("backup")
+            }
+            // Long-press in place on the headerless row opens its item menu without reordering groups.
+            onUi("Hold the headerless row in place") { ui, view ->
+                val center = itemBounds.getValue("backup").center
+                touch(ui, view, center, center, ViewConfiguration.getLongPressTimeout().toLong() + 150)
+            }
+            awaitUi("Holding in place must invoke onItemHold") { held == listOf("backup") }
+            assertEquals(0, fixture.reorderCalls)
+
+            // Drag the headerless row above the headered group.
+            onUi("Drag the headerless row onto the headered group") { ui, view ->
+                touch(
+                    ui, view,
+                    itemBounds.getValue("backup").center,
+                    fixture.handles.getValue("web").center,
+                    ViewConfiguration.getLongPressTimeout().toLong() + 150,
+                )
+            }
+            awaitUi("Dragging a headerless row must reorder groups") {
+                fixture.reorderCalls == 1 && fixture.order == listOf("nas", "web") &&
+                    itemBounds.getValue("backup").top < fixture.headers.getValue("web").top
+            }
+
+            // Drag the headered group back above the headerless row.
+            onUi("Drag the headered group back onto the headerless row") { ui, view ->
+                touch(
+                    ui, view,
+                    fixture.handles.getValue("web").center,
+                    itemBounds.getValue("backup").center,
+                    ViewConfiguration.getLongPressTimeout().toLong() + 150,
+                )
+            }
+            awaitUi("Dragging a header onto a headerless group must reorder groups") {
+                fixture.reorderCalls == 2 && fixture.order == listOf("web", "nas") &&
+                    fixture.headers.getValue("web").top < itemBounds.getValue("backup").top
+            }
+        }
+    }
+
     private fun withFixture(names: List<String>, fontScale: Float, block: (Fixture) -> Unit) {
         val groups = names.mapIndexed { index, name ->
             ReorderGroup("group-$index", listOf("item-$index"), label = name)
