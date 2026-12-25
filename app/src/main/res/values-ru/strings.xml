@@ -847,7 +847,7 @@
     <string name="list_close">Скрыть список</string>
     <string name="list_open">Показать список</string>
     <string name="panel_forwards">Проброс</string>
-    <string name="panel_telnet">В Telnet нет файлов, сессий tmux и проброса портов.</string>
+    <string name="panel_telnet">В Telnet нет файлов и проброса портов.</string>
     <string name="session_switch">Сменить сессию</string>
     <string name="action_more_of">Ещё для %1$s</string>
     <string name="action_of">%1$s: %2$s</string>

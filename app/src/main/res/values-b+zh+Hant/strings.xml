@@ -793,7 +793,7 @@
     <string name="list_close">隱藏清單</string>
     <string name="list_open">顯示清單</string>
     <string name="panel_forwards">轉送</string>
-    <string name="panel_telnet">Telnet 沒有檔案、tmux 工作階段或連接埠轉送。</string>
+    <string name="panel_telnet">Telnet 沒有檔案或連接埠轉送。</string>
     <string name="session_switch">切換工作階段</string>
     <string name="action_more_of">%1$s 的更多操作</string>
     <string name="action_of">%1$s：%2$s</string>

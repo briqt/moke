@@ -3,7 +3,6 @@ package com.briqt.moke.ui
 import androidx.compose.material3.LocalContentColor
 import com.briqt.moke.ui.theme.MokeShapes
 import androidx.compose.ui.draw.clip
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -118,7 +117,7 @@ internal fun TmuxSessionSheet(
     }
 }
 
-/** The list wherever it is: rows, safety gates and the create-and-open editor are the same.
+/** The list in either sheet: rows, safety gates and the create-and-open editor are the same.
  * [state]'s refreshing flag is projected by the caller to this sheet's explicit request only.
  */
 @Composable
@@ -127,9 +126,8 @@ internal fun TmuxSessionList(
     title: String,
     targetLabel: String,
     defaultName: String,
-    /** Set while the sheet around it has to stay. Without one the list fills the side of the window, which has a name already. */
-    held: MutableState<Boolean>?,
-    hostLabel: String = "",
+    /** Set while the sheet around it has to stay. */
+    held: MutableState<Boolean>,
     onBack: (() -> Unit)? = null,
     onOpen: suspend (TmuxSelection) -> Boolean,
     onOpened: () -> Unit,
@@ -140,7 +138,6 @@ internal fun TmuxSessionList(
     management: TmuxManagement? = null,
     place: (TmuxSession) -> RemotePlace = { RemotePlace() },
 ) {
-    val sheet = held != null
     var creating by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<TmuxRowTarget?>(null) }
     var confirmation by remember { mutableStateOf<TmuxConfirmation?>(null) }
@@ -149,10 +146,8 @@ internal fun TmuxSessionList(
     val opening = openingKey != null
     var openFailed by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    if (held != null) {
-        SideEffect { held.value = opening || state.busy }
-        DisposableEffect(held) { onDispose { held.value = false } }
-    }
+    SideEffect { held.value = opening || state.busy }
+    DisposableEffect(held) { onDispose { held.value = false } }
     val refreshAction: @Composable () -> Unit = {
                 // 不属于某一行的操作（新建、改名、结束等对话框之后的收尾）在标题栏右侧固定位置转圈，同样不改面板高度。
                 val sheetBusy = state.busy && !opening
@@ -183,8 +178,8 @@ internal fun TmuxSessionList(
     }
     val list: @Composable ColumnScope.() -> Unit = {
             LazyColumn(
-                modifier = Modifier.fillMaxWidth().weight(1f, fill = !sheet),
-                contentPadding = PaddingValues(bottom = if (sheet) 8.dp else 8.dp + listEnd()),
+                modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                contentPadding = PaddingValues(bottom = 8.dp),
             ) {
                 if (openFailed || state.message != null) {
                     item("message") {
@@ -260,17 +255,7 @@ internal fun TmuxSessionList(
         }
     }
     val targetDescription = stringResource(R.string.tmux_target, targetLabel)
-    if (!sheet) Column(Modifier.fillMaxSize()) {
-        val low = lowWindow()
-        PanelLine(androidx.compose.ui.text.AnnotatedString(hostLabel), Modifier.semantics { contentDescription = targetDescription }) {
-            if (low) IconButton(onClick = { creating = true }, enabled = canCreateTmuxFromEndNotice(state) && !opening) {
-                Icon(MokeIcons.Add, contentDescription = stringResource(R.string.tmux_new))
-            }
-            refreshAction()
-        }
-        Column(Modifier.weight(1f).padding(horizontal = RowSide)) { list() }
-        if (!low) PanelFoot { foot() }
-    } else Column(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth()) {
         SheetTitle(title, targetLabel, targetDescription, onBack?.let { back -> { if (!opening && !state.busy) back() } }) { refreshAction() }
         // The sheet supplies bounded window/IME constraints. Only the list takes remaining space;
         // it wraps short lists instead of reserving a fixed-height empty region.

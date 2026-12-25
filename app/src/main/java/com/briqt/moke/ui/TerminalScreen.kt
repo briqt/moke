@@ -259,7 +259,7 @@ fun TerminalScreen(
     val tmuxShown = ts.tmuxShown.collectAsState()
     val observeCurrent = observesCurrentTmux(ts.usesMosh, ts.host.persistence == SessionPersistence.TMUX, ts.tmuxIntent)
     val endNotice = remember(ts) { derivedStateOf { terminalEndNotice(tmuxShown.value, alive, connectFailed, disconnected) } }.value
-    val tmuxCount by remember(ts) { derivedStateOf { tmuxShown.value.takeIf { usesTmux(ts.host.persistence, it) }?.sessions?.size } }
+    val withTmux by remember(ts) { derivedStateOf { usesTmux(ts.host.persistence, tmuxShown.value) } }
     val tmuxRoute = if (ts.jumpHost != null) {
         stringResource(R.string.tmux_via_jump, ts.jumpHost.displayName)
     } else {
@@ -786,7 +786,6 @@ fun TerminalScreen(
                 alive = alive,
                 fontSizeSp = fontSizeSp,
                 extraKeysVisible = extraKeysVisible,
-                tmuxCount = tmuxCount,
                 forwardCount = forwardEntries.size,
                 ground = ground,
                 panes = panes,
@@ -794,8 +793,7 @@ fun TerminalScreen(
                 onSwitch = onSwitchSession?.let { switch -> { putKeyboardAway(); switch() } },
                 othersWant = othersWant,
                 onOpenPanel = openPanel,
-                onOpenRemote = onOpenRemote,
-                remoteOffered = tmuxCount != null && alive && dataReady && !ts.host.isTelnet,
+                onOpenRemote = onOpenRemote.takeIf { withTmux && alive && dataReady && !ts.host.isTelnet },
                 onPaste = { expectedUpload, token ->
                     if (alive && !connectFailed && !nonSelectionInputBlocked &&
                         controller.view === view && view.currentSession === ts.session
@@ -1432,8 +1430,6 @@ private fun TerminalTopBar(
     alive: Boolean,
     fontSizeSp: Float,
     extraKeysVisible: Boolean,
-    /** The number of sessions that are known, or null where tmux is not used. */
-    tmuxCount: Int?,
     forwardCount: Int,
     ground: Color,
     panes: Boolean,
@@ -1441,8 +1437,7 @@ private fun TerminalTopBar(
     onSwitch: (() -> Unit)?,
     othersWant: Boolean,
     onOpenPanel: (SidePanel) -> Unit,
-    onOpenRemote: () -> Unit,
-    remoteOffered: Boolean,
+    onOpenRemote: (() -> Unit)?,
     onPaste: (Boolean, TerminalController.PasteConsentToken?) -> Unit,
     onOpenSearch: () -> Unit,
     onUpload: (() -> Unit)?,
@@ -1466,7 +1461,7 @@ private fun TerminalTopBar(
             onOpenSearch = onOpenSearch,
             onUpload = onUpload,
             onOpenForwards = { onOpenPanel(SidePanel.FORWARDS) },
-            onOpenRemote = onOpenRemote.takeIf { remoteOffered },
+            onOpenRemote = onOpenRemote,
             onSetTitle = onSetTitle,
             onFontSize = onFontSize,
             onInput = onInput,
@@ -1479,9 +1474,6 @@ private fun TerminalTopBar(
         // 端口转发在手机上只在有转发时出现（交互原则 P1），角标是转发条数。
         if (!panes && forwardCount > 0) BarTool(MokeIcons.SwapHoriz, stringResource(R.string.menu_port_forward), forwardCount) { onOpenPanel(SidePanel.FORWARDS) }
         BarTool(MokeIcons.FolderFill, stringResource(R.string.files_open)) { onOpenPanel(SidePanel.FILES) }
-        // Keep discovery/retry and the known list count stable. Read feedback belongs to the
-        // sheet, and the count is never proof of this terminal's current attachment.
-        if (tmuxCount != null) BarTool(MokeIcons.DashboardFill, stringResource(R.string.tmux_open), tmuxCount) { onOpenRemote() }
         if (panes) BarTool(MokeIcons.SwapHoriz, stringResource(R.string.menu_port_forward), forwardCount) { onOpenPanel(SidePanel.FORWARDS) }
     }
     Surface(color = ground, contentColor = MaterialTheme.colorScheme.onSurface) {

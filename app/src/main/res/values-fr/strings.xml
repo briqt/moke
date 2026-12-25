@@ -829,7 +829,7 @@
     <string name="list_close">Masquer la liste</string>
     <string name="list_open">Afficher la liste</string>
     <string name="panel_forwards">Ports</string>
-    <string name="panel_telnet">Telnet n’a ni fichiers, ni sessions tmux, ni redirections de ports.</string>
+    <string name="panel_telnet">Telnet n’a ni fichiers, ni redirections de ports.</string>
     <string name="session_switch">Changer de session</string>
     <string name="action_more_of">Plus pour %1$s</string>
     <string name="action_of">%1$s&#160;: %2$s</string>

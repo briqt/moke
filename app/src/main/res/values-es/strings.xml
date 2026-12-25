@@ -829,7 +829,7 @@
     <string name="list_close">Ocultar lista</string>
     <string name="list_open">Mostrar lista</string>
     <string name="panel_forwards">Reenvíos</string>
-    <string name="panel_telnet">Telnet no dispone de archivos, sesiones de tmux ni reenvíos de puertos.</string>
+    <string name="panel_telnet">Telnet no dispone de archivos ni reenvíos de puertos.</string>
     <string name="session_switch">Cambiar sesión</string>
     <string name="action_more_of">Más para %1$s</string>
     <string name="action_of">%1$s: %2$s</string>

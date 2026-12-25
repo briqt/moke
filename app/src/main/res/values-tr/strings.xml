@@ -811,7 +811,7 @@
     <string name="list_close">Listeyi gizle</string>
     <string name="list_open">Listeyi göster</string>
     <string name="panel_forwards">Portlar</string>
-    <string name="panel_telnet">Telnet\'te dosya, tmux oturumu veya port yönlendirme yoktur.</string>
+    <string name="panel_telnet">Telnet\'te dosya veya port yönlendirme yoktur.</string>
     <string name="session_switch">Oturum değiştir</string>
     <string name="action_more_of">%1$s için diğer işlemler</string>
     <string name="action_of">%1$s: %2$s</string>

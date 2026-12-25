@@ -886,7 +886,7 @@
     <string name="list_close">Hide list</string>
     <string name="list_open">Show list</string>
     <string name="panel_forwards">Forwards</string>
-    <string name="panel_telnet">Telnet has no files, tmux sessions or port forwards.</string>
+    <string name="panel_telnet">Telnet has no files or port forwards.</string>
     <string name="session_switch">Switch session</string>
     <string name="action_more_of">More for %1$s</string>
     <string name="action_of">%1$s: %2$s</string>

@@ -868,7 +868,7 @@
     <string name="list_close">收起列表</string>
     <string name="list_open">展开列表</string>
     <string name="panel_forwards">转发</string>
-    <string name="panel_telnet">Telnet 没有文件、tmux 会话和端口转发。</string>
+    <string name="panel_telnet">Telnet 没有文件和端口转发。</string>
     <string name="session_switch">切换会话</string>
     <string name="action_more_of">%1$s 的更多操作</string>
     <string name="action_of">%1$s：%2$s</string>

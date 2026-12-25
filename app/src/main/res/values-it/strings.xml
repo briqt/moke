@@ -829,7 +829,7 @@
     <string name="list_close">Nascondi elenco</string>
     <string name="list_open">Mostra elenco</string>
     <string name="panel_forwards">Inoltri</string>
-    <string name="panel_telnet">Telnet non dispone di file, sessioni tmux o inoltri di porte.</string>
+    <string name="panel_telnet">Telnet non dispone di file o inoltri di porte.</string>
     <string name="session_switch">Cambia sessione</string>
     <string name="action_more_of">Altro per %1$s</string>
     <string name="action_of">%1$s: %2$s</string>

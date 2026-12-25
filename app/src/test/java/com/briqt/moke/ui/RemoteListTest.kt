@@ -413,6 +413,23 @@ class RemoteListTest {
     }
 
     @Test(timeout = 90_000)
+    @Config(qualifiers = "w1280dp-h800dp-land")
+    fun aTabletHasItInTheMenuAndNotBesideTheTerminal() = onPage {
+        val api = open(host, "api")
+        toSession(api)
+        tap(text(R.string.menu_port_forward))
+        until { shows(text(R.string.files_title)) && shows(text(R.string.panel_forwards)) }
+        assertFalse(shows("tmux"))
+        // The list of sessions beside the terminal leads there as well.
+        assertTrue(shows(more(2)))
+        tap(text(R.string.action_more))
+        tap(text(R.string.tmux_open))
+        until { shows(text(R.string.tmux_title, "web")) }
+        tap("build")
+        inFront(opened(listOf(api)))
+    }
+
+    @Test(timeout = 90_000)
     fun aPlainShellListsNothing() = onPage {
         val ts = open(host, null)
         toSession(ts)

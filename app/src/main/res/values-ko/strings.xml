@@ -793,7 +793,7 @@
     <string name="list_close">목록 숨기기</string>
     <string name="list_open">목록 표시</string>
     <string name="panel_forwards">포워딩</string>
-    <string name="panel_telnet">Telnet에는 파일, tmux 세션 및 포트 포워딩이 없습니다.</string>
+    <string name="panel_telnet">Telnet에는 파일 및 포트 포워딩이 없습니다.</string>
     <string name="session_switch">세션 전환</string>
     <string name="action_more_of">%1$s 추가 작업</string>
     <string name="action_of">%1$s: %2$s</string>

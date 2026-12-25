@@ -793,7 +793,7 @@
     <string name="list_close">一覧を隠す</string>
     <string name="list_open">一覧を表示</string>
     <string name="panel_forwards">転送</string>
-    <string name="panel_telnet">Telnet にはファイル、tmux セッション、ポート転送はありません。</string>
+    <string name="panel_telnet">Telnet にはファイルとポート転送はありません。</string>
     <string name="session_switch">セッションを切り替え</string>
     <string name="action_more_of">%1$s のその他の操作</string>
     <string name="action_of">%1$s: %2$s</string>

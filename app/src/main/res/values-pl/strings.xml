@@ -847,7 +847,7 @@
     <string name="list_close">Ukryj listę</string>
     <string name="list_open">Pokaż listę</string>
     <string name="panel_forwards">Porty</string>
-    <string name="panel_telnet">Telnet nie ma plików, sesji tmux ani przekierowania portów.</string>
+    <string name="panel_telnet">Telnet nie ma plików ani przekierowania portów.</string>
     <string name="session_switch">Przełącz sesję</string>
     <string name="action_more_of">Więcej dla %1$s</string>
     <string name="action_of">%1$s: %2$s</string>

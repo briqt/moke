@@ -232,7 +232,7 @@ class TmuxIdleTest {
             val second = "__MOKE_TMUX_V1__|CLIENT_PANE|"
             says = changed(second, "__MOKE_TMUX_V1__|SESSION|\$1|1001|1|0|second\n$second")
             look()
-            until { shows("2") }
+            until { ts.tmuxShown.value.sessions.size == 2 }
 
             // What the page does not vouch for is not offered over and over.
             val vouched = generation
@@ -243,7 +243,8 @@ class TmuxIdleTest {
             assertEquals(0, composedBy { repeat(3) { look() } })
             assertEquals(emptyList<Any>(), NotedDirectories.offered.toList())
 
-            // The panel is about the last look, and follows it while it is open.
+            // The list is about the last look, and follows it while it is open.
+            tap(app.localized(R.string.action_more))
             tap(app.localized(R.string.tmux_open))
             until { shows(app.localized(R.string.tmux_current)) }
             says = changed("|1000|1|1|first", "|1000|3|1|first")
@@ -259,17 +260,19 @@ class TmuxIdleTest {
     }
 
     @Test(timeout = 60_000)
-    fun aHostWithoutTmuxHasAButtonForItOnlyWhileInThere(): Unit = runBlocking {
+    fun aHostWithoutTmuxOffersTheListOnlyWhileInThere(): Unit = runBlocking {
         onPage {
-            val button = app.localized(R.string.tmux_open)
-            assertTrue(shows(button))
+            val list = app.localized(R.string.tmux_open)
+            assertFalse("nothing in the bar", shows(list))
+            tap(app.localized(R.string.action_more))
+            until { shows(list) }
             says = shell
             look()
-            until { !shows(button) }
+            until { !shows(list) }
             assertTrue(shows(app.localized(R.string.files_open)))
             says = { attachedFrame(it) }
             look()
-            until { shows(button) }
+            until { shows(list) }
         }
     }
 

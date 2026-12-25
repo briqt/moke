@@ -811,7 +811,7 @@
     <string name="list_close">Liste ausblenden</string>
     <string name="list_open">Liste einblenden</string>
     <string name="panel_forwards">Ports</string>
-    <string name="panel_telnet">Telnet bietet keine Dateien, tmux-Sitzungen oder Portweiterleitungen.</string>
+    <string name="panel_telnet">Telnet bietet keine Dateien oder Portweiterleitungen.</string>
     <string name="session_switch">Sitzung wechseln</string>
     <string name="action_more_of">Mehr für %1$s</string>
     <string name="action_of">%1$s: %2$s</string>

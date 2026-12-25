@@ -75,7 +75,7 @@ val Screen.terminal: Screen.Terminal? get() = when (this) {
 }
 
 /** What can be open beside a terminal, one at a time. */
-enum class SidePanel { FILES, TMUX, FORWARDS }
+enum class SidePanel { FILES, FORWARDS }
 
 /** What the window has room for beside a terminal of 80 columns. */
 @Immutable

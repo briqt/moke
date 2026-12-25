@@ -243,12 +243,9 @@ private fun tmuxState(app: AppPages, ts: TermSession, serial: Any): Pair<com.bri
     return state.copy(refreshing = refreshing) to { feedback.refresh { app.vm.refreshTmux(ts) } }
 }
 
-/**
- * What goes on at the host of [ts], told by its connection: in a sheet over any page, or without [held] in the column
- * beside the terminal. [onDone] follows a choice that leads back to a terminal.
- */
+/** What goes on at the host of [ts], told by its connection. [onDone] follows a choice that leads back to a terminal. */
 @Composable
-internal fun RemoteSessionList(app: AppPages, ts: TermSession, held: MutableState<Boolean>?, onBack: () -> Unit, onDone: () -> Unit) {
+internal fun RemoteSessionList(app: AppPages, ts: TermSession, held: MutableState<Boolean>, onBack: () -> Unit, onDone: () -> Unit) {
     val vm = app.vm
     val nav = app.nav
     LaunchedEffect(ts) { vm.refreshTmux(ts); vm.lookBeside(ts) }
@@ -271,7 +268,6 @@ internal fun RemoteSessionList(app: AppPages, ts: TermSession, held: MutableStat
         targetLabel = tmuxTarget(ts),
         defaultName = "",
         held = held,
-        hostLabel = ts.host.displayName,
         onBack = onBack,
         place = { row -> viewers.place(here, row, front) },
         onRefresh = refresh,
@@ -289,19 +285,17 @@ internal fun RemoteSessionList(app: AppPages, ts: TermSession, held: MutableStat
     )
 }
 
-/** Files, tmux sessions and port forwards of the session in front: a column with a tab for each. */
+/** Files and port forwards of the session in front: a column with a tab for each. */
 @Composable
 internal fun SideColumn(app: AppPages, terminal: Screen.Terminal, ts: TermSession, over: Boolean, openPath: String?, onClose: () -> Unit) {
     val nav = app.nav
     val panel = nav.workspace.panel
-    val tmux by ts.tmuxShown.collectAsState()
     val forwards = ts.forwards?.entries?.collectAsState()?.value.orEmpty()
     PanelFrame {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             PanelTabs(
                 labels = listOf(
                     Triple(SidePanel.FILES, stringResource(R.string.files_title), 0),
-                    Triple(SidePanel.TMUX, "tmux", tmux.sessions.size),
                     Triple(SidePanel.FORWARDS, stringResource(R.string.panel_forwards), forwards.size),
                 ),
                 selected = panel,
@@ -320,7 +314,6 @@ internal fun SideColumn(app: AppPages, terminal: Screen.Terminal, ts: TermSessio
                         onSentToTerminal = { nav.go(terminal); if (over) onClose() },
                         onBack = onClose, openPath = openPath,
                     )
-                    panel == SidePanel.TMUX -> RemoteSessionList(app, ts, held = null, onBack = onClose, onDone = { if (over) onClose() })
                     else -> ForwardsSide(ts, sheet = false, onClose = onClose)
                 }
             }

@@ -39,7 +39,7 @@ class WorkspaceTest {
 
     @Test
     fun theListGivesWayToAPanelAndComesBack() {
-        val w = open(small).open(SidePanel.TMUX, small)
+        val w = open(small).open(SidePanel.FORWARDS, small)
         assertEquals(Triple(Place.NONE, true, Place.BESIDE), w.places(small))
         assertTrue("still what the user chose", w.list.kept)
         assertEquals(Place.BESIDE, w.closePanel(small).places(small).first)
@@ -178,7 +178,7 @@ class WorkspaceTest {
         assertEquals(Nav.NONE, open(phone).arrange(phone, wide = false).nav)
         assertNull(Workspace().back(phone))
         assertEquals(HomeTab.Connections, Workspace(tab = HomeTab.Sessions).back(phone)!!.tab)
-        assertEquals("a sheet over the terminal", Triple(Place.NONE, true, Place.OVER), open(phone).open(SidePanel.TMUX, phone).places(phone))
+        assertEquals("a sheet over the terminal", Triple(Place.NONE, true, Place.OVER), open(phone).open(SidePanel.FORWARDS, phone).places(phone))
     }
 
     /** The files of a host take the place of another's, and a form leads back to whatever it was opened over. */
