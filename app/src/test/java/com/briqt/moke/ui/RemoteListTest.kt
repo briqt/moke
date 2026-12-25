@@ -63,12 +63,15 @@ internal class ServerWithSessions {
         val windows = ConcurrentHashMap<String, Int>()
         /** Holds back the answer that a session was opened, which is there by then. */
         @Volatile var gate: CompletableDeferred<Unit>? = null
+        /** What a program calls itself there. */
+        val titles = ConcurrentHashMap<String, String>()
         fun answer(request: String, connection: String): String {
             val (before, after) = attachedFrame(request).trimEnd().lines().partition { "|CLIENT_PANE|" !in it && "|KIND|" !in it && "|END|" !in it }
             val sessions = names.mapIndexed { i, name -> "__MOKE_TMUX_V1__|SESSION|\$$i|${1000 + i}|${windows[name] ?: 1}|${inside.values.count { it == name }}|$name" }
+            val doing = names.withIndex().filter { titles.containsKey(it.value) }.map { (i, name) -> "__MOKE_TMUX_V1__|SESSION_PANE|\$$i|${1000 + i}|${titles[name]}|/work|node" }
             val at = names.indexOf(inside[connection])
             val rest = after.filter { at >= 0 || "|CLIENT_PANE|" !in it }.map { it.replace("|\$0|1000|", "|\$$at|${1000 + at}|") }
-            return (before.filter { "|SESSION|" !in it } + sessions + rest).joinToString("\n", postfix = "\n")
+            return (before.filter { "|SESSION|" !in it } + sessions + doing + rest).joinToString("\n", postfix = "\n")
         }
     }
     @RealObject private lateinit var real: KernelTmuxBackend
@@ -114,6 +117,7 @@ class RemoteListTest {
         ServerWithSessions.inside.clear()
         ServerWithSessions.windows.clear()
         ServerWithSessions.gate = null
+        ServerWithSessions.titles.clear()
         app.maintenance?.join()
         for (it in listOf(host, plain)) assertTrue(app.kernelStores.putHost(it, false) is Saved)
         app.settingsStore.setTmuxScrollSetup(false)
@@ -350,6 +354,24 @@ class RemoteListTest {
         connect(build, "build")
         toSessions()
         until { !shows(more(1)) }
+    }
+
+    @Test(timeout = 90_000)
+    fun aRowTellsWhatGoesOnInThere() = onPage {
+        ServerWithSessions.titles["agent"] = "⚠ needs you"
+        ServerWithSessions.windows["agent"] = 2
+        val api = open(host, "api")
+        toSession(api)
+        val told = listOf("agent", "⚠ needs you", " · " + app.resources.getQuantityString(R.plurals.tmux_windows, 2, 2))
+        switcher()
+        until { row("agent") == told }
+        tap(text(R.string.nav_connections))
+        // The sheet has the name of the host as well.
+        until { !shows("agent") }
+        tap(host.label)
+        val asking = opened(listOf(api))
+        connect(asking, null)
+        until { row("agent") == told }
     }
 
     @Test(timeout = 90_000)

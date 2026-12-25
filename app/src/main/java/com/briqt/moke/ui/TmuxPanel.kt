@@ -356,7 +356,8 @@ private fun TmuxSessionRow(
     ListRow(
         mark = { StateDot(here) },
         title = session.name,
-        subtitle = remoteDetail(session, place.elsewhere),
+        subtitle = session.doing,
+        kept = remoteDetail(session, place.elsewhere),
         strong = true,
         current = current,
         enabled = enabled,

@@ -682,6 +682,8 @@ fun ListRow(
     subtitle: CharSequence?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    /** The end of the second line, which stays whole when the rest is cut. */
+    kept: String? = null,
     onLongClick: (() -> Unit)? = null,
     dragHandle: Modifier? = null,
     dragging: Boolean = false,
@@ -710,7 +712,7 @@ fun ListRow(
             )
             // 拖动检测要排在点击之后（更靠内，先拿到事件）：点击的长按判定一触发就吞掉后续事件，排在前面拖动就收不到。
             .then(dragHandle ?: Modifier)
-            .heightIn(min = if (subtitle == null) RowOneLine else RowTwoLines)
+            .heightIn(min = if (subtitle == null && kept == null) RowOneLine else RowTwoLines)
             .alpha(if (enabled) 1f else 0.38f)
             .padding(start = RowPad, end = 2.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -727,13 +729,23 @@ fun ListRow(
                 maxLines = maxLines,
                 overflow = cut,
             )
-            if (subtitle != null) Text(
-                subtitle as? androidx.compose.ui.text.AnnotatedString ?: androidx.compose.ui.text.AnnotatedString(subtitle.toString()),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = maxLines,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (subtitle != null || kept != null) Row {
+                if (subtitle != null) Text(
+                    subtitle as? androidx.compose.ui.text.AnnotatedString ?: androidx.compose.ui.text.AnnotatedString(subtitle.toString()),
+                    Modifier.weight(1f, fill = false).alignByBaseline(),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = maxLines,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (kept != null) Text(
+                    if (subtitle == null) kept else " · $kept",
+                    Modifier.alignByBaseline(),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
         }
         trailing()
     }

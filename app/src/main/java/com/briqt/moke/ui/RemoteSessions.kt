@@ -225,7 +225,8 @@ private fun RemoteOnes(remote: RemoteSessions, opener: RemoteOpener) {
         ListRow(
             mark = { StateDot(false) },
             title = session.name,
-            subtitle = if (opener.failed == session.key) AnnotatedString(remote.problem ?: stringResource(R.string.tmux_action_failed), SpanStyle(MaterialTheme.colorScheme.error)) else remoteDetail(session),
+            subtitle = if (opener.failed == session.key) AnnotatedString(remote.problem ?: stringResource(R.string.tmux_action_failed), SpanStyle(MaterialTheme.colorScheme.error)) else session.doing,
+            kept = remoteDetail(session).takeIf { opener.failed != session.key },
             cut = TextOverflow.MiddleEllipsis,
             modifier = Modifier.semantics { if (opening) stateDescription = working },
             onClick = { opener.open(remote.source, session) },
