@@ -415,6 +415,8 @@ class KernelScrollTest {
         }
     }
 
+    /** What the screen hears of at once. Where it reads goes the other way, and comes back only with the next change. */
+    private fun VtEngineUpdate.heard() = copy(events = emptyList(), reading = null)
     /** The state that the screen has as well. One that is still on its way would put the terminal's own handle back. */
     private suspend fun Hand.last(handle: TerminalHandle): TerminalProjection {
         val limit = System.nanoTime() + 20_000_000_000L
@@ -423,7 +425,7 @@ class KernelScrollTest {
             val now = handle.next(0uL)
             val wait = minOf(limit, System.nanoTime() + 500_000_000L)
             while (System.nanoTime() < wait) {
-                if (STATE.get(screen) == now.update.copy(events = emptyList())) return now
+                if ((STATE.get(screen) as VtEngineUpdate).heard() == now.update.heard()) return now
                 settle()
             }
             check(System.nanoTime() < limit) { "the last state" }
