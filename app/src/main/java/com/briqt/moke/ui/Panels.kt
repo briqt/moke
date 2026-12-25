@@ -147,7 +147,8 @@ internal fun FloatingCard(modifier: Modifier = Modifier, content: @Composable ()
 /** What a sheet is about, the machine or file in [detail] it is for, and what can be done with all of it. */
 @Composable
 internal fun SheetTitle(title: String, detail: String = "", spoken: String = detail, actions: @Composable RowScope.() -> Unit = {}) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    // Two lines fill the height, and the first row below may have a ground.
+    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, bottom = if (detail.isEmpty()) 0.dp else 6.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
             if (detail.isNotEmpty()) Text(

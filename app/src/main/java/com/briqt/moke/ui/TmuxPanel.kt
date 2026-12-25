@@ -387,7 +387,7 @@ private fun TmuxSessionRow(
                 modifier = Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = session.name },
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (current) Text(stringResource(R.string.tmux_current), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.extra.ok)
+                if (current) Text(stringResource(R.string.tmux_current), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = MaterialTheme.extra.ok)
                 Text(pluralStringResource(R.plurals.tmux_windows, session.windows, session.windows),
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(pluralStringResource(R.plurals.tmux_clients, session.clients, session.clients),
