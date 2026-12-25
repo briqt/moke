@@ -751,6 +751,9 @@ fun DropdownSettingRow(
     }
 }
 
+/** What the name before a slider may take, so that enough is left of the slider. */
+private val SliderNameMax = 120.dp
+
 /**
  * 设置行式数值滑块：名称、−、滑块、+、当前值在一行（与其它设置行同高）。滑块快调（离散步进），± 单档精调。
  */
@@ -807,20 +810,22 @@ fun SliderSettingRow(
             Icon(MokeIcons.Add, contentDescription = stringResource(R.string.action_of, title, stringResource(R.string.increase)), modifier = Modifier.size(18.dp))
         }
     }
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+    val style = MaterialTheme.typography.bodyLarge
+    val density = LocalDensity.current
+    fun widest(texts: List<String>) = with(density) { texts.maxOf { measurer.measure(it, style).size.width }.toDp() + 1.dp }
+    val width = remember(titles, style, density, measurer) { widest(titles) }
+    val word = remember(titles, style, density, measurer) { widest(titles.flatMap { it.split(' ') }) }
     SettingsRowShell(onClick = null) {
         RowGlyph(icon)
-        if (largeText()) {
-            // 大字号下名称和数值会把滑块挤没：滑块另起一行。
+        if (largeText() || word > SliderNameMax) {
+            // 大字号下名称和数值会把滑块挤没，长单词则会从中间断开：滑块另起一行。
             Column(Modifier.weight(1f).padding(start = RowIconTextGap)) {
                 Row(verticalAlignment = Alignment.CenterVertically) { name(Modifier.weight(1f)); number() }
                 Row(verticalAlignment = Alignment.CenterVertically) { controls(Modifier) }
             }
         } else {
-            val measurer = androidx.compose.ui.text.rememberTextMeasurer()
-            val style = MaterialTheme.typography.bodyLarge
-            val density = LocalDensity.current
-            val widest = remember(titles, style, density, measurer) { with(density) { titles.maxOf { measurer.measure(it, style).size.width }.toDp() + 1.dp } }
-            name(Modifier.padding(start = RowIconTextGap, end = 4.dp).width(widest.coerceIn(52.dp, 120.dp)))
+            name(Modifier.padding(start = RowIconTextGap, end = 4.dp).width(width.coerceIn(52.dp, SliderNameMax)))
             controls(Modifier.size(32.dp))
             number()
         }
