@@ -820,6 +820,20 @@ fn what_programs_say_of_themselves_arrives_in_order_however_it_is_split() {
     assert_eq!(t.apply_mutation("test".into(), Mutation::Reset).unwrap().programs, [Reset]);
 }
 
+/// The one that asks sends both, and takes the first answer.
+#[test]
+fn a_program_learns_that_reports_are_read_before_what_the_terminal_is() {
+    let mut t = with_history(20, 5, 10);
+    let update = feed_event(&mut t, b"\x1b]7501;?\x07\x1b[c\x1b]7501;?;x\x07", false, 1);
+    assert!(update.programs.is_empty());
+    let replies: Vec<_> = update.events.into_iter().map(|e| e.effect).collect();
+    let [EngineEffect::Reply(first), EngineEffect::Reply(second)] = &replies[..] else {
+        panic!("{replies:?}")
+    };
+    assert_eq!(first, b"\x1b]7501;?\x1b\\");
+    assert!(second.starts_with(b"\x1b[?"));
+}
+
 /// Only a program that clears the history takes rows away. Output that fills
 /// it, also in one piece, and other sizes leave what was drawn as it was.
 #[test]
