@@ -109,7 +109,7 @@ internal class KernelScreen(
         handle = native
         val previous = state
         val update = next.update
-        transport.projectHealth(next.mosh)
+        transport.project(next)
         // A new age alone does not invalidate the terminal or its selection.
         if (next.mosh != null && !next.gap && update.events.isEmpty() && update == previous &&
             routes == next.routes && title == next.title) return
