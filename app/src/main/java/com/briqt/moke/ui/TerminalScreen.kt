@@ -989,7 +989,7 @@ fun TerminalScreen(
             }
 
             if (endNotice != null) {
-                Surface(Modifier.fillMaxWidth(), color = ground) { Column {
+                Surface(Modifier.fillMaxWidth(), color = ground, contentColor = MaterialTheme.colorScheme.onSurface) { Column {
                     HorizontalDivider()
                     CenteredItem(
                         maxWidth = MokeDimens.terminalControlsMaxWidth,
