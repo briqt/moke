@@ -50,7 +50,7 @@ pub(crate) struct Height {
     draws: Option<usize>,
     /// The history and the row of the cursor when a program was looked for.
     at: (usize, u16),
-    now: Duration,
+    pub now: Duration,
     /// Since when nothing is below the cursor of that program.
     pub blank: Option<Duration>,
     /// When output last added to the history.
