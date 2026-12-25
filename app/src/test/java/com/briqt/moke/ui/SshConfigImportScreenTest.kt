@@ -108,7 +108,7 @@ class SshConfigImportScreenTest {
         until { !open(text(R.string.key_action_import)) }
         tap(text(R.string.action_done))
         // The key that is left is said to be missing a choice, not to be gone.
-        see("me@10.0.0.1 · " + text(R.string.badge_key_unset))
+        see(text(R.string.badge_key_unset) + " · me@10.0.0.1")
         assertTrue(shows("ops@gate"))
         assertEquals(listOf("gate" to "k", "web" to ""), saved().map { it.label to it.keyId })
     }

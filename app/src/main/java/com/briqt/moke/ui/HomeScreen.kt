@@ -460,7 +460,7 @@ private fun ConnectionsContent(
             else -> null
         }
     }
-    val routeBadge: (HostSummary) -> BadgeSpec? = { h ->
+    val routeInfo: (HostSummary) -> Pair<BadgeSpec?, String?> = { h ->
         // 有跳板机时第一跳实际走的是跳板机的网络（F2），卡片要标真正在用的那个。
         val jump = hosts.firstOrNull { it.id == h.jumpHostId }
         val effective = if (h.jumpHostId.isNotBlank()) jump else h
@@ -468,18 +468,18 @@ private fun ConnectionsContent(
         val needsKey = listOfNotNull(jump?.takeIf { it.jumpHostId.isBlank() }, h).filter { it.usesKeyStore() }
         val badKey = needsKey.firstNotNullOfOrNull(keyBadge)
         when {
-            h.jumpHostId.isNotBlank() && hostsState == ListState.Loading -> BadgeSpec(loadingHosts, neutral)
-            h.jumpHostId.isNotBlank() && hostsState == ListState.Unreadable -> BadgeSpec(unreadableHosts, errorColor)
-            h.jumpHostId.isNotBlank() && (jump == null || jump.isTelnet) -> BadgeSpec(deletedJump, errorColor)
-            needsKey.isNotEmpty() && keyState == ListState.Unreadable -> BadgeSpec(unreadableKeys, errorColor)
-            badKey != null -> badKey
-            effective == null || effective.networkId.isBlank() -> null
-            networkState == ListState.Loading -> BadgeSpec(loadingNetworks, neutral)
-            networkState == ListState.Unreadable -> BadgeSpec(unreadableNetworks, errorColor)
-            net == null -> BadgeSpec(deletedNetwork, errorColor)
-            net.kind == NetworkKind.TAILSCALE && networkLive.loggedIn[net.id] == false -> BadgeSpec("${net.name} · $notLoggedIn", errorColor)
-            net.kind == NetworkKind.TAILSCALE && net.id in networkLive.expired -> BadgeSpec("${net.name} · $expiredLabel", errorColor)
-            else -> BadgeSpec(net.name, neutral)
+            h.jumpHostId.isNotBlank() && hostsState == ListState.Loading -> BadgeSpec(loadingHosts, neutral) to null
+            h.jumpHostId.isNotBlank() && hostsState == ListState.Unreadable -> BadgeSpec(unreadableHosts, errorColor) to null
+            h.jumpHostId.isNotBlank() && (jump == null || jump.isTelnet) -> BadgeSpec(deletedJump, errorColor) to null
+            needsKey.isNotEmpty() && keyState == ListState.Unreadable -> BadgeSpec(unreadableKeys, errorColor) to null
+            badKey != null -> badKey to null
+            effective == null || effective.networkId.isBlank() -> null to null
+            networkState == ListState.Loading -> BadgeSpec(loadingNetworks, neutral) to null
+            networkState == ListState.Unreadable -> BadgeSpec(unreadableNetworks, errorColor) to null
+            net == null -> BadgeSpec(deletedNetwork, errorColor) to null
+            net.kind == NetworkKind.TAILSCALE && networkLive.loggedIn[net.id] == false -> BadgeSpec("${net.name} · $notLoggedIn", errorColor) to null
+            net.kind == NetworkKind.TAILSCALE && net.id in networkLive.expired -> BadgeSpec("${net.name} · $expiredLabel", errorColor) to null
+            else -> null to net.name
         }
     }
     // 「读不出来」不能伪装成「一台都没有」——那会让用户以为数据没了，
@@ -541,7 +541,8 @@ private fun ConnectionsContent(
         } else null,
     ) { host, dragging, handle ->
         // 已按项目分组，分组头展示组名 → 卡片副标题尾部不再重复。
-        HostCard(host, { onConnect(host) }, { onEdit(host) }, { onFiles(host) }, { onDuplicate(host) }, { onDelete(host) }, showGroup = !projection.grouped, dragHandle = handle, dragging = dragging, routeBadge = routeBadge(host), online = host.id in online, current = host.id == marked,
+        val (statusBadge, networkName) = routeInfo(host)
+        HostCard(host, { onConnect(host) }, { onEdit(host) }, { onFiles(host) }, { onDuplicate(host) }, { onDelete(host) }, showGroup = !projection.grouped, dragHandle = handle, dragging = dragging, statusBadge = statusBadge, networkName = networkName, online = host.id in online, current = host.id == marked,
             menuOpen = menuFor == host.id, onMenu = { menuFor = if (it) host.id else null })
     }
 }
@@ -657,7 +658,8 @@ private fun HostCard(
     dragHandle: Modifier? = null,
     dragging: Boolean = false,
     /** 经网络时的网络名，或本地可知的路由问题（错误色）。 */
-    routeBadge: BadgeSpec? = null,
+    statusBadge: BadgeSpec? = null,
+    networkName: String? = null,
     /** 主机菜单（行尾 ⋮ 与长按原地松手打开的是同一个）。 */
     menuOpen: Boolean,
     onMenu: (Boolean) -> Unit,
@@ -666,18 +668,7 @@ private fun HostCard(
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
-    // 副标题一行说清「怎么连」：地址 · 分组 · 协议（SSH 是默认，不标；标 mosh 或 Telnet）· 网络（本地可知的问题用错误色）。
-    val subtitle = androidx.compose.ui.text.buildAnnotatedString {
-        // The port says something only where it is not the usual one.
-        val usual = if (host.isTelnet) 23 else 22
-        append((if (!host.isTelnet && host.username.isNotBlank()) "${host.username}@" else "") + host.host + if (host.port == usual) "" else ":${host.port}")
-        if (host.group.isNotBlank() && showGroup) append(" · ${host.group}")
-        if (host.isTelnet) append(" · Telnet") else if (host.useMosh) append(" · mosh")
-        routeBadge?.let { route ->
-            append(" · ")
-            pushStyle(androidx.compose.ui.text.SpanStyle(color = route.color)); append(route.text); pop()
-        }
-    }
+    val subtitle = hostSubtitle(host, showGroup, status = statusBadge, network = networkName)
     val moreOf = stringResource(R.string.action_more_of, host.displayName)
     ListRow(
         mark = { StateDot(online) },
@@ -732,6 +723,28 @@ private fun HostCard(
                 }
             }
     }
+}
+
+/**
+ * Second line of a host row: an actionable or loading status comes before the address so a long
+ * address truncates first, while a normal network name stays at the end.
+ */
+internal fun hostSubtitle(
+    host: HostSummary,
+    showGroup: Boolean,
+    status: BadgeSpec? = null,
+    network: String? = null,
+): androidx.compose.ui.text.AnnotatedString = androidx.compose.ui.text.buildAnnotatedString {
+    status?.let { s ->
+        pushStyle(androidx.compose.ui.text.SpanStyle(color = s.color)); append(s.text); pop()
+        append(" · ")
+    }
+    // The port says something only where it is not the usual one.
+    val usual = if (host.isTelnet) 23 else 22
+    append((if (!host.isTelnet && host.username.isNotBlank()) "${host.username}@" else "") + host.host + if (host.port == usual) "" else ":${host.port}")
+    if (host.group.isNotBlank() && showGroup) append(" · ${host.group}")
+    if (host.isTelnet) append(" · Telnet") else if (host.useMosh) append(" · mosh")
+    network?.let { append(" · $it") }
 }
 
 /** 协议徽标：mosh / Telnet 用正文墨色、SSH 用说明字色（不上彩色，彩色只留给状态）。背景块紧贴文字（去字体额外行距，收紧内边距），供连接列表 / 会话列表 / 终端顶栏共用。 */
