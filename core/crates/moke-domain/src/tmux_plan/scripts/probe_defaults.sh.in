@@ -17,7 +17,7 @@ moke_probe() {
         { tmux -u -f /dev/null -S "$moke_probe_dir/socket" start-server \; "$@" 2>&1
           printf '\n__MOKE_TMUX_V1__|PROBE_EXIT|%s!' "$?"; } | head -c 4097
     )
-    tmux -N -S "$moke_probe_dir/socket" kill-server >/dev/null 2>&1
+    tmux $moke_no_start -S "$moke_probe_dir/socket" kill-server >/dev/null 2>&1
     rm -f "$moke_probe_dir/socket"
     rmdir "$moke_probe_dir" 2>/dev/null
     case "$moke_probe_out" in

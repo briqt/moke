@@ -49,6 +49,7 @@
     <string name="tmux_retry">重试</string>
     <string name="tmux_checking">正在检查 tmux…</string>
     <string name="tmux_not_installed">远端未安装 tmux。</string>
+    <string name="tmux_outdated">远端 tmux 版本过低。请更新到 2.6 或更高版本。</string>
     <string name="tmux_control_unavailable">无法检查远端 tmux，请刷新重试。</string>
     <string name="tmux_invalid_response">无法识别远端 tmux 返回的内容。</string>
     <string name="tmux_action_failed">tmux 操作失败。</string>

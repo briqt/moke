@@ -46,6 +46,7 @@
     <string name="tmux_retry">Reintentar</string>
     <string name="tmux_checking">Comprobando tmux…</string>
     <string name="tmux_not_installed">tmux no está instalado en el host remoto.</string>
+    <string name="tmux_outdated">La versión de tmux del host remoto es demasiado antigua. Actualízala a la 2.6 o posterior.</string>
     <string name="tmux_control_unavailable">No se pudo comprobar tmux en el host remoto. Actualiza para reintentar.</string>
     <string name="tmux_invalid_response">tmux en el host remoto devolvió una respuesta inesperada.</string>
     <string name="tmux_action_failed">Error en la acción de tmux.</string>

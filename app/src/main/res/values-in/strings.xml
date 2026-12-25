@@ -42,6 +42,7 @@
     <string name="tmux_retry">Coba lagi</string>
     <string name="tmux_checking">Memeriksa tmux…</string>
     <string name="tmux_not_installed">tmux tidak terpasang di host jarak jauh.</string>
+    <string name="tmux_outdated">Versi tmux di host jarak jauh terlalu lama. Perbarui ke 2.6 atau yang lebih baru.</string>
     <string name="tmux_control_unavailable">Tidak dapat memeriksa tmux di host jarak jauh. Muat ulang untuk mencoba lagi.</string>
     <string name="tmux_invalid_response">tmux di host jarak jauh mengembalikan respons tak terduga.</string>
     <string name="tmux_action_failed">Tindakan tmux gagal.</string>

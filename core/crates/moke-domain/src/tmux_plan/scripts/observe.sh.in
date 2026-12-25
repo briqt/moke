@@ -36,8 +36,15 @@ printf '__MOKE_TMUX_V1__|DEFAULT_SOCKET|%s\n' "$moke_socket"
 moke_server
 @@outcome@@
 moke_before=$moke_server_row
-moke_sessions=$(tmux -N -u -S "$moke_socket" list-sessions -F '#{?#{m/r:[[:cntrl:]],#{session_name}},__MOKE_TMUX_V1__|INVALID,__MOKE_TMUX_V1__|SESSION|#{session_id}|#{session_created}|#{session_windows}|#{session_attached}|#{session_name}}' 2>/dev/null) || moke_finish ERROR
-moke_clients=$(tmux -N -u -S "$moke_socket" list-clients -F @@clients@@ 2>/dev/null) || moke_finish ERROR
+moke_sessions=$(tmux $moke_no_start -u -S "$moke_socket" list-sessions -F '#{?#{m:*[[:cntrl:]]*,#{session_name}},__MOKE_TMUX_V1__|INVALID,__MOKE_TMUX_V1__|SESSION|#{session_id}|#{session_created}|#{session_windows}|#{session_attached}|#{session_name}}' 2>/dev/null) || moke_finish ERROR
+# No field has a tab of its own. The id of the pane, which comes before all that is free text, stays as it is.
+moke_rows() {
+    moke_clients=$(tmux $moke_no_start -u -S "$moke_socket" list-clients -F "$1" 2>/dev/null) &&
+        moke_clients=$(printf '%s\n' "$moke_clients" | sed 's/%/%25/g; s/|/%7C/g; s/@@tab@@%25\([0-9]*@@tab@@\)/@@tab@@%\1/; s/@@tab@@/|/g')
+}
+moke_rows @@panes@@ || moke_finish ERROR
+# Whatever a program calls its pane, the list stays within what is read of it.
+[ "${#moke_clients}" -le 131072 ] || moke_rows @@clients@@ || moke_finish ERROR
 moke_server && [ "$moke_before" = "$moke_server_row" ] || moke_finish ERROR
 printf '__MOKE_TMUX_V1__|SERVER|%s\n' "$moke_before"
 [ -z "$moke_sessions" ] || printf '%s\n' "$moke_sessions"

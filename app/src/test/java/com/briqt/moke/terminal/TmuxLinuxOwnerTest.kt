@@ -28,6 +28,7 @@ class TmuxLinuxOwnerTest {
         File(bin, "tmux").apply {
             writeText("""
                 #!/bin/sh
+                [ "§*" != '-N -V' ] || exec ${q(realTmux)} -N -V
                 found=0; previous=
                 for argument do
                     if [ "§previous" = -S ]; then [ "§argument" = ${q(socket)} ] || exit 99; found=1; fi

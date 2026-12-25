@@ -137,6 +137,13 @@ pub fn scroll_setup(t: &TmuxSessionRef, client: &TmuxWireClientId) -> Option<Str
     let frozen = frozen(t)?;
     let register = quote(&register(client)?);
     let id = quote(&t.id);
+    // Before 2.9 the message has no colon.
+    let missing = [":", ""].map(|colon| {
+        quote(&format!(
+            "can't find session{colon} {}\n\n__MOKE_TMUX_V1__|SCROLL_EXIT|1!",
+            t.id
+        ))
+    });
     let setup = render(
         include_str!("scripts/scroll.sh.in"),
         &[
@@ -144,13 +151,7 @@ pub fn scroll_setup(t: &TmuxSessionRef, client: &TmuxWireClientId) -> Option<Str
             ("id", &id),
             ("guard", &quote(&condition(t))),
             ("stale", &quote(STALE)),
-            (
-                "missing",
-                &quote(&format!(
-                    "can't find session: {}\n\n__MOKE_TMUX_V1__|SCROLL_EXIT|1!",
-                    t.id
-                )),
-            ),
+            ("missing", &missing.join("|")),
             (
                 "show_mouse",
                 &quote(&format!("show-options -v -t {id} mouse")),
@@ -245,7 +246,7 @@ mod tests {
     }
     fn probe(prelude: &str, dir: &Path) -> (bool, String) {
         let script = format!(
-            "{prelude}\n{}\nmoke_probe root WheelUpPane || exit 3\nprintf '%s' \"$moke_probe_out\"",
+            "moke_no_start=-N\n{prelude}\n{}\nmoke_probe root WheelUpPane || exit 3\nprintf '%s' \"$moke_probe_out\"",
             probe_defaults()
         );
         let out = Command::new("/bin/sh")

@@ -5,7 +5,7 @@ moke_expected_pid=$moke_pid; moke_expected_ticks=$moke_start_ticks; moke_expecte
 moke_expected_dev=$moke_dev; moke_expected_ino=$moke_ino
 # Even =name treats a leading dollar as a session ID in upstream tmux.
 # Match the raw name ourselves, without target syntax or format expansion.
-moke_rows=$(tmux -N -u -S "$moke_socket" list-sessions -F '#{?#{m/r:[[:cntrl:]],#{session_name}},INVALID,#{session_id}|#{session_created}|#{session_name}}' 2>/dev/null) || moke_attach_failure
+moke_rows=$(tmux $moke_no_start -u -S "$moke_socket" list-sessions -F '#{?#{m:*[[:cntrl:]]*,#{session_name}},INVALID,#{session_id}|#{session_created}|#{session_name}}' 2>/dev/null) || moke_attach_failure
 moke_id=; moke_created=; moke_seen='|'; moke_invalid_rows=0
 while IFS= read -r moke_row; do
     moke_sid=${moke_row%%|*}; moke_rest=${moke_row#*|}
@@ -29,6 +29,6 @@ moke_guard="#{&&:#{==:#{pid},$moke_expected_pid},#{&&:#{==:#{start_time},$moke_s
 @@term@@
 @@clipboard@@unset TMUX TMUX_PANE
 moke_rc=0
-moke_user_locale tmux -N -u -S "$moke_socket" if-shell -F -t "$moke_id" "$moke_guard" "attach-session -t '$moke_id'" @@reject@@ || moke_rc=$?
+moke_user_locale tmux $moke_no_start -u -S "$moke_socket" if-shell -F -t "$moke_id" "$moke_guard" "attach-session -t '$moke_id'" @@reject@@ || moke_rc=$?
 [ "$moke_rc" -eq 0 ] && exit 0
 moke_attach_failure

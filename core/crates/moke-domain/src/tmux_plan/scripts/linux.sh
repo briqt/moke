@@ -4,6 +4,20 @@ moke_restore_locale() {
     if [ "$moke_saved_lc_set" = x ]; then export LC_ALL="$moke_saved_lc"; else unset LC_ALL; fi
 }
 moke_user_locale() ( moke_restore_locale; "$@"; )
+moke_version=
+# 2.6 is the first whose formats can hold our conditions. -N, with which no
+# command starts a server, came with 3.2. Older ones get only commands that
+# start none anyway: list-keys, attach-session and new-session would.
+moke_known_tmux() {
+    [ -z "$moke_version" ] || return 0
+    moke_no_start=-N
+    moke_version=$(tmux -N -V 2>/dev/null) || {
+        moke_no_start=
+        # Before 2.6 not even this works without a UTF-8 locale.
+        moke_version=$(LC_ALL=C.UTF-8 tmux -V 2>/dev/null) || return 1
+    }
+    case "$moke_version" in 'tmux 0.'*|'tmux 1.'*|'tmux 2.'[0-5]*) return 4;; esac
+}
 moke_uint() { case "$1" in ''|*[!0-9]*) return 1;; esac; }
 moke_boot() {
     IFS= read -r moke_boot_id < /proc/sys/kernel/random/boot_id || return 1
@@ -102,13 +116,14 @@ moke_socket_identity() {
     moke_uint "$moke_dev" && moke_uint "$moke_ino" && [ "$moke_ino" -gt 0 ]
 }
 moke_server() {
+    moke_known_tmux || return "$?"
     [ ! -L "$moke_socket" ] || return 3
     moke_socket_before=
     if [ -e "$moke_socket" ]; then
         moke_socket_identity || return 3
         moke_socket_before="$moke_dev:$moke_ino"
     fi
-    moke_raw=$(tmux -N -u -S "$moke_socket" display-message -p '#{pid}|#{start_time}|#{socket_path}' 2>&1)
+    moke_raw=$(tmux $moke_no_start -u -S "$moke_socket" display-message -p '#{pid}|#{start_time}|#{socket_path}' 2>&1)
     moke_rc=$?
     if [ "$moke_rc" -ne 0 ]; then
         [ ! -L "$moke_socket" ] || return 3

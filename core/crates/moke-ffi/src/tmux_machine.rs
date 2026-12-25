@@ -71,6 +71,7 @@ pub enum TmuxProblem {
     NotInstalled,
     RemoteEnded,
     PlatformUnsupported,
+    Outdated,
     OwnerUnavailable,
     RememberUnreadable,
     RememberEncryption,

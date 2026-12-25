@@ -42,6 +42,7 @@
     <string name="tmux_retry">重試</string>
     <string name="tmux_checking">正在檢查 tmux…</string>
     <string name="tmux_not_installed">遠端主機未安裝 tmux。</string>
+    <string name="tmux_outdated">遠端主機的 tmux 版本過舊。請更新至 2.6 或以上版本。</string>
     <string name="tmux_control_unavailable">無法檢查遠端主機上的 tmux。重新整理後再試。</string>
     <string name="tmux_invalid_response">遠端主機上的 tmux 傳回無法識別的回應。</string>
     <string name="tmux_action_failed">tmux 操作失敗。</string>

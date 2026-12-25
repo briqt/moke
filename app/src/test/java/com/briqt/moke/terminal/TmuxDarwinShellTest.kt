@@ -99,6 +99,7 @@ class TmuxDarwinShellTest {
             File(this, "tmux").apply {
                 writeText("""
                     #!/bin/sh
+                    [ "§*" != '-N -V' ] || { echo 'tmux 3.4'; exit 0; }
                     [ "§1" = -N ] && [ "§2" = -u ] && [ "§3" = -S ] &&
                         [ "§4" = "§EXPECTED_SOCKET" ] && [ "§5" = display-message ] || exit 98
                     printf 'error connecting to %s (No such file or directory)\n' "§4" >&2

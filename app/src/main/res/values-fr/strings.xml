@@ -46,6 +46,7 @@
     <string name="tmux_retry">Réessayer</string>
     <string name="tmux_checking">Vérification de tmux…</string>
     <string name="tmux_not_installed">tmux n’est pas installé sur l’hôte distant.</string>
+    <string name="tmux_outdated">La version de tmux sur l’hôte distant est trop ancienne. Mettez-la à jour vers la 2.6 ou une version ultérieure.</string>
     <string name="tmux_control_unavailable">Impossible de vérifier tmux sur l’hôte distant. Actualisez pour réessayer.</string>
     <string name="tmux_invalid_response">tmux sur l’hôte distant a renvoyé une réponse inattendue.</string>
     <string name="tmux_action_failed">Échec de l’action tmux.</string>

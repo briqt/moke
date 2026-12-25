@@ -48,6 +48,7 @@
     <string name="tmux_retry">Повторить</string>
     <string name="tmux_checking">Проверка tmux…</string>
     <string name="tmux_not_installed">На удалённом хосте не установлен tmux.</string>
+    <string name="tmux_outdated">Версия tmux на удалённом хосте устарела. Обновите её до 2.6 или новее.</string>
     <string name="tmux_control_unavailable">Не удалось проверить tmux на удалённом хосте. Обновите и повторите.</string>
     <string name="tmux_invalid_response">tmux на удалённом хосте вернул неожиданный ответ.</string>
     <string name="tmux_action_failed">Не удалось выполнить действие tmux.</string>

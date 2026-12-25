@@ -62,6 +62,7 @@ pub enum TmuxWireKind {
     Ready,
     NoServer,
     NotInstalled,
+    Outdated,
     Pending,
     Unknown,
     Error,

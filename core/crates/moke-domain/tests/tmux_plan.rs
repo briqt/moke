@@ -98,6 +98,68 @@ fn command_bytes_match_reference() {
     assert!(rows.is_empty());
 }
 
+// Without -N, which old versions do not know, these are what never starts a
+// server by itself. Anything else has to be meant to start one.
+#[test]
+fn only_creation_gives_a_command_that_can_start_a_server() {
+    let t = target(810);
+    let client = TmuxWireClientId {
+        pid: 24,
+        created: 66,
+        tty: "/dev/pts/2".into(),
+    };
+    let plans = [
+        capability(),
+        launch(NONCE, None).unwrap(),
+        observe("r1", Some(NONCE), true, None, Some(&t.server)).unwrap(),
+        rename(&t, NAME).unwrap(),
+        detach(&t).unwrap(),
+        kill(&t).unwrap(),
+        scroll_setup(&t, &client).unwrap(),
+        open(&t, true, None, true).unwrap(),
+        restore(NAME, None, None, true).unwrap(),
+        guard_peer(Some(NONCE), true, Some(BOOT), "true").unwrap(),
+        create(NAME, None).unwrap(),
+    ];
+    let quiet = [
+        "display-message",
+        "list-sessions",
+        "list-clients",
+        "if-shell",
+        "has-session",
+        "show-options",
+        "set-option",
+        "kill-server",
+    ];
+    let mut creations = 0;
+    for plan in plans {
+        for call in plan.split("tmux ").skip(1) {
+            let mut words = call.split_whitespace();
+            let (flag, rest) = (words.next().unwrap(), words.collect::<Vec<_>>());
+            match flag {
+                "$moke_no_start" => {
+                    let socket = rest.iter().position(|w| *w == "-S").unwrap();
+                    assert!(quiet.contains(&rest[socket + 2]), "{call:.80}");
+                }
+                "-u" if rest[0] == "-f" => {
+                    assert_eq!(rest[1..3], ["/dev/null", "-S"]);
+                    assert!(rest[3].starts_with("\"$moke_probe_dir/"));
+                }
+                "-u" => {
+                    assert_eq!(rest[..3], ["-S", "\"$moke_socket\"", "new-session"]);
+                    creations += 1;
+                }
+                "-N" | "-V" => assert!(call.starts_with("-N -V ") || call.starts_with("-V ")),
+                _ => assert!(
+                    !flag.starts_with('-') && !flag.starts_with('$'),
+                    "{call:.80}"
+                ),
+            }
+        }
+    }
+    assert_eq!(creations, 1);
+}
+
 #[test]
 fn reject_invalid_inputs_before_execution() {
     let t = target(810);

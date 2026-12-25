@@ -76,6 +76,8 @@ pub enum TmuxWireKind {
     Ready,
     NoServer,
     NotInstalled,
+    /// Older than 2.6.
+    Outdated,
     Pending,
     Unknown,
     Error,
@@ -308,6 +310,7 @@ fn kind(value: &str) -> Option<TmuxWireKind> {
         "READY" => Ready,
         "NO_SERVER" => NoServer,
         "NOT_INSTALLED" => NotInstalled,
+        "OUTDATED" => Outdated,
         "PENDING" => Pending,
         "UNKNOWN" => Unknown,
         "ERROR" => Error,

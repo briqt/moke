@@ -3,7 +3,7 @@
 
 use super::{CORE, negotiate, quote, render, server_row, shell, socket};
 use crate::tmux_wire::{boot, nonce, request};
-use crate::{TMUX_TEXT_LIMIT, TmuxWireServer, tmux_strong_server};
+use crate::{TmuxWireServer, tmux_strong_server};
 
 pub fn capability() -> String {
     shell(
@@ -123,31 +123,40 @@ fn previous(s: &TmuxWireServer) -> String {
     format!("{linux}\nif [ \"$moke_platform\" = Darwin ]; then\n{darwin}\nfi\n")
 }
 
-// A missing or unsafe pane field must not discard the verified client list.
-// Escape percent before pipe so a literal %7C survives decoding.
-fn client_format() -> String {
-    fn valid(field: &str) -> String {
-        format!(
-            "#{{&&:#{{e|<=:#{{n:{field}}},{TMUX_TEXT_LIMIT}}},#{{==:#{{m/r:[[:cntrl:]],#{{{field}}}}},0}}}}"
-        )
-    }
-    fn escape(field: &str) -> String {
-        format!("#{{s/[|]/%7C/:#{{s/%/%25/:{field}}}}}")
-    }
-    let identity = "#{client_pid}|#{client_created}|#{session_id}";
+/// Rows of all clients, with their panes and without. Tabs separate the
+/// fields: none has one, as an unsafe pane field withdraws the pane, but never
+/// the verified client.
+fn client_formats() -> [String; 2] {
+    let row = |fields: &[&str]| format!("__MOKE_TMUX_V1__\t{}", fields.join("\t"));
+    let safe = |field: &str| format!("#{{==:#{{m:*[[:cntrl:]]*,#{{{field}}}}},0}}");
+    let [pid, created, session, tty] = [
+        "#{client_pid}",
+        "#{client_created}",
+        "#{session_id}",
+        "#{client_tty}",
+    ];
+    let client = row(&["CLIENT", pid, created, session, tty]);
+    let pane = row(&[
+        "CLIENT_PANE",
+        pid,
+        created,
+        session,
+        "#{session_created}",
+        tty,
+        "#{pane_id}",
+        "#{pane_title}",
+        "#{pane_current_path}",
+        "#{?pane_in_mode,1,0}",
+        "#{pane_current_command}",
+        "#{window_panes}",
+    ]);
     let safe = format!(
         "#{{&&:#{{&&:{},{}}},{}}}",
-        valid("pane_title"),
-        valid("pane_current_path"),
-        valid("pane_current_command")
+        safe("pane_title"),
+        safe("pane_current_path"),
+        safe("pane_current_command")
     );
-    let pane = format!(
-        "__MOKE_TMUX_V1__|CLIENT_PANE|{identity}|#{{session_created}}|#{{client_tty}}|#{{pane_id}}|{}|{}|#{{?pane_in_mode,1,0}}|{}|#{{window_panes}}",
-        escape("pane_title"),
-        escape("pane_current_path"),
-        escape("pane_current_command")
-    );
-    format!("#{{?{safe},{pane},__MOKE_TMUX_V1__|CLIENT|{identity}|#{{client_tty}}}}")
+    [format!("#{{?{safe},{pane},{client}}}"), client]
 }
 
 pub fn observe(
@@ -166,15 +175,16 @@ pub fn observe(
         }
         (
             previous(s),
-            r#"case "$?" in 0) [ "$moke_server_row" = "$moke_prior_row" ] || { moke_prior_gone || moke_finish UNKNOWN; };; 2) moke_prior_gone || moke_finish UNKNOWN; moke_finish NO_SERVER;; 3) moke_finish UNKNOWN;; *) moke_finish ERROR;; esac"#,
+            r#"case "$?" in 0) [ "$moke_server_row" = "$moke_prior_row" ] || { moke_prior_gone || moke_finish UNKNOWN; };; 2) moke_prior_gone || moke_finish UNKNOWN; moke_finish NO_SERVER;; 3) moke_finish UNKNOWN;; 4) moke_finish OUTDATED;; *) moke_finish ERROR;; esac"#,
         )
     } else {
         (
             String::new(),
-            r#"case "$?" in 0) :;; 2) moke_finish NO_SERVER;; 3) moke_finish UNKNOWN;; *) moke_finish ERROR;; esac"#,
+            r#"case "$?" in 0) :;; 2) moke_finish NO_SERVER;; 3) moke_finish UNKNOWN;; 4) moke_finish OUTDATED;; *) moke_finish ERROR;; esac"#,
         )
     };
     let selected = socket(path.or_else(|| prior.map(|s| s.socket_path.as_str())))?;
+    let [panes, clients] = client_formats();
     let body = render(
         include_str!("scripts/observe.sh.in"),
         &[
@@ -183,7 +193,9 @@ pub fn observe(
             ("prior", &prior_guard),
             ("socket", &selected),
             ("outcome", outcome),
-            ("clients", &quote(&client_format())),
+            ("panes", &quote(&panes)),
+            ("clients", &quote(&clients)),
+            ("tab", "\t"),
         ],
     );
     Some(shell(

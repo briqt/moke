@@ -240,13 +240,14 @@ moke_socket_identity() {
     moke_uint "$moke_dev" && moke_uint "$moke_ino" && [ "$moke_ino" -gt 0 ]
 }
 moke_server() {
+    moke_known_tmux || return "$?"
     [ ! -L "$moke_socket" ] || return 3
     moke_socket_before=
     if [ -e "$moke_socket" ]; then
         moke_socket_identity || return 3
         moke_socket_before="$moke_dev:$moke_ino"
     fi
-    moke_raw=$(tmux -N -u -S "$moke_socket" display-message -p '#{pid}|#{start_time}|#{socket_path}' 2>&1)
+    moke_raw=$(tmux $moke_no_start -u -S "$moke_socket" display-message -p '#{pid}|#{start_time}|#{socket_path}' 2>&1)
     moke_rc=$?
     if [ "$moke_rc" -ne 0 ]; then
         [ ! -L "$moke_socket" ] || return 3
@@ -297,7 +298,7 @@ moke_owner_identity() {
     moke_record_dir_id=$(moke_stat '%d:%i:%u:%Op' "$moke_record_dir") || return 1
 }
 moke_darwin_capability() {
-    for moke_tool in id tty mkdir chmod mv rm rmdir head; do
+    for moke_tool in id sed tty mkdir chmod mv rm rmdir head; do
         command -v "$moke_tool" >/dev/null 2>&1 || { printf 'UNSUPPORTED\n'; return; }
     done
     [ -x /usr/bin/osascript ] && [ -x /usr/bin/stat ] && [ -x /usr/bin/head ] && [ -x /bin/bash ] || { printf 'UNSUPPORTED\n'; return; }

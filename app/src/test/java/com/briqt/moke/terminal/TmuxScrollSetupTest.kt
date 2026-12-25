@@ -110,6 +110,7 @@ class TmuxScrollSetupTest {
             // This harness replaces only the external identity/tmux boundary, not comparisons,
             // captures, guards, status/ACK validation or sequencing in the generated script.
             val stub = """
+                moke_no_start=-N
                 moke_verify_count=0
                 moke_verify() {
                     moke_verify_count=${'$'}((moke_verify_count + 1))

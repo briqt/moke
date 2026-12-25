@@ -8,9 +8,11 @@ moke_create_parent || { moke_result UNKNOWN; exit 0; }
 if [ -n "$moke_before" ]; then
     moke_server && [ "$moke_before" = "$moke_server_row" ] || { moke_result STALE; exit 0; }
 fi
+@@create@@
+case "$moke_version" in 'tmux 2.6'*) set -- "$1" "$1";; esac
 if [ -n "$moke_before" ]; then
     moke_create_guard="#{&&:#{==:#{pid},$moke_pid},#{==:#{start_time},$moke_started}}"
-    moke_created=$(moke_user_locale tmux -N -u -S "$moke_socket" if-shell -F "$moke_create_guard" @@create@@ @@stale@@ 2>&1)
+    moke_created=$(moke_user_locale tmux $moke_no_start -u -S "$moke_socket" if-shell -F "$moke_create_guard" "$moke_create" @@stale@@ 2>&1)
 else
     moke_created=$(moke_user_locale tmux -u -S "$moke_socket" new-session -d -P -F '__MOKE_TMUX_V1__|CREATED|#{session_id}|#{session_created}|#{session_windows}|#{session_attached}|#{session_name}' -s "$2" 2>&1)
 fi

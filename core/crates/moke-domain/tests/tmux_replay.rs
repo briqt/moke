@@ -1079,6 +1079,30 @@ fn startup_capability_failure_only_blocks_reads_that_require_an_owner() {
 }
 
 #[test]
+fn an_outdated_tmux_is_named_and_can_be_looked_at_again() {
+    let (mut hub, scope) = ready_session(false, false);
+    let read = hub.dispatch(I::Request {
+        scope: scope.clone(),
+        action: A::Refresh,
+    });
+    let id = read.effects.iter().find_map(|e| match e {
+        E::Observe { plan, .. } => Some(plan.request_id.clone()),
+        _ => None,
+    });
+    let id = id.unwrap();
+    let step = read_step(read);
+    assert!(hub.claim(step.clone(), None).accepted);
+    let p = "__MOKE_TMUX_V1__|";
+    let boot = "01234567-89ab-cdef-0123-456789abcdef";
+    let raw = format!("{p}BEGIN|{id}\n{p}PEER|{boot}\n{p}KIND|OUTDATED\n{p}END|{id}|0\n");
+    complete(&mut hub, step, Some(raw));
+    let view = hub.snapshot(&scope).unwrap().1;
+    assert_eq!(view.problem, Some(TmuxProblem::Outdated));
+    assert_eq!(view.reason, Some(TmuxUnknownReason::Unavailable));
+    assert!(!view.can_create && !view.can_manage);
+}
+
+#[test]
 fn only_a_live_reuse_reports_a_failed_preference_write() {
     for ended in [true, false] {
         let mut r = prefix(CHOICE, 32);

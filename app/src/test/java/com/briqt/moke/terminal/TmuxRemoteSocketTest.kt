@@ -33,6 +33,7 @@ class TmuxRemoteSocketTest {
             File(bin, "tmux").apply {
                 writeText("#!/bin/sh\n" + if (executable == null) {
                     """
+                        [ "${'$'}*" != '-N -V' ] || { echo 'tmux 3.4'; exit 0; }
                         printf '%s\n' "${'$'}*" >> ${q(trace.path)}
                         [ "${'$'}1" = -N ] && [ "${'$'}2" = -u ] && [ "${'$'}3" = -S ] && [ "${'$'}5" = display-message ] || exit 9
                         printf 'error connecting to %s (No such file or directory)\n' "${'$'}4" >&2
@@ -42,6 +43,7 @@ class TmuxRemoteSocketTest {
                     // The real generated commands run intact; only config and socket isolation
                     // are enforced at the executable boundary. Never use the user's server.
                     """
+                        [ "${'$'}*" != '-N -V' ] || exec ${q(executable)} -N -V
                         found=0; previous=
                         for argument do
                             if [ "${'$'}previous" = -S ]; then

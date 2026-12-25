@@ -220,6 +220,7 @@ impl TmuxHub {
                 use TmuxWireKind::*;
                 let problem = match frame.kind {
                     NotInstalled => Problem::NotInstalled,
+                    Outdated => Problem::Outdated,
                     Unsupported => Problem::PlatformUnsupported,
                     Error => Problem::ProbeUnavailable,
                     _ => Problem::IdentityUnknown,

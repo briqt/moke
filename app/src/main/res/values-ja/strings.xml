@@ -42,6 +42,7 @@
     <string name="tmux_retry">再試行</string>
     <string name="tmux_checking">tmux を確認中…</string>
     <string name="tmux_not_installed">リモートホストに tmux がインストールされていません。</string>
+    <string name="tmux_outdated">リモートホストの tmux のバージョンが古すぎます。2.6 以降に更新してください。</string>
     <string name="tmux_control_unavailable">リモートホストの tmux を確認できませんでした。更新して再試行してください。</string>
     <string name="tmux_invalid_response">リモートホストの tmux から予期しない応答が返されました。</string>
     <string name="tmux_action_failed">tmux 操作に失敗しました。</string>

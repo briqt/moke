@@ -5,7 +5,7 @@ case "$moke_platform" in
     Linux) :;;
     *) printf '__MOKE_TMUX_V1__|CAPABILITY|UNSUPPORTED\n'; exit 0;;
 esac
-for moke_tool in id stat readlink grep tty mkdir chmod mv rm rmdir cat; do
+for moke_tool in id stat readlink grep sed tty mkdir chmod mv rm rmdir cat; do
     command -v "$moke_tool" >/dev/null 2>&1 || { printf '__MOKE_TMUX_V1__|CAPABILITY|UNSUPPORTED\n'; exit 0; }
 done
 moke_fields=$(stat -c '%d %i %u %a' -- /dev/null 2>/dev/null) || { printf '__MOKE_TMUX_V1__|CAPABILITY|UNSUPPORTED\n'; exit 0; }

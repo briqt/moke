@@ -48,6 +48,7 @@
     <string name="tmux_retry">Ponów</string>
     <string name="tmux_checking">Sprawdzanie tmux…</string>
     <string name="tmux_not_installed">Na zdalnym hoście nie zainstalowano tmux.</string>
+    <string name="tmux_outdated">Wersja tmux na zdalnym hoście jest za stara. Zaktualizuj ją do 2.6 lub nowszej.</string>
     <string name="tmux_control_unavailable">Nie udało się sprawdzić tmux na zdalnym hoście. Odśwież i spróbuj ponownie.</string>
     <string name="tmux_invalid_response">tmux na zdalnym hoście zwrócił nieoczekiwaną odpowiedź.</string>
     <string name="tmux_action_failed">Operacja tmux nie powiodła się.</string>

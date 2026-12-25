@@ -51,6 +51,7 @@
     <string name="tmux_retry">Retry</string>
     <string name="tmux_checking">Checking tmux…</string>
     <string name="tmux_not_installed">tmux is not installed on the remote host.</string>
+    <string name="tmux_outdated">tmux on the remote host is too old. Update it to 2.6 or later.</string>
     <string name="tmux_control_unavailable">Couldn\'t check tmux on the remote host. Refresh to try again.</string>
     <string name="tmux_invalid_response">tmux on the remote host returned an unexpected response.</string>
     <string name="tmux_action_failed">The tmux action failed.</string>

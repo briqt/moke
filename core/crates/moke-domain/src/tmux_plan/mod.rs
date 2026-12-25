@@ -131,26 +131,42 @@ fn literal(value: &str) -> Option<String> {
     name(value).then(|| value.replace('#', "##"))
 }
 
+/// Sets `variable` to the command that `with` makes of a name. Only 2.6 takes
+/// the name as it is, and before 3.0 tmux knows no backslash outside of quotes.
+fn naming(variable: &str, value: &str, with: impl Fn(&str) -> String) -> Option<String> {
+    let command = |name: &str| quote(&with(&format!("'{}'", name.replace('\'', r#"'"'"'"#))));
+    let mut set = format!("{variable}={}", command(&literal(value)?));
+    if value.contains('#') {
+        let plain = command(value);
+        set += &format!("\ncase \"$moke_version\" in 'tmux 2.6'*) {variable}={plain};; esac");
+    }
+    Some(set)
+}
+
 pub fn create(value: &str, path: Option<&str>) -> Option<String> {
-    let escaped = literal(value)?;
     let row = "__MOKE_TMUX_V1__|CREATED|#{session_id}|#{session_created}|#{session_windows}|#{session_attached}|#{session_name}";
-    let command = format!("new-session -d -P -F {} -s {}", quote(row), quote(&escaped));
+    let create = naming("moke_create", value, |name| {
+        format!("new-session -d -P -F {} -s {name}", quote(row))
+    })?;
     let body = render(
         include_str!("scripts/create.sh.in"),
         &[
             ("socket", &socket(path)?),
-            ("create", &quote(&command)),
+            ("create", &create),
             ("stale", &quote(STALE)),
         ],
     );
-    Some(shell(&format!("{CORE}\n{body}"), &[value, &escaped]))
+    Some(shell(
+        &format!("{CORE}\n{body}"),
+        &[value, &literal(value)?],
+    ))
 }
 
-fn mutate(t: &TmuxSessionRef, command: &str) -> Option<String> {
+/// `action` sets `moke_action` to the tmux command.
+fn mutate(t: &TmuxSessionRef, action: &str) -> Option<String> {
     let frozen = frozen(t)?;
     let id = quote(&t.id);
     let guard = quote(&condition(t));
-    let action = quote(command);
     let stale = quote(STALE);
     let missing = quote(&format!("can't find session: {}", t.id));
     Some(shell(
@@ -159,7 +175,8 @@ fn mutate(t: &TmuxSessionRef, command: &str) -> Option<String> {
 {frozen}unset TMUX TMUX_PANE
 moke_verify
 case "$?" in 0) :;; 2) moke_result STALE; exit 0;; *) moke_result UNKNOWN; exit 0;; esac
-moke_out=$(tmux -N -u -S "$moke_socket" if-shell -F -t {id} {guard} {action} {stale} 2>&1)
+{action}
+moke_out=$(tmux $moke_no_start -u -S "$moke_socket" if-shell -F -t {id} {guard} "$moke_action" {stale} 2>&1)
 moke_rc=$?
 if [ "$moke_out" = '__MOKE_TMUX_V1__|STALE' ] || [ "$moke_out" = {missing} ]; then moke_result STALE
 elif [ "$moke_rc" -eq 0 ]; then moke_result OK
@@ -170,20 +187,19 @@ else moke_result FAILED; fi"#
 }
 
 pub fn rename(t: &TmuxSessionRef, value: &str) -> Option<String> {
-    mutate(
-        t,
-        &format!(
-            "rename-session -t {} -- {}",
-            quote(&t.id),
-            quote(&literal(value)?)
-        ),
-    )
+    let id = quote(&t.id);
+    let action = naming("moke_action", value, |name| {
+        format!("rename-session -t {id} -- {name}")
+    })?;
+    mutate(t, &action)
 }
 pub fn detach(t: &TmuxSessionRef) -> Option<String> {
-    mutate(t, &format!("detach-client -s {}", quote(&t.id)))
+    let command = format!("detach-client -s {}", quote(&t.id));
+    mutate(t, &format!("moke_action={}", quote(&command)))
 }
 pub fn kill(t: &TmuxSessionRef) -> Option<String> {
-    mutate(t, &format!("kill-session -t {}", quote(&t.id)))
+    let command = format!("kill-session -t {}", quote(&t.id));
+    mutate(t, &format!("moke_action={}", quote(&command)))
 }
 
 // A rejected guard must exit nonzero so the original terminal gets the fallback shell.
@@ -220,7 +236,7 @@ moke_verify || moke_attach_failure
 {term}
 {ms}unset TMUX TMUX_PANE
 moke_rc=0
-moke_user_locale tmux -N -u -S "$moke_socket" if-shell -F -t {id} {guard} {attach} {reject} || moke_rc=$?
+moke_user_locale tmux $moke_no_start -u -S "$moke_socket" if-shell -F -t {id} {guard} {attach} {reject} || moke_rc=$?
 if [ "$moke_rc" -eq 0 ]; then exit 0; fi
 moke_attach_failure"#
         ),

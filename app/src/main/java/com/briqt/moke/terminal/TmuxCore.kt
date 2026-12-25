@@ -126,6 +126,7 @@ private fun Context.tmuxProblemText(problem: TmuxProblem): String = localized(wh
     TmuxProblem.RESULT_UNKNOWN -> R.string.tmux_result_unknown
     TmuxProblem.NAME_EXISTS -> R.string.tmux_name_exists
     TmuxProblem.NOT_INSTALLED -> R.string.tmux_not_installed
+    TmuxProblem.OUTDATED -> R.string.tmux_outdated
     TmuxProblem.REMOTE_ENDED -> R.string.tmux_remote_ended
     TmuxProblem.OTHER_SERVER -> R.string.session_other_server
 })

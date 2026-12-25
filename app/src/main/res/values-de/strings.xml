@@ -44,6 +44,7 @@
     <string name="tmux_retry">Erneut versuchen</string>
     <string name="tmux_checking">tmux wird geprüft…</string>
     <string name="tmux_not_installed">tmux ist auf dem entfernten Host nicht installiert.</string>
+    <string name="tmux_outdated">tmux auf dem entfernten Host ist zu alt. Aktualisieren Sie es auf 2.6 oder neuer.</string>
     <string name="tmux_control_unavailable">tmux konnte auf dem entfernten Host nicht geprüft werden. Zum Wiederholen aktualisieren.</string>
     <string name="tmux_invalid_response">tmux auf dem entfernten Host lieferte eine unerwartete Antwort.</string>
     <string name="tmux_action_failed">tmux-Aktion fehlgeschlagen.</string>

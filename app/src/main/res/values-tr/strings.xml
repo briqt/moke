@@ -44,6 +44,7 @@
     <string name="tmux_retry">Tekrar dene</string>
     <string name="tmux_checking">tmux denetleniyor…</string>
     <string name="tmux_not_installed">Uzak sunucuda tmux kurulu değil.</string>
+    <string name="tmux_outdated">Uzak sunucudaki tmux sürümü çok eski. 2.6 veya daha yeni bir sürüme güncelleyin.</string>
     <string name="tmux_control_unavailable">Uzak sunucuda tmux denetlenemedi. Tekrar denemek için yenileyin.</string>
     <string name="tmux_invalid_response">Uzak sunucudaki tmux beklenmeyen bir yanıt döndürdü.</string>
     <string name="tmux_action_failed">tmux işlemi başarısız oldu.</string>

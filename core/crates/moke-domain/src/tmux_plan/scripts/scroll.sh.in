@@ -13,7 +13,7 @@ __MOKE_TMUX_V1__|SCROLL_EXIT|0!'
                     {
                         # 3.2a can crash when format context has a missing session. has-session
                         # aborts this synchronous queue before that guard, not a separate preflight.
-                        tmux -N -u -S "$moke_socket" has-session -t @@id@@ \; \
+                        tmux $moke_no_start -u -S "$moke_socket" has-session -t @@id@@ \; \
                             if-shell -F -t @@id@@ @@guard@@ \
                             "$1 ; display-message -p '__MOKE_TMUX_V1__|SCROLL_ACK'" @@stale@@ 2>&1
                         printf '\n__MOKE_TMUX_V1__|SCROLL_EXIT|%s!' "$?"

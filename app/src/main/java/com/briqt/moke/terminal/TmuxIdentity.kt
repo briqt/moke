@@ -87,7 +87,7 @@ sealed interface TmuxObserverCapability {
     data object Failure : TmuxObserverCapability
 }
 
-enum class TmuxProbeKind { READY, NO_SERVER, NOT_INSTALLED, PENDING, UNKNOWN, ERROR, UNSUPPORTED }
+enum class TmuxProbeKind { READY, NO_SERVER, NOT_INSTALLED, OUTDATED, PENDING, UNKNOWN, ERROR, UNSUPPORTED }
 
 data class TmuxObservation(
     val kind: TmuxProbeKind,
