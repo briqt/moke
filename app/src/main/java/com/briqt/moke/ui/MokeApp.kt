@@ -145,7 +145,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                     terminal != null -> key(terminal.sessionId) {
                         if (session != null) SessionVisit(app, session, terminal.visit)
                         if (screen is Screen.FileViewer) DocumentPage(app, screen)
-                        else if (session != null) TerminalPage(app, terminal, session, arrangement, pickAttachments, back)
+                        else if (session != null) TerminalPage(app, terminal, session, arrangement, stays = openSessionsRequest == null, pickAttachments, back)
                         if (session != null && !nav.room.panes && arrangement.side == Place.OVER && window.homeNavMode == HomeNavMode.Bottom) {
                             ForwardsSide(session, sheet = true, onClose = closeOver)
                         }

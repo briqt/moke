@@ -69,23 +69,23 @@ private fun tmuxRequest(app: AppPages, ts: TermSession, visit: Any): TmuxSheetRe
     }
 }
 
-/** The terminal of [ts], with everything it can lead to. */
+/** The terminal of [ts], with everything it can lead to. Unless it [stays], another page is about to take its place. */
 @Composable
-internal fun TerminalPage(app: AppPages, page: Screen.Terminal, ts: TermSession, arrangement: PaneLayout, pickAttachments: (TermSession, Boolean) -> Unit, onBack: () -> Unit) {
+internal fun TerminalPage(app: AppPages, page: Screen.Terminal, ts: TermSession, arrangement: PaneLayout, stays: Boolean, pickAttachments: (TermSession, Boolean) -> Unit, onBack: () -> Unit) {
     val vm = app.vm
     val nav = app.nav
     val context = LocalContext.current
     val request = tmuxRequest(app, ts, page.visit)
     // Nothing asks for the user from the session they are looking at.
-    DisposableEffect(page.sessionId) {
-        TerminalAlerts.visibleSessionId = page.sessionId
-        vm.sessions.seen(page.sessionId)
-        onDispose {
-            if (TerminalAlerts.visibleSessionId == page.sessionId) TerminalAlerts.visibleSessionId = null
-            // Leaving the terminal counts as moving on: a pending upload no longer types its paths.
-            ts.noteUserInput()
+    DisposableEffect(page.sessionId, stays) {
+        if (stays) {
+            TerminalAlerts.visibleSessionId = page.sessionId
+            vm.sessions.seen(page.sessionId)
         }
+        onDispose { TerminalAlerts.sessionLeft(page.sessionId) }
     }
+    // Leaving the terminal counts as moving on: a pending upload no longer types its paths.
+    DisposableEffect(page.sessionId) { onDispose { ts.noteUserInput() } }
     val reconnectWith = { useSsh: Boolean ->
         app.launchSessionRequest("session:${ts.id}", page, context) {
             vm.refreshNetworkReads()

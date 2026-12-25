@@ -122,11 +122,18 @@ class MainActivity : ComponentActivity() {
     // 终端提醒只在"用户不在场"时发：界面是否在前台由这里告诉 TerminalAlerts。
     override fun onStart() {
         super.onStart()
+        TerminalAlerts.holdVisibleSession()
         TerminalAlerts.onAppStarted()
         (application as MokeApplication).kernelHost.resume()
         MokeSessionService.ensureRunning(this)
         (application as MokeApplication).transfers.ensureService()
-        // 从后台切回来时终端页并未重新进入组合，"进入会话即收起提醒"要在这里补上。
+    }
+
+    // 从后台切回来时终端页并未重新进入组合，"进入会话即收起提醒"要在这里补上。
+    // Not at the start already: an intent that brings the app forward is handed over between that and this.
+    override fun onResume() {
+        super.onResume()
+        TerminalAlerts.releaseVisibleSession(stays = vm.openSessionsRequest.value == null)
         TerminalAlerts.visibleSessionId?.let { (application as MokeApplication).sessions.seen(it) }
     }
 

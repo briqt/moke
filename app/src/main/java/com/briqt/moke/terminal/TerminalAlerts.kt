@@ -95,6 +95,7 @@ object TerminalAlerts {
             appVisible = false
             lastBackgroundedAtElapsedMs = -1L
             lastResumedAtElapsedMs = -1L
+            held = null
         }
         _appVisibleFlow.value = false
     }
@@ -106,6 +107,27 @@ object TerminalAlerts {
             field = value
             visibilityChanged()
         }
+
+    /** The terminal that was left, while it is not known yet whether the user comes back to it. */
+    private var held: String? = null
+
+    /** The app comes forward. Nobody looks at the terminal that was left until [releaseVisibleSession]. */
+    internal fun holdVisibleSession() {
+        held = visibleSessionId ?: return
+        visibleSessionId = null
+    }
+
+    /** It [stays], or the app leads elsewhere. */
+    internal fun releaseVisibleSession(stays: Boolean) {
+        if (stays) held?.let { visibleSessionId = it }
+        held = null
+    }
+
+    /** The terminal of session [id] is not on the page any more. */
+    internal fun sessionLeft(id: String) {
+        if (held == id) held = null
+        if (visibleSessionId == id) visibleSessionId = null
+    }
 
     internal const val CHANNEL_ID = "moke_alerts"
 
