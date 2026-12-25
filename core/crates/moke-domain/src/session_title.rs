@@ -42,6 +42,8 @@ pub struct SessionTmuxState {
     pub target_changed: bool,
     /// What the server answered last is that it has no tmux and that none runs there.
     pub not_installed: bool,
+    /// Whether the control channel is ready to mutate remote tmux state right now.
+    pub can_manage: bool,
 }
 
 impl SessionTmuxState {
@@ -99,6 +101,26 @@ pub struct SessionCloseDecision {
     pub selection: Option<TmuxSelection>,
     pub other_clients: i32,
     pub unknown: bool,
+}
+
+/// User preference for closing a session attached to a remote tmux session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RemoteCloseAction {
+    #[default]
+    Ask,
+    Disconnect,
+    End,
+}
+
+/// What closing a session should do right now, given the witnessed tmux state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionCloseAction {
+    /// Close the local session immediately without showing a dialog.
+    Close,
+    /// Show the close dialog and wait for the user to choose.
+    Ask,
+    /// Open the close dialog in working state and end the verified remote session immediately.
+    EndRemote,
 }
 
 fn trim(s: &str) -> &str {
@@ -432,18 +454,55 @@ pub fn session_close_target(
     }
 }
 
-/// An ended session is a local card: it closes directly unless a remote tmux decision is
-/// still pending for it.
-pub fn session_close_requires_choice(
+/// Decides what closing a session does right now:
+/// - Plain sessions follow `confirm_close` when alive, and close directly when ended.
+/// - Remote tmux sessions follow `remote_close`, except:
+///   - When remote state cannot be confirmed while alive, always ask.
+///   - When `End` is chosen while other clients are attached, or the control channel cannot manage
+///     the target (or the host target changed), ask instead of ending blindly.
+///   - When already disconnected (`!alive`), `Disconnect` closes directly while `Ask` and `End` ask.
+pub fn session_close_action(
     state: &SessionTmuxState,
     confirm_close: bool,
+    remote_close: RemoteCloseAction,
     observe_current: bool,
     alive: bool,
-) -> bool {
+) -> SessionCloseAction {
     if !alive {
-        has_close_context(state)
-    } else {
-        confirm_close || has_close_context(state) || (observe_current && state.may_have_tmux())
+        return if has_close_context(state) {
+            match remote_close {
+                RemoteCloseAction::Disconnect => SessionCloseAction::Close,
+                RemoteCloseAction::Ask | RemoteCloseAction::End => SessionCloseAction::Ask,
+            }
+        } else {
+            SessionCloseAction::Close
+        };
+    }
+    if !has_close_context(state) && !(observe_current && state.may_have_tmux()) {
+        return if confirm_close {
+            SessionCloseAction::Ask
+        } else {
+            SessionCloseAction::Close
+        };
+    }
+    let decision = session_close_target(state, observe_current);
+    if decision.unknown {
+        return SessionCloseAction::Ask;
+    }
+    match remote_close {
+        RemoteCloseAction::Ask => SessionCloseAction::Ask,
+        RemoteCloseAction::Disconnect => SessionCloseAction::Close,
+        RemoteCloseAction::End => {
+            if decision.selection.is_some()
+                && decision.other_clients == 0
+                && state.can_manage
+                && !state.target_changed
+            {
+                SessionCloseAction::EndRemote
+            } else {
+                SessionCloseAction::Ask
+            }
+        }
     }
 }
 

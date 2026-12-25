@@ -303,6 +303,14 @@ impl TmuxHub {
         if !valid {
             return self.fail(j);
         }
+        if let Action::EndCurrent {
+            selection,
+            only_if_alone: true,
+        } = &j.action
+            && !self.get(&key).unwrap().view.alone_in(selection)
+        {
+            return self.fail(j);
+        }
         if matches!(j.phase, Phase::CheckEnd) {
             self.release(&mut j);
             j.phase = Phase::Single;
@@ -330,8 +338,16 @@ impl TmuxHub {
                 target: selection.session.clone(),
                 name: name.clone(),
             },
-            Action::Kill { selection } | Action::EndCurrent { selection } => Mutation::Kill {
+            Action::Kill { selection } => Mutation::Kill {
                 target: selection.session.clone(),
+                only_if_alone: false,
+            },
+            Action::EndCurrent {
+                selection,
+                only_if_alone,
+            } => Mutation::Kill {
+                target: selection.session.clone(),
+                only_if_alone: *only_if_alone,
             },
             Action::Detach { selection } => Mutation::Detach {
                 target: selection.session.clone(),
@@ -466,7 +482,7 @@ impl TmuxHub {
                     Outcome::Success { value: true },
                 );
             }
-            Mutation::Kill { target } => c.removed(&target, true, current),
+            Mutation::Kill { target, .. } => c.removed(&target, true, current),
             Mutation::Detach { target } => c.removed(&target, false, current),
             Mutation::Scroll { .. } => unreachable!(),
         }

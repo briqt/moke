@@ -79,6 +79,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import com.briqt.moke.Language
 import com.briqt.moke.LocaleManager
 import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.SessionCloseAction
 import com.briqt.moke.core.uniffi.projectHosts
 import com.briqt.moke.data.GroupBy
 import com.briqt.moke.data.HostSummary
@@ -346,7 +347,7 @@ private fun rememberSessionCloser(
     return { id ->
         sessions.firstOrNull { it.id == id }?.let { session ->
             val state = session.tmuxState.value
-            if (requiresSessionCloseChoice(state, confirmClose, observes(session), session.alive.value)) {
+            if (sessionCloseAction(state, confirmClose, observeCurrent = observes(session), alive = session.alive.value) != SessionCloseAction.CLOSE) {
                 val viaJump = session.jumpHost?.let { resources.getString(R.string.tmux_via_jump, it.displayName) }.orEmpty()
                 val label = tmuxTargetLabel(session.protocol, session.host.username, session.host.host, session.host.port, viaJump)
                 pending = id to freezeSessionCloseTarget(state, session.displayTitle.value, label, observes(session))

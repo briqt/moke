@@ -10,11 +10,13 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.briqt.moke.data.SessionPersistence
 import com.briqt.moke.terminal.TermSession
+import com.briqt.moke.core.uniffi.SessionCloseAction
+import com.briqt.moke.core.uniffi.sessionCloseAction as coreSessionCloseAction
 import com.briqt.moke.core.uniffi.sessionCloseHidesMessage
-import com.briqt.moke.core.uniffi.sessionCloseRequiresChoice
 import com.briqt.moke.core.uniffi.sessionCloseTarget
 import com.briqt.moke.core.uniffi.tmuxCurrentSelection
 import com.briqt.moke.core.uniffi.tmuxIsCurrentRow
+import com.briqt.moke.data.RemoteCloseAction
 import com.briqt.moke.terminal.TmuxPresence
 import com.briqt.moke.terminal.TmuxIntent
 import com.briqt.moke.terminal.TmuxSelection
@@ -119,6 +121,7 @@ internal data class SessionCloseTarget(
     val selection: TmuxSelection?,
     val otherClients: Int,
     val unknown: Boolean,
+    val autoEnd: Boolean = false,
 )
 
 internal fun freezeSessionCloseTarget(
@@ -126,21 +129,19 @@ internal fun freezeSessionCloseTarget(
     title: String,
     targetLabel: String,
     observeCurrent: Boolean = true,
+    autoEnd: Boolean = false,
 ): SessionCloseTarget {
     val decision = sessionCloseTarget(state.core(), observeCurrent)
-    return SessionCloseTarget(title, targetLabel, decision.selection?.selection(), decision.otherClients, decision.unknown)
+    return SessionCloseTarget(title, targetLabel, decision.selection?.selection(), decision.otherClients, decision.unknown, autoEnd)
 }
 
-/**
- * Whether closing needs the close dialog. An ended session is only a local card: it closes directly
- * unless a remote tmux decision is still pending for it.
- */
-internal fun requiresSessionCloseChoice(
+internal fun sessionCloseAction(
     state: TmuxUiState,
     confirmClose: Boolean,
+    remoteClose: RemoteCloseAction = RemoteCloseAction.ASK,
     observeCurrent: Boolean = true,
     alive: Boolean = true,
-): Boolean = sessionCloseRequiresChoice(state.core(), confirmClose, observeCurrent, alive)
+): SessionCloseAction = coreSessionCloseAction(state.core(), confirmClose, remoteClose.core(), observeCurrent, alive)
 
 internal fun sessionClosePresentationState(
     state: TmuxUiState,

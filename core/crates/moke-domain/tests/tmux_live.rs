@@ -277,14 +277,20 @@ fn every_command_does_its_work_and_no_other_starts_a_server() {
         for command in [
             rename(&t, "wrong"),
             detach(&t),
-            kill(&t),
+            kill(&t, false),
+            kill(&t, true),
             scroll_setup(&t, &binding.client),
         ] {
             let code = place.operate(guarded(command)).code;
             assert_eq!(code, TmuxWireCode::Stale, "{t:?}");
         }
     }
-    let elsewhere = guard_peer(Some(TOKENS[1]), true, Some(&peer), &kill(&target).unwrap());
+    let elsewhere = guard_peer(
+        Some(TOKENS[1]),
+        true,
+        Some(&peer),
+        &kill(&target, false).unwrap(),
+    );
     assert_eq!(place.operate(elsewhere).code, TmuxWireCode::Stale);
     assert_eq!(place.attached(TOKENS[0]).1.session, target);
 
@@ -349,8 +355,50 @@ fn every_command_does_its_work_and_no_other_starts_a_server() {
     place.terminal(TOKENS[2], restore(name, None, Some(&place.socket), true));
     assert_eq!(place.attached(TOKENS[2]).1.session.id, target.id);
 
-    // The end of one session leaves the other. That of the last ends the server.
-    assert_eq!(place.operate(kill(&target)).code, TmuxWireCode::Ok);
+    // An atomic alone-only kill refuses when a second client is attached, leaving the session and
+    // its running process intact, and succeeds once only one client remains.
+    let pane_pid = place
+        .tmux(&format!(
+            "display-message -p -t '{}' '#{{pane_pid}}'",
+            target.id
+        ))
+        .trim()
+        .to_string();
+    assert_eq!(
+        place.run(&format!("kill -0 {pane_pid} 2>/dev/null && echo alive")),
+        "alive\n"
+    );
+    place.outer("kill-session -t '=terminal-0' 2>/dev/null || :");
+    place.terminal(TOKENS[0], open(&target, false, None, false));
+    let (_, second) = place.attached(TOKENS[0]);
+    assert_eq!(second.session.id, target.id);
+    assert!((0..100).any(|_| {
+        place
+            .read(None, Some(&target.server))
+            .sessions
+            .iter()
+            .any(|s| s.id == target.id && s.clients == 2)
+    }));
+    assert_eq!(place.operate(kill(&target, true)).code, TmuxWireCode::Stale);
+    let kept = place.read(None, Some(&target.server));
+    assert!(
+        kept.sessions
+            .iter()
+            .any(|s| s.id == target.id && s.clients == 2)
+    );
+    assert_eq!(
+        place.run(&format!("kill -0 {pane_pid} 2>/dev/null && echo alive")),
+        "alive\n"
+    );
+    place.tmux(&format!("detach-client -t '{}'", second.client.tty));
+    assert!((0..100).any(|_| {
+        place
+            .read(None, Some(&target.server))
+            .sessions
+            .iter()
+            .any(|s| s.id == target.id && s.clients == 1)
+    }));
+    assert_eq!(place.operate(kill(&target, true)).code, TmuxWireCode::Ok);
     let left = place.read(None, Some(&target.server));
     assert_eq!((left.kind, left.sessions.len()), (TmuxWireKind::Ready, 1));
     let last = TmuxSessionRef {
@@ -359,7 +407,7 @@ fn every_command_does_its_work_and_no_other_starts_a_server() {
         created: left.sessions[0].created,
         name: "other".into(),
     };
-    assert_eq!(place.operate(kill(&last)).code, TmuxWireCode::Ok);
+    assert_eq!(place.operate(kill(&last, false)).code, TmuxWireCode::Ok);
     let gone =
         (0..100).any(|_| place.read(None, Some(&target.server)).kind == TmuxWireKind::NoServer);
     assert!(gone);
@@ -368,7 +416,8 @@ fn every_command_does_its_work_and_no_other_starts_a_server() {
     for command in [
         rename(&last, "x"),
         detach(&last),
-        kill(&last),
+        kill(&last, false),
+        kill(&last, true),
         scroll_setup(&last, &binding.client),
         open(&last, true, None, true),
         restore("other", None, None, true),

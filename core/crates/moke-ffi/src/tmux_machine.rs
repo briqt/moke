@@ -133,6 +133,7 @@ pub enum TmuxAction {
     },
     EndCurrent {
         selection: TmuxSelection,
+        only_if_alone: bool,
     },
     Select {
         selection: TmuxSelection,
@@ -242,6 +243,7 @@ pub enum TmuxMutation {
     },
     Kill {
         target: TmuxSessionRef,
+        only_if_alone: bool,
     },
     Scroll {
         binding: TmuxBinding,

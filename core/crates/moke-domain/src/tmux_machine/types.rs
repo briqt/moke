@@ -129,6 +129,7 @@ pub enum TmuxAction {
     },
     EndCurrent {
         selection: TmuxSelection,
+        only_if_alone: bool,
     },
     Select {
         selection: TmuxSelection,
@@ -239,6 +240,7 @@ pub enum TmuxMutation {
     },
     Kill {
         target: TmuxSessionRef,
+        only_if_alone: bool,
     },
     Scroll {
         binding: TmuxBinding,
@@ -393,7 +395,10 @@ impl TmuxWritePlan {
             Create { name, socket, .. } => tmux_plan::create(name, Some(socket)),
             Rename { target, name } => tmux_plan::rename(target, name),
             Detach { target } => tmux_plan::detach(target),
-            Kill { target } => tmux_plan::kill(target),
+            Kill {
+                target,
+                only_if_alone,
+            } => tmux_plan::kill(target, *only_if_alone),
             Scroll { binding } => tmux_plan::scroll_setup(&binding.session, &binding.client),
         }?;
         tmux_plan::guard_peer(

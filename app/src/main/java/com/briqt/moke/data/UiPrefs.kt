@@ -46,3 +46,13 @@ enum class ScrollMode {
 
 /** 文件页排序维度。目录始终排在文件前面，本枚举只决定同类之间怎么比。 */
 enum class FilesSort { NAME, TIME, SIZE }
+
+/** Default behavior when closing a session attached to a remote tmux session. */
+enum class RemoteCloseAction {
+    ASK, DISCONNECT, END;
+
+    companion object {
+        fun fromName(n: String?, def: RemoteCloseAction = ASK): RemoteCloseAction =
+            entries.firstOrNull { it.name == n } ?: def
+    }
+}

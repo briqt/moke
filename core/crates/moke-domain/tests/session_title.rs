@@ -102,6 +102,7 @@ fn attached() -> SessionTmuxState {
         restore_missing: false,
         target_changed: false,
         not_installed: false,
+        can_manage: true,
     }
 }
 
@@ -114,6 +115,7 @@ fn plain() -> SessionTmuxState {
         restore_missing: false,
         target_changed: false,
         not_installed: false,
+        can_manage: false,
     }
 }
 
@@ -447,10 +449,22 @@ fn close_target_freezes_the_witnessed_current_session() {
 #[test]
 fn close_choice_and_polling_follow_tmux_context() {
     let p = plain();
-    assert!(!session_close_requires_choice(&p, false, false, true));
-    assert!(session_close_requires_choice(&p, true, false, true));
-    assert!(session_close_requires_choice(&p, false, true, true));
-    assert!(!session_close_requires_choice(&p, true, true, false));
+    assert_eq!(
+        session_close_action(&p, false, RemoteCloseAction::Ask, false, true),
+        SessionCloseAction::Close
+    );
+    assert_eq!(
+        session_close_action(&p, true, RemoteCloseAction::Ask, false, true),
+        SessionCloseAction::Ask
+    );
+    assert_eq!(
+        session_close_action(&p, false, RemoteCloseAction::Ask, true, true),
+        SessionCloseAction::Ask
+    );
+    assert_eq!(
+        session_close_action(&p, true, RemoteCloseAction::Ask, true, false),
+        SessionCloseAction::Close
+    );
     let decision = session_close_target(&p, false);
     assert!(!decision.unknown);
     assert!(session_close_hides_message(
@@ -467,8 +481,14 @@ fn close_choice_and_polling_follow_tmux_context() {
         not_installed: true,
         ..plain()
     };
-    assert!(!session_close_requires_choice(&none, false, true, true));
-    assert!(session_close_requires_choice(&none, true, true, true));
+    assert_eq!(
+        session_close_action(&none, false, RemoteCloseAction::Ask, true, true),
+        SessionCloseAction::Close
+    );
+    assert_eq!(
+        session_close_action(&none, true, RemoteCloseAction::Ask, true, true),
+        SessionCloseAction::Ask
+    );
     assert!(!session_close_target(&none, true).unknown);
     assert!(session_close_hides_message(&none, false, false, true));
     // It was in tmux before: that one may go on, whatever became of the program.
@@ -476,7 +496,10 @@ fn close_choice_and_polling_follow_tmux_context() {
         last_binding: attached().last_binding,
         ..none
     };
-    assert!(session_close_requires_choice(&removed, false, true, true));
+    assert_eq!(
+        session_close_action(&removed, false, RemoteCloseAction::Ask, true, true),
+        SessionCloseAction::Ask
+    );
     assert!(session_close_target(&removed, true).unknown);
     assert!(!session_close_hides_message(&removed, false, true, true));
 
@@ -487,12 +510,10 @@ fn close_choice_and_polling_follow_tmux_context() {
         },
         ..plain()
     };
-    assert!(session_close_requires_choice(
-        &remote_ended,
-        false,
-        false,
-        false
-    ));
+    assert_eq!(
+        session_close_action(&remote_ended, false, RemoteCloseAction::Ask, false, false),
+        SessionCloseAction::Ask
+    );
     assert!(!session_close_target(&remote_ended, true).unknown);
     let missing = SessionTmuxState {
         restore_missing: true,
@@ -517,4 +538,94 @@ fn close_choice_and_polling_follow_tmux_context() {
     assert!(session_should_poll_tmux(true, false, false));
     assert!(session_should_poll_tmux(false, true, false));
     assert!(session_should_poll_tmux(false, false, true));
+}
+
+fn attached_alone() -> SessionTmuxState {
+    let mut state = attached();
+    state.sessions[0].clients = 1;
+    if let Some(snapshot) = state.snapshot.as_mut() {
+        snapshot.observation.sessions[0].clients = 1;
+    }
+    state
+}
+
+#[test]
+fn remote_close_action_twelve_cell_matrix_and_safety_guards() {
+    use RemoteCloseAction as Pref;
+    use SessionCloseAction as Act;
+
+    let known_alone = attached_alone();
+    let unconfirmed = SessionTmuxState {
+        presence: SessionTmuxPresence::Unknown,
+        ..attached_alone()
+    };
+    let with_others = attached(); // clients = 3 => other_clients = 2
+    let disconnected = SessionTmuxState {
+        presence: SessionTmuxPresence::Ended {
+            last_binding: known_alone.last_binding.clone(),
+            remote_ended: false,
+        },
+        can_manage: false,
+        ..known_alone.clone()
+    };
+
+    // 4 remote states x 3 preferences (Ask, Disconnect, End).
+    let matrix = [
+        ("known_alone", &known_alone, true, [Act::Ask, Act::Close, Act::EndRemote]),
+        ("unconfirmed", &unconfirmed, true, [Act::Ask, Act::Ask, Act::Ask]),
+        ("with_others", &with_others, true, [Act::Ask, Act::Close, Act::Ask]),
+        ("disconnected", &disconnected, false, [Act::Ask, Act::Close, Act::Ask]),
+    ];
+    let prefs = [Pref::Ask, Pref::Disconnect, Pref::End];
+    for confirm_close in [false, true] {
+        for (name, state, alive, expected) in matrix {
+            for (pref, want) in prefs.into_iter().zip(expected) {
+                assert_eq!(
+                    session_close_action(state, confirm_close, pref, true, alive),
+                    want,
+                    "{name} / {pref:?} / confirm_close={confirm_close}"
+                );
+            }
+        }
+    }
+
+    // Extra safety: pending observation, !alive with lingering Attached, !can_manage, target_changed.
+    for pref in prefs {
+        assert_eq!(
+            session_close_action(&plain(), false, pref, true, true),
+            Act::Ask
+        );
+    }
+    assert_eq!(
+        session_close_action(&known_alone, false, Pref::End, true, false),
+        Act::Ask
+    );
+    let busy = SessionTmuxState {
+        can_manage: false,
+        ..known_alone.clone()
+    };
+    assert_eq!(
+        session_close_action(&busy, false, Pref::End, true, true),
+        Act::Ask
+    );
+    let target_changed = SessionTmuxState {
+        target_changed: true,
+        ..known_alone
+    };
+    assert_eq!(
+        session_close_action(&target_changed, false, Pref::End, true, true),
+        Act::Ask
+    );
+
+    // Plain sessions remain governed solely by confirm_close, regardless of remote_close.
+    let plain_shell = SessionTmuxState {
+        presence: SessionTmuxPresence::Shell,
+        last_binding: None,
+        ..plain()
+    };
+    for pref in prefs {
+        assert_eq!(session_close_action(&plain_shell, false, pref, true, true), Act::Close);
+        assert_eq!(session_close_action(&plain_shell, true, pref, true, true), Act::Ask);
+        assert_eq!(session_close_action(&plain_shell, true, pref, true, false), Act::Close);
+    }
 }

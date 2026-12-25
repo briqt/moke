@@ -1171,3 +1171,103 @@ fn delayed_invalidation_does_not_close_the_replacement() {
         assert!(hub.snapshot(&old).unwrap().1.target_changed);
     }
 }
+
+#[test]
+fn end_current_only_if_alone_checks_the_last_read_before_killing() {
+    fn run(only_if_alone: bool, final_clients: i32) -> (TmuxBatch, TmuxView) {
+        let r = prefix(END, 2);
+        let scope = r.scopes["a"].clone();
+        let mut hub = r.hub;
+        let view = hub.snapshot(&scope).unwrap().1;
+        let binding = view.current().unwrap().clone();
+        let selection = TmuxSelection {
+            scope: scope.clone(),
+            generation: view.snapshot.as_ref().unwrap().generation,
+            session: binding.session,
+            expected_client: Some(binding.client),
+        };
+        let check = hub.dispatch(I::Request {
+            scope: scope.clone(),
+            action: A::EndCurrent {
+                selection,
+                only_if_alone,
+            },
+        });
+        let (check_step, check_id) = check
+            .effects
+            .into_iter()
+            .find_map(|e| match e {
+                E::Observe { step, plan, .. } => Some((step, plan.request_id)),
+                _ => None,
+            })
+            .unwrap();
+        assert!(hub.claim(check_step.clone(), None).accepted);
+        let one_client = frame(END, 6).replace("r_2_a", &check_id);
+        let after_check = complete(&mut hub, check_step, Some(one_client));
+        let (single_step, single_id) = after_check
+            .effects
+            .into_iter()
+            .find_map(|e| match e {
+                E::Observe { step, plan, .. } => Some((step, plan.request_id)),
+                _ => None,
+            })
+            .unwrap();
+        assert!(hub.claim(single_step.clone(), None).accepted);
+        let mut final_frame = frame(END, 14).replace("r_3_a", &single_id);
+        if final_clients > 1 {
+            final_frame = final_frame.replace(
+                "SESSION|$0|1000|1|1|first",
+                &format!("SESSION|$0|1000|1|{final_clients}|first"),
+            );
+        }
+        let result = complete(&mut hub, single_step, Some(final_frame));
+        let final_view = hub.snapshot(&scope).unwrap().1;
+        (result, final_view)
+    }
+
+    // Another client attached before the final read -> auto-end stops without killing or blaming ObjectChanged.
+    let (blocked, view) = run(true, 2);
+    assert!(!blocked.effects.iter().any(|e| matches!(e, E::Operate { .. })));
+    assert!(blocked.effects.iter().any(|e| matches!(
+        e,
+        E::Done {
+            outcome: O::Success { value: false },
+            ..
+        }
+    )));
+    assert_eq!(view.problem, None);
+    assert!(!view.busy);
+    assert_eq!(view.snapshot.unwrap().observation.sessions[0].clients, 2);
+
+    // Still alone on the final read -> auto-end proceeds to kill with the alone guard.
+    let (allowed, _) = run(true, 1);
+    assert!(allowed.effects.iter().any(|e| matches!(
+        e,
+        E::Operate {
+            plan: TmuxWritePlan {
+                mutation: TmuxMutation::Kill {
+                    only_if_alone: true,
+                    ..
+                },
+                ..
+            },
+            ..
+        }
+    )));
+
+    // Explicit user click from the dialog (only_if_alone = false) kills without the alone guard.
+    let (manual, _) = run(false, 2);
+    assert!(manual.effects.iter().any(|e| matches!(
+        e,
+        E::Operate {
+            plan: TmuxWritePlan {
+                mutation: TmuxMutation::Kill {
+                    only_if_alone: false,
+                    ..
+                },
+                ..
+            },
+            ..
+        }
+    )));
+}

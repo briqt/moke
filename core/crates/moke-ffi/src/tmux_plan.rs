@@ -62,8 +62,8 @@ pub fn tmux_plan_detach(target: TmuxSessionRef) -> Option<String> {
 }
 
 #[uniffi::export]
-pub fn tmux_plan_kill(target: TmuxSessionRef) -> Option<String> {
-    plan::kill(&target)
+pub fn tmux_plan_kill(target: TmuxSessionRef, only_if_alone: bool) -> Option<String> {
+    plan::kill(&target, only_if_alone)
 }
 
 #[uniffi::export]

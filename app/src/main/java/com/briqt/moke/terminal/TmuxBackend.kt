@@ -180,8 +180,8 @@ internal abstract class TmuxBackend(
     suspend fun kill(ts: TermSession, selection: TmuxSelection) =
         manage(ts, TmuxAction.Kill(selection.core()))
 
-    suspend fun endCurrent(ts: TermSession, selection: TmuxSelection) =
-        manage(ts, TmuxAction.EndCurrent(selection.core()))
+    suspend fun endCurrent(ts: TermSession, selection: TmuxSelection, onlyIfAlone: Boolean = false) =
+        manage(ts, TmuxAction.EndCurrent(selection.core(), onlyIfAlone))
 
     suspend fun select(source: TermSession, target: TmuxSelection, detachOthers: Boolean) =
         (submit(source, TmuxAction.Select(target.core(), detachOthers)) as? TmuxOutcome.Session)?.connectionId

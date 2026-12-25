@@ -111,7 +111,7 @@ impl Job {
                 selection,
                 require_current,
             } => (Some(selection), *require_current),
-            Action::EndCurrent { selection } => (Some(selection), true),
+            Action::EndCurrent { selection, .. } => (Some(selection), true),
             Action::Select { selection, .. }
             | Action::Rename { selection, .. }
             | Action::Kill { selection }
@@ -548,7 +548,7 @@ impl TmuxHub {
                     j.phase = Phase::Ready(0);
                 }
             }
-            Action::EndCurrent { selection } => {
+            Action::EndCurrent { selection, .. } => {
                 if selection.expected_client.is_none() {
                     self.fail(j);
                     return true;

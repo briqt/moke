@@ -39,7 +39,8 @@ internal fun TmuxRemote.create(name: String, socketPath: String? = null): String
 
 internal fun TmuxRemote.rename(target: TmuxSessionRef, name: String): String = requireNotNull(tmuxPlanRename(target.core(), name))
 internal fun TmuxRemote.detach(target: TmuxSessionRef): String = requireNotNull(tmuxPlanDetach(target.core()))
-internal fun TmuxRemote.kill(target: TmuxSessionRef): String = requireNotNull(tmuxPlanKill(target.core()))
+internal fun TmuxRemote.kill(target: TmuxSessionRef, onlyIfAlone: Boolean = false): String =
+    requireNotNull(tmuxPlanKill(target.core(), onlyIfAlone))
 internal fun TmuxRemote.scrollSetup(target: TmuxSessionRef, client: TmuxClientId): String =
     requireNotNull(tmuxPlanScrollSetup(target.core(), client.core()))
 

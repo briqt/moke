@@ -6,8 +6,10 @@ import com.briqt.moke.localized
 import com.briqt.moke.core.uniffi.TmuxPaneSample
 import com.briqt.moke.core.uniffi.TmuxView
 import com.briqt.moke.core.uniffi.TmuxProblem
+import com.briqt.moke.core.uniffi.RemoteCloseAction as CoreRemoteCloseAction
 import com.briqt.moke.core.uniffi.SessionTmuxPresence
 import com.briqt.moke.core.uniffi.SessionTmuxState
+import com.briqt.moke.data.RemoteCloseAction
 import com.briqt.moke.core.uniffi.TmuxWireClient
 import com.briqt.moke.core.uniffi.TmuxWireClientId
 import com.briqt.moke.core.uniffi.TmuxWireKind
@@ -74,7 +76,14 @@ internal fun TmuxPresence.core(): SessionTmuxPresence = when (this) {
 internal fun TmuxUiState.core() = SessionTmuxState(
     snapshot?.core(), presence.core(), lastBinding?.core(), sessions.map { it.core() }, restoreMissing, targetChanged,
     notInstalled = presence == TmuxPresence.Unknown(TmuxUnknownReason.NOT_INSTALLED),
+    canManage = canManage,
 )
+
+internal fun RemoteCloseAction.core(): CoreRemoteCloseAction = when (this) {
+    RemoteCloseAction.ASK -> CoreRemoteCloseAction.ASK
+    RemoteCloseAction.DISCONNECT -> CoreRemoteCloseAction.DISCONNECT
+    RemoteCloseAction.END -> CoreRemoteCloseAction.END
+}
 
 internal fun CoreBinding.binding() = TmuxBinding(scope.scope(), owner.proof(), client.clientId(), session.ref())
 internal fun TmuxPaneSample.sample() = TmuxPaneSnapshot(binding.binding(), generation, pane.pane())

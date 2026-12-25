@@ -1,6 +1,8 @@
 package com.briqt.moke.ui
 
 import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.SessionCloseAction
+import com.briqt.moke.data.RemoteCloseAction
 import com.briqt.moke.data.SessionPersistence
 import com.briqt.moke.terminal.*
 import org.junit.Assert.*
@@ -139,23 +141,23 @@ class TmuxPresentationTest {
 
     @Test fun `tmux choices remain mandatory with confirm close off while plain shells respect it`() {
         val attached = ready()
-        assertTrue(requiresSessionCloseChoice(attached, false))
-        assertTrue(requiresSessionCloseChoice(attached.copy(presence = TmuxPresence.Unknown()), false))
-        assertTrue(requiresSessionCloseChoice(TmuxUiState(), false))
+        assertEquals(SessionCloseAction.ASK, sessionCloseAction(attached, confirmClose = false))
+        assertEquals(SessionCloseAction.ASK, sessionCloseAction(attached.copy(presence = TmuxPresence.Unknown()), confirmClose = false))
+        assertEquals(SessionCloseAction.ASK, sessionCloseAction(TmuxUiState(), confirmClose = false))
         val plain = attached.copy(presence = TmuxPresence.Shell(owner))
-        assertFalse(requiresSessionCloseChoice(plain, false))
-        assertTrue(requiresSessionCloseChoice(plain, true))
-        assertTrue(requiresSessionCloseChoice(plain.copy(lastBinding = binding(a)), false))
+        assertEquals(SessionCloseAction.CLOSE, sessionCloseAction(plain, confirmClose = false))
+        assertEquals(SessionCloseAction.ASK, sessionCloseAction(plain, confirmClose = true))
+        assertEquals(SessionCloseAction.ASK, sessionCloseAction(plain.copy(lastBinding = binding(a)), confirmClose = false))
     }
 
     @Test fun `an ended session closes directly unless a remote tmux decision is still pending`() {
         val attached = ready()
         val plain = attached.copy(presence = TmuxPresence.Shell(owner))
-        assertFalse(requiresSessionCloseChoice(plain, confirmClose = true, alive = false))
-        assertFalse(requiresSessionCloseChoice(TmuxUiState(), confirmClose = true, observeCurrent = true, alive = false))
-        assertFalse(requiresSessionCloseChoice(attached.copy(presence = TmuxPresence.Unknown()), false, true, alive = false))
-        assertTrue(requiresSessionCloseChoice(plain.copy(lastBinding = binding(a)), false, alive = false))
-        assertTrue(requiresSessionCloseChoice(attached, false, alive = false))
+        assertEquals(SessionCloseAction.CLOSE, sessionCloseAction(plain, confirmClose = true, alive = false))
+        assertEquals(SessionCloseAction.CLOSE, sessionCloseAction(TmuxUiState(), confirmClose = true, observeCurrent = true, alive = false))
+        assertEquals(SessionCloseAction.CLOSE, sessionCloseAction(attached.copy(presence = TmuxPresence.Unknown()), confirmClose = false, observeCurrent = true, alive = false))
+        assertEquals(SessionCloseAction.ASK, sessionCloseAction(plain.copy(lastBinding = binding(a)), confirmClose = false, alive = false))
+        assertEquals(SessionCloseAction.ASK, sessionCloseAction(attached, confirmClose = false, alive = false))
     }
 
     private fun unobservedSshState(): TmuxUiState {
@@ -168,7 +170,7 @@ class TmuxPresentationTest {
     @Test fun `ordinary SSH owner absent unknown respects disabled close confirmation without claiming tmux uncertainty`() {
         val state = unobservedSshState()
         assertNull(state.snapshot!!.observation.owner)
-        assertFalse(requiresSessionCloseChoice(state, confirmClose = false, observeCurrent = false))
+        assertEquals(SessionCloseAction.CLOSE, sessionCloseAction(state, confirmClose = false, observeCurrent = false))
         val target = freezeSessionCloseTarget(state, "ordinary SSH", "host", observeCurrent = false)
         assertFalse(target.unknown)
         assertNull(target.selection)
@@ -176,8 +178,8 @@ class TmuxPresentationTest {
 
     @Test fun `ordinary SSH pending and unknown use plain confirmation only when the setting requests it`() {
         for (state in listOf(TmuxUiState(), unobservedSshState())) {
-            assertFalse(requiresSessionCloseChoice(state, confirmClose = false, observeCurrent = false))
-            assertTrue(requiresSessionCloseChoice(state, confirmClose = true, observeCurrent = false))
+            assertEquals(SessionCloseAction.CLOSE, sessionCloseAction(state, confirmClose = false, observeCurrent = false))
+            assertEquals(SessionCloseAction.ASK, sessionCloseAction(state, confirmClose = true, observeCurrent = false))
             assertFalse(freezeSessionCloseTarget(state, "ordinary SSH", "host", observeCurrent = false).unknown)
         }
     }
@@ -189,7 +191,10 @@ class TmuxPresentationTest {
             val requested = useMosh || persistenceTmux || intent != TmuxIntent.None
             assertEquals(requested, observed)
             val state = unobservedSshState()
-            assertEquals(requested, requiresSessionCloseChoice(state, confirmClose = false, observeCurrent = observed))
+            assertEquals(
+                if (requested) SessionCloseAction.ASK else SessionCloseAction.CLOSE,
+                sessionCloseAction(state, confirmClose = false, observeCurrent = observed),
+            )
             val target = freezeSessionCloseTarget(state, "title", "host", observeCurrent = observed)
             assertEquals(requested, target.unknown)
             assertNull(target.selection) // Intent and configuration must never prove a current client.
@@ -211,15 +216,15 @@ class TmuxPresentationTest {
         for (phase in listOf(TmuxPhase.NOT_INSTALLED, TmuxPhase.CHECKING)) {
             val none = TmuxUiState(phase = phase, presence = TmuxPresence.Unknown(TmuxUnknownReason.NOT_INSTALLED),
                 message = "Not installed")
-            assertFalse(requiresSessionCloseChoice(none, confirmClose = false, observeCurrent = true))
-            assertTrue(requiresSessionCloseChoice(none, confirmClose = true, observeCurrent = true))
+            assertEquals(SessionCloseAction.CLOSE, sessionCloseAction(none, confirmClose = false, observeCurrent = true))
+            assertEquals(SessionCloseAction.ASK, sessionCloseAction(none, confirmClose = true, observeCurrent = true))
             val target = freezeSessionCloseTarget(none, "terminal", "host", observeCurrent = true)
             assertFalse(target.unknown)
             assertNull(sessionClosePresentationState(none, target, observeCurrent = true).message)
             // Not being able to tell is something else.
             for (reason in TmuxUnknownReason.entries - TmuxUnknownReason.NOT_INSTALLED) {
                 val unknown = none.copy(presence = TmuxPresence.Unknown(reason))
-                assertTrue(requiresSessionCloseChoice(unknown, confirmClose = false, observeCurrent = true))
+                assertEquals(SessionCloseAction.ASK, sessionCloseAction(unknown, confirmClose = false, observeCurrent = true))
                 assertTrue(freezeSessionCloseTarget(unknown, "terminal", "host", observeCurrent = true).unknown)
             }
         }
@@ -227,7 +232,7 @@ class TmuxPresentationTest {
 
     @Test fun `requested but unresolved observation keeps only disconnect and refresh regardless of the setting`() {
         for (state in listOf(TmuxUiState(), unobservedSshState())) {
-            assertTrue(requiresSessionCloseChoice(state, confirmClose = false, observeCurrent = true))
+            assertEquals(SessionCloseAction.ASK, sessionCloseAction(state, confirmClose = false, observeCurrent = true))
             val target = freezeSessionCloseTarget(state, "terminal", "host", observeCurrent = true)
             assertTrue(target.unknown)
             assertNull(target.selection)
@@ -236,7 +241,7 @@ class TmuxPresentationTest {
 
     @Test fun `actual bindings and tmux history cannot be hidden by an unobserved SSH context`() {
         val attached = ready()
-        assertTrue(requiresSessionCloseChoice(attached, confirmClose = false, observeCurrent = false))
+        assertEquals(SessionCloseAction.ASK, sessionCloseAction(attached, confirmClose = false, observeCurrent = false))
         assertEquals(a.ref(server), freezeSessionCloseTarget(attached, "title", "host", observeCurrent = false).selection?.session)
         val historical = listOf(
             unobservedSshState().copy(lastBinding = binding(a)),
@@ -244,7 +249,7 @@ class TmuxPresentationTest {
             attached.copy(presence = TmuxPresence.Ended(binding(a))),
         )
         historical.forEach { state ->
-            assertTrue(requiresSessionCloseChoice(state, confirmClose = false, observeCurrent = false))
+            assertEquals(SessionCloseAction.ASK, sessionCloseAction(state, confirmClose = false, observeCurrent = false))
             val target = freezeSessionCloseTarget(state, "title", "host", observeCurrent = false)
             assertTrue(target.unknown)
             assertNull(target.selection)
@@ -255,7 +260,7 @@ class TmuxPresentationTest {
         val plain = unobservedSshState().copy(presence = TmuxPresence.Shell(owner))
         val ended = plain.copy(presence = TmuxPresence.Ended(remoteEnded = true))
         for (state in listOf(ended, plain.copy(restoreMissing = true), plain.copy(targetChanged = true))) {
-            assertTrue(requiresSessionCloseChoice(state, confirmClose = false, observeCurrent = false))
+            assertEquals(SessionCloseAction.ASK, sessionCloseAction(state, confirmClose = false, observeCurrent = false))
         }
         assertFalse(freezeSessionCloseTarget(ended, "title", "host", observeCurrent = false).unknown)
         assertTrue(freezeSessionCloseTarget(plain.copy(targetChanged = true), "title", "host", observeCurrent = false).unknown)
@@ -270,7 +275,7 @@ class TmuxPresentationTest {
     @Test fun `first picker pending or verified list never creates a false terminal end notice or current selection`() {
         val pending = TmuxUiState()
         assertNull(terminalEndNotice(pending, alive = true, connectFailed = false))
-        assertTrue(requiresSessionCloseChoice(pending, confirmClose = false, observeCurrent = true))
+        assertEquals(SessionCloseAction.ASK, sessionCloseAction(pending, confirmClose = false, observeCurrent = true))
         val listed = ready().copy(presence = TmuxPresence.Pending)
         assertNull(terminalEndNotice(listed, alive = true, connectFailed = false))
         assertNull(currentTmuxSelection(listed))
@@ -439,5 +444,50 @@ class TmuxPresentationTest {
         assertEquals("SSH · user@host", tmuxTargetLabel("SSH", "user", "host", 22))
         assertEquals("MOSH · user@[2001:db8::1]:2200 · via jump", tmuxTargetLabel("MOSH", "user", "2001:db8::1", 2200, "via jump"))
         assertEquals("SSH · [::1]:2200", tmuxTargetLabel("SSH", "", "[::1]", 2200))
+    }
+
+    @Test fun `remote close action covers all twelve cells across the FFI boundary`() {
+        val knownAlone = ready(row = b) // b.clients == 1 => otherClients == 0
+        val unconfirmed = knownAlone.copy(presence = TmuxPresence.Unknown())
+        val withOthers = ready(row = a) // a.clients == 3 => otherClients == 2
+        val disconnected = knownAlone.copy(
+            presence = TmuxPresence.Ended(binding(b), remoteEnded = false),
+            lastBinding = binding(b),
+            canManage = false,
+        )
+
+        for (confirmClose in listOf(false, true)) {
+            // 1. Known remote state, alone
+            assertEquals(SessionCloseAction.ASK, sessionCloseAction(knownAlone, confirmClose, RemoteCloseAction.ASK, observeCurrent = true, alive = true))
+            assertEquals(SessionCloseAction.CLOSE, sessionCloseAction(knownAlone, confirmClose, RemoteCloseAction.DISCONNECT, observeCurrent = true, alive = true))
+            assertEquals(SessionCloseAction.END_REMOTE, sessionCloseAction(knownAlone, confirmClose, RemoteCloseAction.END, observeCurrent = true, alive = true))
+
+            // 2. Unconfirmed remote state always asks
+            for (pref in RemoteCloseAction.entries) {
+                assertEquals(SessionCloseAction.ASK, sessionCloseAction(unconfirmed, confirmClose, pref, observeCurrent = true, alive = true))
+            }
+
+            // 3. Other clients attached: Disconnect closes directly; Ask and End ask
+            assertEquals(SessionCloseAction.ASK, sessionCloseAction(withOthers, confirmClose, RemoteCloseAction.ASK, observeCurrent = true, alive = true))
+            assertEquals(SessionCloseAction.CLOSE, sessionCloseAction(withOthers, confirmClose, RemoteCloseAction.DISCONNECT, observeCurrent = true, alive = true))
+            assertEquals(SessionCloseAction.ASK, sessionCloseAction(withOthers, confirmClose, RemoteCloseAction.END, observeCurrent = true, alive = true))
+
+            // 4. Disconnected session: Disconnect closes directly; Ask and End ask
+            assertEquals(SessionCloseAction.ASK, sessionCloseAction(disconnected, confirmClose, RemoteCloseAction.ASK, observeCurrent = true, alive = false))
+            assertEquals(SessionCloseAction.CLOSE, sessionCloseAction(disconnected, confirmClose, RemoteCloseAction.DISCONNECT, observeCurrent = true, alive = false))
+            assertEquals(SessionCloseAction.ASK, sessionCloseAction(disconnected, confirmClose, RemoteCloseAction.END, observeCurrent = true, alive = false))
+        }
+
+        // Control channel not manageable or target changed falls back to Ask instead of auto-ending.
+        assertEquals(SessionCloseAction.ASK, sessionCloseAction(knownAlone.copy(canManage = false), false, RemoteCloseAction.END, true, true))
+        assertEquals(SessionCloseAction.ASK, sessionCloseAction(knownAlone.copy(targetChanged = true), false, RemoteCloseAction.END, true, true))
+
+        // Plain sessions follow confirmClose only.
+        val plain = knownAlone.copy(presence = TmuxPresence.Shell(owner), lastBinding = null)
+        for (pref in RemoteCloseAction.entries) {
+            assertEquals(SessionCloseAction.CLOSE, sessionCloseAction(plain, confirmClose = false, remoteClose = pref, observeCurrent = true, alive = true))
+            assertEquals(SessionCloseAction.ASK, sessionCloseAction(plain, confirmClose = true, remoteClose = pref, observeCurrent = true, alive = true))
+            assertEquals(SessionCloseAction.CLOSE, sessionCloseAction(plain, confirmClose = true, remoteClose = pref, observeCurrent = true, alive = false))
+        }
     }
 }

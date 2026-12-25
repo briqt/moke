@@ -49,6 +49,11 @@ impl TmuxView {
             tmux_selection_matches(selection, &self.scope, s, self.current(), current)
         })
     }
+    pub(super) fn alone_in(&self, selection: &TmuxSelection) -> bool {
+        self.verified().is_some_and(|s| {
+            matching_row(&s.observation, &selection.session).is_some_and(|r| r.clients <= 1)
+        })
+    }
     // CREATED invalidates the list, but the attached client is still a
     // candidate for a fresh read. Only matches() can authorize reuse.
     pub(super) fn selection_for_read(&self) -> Option<TmuxSelection> {

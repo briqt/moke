@@ -189,10 +189,15 @@ pub fn create(value: &str, path: Option<&str>) -> Option<String> {
 }
 
 /// `action` sets `moke_action` to the tmux command.
-fn mutate(t: &TmuxSessionRef, action: &str) -> Option<String> {
+fn mutate(t: &TmuxSessionRef, action: &str, only_if_alone: bool) -> Option<String> {
     let frozen = frozen(t)?;
     let id = quote(&t.id);
-    let guard = quote(&condition(t));
+    let cond = if only_if_alone {
+        format!("#{{&&:{},#{{==:#{{session_attached}},1}}}}", condition(t))
+    } else {
+        condition(t)
+    };
+    let guard = quote(&cond);
     let stale = quote(STALE);
     let missing = quote(&format!("can't find session: {}", t.id));
     Some(shell(
@@ -217,15 +222,19 @@ pub fn rename(t: &TmuxSessionRef, value: &str) -> Option<String> {
     let action = naming("moke_action", value, |name| {
         format!("rename-session -t {id} -- {name}")
     })?;
-    mutate(t, &action)
+    mutate(t, &action, false)
 }
 pub fn detach(t: &TmuxSessionRef) -> Option<String> {
     let command = format!("detach-client -s {}", quote(&t.id));
-    mutate(t, &format!("moke_action={}", quote(&command)))
+    mutate(t, &format!("moke_action={}", quote(&command)), false)
 }
-pub fn kill(t: &TmuxSessionRef) -> Option<String> {
+pub fn kill(t: &TmuxSessionRef, only_if_alone: bool) -> Option<String> {
     let command = format!("kill-session -t {}", quote(&t.id));
-    mutate(t, &format!("moke_action={}", quote(&command)))
+    mutate(
+        t,
+        &format!("moke_action={}", quote(&command)),
+        only_if_alone,
+    )
 }
 
 // A rejected guard must exit nonzero so the original terminal gets the fallback shell.

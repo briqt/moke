@@ -103,6 +103,7 @@ import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.MoshHealth
 import com.briqt.moke.core.uniffi.MoshSendFailure
 import com.briqt.moke.core.uniffi.MoshStatus
+import com.briqt.moke.core.uniffi.SessionCloseAction
 import com.briqt.moke.core.uniffi.TextAction
 import com.briqt.moke.core.uniffi.TextEntity
 import com.briqt.moke.data.KeyboardMode
@@ -273,7 +274,7 @@ fun TerminalScreen(
     fun requestClose() {
         keyboard?.hide()
         val now = ts.tmuxState.value
-        if (requiresSessionCloseChoice(now, confirmClose, observeCurrent, alive)) {
+        if (sessionCloseAction(now, confirmClose, observeCurrent = observeCurrent, alive = alive) != SessionCloseAction.CLOSE) {
             closeTarget = freezeSessionCloseTarget(now, title, tmuxTargetLabel, observeCurrent)
         } else onClose()
     }

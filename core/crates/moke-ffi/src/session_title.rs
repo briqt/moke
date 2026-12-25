@@ -26,6 +26,7 @@ pub struct SessionTmuxState {
     pub restore_missing: bool,
     pub target_changed: bool,
     pub not_installed: bool,
+    pub can_manage: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -49,6 +50,20 @@ pub struct SessionCloseDecision {
     pub selection: Option<TmuxSelection>,
     pub other_clients: i32,
     pub unknown: bool,
+}
+
+#[uniffi::remote(Enum)]
+pub enum RemoteCloseAction {
+    Ask,
+    Disconnect,
+    End,
+}
+
+#[uniffi::remote(Enum)]
+pub enum SessionCloseAction {
+    Close,
+    Ask,
+    EndRemote,
 }
 
 #[uniffi::export]
@@ -180,13 +195,14 @@ pub fn session_close_target(
 }
 
 #[uniffi::export]
-pub fn session_close_requires_choice(
+pub fn session_close_action(
     state: SessionTmuxState,
     confirm_close: bool,
+    remote_close: RemoteCloseAction,
     observe_current: bool,
     alive: bool,
-) -> bool {
-    domain::session_close_requires_choice(&state, confirm_close, observe_current, alive)
+) -> SessionCloseAction {
+    domain::session_close_action(&state, confirm_close, remote_close, observe_current, alive)
 }
 
 #[uniffi::export]

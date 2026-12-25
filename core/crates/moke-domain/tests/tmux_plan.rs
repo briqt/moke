@@ -88,13 +88,13 @@ fn command_bytes_match_reference() {
         );
         case("rename", rename(&t, NAME));
         case("detach", detach(&t));
-        case("kill", kill(&t));
+        case("kill", kill(&t, false));
         case("scroll", scroll_setup(&t, &client));
         case("open", open(&t, false, Some("bad term"), false));
         case("take", open(&t, true, Some("custom"), true));
         case(
             "guard",
-            guard_peer(Some(NONCE), true, Some(BOOT), &kill(&t).unwrap()),
+            guard_peer(Some(NONCE), true, Some(BOOT), &kill(&t, false).unwrap()),
         );
     }
     for line in include_str!("fixtures/tmux-plan/commands.tsv")
@@ -123,7 +123,8 @@ fn only_creation_gives_a_command_that_can_start_a_server() {
         observe("r1", Some(NONCE), true, None, Some(&t.server), None).unwrap(),
         rename(&t, NAME).unwrap(),
         detach(&t).unwrap(),
-        kill(&t).unwrap(),
+        kill(&t, false).unwrap(),
+        kill(&t, true).unwrap(),
         scroll_setup(&t, &client).unwrap(),
         open(&t, true, None, true).unwrap(),
         restore(NAME, None, None, true).unwrap(),
@@ -229,5 +230,19 @@ fn reject_invalid_inputs_before_execution() {
         id: "$4;other".into(),
         ..t
     };
-    assert!(kill(&bad_id).is_none());
+    assert!(kill(&bad_id, false).is_none());
+    assert!(kill(&bad_id, true).is_none());
+}
+
+#[test]
+fn kill_only_if_alone_adds_attached_client_guard() {
+    let t = target(810);
+    let base = "#{&&:#{==:#{pid},123},#{&&:#{==:#{start_time},456},#{&&:#{==:#{session_id},$4},#{==:#{session_created},789}}}}";
+    let unguarded = kill(&t, false).unwrap();
+    assert!(unguarded.contains(base));
+    assert!(!unguarded.contains("session_attached"));
+
+    let guarded = kill(&t, true).unwrap();
+    let expected = format!("#{{&&:{base},#{{==:#{{session_attached}},1}}}}");
+    assert!(guarded.contains(&expected));
 }
