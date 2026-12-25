@@ -76,7 +76,7 @@ The interface is written in Kotlin with Jetpack Compose. The terminal, the SSH, 
 
 ## Build & feedback
 
-See [CONTRIBUTING](CONTRIBUTING.md) for build instructions and contribution guidelines. Report bugs and suggest changes in an [issue](https://github.com/briqt/moke-terminal/issues). Pull requests are welcome too.
+See [CONTRIBUTING](CONTRIBUTING.md) for build instructions. Report bugs and suggest changes in an [issue](https://github.com/briqt/moke-terminal/issues). Outside pull requests are not accepted.
 
 ## Community
 

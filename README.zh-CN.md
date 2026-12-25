@@ -76,7 +76,7 @@ v0.3.0-rc.1 及更早的版本在仓库改名前构建：文件名为 `moke-<tag
 
 ## 构建与反馈
 
-构建条件、命令与贡献指南见 [CONTRIBUTING](CONTRIBUTING.zh-CN.md)。欢迎通过 [issue](https://github.com/briqt/moke-terminal/issues) 反馈问题、提出建议，或提交 Pull Request 参与贡献。
+构建条件与命令见 [CONTRIBUTING](CONTRIBUTING.zh-CN.md)。欢迎通过 [issue](https://github.com/briqt/moke-terminal/issues) 反馈问题、提出建议，不接受外部 Pull Request。
 
 ## 社区
 

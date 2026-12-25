@@ -2,15 +2,16 @@
 
 [English](CONTRIBUTING.md) · **简体中文**
 
-## 反馈与贡献
+## 反馈
 
-欢迎反馈问题、提出建议和提交 Pull Request。
+欢迎反馈问题和提出建议，每一条都会看。
+
+本项目不接受外部 Pull Request：合入的代码需要长期维护，我们希望把精力放在这上面。如果你已经有了解决思路，欢迎写在 Issue 里；也可以按许可证自行 fork 和修改。
 
 - **问题反馈**：请提供复现步骤、预期与实际表现、Android 版本，以及相关服务器或代理的能力。
-- **Pull Request**：每个 PR 聚焦一个问题，说明改动目的、实现方式与验证结果。行为变更请补充或更新测试，并运行下文的相关检查。
 - **标签**：Issue 按 `bug`、`enhancement`、`question` 分类。改动随预览版发布后，对应 Issue 标记 `released-in-rc` 并保持开放，待正式版发布或反馈者确认后关闭；不打算实现的需求以「不打算做」（not planned）关闭。
 
-请勿在代码、日志或截图中包含密码、私钥、令牌及其他敏感信息。
+请勿在 Issue、日志或截图中包含密码、私钥、令牌及其他敏感信息。
 
 ## 目录结构
 
@@ -153,7 +154,9 @@ Android 仪器测试工作流每周在模拟器上运行一次，也可手动启
 
 ## 翻译
 
-界面文案的英文在 `app/src/main/res/values/`，其他语言各有一个 `values-*` 目录，文件与条目名相同。修正译文直接改对应文件；新增语言还需加入 `LocaleManager.kt` 的 `Language`、`languages.xml` 和 `ResourceConsistencyTest`，后者会检查有无遗漏，以及参数和复数形式是否正确。
+界面文案的英文在 `app/src/main/res/values/`，其他语言各有一个 `values-*` 目录，文件与条目名相同。译文有误请提 Issue，写明语言、现在的文字和建议的改法。
+
+新增语言还需加入 `LocaleManager.kt` 的 `Language`、`languages.xml` 和 `ResourceConsistencyTest`，后者会检查有无遗漏，以及参数和复数形式是否正确。
 
 - `%1$s` 这类占位符原样保留，可按句子需要调整顺序。
 - 协议与产品名称不翻译。
@@ -168,12 +171,4 @@ Android 仪器测试工作流每周在模拟器上运行一次，也可手动启
 
 ## 许可
 
-贡献采用 **GPL-3.0-or-later**，见 [LICENSE](LICENSE)。对 `terminal-view/` 的改动按该模块的 **Apache-2.0** 许可提交，见 [LICENSE-APACHE-2.0.txt](LICENSE-APACHE-2.0.txt)。第三方组件保留各自许可。
-
-对代码的实质性贡献，合入前还须接受[贡献者许可协议](CLA.zh-CN.md)。你保留版权，并授予维护者使用和再许可该贡献的永久许可。这意味着 Moke Terminal（包括你的贡献）也可能以 GPL-3.0-or-later 之外的许可条款发布。修正错字和小幅文档改动无需接受协议。协议不适用于你接受之前提交的贡献。
-
-接受方式是在拉取请求中回复以下英文原文，每个协议版本只需一次。
-
-```
-I have read and agree to the Moke Terminal Individual Contributor License Agreement, version 1.0.
-```
+Moke Terminal 采用 **GPL-3.0-or-later**，见 [LICENSE](LICENSE)。`terminal-view/` 模块采用 **Apache-2.0**，见 [LICENSE-APACHE-2.0.txt](LICENSE-APACHE-2.0.txt)。第三方组件保留各自许可。

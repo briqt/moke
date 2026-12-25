@@ -2,15 +2,16 @@
 
 **English** · [简体中文](CONTRIBUTING.zh-CN.md)
 
-## Issues and pull requests
+## Feedback
 
-Bug reports, suggestions and pull requests are welcome.
+Bug reports and suggestions are welcome, and every one is read.
+
+Moke Terminal does not accept outside pull requests. Merged code has to be maintained for years, and that is where we want to spend our time. If you have a fix in mind, describe it in an issue. You are also free to fork and modify the project under its license.
 
 - **Bug reports**: Include steps to reproduce, expected and actual behavior, Android version, and relevant server or proxy capabilities.
-- **Pull requests**: Keep each PR focused on one issue. Describe the motivation, implementation and validation. Add or update tests for behavior changes, and run the relevant checks below.
 - **Labels**: Issues are classified as `bug`, `enhancement` or `question`. When a change ships in a pre-release, its issue is labeled `released-in-rc` and stays open until the stable release or until the reporter confirms the fix. Requests that will not be pursued are closed as *not planned*.
 
-Do not include passwords, private keys, tokens or other sensitive information in code, logs or screenshots.
+Do not include passwords, private keys, tokens or other sensitive information in issues, logs or screenshots.
 
 ## Repository layout
 
@@ -153,7 +154,9 @@ The release workflow runs the Rust tests again, signs the APK, verifies the pack
 
 ## Translations
 
-The texts of the interface are in `app/src/main/res/values/` in English and in one `values-*` directory per language, with the same files and names. To correct a translation, change the text there; to add a language, also add it to `Language` in `LocaleManager.kt`, to `languages.xml` and to `ResourceConsistencyTest`, which checks that nothing is missing and that parameters and plural forms fit.
+The texts of the interface are in `app/src/main/res/values/` in English and in one `values-*` directory per language, with the same files and names. To correct a translation, open an issue with the language, the current text and your suggestion.
+
+A new language also has to be added to `Language` in `LocaleManager.kt`, to `languages.xml` and to `ResourceConsistencyTest`, which checks that nothing is missing and that parameters and plural forms fit.
 
 - Placeholders such as `%1$s` stay as they are, in whatever order the sentence needs.
 - Names of protocols and products are not translated.
@@ -168,12 +171,4 @@ The texts of the interface are in `app/src/main/res/values/` in English and in o
 
 ## License
 
-Contributions are licensed under **GPL-3.0-or-later**; see [LICENSE](LICENSE). Changes to `terminal-view/` are contributed under **Apache-2.0**, the license of that module; see [LICENSE-APACHE-2.0.txt](LICENSE-APACHE-2.0.txt). Third-party components retain their own licenses.
-
-Substantial code contributions also need the [Contributor License Agreement](CLA.md) before they are merged. You keep your copyright and grant the maintainer a permanent license to use and sublicense your contribution. This means that Moke Terminal, including your contribution, may also be released under license terms other than GPL-3.0-or-later. Typo fixes and small documentation changes do not need it, and it does not apply to contributions made before you accept it.
-
-To accept, post this comment on your pull request. Once is enough for each version of the agreement.
-
-```
-I have read and agree to the Moke Terminal Individual Contributor License Agreement, version 1.0.
-```
+Moke Terminal is licensed under **GPL-3.0-or-later**; see [LICENSE](LICENSE). The module `terminal-view/` is licensed under **Apache-2.0**; see [LICENSE-APACHE-2.0.txt](LICENSE-APACHE-2.0.txt). Third-party components retain their own licenses.
