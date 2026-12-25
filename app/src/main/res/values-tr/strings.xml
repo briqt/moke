@@ -98,6 +98,12 @@
     <string name="session_ended_short">Bitti</string>
     <string name="session_disconnected_short">Bağlantı kesildi</string>
     <string name="session_bell">Zil</string>
+    <string name="session_waits_permission">Onay bekliyor</string>
+    <string name="session_waits_answer">Yanıt bekliyor</string>
+    <string name="session_waits_login">Oturum açma bekleniyor</string>
+    <string name="session_done">Tamamlandı</string>
+    <string name="session_failed">Başarısız</string>
+    <string name="session_working">Çalışıyor</string>
     <string name="session_needs_you">İlgi gerektiriyor</string>
     <string name="sessions_need_you">Bir oturum ilgi gerektiriyor</string>
     <string name="close_session">Oturumu kapat</string>

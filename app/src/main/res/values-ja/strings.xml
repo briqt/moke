@@ -92,6 +92,12 @@
     <string name="session_ended_short">終了</string>
     <string name="session_disconnected_short">切断</string>
     <string name="session_bell">ベル</string>
+    <string name="session_waits_permission">承認待ち</string>
+    <string name="session_waits_answer">回答待ち</string>
+    <string name="session_waits_login">ログイン待ち</string>
+    <string name="session_done">完了</string>
+    <string name="session_failed">失敗</string>
+    <string name="session_working">実行中</string>
     <string name="session_needs_you">対応が必要</string>
     <string name="sessions_need_you">対応が必要なセッションがあります</string>
     <string name="close_session">セッションを閉じる</string>

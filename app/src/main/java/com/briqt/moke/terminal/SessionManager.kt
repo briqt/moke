@@ -5,6 +5,7 @@ import android.os.SystemClock
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.HostKeys
 import com.briqt.moke.core.uniffi.OperationId
+import com.briqt.moke.core.uniffi.ProgramStatus
 import com.briqt.moke.core.uniffi.StoreEdit
 import com.briqt.moke.core.uniffi.ReorderList
 import com.briqt.moke.core.uniffi.SessionTitleEntry
@@ -27,6 +28,7 @@ import com.briqt.moke.data.TmuxTargetStamp
 import com.briqt.moke.data.kernel.StoredRoute
 import com.briqt.moke.data.kernel.routeOf
 import com.briqt.moke.data.routeSpec
+import com.briqt.moke.localized
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.terminal.attach.AttachmentInputTracker
@@ -45,6 +47,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -210,7 +213,7 @@ class SessionManager internal constructor(
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val titleJobs = ConcurrentHashMap<String, Job>()
+    private val sessionJobs = ConcurrentHashMap<String, Job>()
     private var epochRoot: OperationId? = null
     private val networkEpochs = mutableMapOf<String, Long>()
     internal val connectionAccess = ConnectionAccess(::networkEpoch) { names ->
@@ -336,7 +339,8 @@ class SessionManager internal constructor(
         transport.onEstablished = onUp
         controller.isForegroundVisible = { TerminalAlerts.appVisible && TerminalAlerts.visibleSessionId == ts.id }
         controller.onAlert = { title, body ->
-            if (!controller.isForegroundVisible()) {
+            // A program that reports its state says there when it wants the user.
+            if (ts.transport.program.value == null && !controller.isForegroundVisible()) {
                 ts.attention.value = Attention(listOf(body, title).firstOrNull { !it.isNullOrBlank() })
                 if (TerminalAlerts.lacksPermission(appContext)) ts.unheard.value = true
                 TerminalAlerts.post(appContext, ts.id, ts.displayTitle.value, title, body)
@@ -355,11 +359,26 @@ class SessionManager internal constructor(
         if (ts.keepAliveEligible) {
             MokeSessionService.ensureRunning(appContext)
         }
-        titleJobs[id] = merge(title.map { Unit }, custom.map { Unit }, prefix.map { Unit },
+        val titles = merge(title.map { Unit }, custom.map { Unit }, prefix.map { Unit },
             ts.tmuxShown.map { Unit }, alive.map { Unit }, ts.directory.map { Unit })
-            .onEach { ts.refreshAutomaticTitle(); refreshDisplayTitles() }.launchIn(scope)
+            .onEach { ts.refreshAutomaticTitle(); refreshDisplayTitles() }
+        val reports = transport.program.distinctUntilChangedBy { it?.copy(app = "", title = "") }.onEach { reported(ts, it) }
+        sessionJobs[id] = scope.launch { titles.launchIn(this); reports.launchIn(this) }
         refreshDisplayTitles()
         return ts
+    }
+
+    /** Tells of a program that wants the user, is done or has failed while nobody looks, until it says something else. */
+    private fun reported(ts: TermSession, program: ProgramStatus?) {
+        if (program != null) ts.attention.value = null
+        val news = sessionNews(program, null, null)
+        when (news.mark) {
+            null, SessionMark.WORKING -> TerminalAlerts.withdraw(appContext, ts.id)
+            else -> if (!ts.controller.isForegroundVisible()) {
+                if (news.mark == SessionMark.WANTED && TerminalAlerts.lacksPermission(appContext)) ts.unheard.value = true
+                TerminalAlerts.post(appContext, ts.id, ts.displayTitle.value, program?.title, news.words ?: news.label?.let { appContext.localized(it) })
+            }
+        }
     }
 
     private fun telnetTransport(
@@ -473,7 +492,7 @@ class SessionManager internal constructor(
         val id = session.id
         session.endMetadata()
         if (notifyBackend) tmux.close(session)
-        titleJobs.remove(id)?.cancel()
+        sessionJobs.remove(id)?.cancel()
         session.forwards?.let { scope.launch(Dispatchers.IO) { it.stopAll() } }
         session.controller.onAlert = null
         session.controller.isForegroundVisible = { false }

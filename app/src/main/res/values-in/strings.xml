@@ -92,6 +92,12 @@
     <string name="session_ended_short">Berakhir</string>
     <string name="session_disconnected_short">Terputus</string>
     <string name="session_bell">Bel</string>
+    <string name="session_waits_permission">Menunggu persetujuan</string>
+    <string name="session_waits_answer">Menunggu jawaban</string>
+    <string name="session_waits_login">Menunggu login</string>
+    <string name="session_done">Selesai</string>
+    <string name="session_failed">Gagal</string>
+    <string name="session_working">Sedang berjalan</string>
     <string name="session_needs_you">Perlu ditangani</string>
     <string name="sessions_need_you">Ada sesi yang perlu ditangani</string>
     <string name="close_session">Tutup sesi</string>

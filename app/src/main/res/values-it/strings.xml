@@ -104,6 +104,12 @@
     <string name="session_ended_short">Terminata</string>
     <string name="session_disconnected_short">Disconnessa</string>
     <string name="session_bell">Segnale acustico</string>
+    <string name="session_waits_permission">In attesa di approvazione</string>
+    <string name="session_waits_answer">In attesa di risposta</string>
+    <string name="session_waits_login">In attesa di accesso</string>
+    <string name="session_done">Completato</string>
+    <string name="session_failed">Non riuscito</string>
+    <string name="session_working">In corso</string>
     <string name="session_needs_you">Richiede attenzione</string>
     <string name="sessions_need_you">Una sessione richiede attenzione</string>
     <string name="close_session">Chiudi sessione</string>

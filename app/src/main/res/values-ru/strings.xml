@@ -110,6 +110,12 @@
     <string name="session_ended_short">Завершена</string>
     <string name="session_disconnected_short">Отключена</string>
     <string name="session_bell">Звонок</string>
+    <string name="session_waits_permission">Ожидает разрешения</string>
+    <string name="session_waits_answer">Ожидает ответа</string>
+    <string name="session_waits_login">Ожидает входа</string>
+    <string name="session_done">Готово</string>
+    <string name="session_failed">Ошибка</string>
+    <string name="session_working">Выполняется</string>
     <string name="session_needs_you">Требует внимания</string>
     <string name="sessions_need_you">Сессия требует внимания</string>
     <string name="close_session">Закрыть сессию</string>

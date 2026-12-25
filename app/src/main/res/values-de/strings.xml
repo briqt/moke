@@ -98,6 +98,12 @@
     <string name="session_ended_short">Beendet</string>
     <string name="session_disconnected_short">Getrennt</string>
     <string name="session_bell">Signalton</string>
+    <string name="session_waits_permission">Wartet auf Freigabe</string>
+    <string name="session_waits_answer">Wartet auf Antwort</string>
+    <string name="session_waits_login">Wartet auf Anmeldung</string>
+    <string name="session_done">Fertig</string>
+    <string name="session_failed">Fehlgeschlagen</string>
+    <string name="session_working">In Arbeit</string>
     <string name="session_needs_you">Erfordert Aktion</string>
     <string name="sessions_need_you">Eine Sitzung erfordert eine Aktion</string>
     <string name="close_session">Sitzung schließen</string>

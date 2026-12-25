@@ -4,9 +4,16 @@ import android.Manifest
 import android.app.Notification
 import android.app.NotificationManager
 import android.os.Build
+import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.ProgramNeed
+import com.briqt.moke.core.uniffi.ProgramState
+import com.briqt.moke.core.uniffi.ProgramStatus
+import com.briqt.moke.core.uniffi.Stage
+import com.briqt.moke.core.uniffi.TerminalProjection
+import com.briqt.moke.core.uniffi.VtEngineUpdate
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.summary
 import com.briqt.moke.ui.finishTerminalApplication
@@ -113,6 +120,59 @@ class SessionAttentionTest {
         val heard = shownNotifications.single()
         assertFalse("in the background", heard.silent)
         assertEquals("Waiting for approval", heard.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+    }
+
+    /** The kernel says that the programs in [this] session are in [state], or that none reports. */
+    private fun TermSession.report(state: ProgramState?, need: ProgramNeed? = null, message: String = "", since: ULong = 1u, title: String = "") {
+        val update = VtEngineUpdate(id, 1, 1, 1, 1, 1, 1, false, 1, 0, 0, 0, null, emptyList(), false, false, 0u, 0u, false)
+        transport.project(TerminalProjection(emptyList(), true, 1u, false, "", update, Stage.READY, null, 0, null, null, "", null,
+            program = state?.let { ProgramStatus(it, need, "tool", title, message, since) }))
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+    private val told get() = shownNotifications.map { it.extras.getCharSequence(Notification.EXTRA_TEXT).toString() }
+
+    @Test fun aProgramThatReportsIsTheOnlyOneListenedTo() {
+        val ts = open()
+        ts.controller.onBell()
+        ts.report(ProgramState.WORKING)
+        assertNull("a bell from before", ts.attention.value)
+        ts.controller.onBell()
+        assertNull("a bell meanwhile", ts.attention.value)
+        ts.report(null)
+        ts.controller.onBell()
+        assertEquals("once it is gone", Attention(null), ts.attention.value)
+    }
+
+    @Test fun aReportIsToldOfUntilTheProgramSaysSomethingElse() {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        TerminalAlerts.onAppStopped()
+        val ts = open()
+        ring(ts)
+        ts.report(ProgramState.WORKING)
+        assertEquals("work", emptyList<String>(), told)
+        ts.report(ProgramState.BLOCKED, ProgramNeed.PERMISSION)
+        assertEquals(listOf(app.getString(R.string.session_waits_permission)), told)
+        ts.report(ProgramState.BLOCKED, ProgramNeed.PERMISSION, "npm test", since = 2u)
+        assertEquals("the next question, right after the last", listOf("npm test"), told)
+        ts.report(ProgramState.IDLE)
+        assertEquals("answered elsewhere", emptyList<String>(), told)
+        ts.report(ProgramState.DONE)
+        assertEquals(listOf(app.getString(R.string.session_done)), told)
+        ts.report(ProgramState.FAILED, message = "exit 1")
+        assertEquals(listOf("exit 1"), told)
+    }
+
+    @Test fun aReportOfTheSessionOnScreenTellsNothingAndOneThatOnlyChangesItsTitleTellsOnce() {
+        val ts = open()
+        TerminalAlerts.visibleSessionId = ts.id
+        ts.report(ProgramState.BLOCKED)
+        assertFalse("nor is the permission missed", ts.unheard.value)
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        ts.report(ProgramState.BLOCKED, since = 2u)
+        assertEquals(emptyList<String>(), told)
+        TerminalAlerts.visibleSessionId = null
+        ts.report(ProgramState.BLOCKED, since = 2u, title = "Another title")
+        assertEquals(emptyList<String>(), told)
     }
 
     @Test fun notificationsAreOnForWhoeverNeverTouchedTheSwitch() {

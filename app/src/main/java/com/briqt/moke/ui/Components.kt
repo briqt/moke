@@ -25,9 +25,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Badge
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -63,6 +65,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.hideFromAccessibility
@@ -90,6 +93,7 @@ import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.terminal.BackgroundKeepalive
 import com.briqt.moke.terminal.FontSpec
+import com.briqt.moke.terminal.SessionMark
 import com.briqt.moke.ui.theme.LocalRaised
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeIcons
@@ -552,6 +556,24 @@ fun Dot(modifier: Modifier = Modifier) {
 internal fun AttentionMark(@androidx.annotation.StringRes says: Int, modifier: Modifier = Modifier, size: Dp = 8.dp) {
     val description = stringResource(says)
     Box(modifier.size(size).background(MaterialTheme.extra.seal, MokeShapes.seal).semantics { contentDescription = description })
+}
+
+/** What is going on in a session, at the end of its row. Each mark has a shape of its own. */
+@Composable
+internal fun RowMark(mark: SessionMark, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    Box(modifier.size(20.dp), contentAlignment = Alignment.Center) {
+        when (mark) {
+            SessionMark.WANTED -> AttentionMark(R.string.session_needs_you)
+            SessionMark.WORKING -> {
+                val working = stringResource(R.string.session_working)
+                CircularProgressIndicator(Modifier.size(14.dp).clearAndSetSemantics { contentDescription = working }, colors.onSurface, 2.dp, colors.secondaryContainer)
+            }
+            // The second line says these.
+            SessionMark.DONE -> Box(Modifier.size(8.dp).background(colors.onSurface, CircleShape))
+            SessionMark.FAILED -> Box(Modifier.size(8.dp).background(colors.error, CircleShape))
+        }
+    }
 }
 
 /** 浮层细线：只给浮在终端上的面板（附加键全键盘）用，页面里的卡片和列表靠底色分层、不描边。 */

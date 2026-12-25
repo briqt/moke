@@ -109,10 +109,11 @@ object TerminalAlerts {
 
     internal const val CHANNEL_ID = "moke_alerts"
 
-    /** 同一会话两次提醒的最小间隔：程序连响几下只算一次，不刷屏。 */
+    /** 同一会话两次提醒的最小间隔：程序连响几下只算一次，不刷屏；期间来了新内容就静静换掉。 */
     private const val MIN_INTERVAL_MS = 5_000L
 
-    private class Posted(val at: Long, val silent: Boolean)
+    /** [heardAt] is null as long as none of them was heard. */
+    private class Posted(val at: Long, val heardAt: Long?, val text: Pair<String?, String?>)
     private val lastPosted = HashMap<String, Posted>()
 
     /**
@@ -124,12 +125,18 @@ object TerminalAlerts {
         if (!enabled) return
         if (appVisible && visibleSessionId == sessionId) return
         val now = SystemClock.elapsedRealtime()
-        val silent = appVisible
+        val headline = title?.takeIf { it.isNotBlank() }
+        val message = body?.takeIf { it.isNotBlank() }
+            ?: if (headline == null) context.localized(R.string.session_bell) else null
+        val silent: Boolean
         synchronized(lastPosted) {
             val last = lastPosted[sessionId]
+            val text = headline to message
             // One that nobody could hear does not hold back the first one after the user left.
-            if (last != null && now - last.at < MIN_INTERVAL_MS && (silent || !last.silent)) return
-            lastPosted[sessionId] = Posted(now, silent)
+            val justHeard = last?.heardAt?.let { now - it < MIN_INTERVAL_MS } == true
+            silent = appVisible || justHeard
+            if (silent && last != null && last.text == text && now - last.at < MIN_INTERVAL_MS) return
+            lastPosted[sessionId] = Posted(now, if (silent) last?.heardAt else now, text)
         }
         val nm = NotificationManagerCompat.from(context)
         if (!nm.areNotificationsEnabled()) return
@@ -141,9 +148,6 @@ object TerminalAlerts {
         if ((sysNm?.getNotificationChannel(CHANNEL_ID)?.importance
                 ?: NotificationManager.IMPORTANCE_HIGH) == NotificationManager.IMPORTANCE_NONE
         ) return
-        val headline = title?.takeIf { it.isNotBlank() }
-        val message = body?.takeIf { it.isNotBlank() }
-            ?: if (headline == null) context.localized(R.string.session_bell) else null
         val intent = Intent(context, MainActivity::class.java)
             .setAction(MainActivity.ACTION_OPEN_SESSIONS)
             .putExtra(MainActivity.EXTRA_SESSION_ID, sessionId)
@@ -179,8 +183,13 @@ object TerminalAlerts {
 
     /** 进入会话 / 会话关闭时收起它的提醒。 */
     fun cancel(context: Context, sessionId: String) {
-        runCatching { NotificationManagerCompat.from(context).cancel(notificationId(sessionId)) }
+        withdraw(context, sessionId)
         synchronized(lastPosted) { lastPosted.remove(sessionId) }
+    }
+
+    /** What it told of is over, though nobody looked. */
+    internal fun withdraw(context: Context, sessionId: String) {
+        runCatching { NotificationManagerCompat.from(context).cancel(notificationId(sessionId)) }
     }
 
     /**

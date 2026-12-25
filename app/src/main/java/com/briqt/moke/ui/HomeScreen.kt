@@ -69,6 +69,8 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -88,6 +90,7 @@ import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.KeyboardMode
 import com.briqt.moke.data.SortBy
+import com.briqt.moke.terminal.SessionMark
 import com.briqt.moke.terminal.TermSession
 import com.briqt.moke.terminal.TmuxSelection
 import com.briqt.moke.ui.theme.MokeDimens
@@ -904,24 +907,24 @@ private fun SessionCard(
     dragging: Boolean = false,
     current: Boolean = false,
 ) {
-    val title by ts.displayTitle.collectAsState()
+    val title by remember(ts) { ts.displayTitle.paced() }.collectAsState(remember(ts) { ts.displayTitle.value })
     val alive by ts.alive.collectAsState()
     val connectFailed by ts.connectFailed.collectAsState()
     val disconnected by ts.disconnected.collectAsState()
-    val attention by ts.attention.collectAsState()
     val directory by ts.directory.collectAsState()
     val status = sessionStatus(ts)
     val protocol = if (ts.host.isTelnet) "Telnet" else if (ts.usesMosh) "mosh" else null
-    val subtitle = remember(ts, title, header, directory, status) {
-        sessionLine(ts.host.displayName, title, header, directory, status, protocol)
+    val line = remember(ts, title, header, directory, status) {
+        sessionLine(ts.host.displayName, title, header, directory, status.text, protocol)
     }
+    val failed = SpanStyle(MaterialTheme.colorScheme.error)
     // 行尾与主机行一致用 ⋮：点按与长按打开同一份菜单（锚定行尾），破坏性的「关闭会话」放在分隔线后。
     val moreOf = stringResource(R.string.action_more_of, title)
     ListRow(
         mark = { StateDot(alive, broken = connectFailed || disconnected) },
         current = current,
         title = title,
-        subtitle = subtitle,
+        subtitle = if (line != null && status.mark == SessionMark.FAILED) AnnotatedString(line, failed) else line,
         strong = true,
         faded = !alive,
         onClick = onOpen,
@@ -929,7 +932,7 @@ private fun SessionCard(
         dragHandle = dragHandle,
         dragging = dragging,
     ) {
-        if (attention != null) AttentionMark(R.string.session_needs_you, Modifier.padding(start = 6.dp, end = 16.dp))
+        status.mark?.let { RowMark(it, Modifier.padding(end = 10.dp)) }
         Box {
             IconButton(onClick = { onMenu(true) }) {
                 Icon(MokeIcons.MoreVert, contentDescription = moreOf, tint = MaterialTheme.colorScheme.outline)
