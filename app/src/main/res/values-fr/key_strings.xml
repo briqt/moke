@@ -13,6 +13,9 @@
     <string name="route_missing_key">La clé SSH de cet hôte a été supprimée. Modifiez l’hôte pour en choisir une autre.</string>
     <string name="route_missing_jump_key">La clé SSH de l’hôte de rebond a été supprimée. Modifiez l’hôte de rebond pour en choisir une autre.</string>
     <string name="badge_key_deleted">Clé supprimée</string>
+    <string name="badge_key_unset">Clé non sélectionnée</string>
+    <string name="route_unset_key">Aucune clé SSH n’est sélectionnée pour cet hôte. Modifiez l’hôte pour en choisir une.</string>
+    <string name="route_unset_jump_key">Aucune clé SSH n’est sélectionnée pour l’hôte de rebond. Modifiez l’hôte de rebond pour en choisir une.</string>
     <string name="keys_empty_title">Aucune clé SSH</string>
     <string name="keys_empty_hint">Générez ou importez une clé, puis utilisez-la avec n’importe quel hôte.</string>
     <string name="key_action_generate">Générer une clé</string>

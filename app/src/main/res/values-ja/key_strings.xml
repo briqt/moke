@@ -11,6 +11,9 @@
     <string name="route_missing_key">このホストの SSH 鍵は削除されました。ホストを編集して別の鍵を選んでください。</string>
     <string name="route_missing_jump_key">踏み台ホストの SSH 鍵は削除されました。踏み台ホストを編集して別の鍵を選んでください。</string>
     <string name="badge_key_deleted">鍵削除済み</string>
+    <string name="badge_key_unset">鍵が未選択</string>
+    <string name="route_unset_key">このホストの SSH 鍵が選択されていません。ホストを編集して鍵を選んでください。</string>
+    <string name="route_unset_jump_key">踏み台ホストの SSH 鍵が選択されていません。踏み台ホストを編集して鍵を選んでください。</string>
     <string name="keys_empty_title">SSH 鍵がありません</string>
     <string name="keys_empty_hint">鍵を生成またはインポートすると、どのホストでも使えます。</string>
     <string name="key_action_generate">新しい鍵を生成</string>

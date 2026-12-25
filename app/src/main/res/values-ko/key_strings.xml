@@ -11,6 +11,9 @@
     <string name="route_missing_key">이 호스트의 SSH 키가 삭제되었습니다. 호스트를 편집하여 다른 키를 선택하십시오.</string>
     <string name="route_missing_jump_key">점프 호스트의 SSH 키가 삭제되었습니다. 점프 호스트를 편집하여 다른 키를 선택하십시오.</string>
     <string name="badge_key_deleted">키 삭제됨</string>
+    <string name="badge_key_unset">키 선택 필요</string>
+    <string name="route_unset_key">이 호스트에 SSH 키가 선택되지 않았습니다. 호스트를 편집하여 키를 선택하십시오.</string>
+    <string name="route_unset_jump_key">점프 호스트에 SSH 키가 선택되지 않았습니다. 점프 호스트를 편집하여 키를 선택하십시오.</string>
     <string name="keys_empty_title">SSH 키 없음</string>
     <string name="keys_empty_hint">키를 생성하거나 가져오면 원하는 호스트에서 사용할 수 있습니다.</string>
     <string name="key_action_generate">새 키 생성</string>

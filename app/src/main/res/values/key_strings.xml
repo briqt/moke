@@ -12,6 +12,9 @@
     <string name="route_missing_key">This host\'s SSH key was deleted. Edit the host to choose another.</string>
     <string name="route_missing_jump_key">The jump host\'s SSH key was deleted. Edit the jump host to choose another.</string>
     <string name="badge_key_deleted">Key deleted</string>
+    <string name="badge_key_unset">Key not selected</string>
+    <string name="route_unset_key">No SSH key is selected for this host. Edit the host to choose one.</string>
+    <string name="route_unset_jump_key">No SSH key is selected for the jump host. Edit the jump host to choose one.</string>
 
     <string name="keys_empty_title">No SSH keys</string>
     <string name="keys_empty_hint">Generate or import a key, then use it with any of your hosts.</string>

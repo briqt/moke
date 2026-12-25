@@ -465,24 +465,33 @@ private fun ConnectionsContent(
     val deletedNetwork = stringResource(R.string.badge_network_deleted)
     val deletedJump = stringResource(R.string.badge_jump_deleted)
     val deletedKey = stringResource(R.string.badge_key_deleted)
+    val unsetKey = stringResource(R.string.badge_key_unset)
     val notLoggedIn = stringResource(R.string.net_state_not_logged_in)
     val expiredLabel = stringResource(R.string.net_state_expired)
     val errorColor = MaterialTheme.colorScheme.error
     val neutral = MaterialTheme.colorScheme.onSurfaceVariant
+    // A key that nobody chose yet is something to do, not something that broke.
+    val keyBadge: (HostSummary) -> BadgeSpec? = { h ->
+        when {
+            !h.usesKeyStore() || keyState !is ListState.Ready -> null
+            h.keyId.isBlank() -> BadgeSpec(unsetKey, neutral)
+            keysById[h.keyId]?.available != true -> BadgeSpec(deletedKey, errorColor)
+            else -> null
+        }
+    }
     val routeBadge: (HostSummary) -> BadgeSpec? = { h ->
         // 有跳板机时第一跳实际走的是跳板机的网络（F2），卡片要标真正在用的那个。
         val jump = hosts.firstOrNull { it.id == h.jumpHostId }
         val effective = if (h.jumpHostId.isNotBlank()) jump else h
         val net = availableNetworks.firstOrNull { it.id == effective?.networkId }
-        val hostNeedsKey = h.usesKeyStore()
-        val jumpNeedsKey = jump != null && jump.jumpHostId.isBlank() && jump.usesKeyStore()
+        val needsKey = listOfNotNull(jump?.takeIf { it.jumpHostId.isBlank() }, h).filter { it.usesKeyStore() }
+        val badKey = needsKey.firstNotNullOfOrNull(keyBadge)
         when {
             h.jumpHostId.isNotBlank() && hostsState == ListState.Loading -> BadgeSpec(loadingHosts, neutral)
             h.jumpHostId.isNotBlank() && hostsState == ListState.Unreadable -> BadgeSpec(unreadableHosts, errorColor)
             h.jumpHostId.isNotBlank() && (jump == null || jump.isTelnet) -> BadgeSpec(deletedJump, errorColor)
-            (jumpNeedsKey || hostNeedsKey) && keyState == ListState.Unreadable -> BadgeSpec(unreadableKeys, errorColor)
-            jump != null && jumpNeedsKey && keyState is ListState.Ready && (jump.keyId.isBlank() || keysById[jump.keyId]?.available != true) -> BadgeSpec(deletedKey, errorColor)
-            hostNeedsKey && keyState is ListState.Ready && (h.keyId.isBlank() || keysById[h.keyId]?.available != true) -> BadgeSpec(deletedKey, errorColor)
+            needsKey.isNotEmpty() && keyState == ListState.Unreadable -> BadgeSpec(unreadableKeys, errorColor)
+            badKey != null -> badKey
             effective == null || effective.networkId.isBlank() -> null
             networkState == ListState.Loading -> BadgeSpec(loadingNetworks, neutral)
             networkState == ListState.Unreadable -> BadgeSpec(unreadableNetworks, errorColor)

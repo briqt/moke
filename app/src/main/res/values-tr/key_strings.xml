@@ -12,6 +12,9 @@
     <string name="route_missing_key">Bu sunucunun SSH anahtarı silindi. Başka bir anahtar seçmek için sunucuyu düzenleyin.</string>
     <string name="route_missing_jump_key">Atlama sunucusunun SSH anahtarı silindi. Başka bir anahtar seçmek için atlama sunucusunu düzenleyin.</string>
     <string name="badge_key_deleted">Anahtar silindi</string>
+    <string name="badge_key_unset">Anahtar seçilmedi</string>
+    <string name="route_unset_key">Bu sunucu için SSH anahtarı seçilmedi. Seçmek için sunucuyu düzenleyin.</string>
+    <string name="route_unset_jump_key">Atlama sunucusu için SSH anahtarı seçilmedi. Seçmek için atlama sunucusunu düzenleyin.</string>
     <string name="keys_empty_title">SSH anahtarı yok</string>
     <string name="keys_empty_hint">Bir anahtar oluşturun veya içe aktarın, ardından dilediğiniz sunucuda kullanın.</string>
     <string name="key_action_generate">Yeni anahtar oluştur</string>

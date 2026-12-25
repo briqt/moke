@@ -167,7 +167,7 @@ fun HostEditScreen(
     val validPort = check.port
     // Slots: host, port, username, key, jump host, network, forward ports.
     val errors = check.errors.map { error ->
-        error?.let { hostDraftErrorText(it, check.forward.invalid, selectedNetwork?.name.orEmpty()) }
+        error?.let { hostDraftErrorText(it, check.forward.invalid, selectedNetwork?.name.orEmpty(), jumpKeyChosen = jumpHost?.keyId?.isNotBlank() == true) }
     }
     val hostError = errors[0]
     val portError = errors[1]
@@ -612,7 +612,7 @@ private fun ListState<*>.loadState(): LoadState = when (this) {
 }
 
 @Composable
-private fun hostDraftErrorText(error: HostDraftError, invalidPorts: List<String>, networkName: String): String = when (error) {
+private fun hostDraftErrorText(error: HostDraftError, invalidPorts: List<String>, networkName: String, jumpKeyChosen: Boolean): String = when (error) {
     HostDraftError.HOST_INVALID -> stringResource(R.string.form_host_invalid)
     HostDraftError.PORT_INVALID -> stringResource(R.string.form_port_invalid)
     HostDraftError.USERNAME_INVALID -> stringResource(R.string.form_username_invalid)
@@ -625,7 +625,7 @@ private fun hostDraftErrorText(error: HostDraftError, invalidPorts: List<String>
     HostDraftError.HOSTS_UNREADABLE -> stringResource(R.string.hosts_unreadable_title)
     HostDraftError.JUMP_MISSING -> stringResource(R.string.route_missing_jump)
     HostDraftError.JUMP_CHAIN -> stringResource(R.string.route_jump_chain)
-    HostDraftError.JUMP_KEY_MISSING -> stringResource(R.string.route_missing_jump_key)
+    HostDraftError.JUMP_KEY_MISSING -> stringResource(if (jumpKeyChosen) R.string.route_missing_jump_key else R.string.route_unset_jump_key)
     HostDraftError.NETWORKS_LOADING -> stringResource(R.string.networks_loading)
     HostDraftError.NETWORKS_UNREADABLE -> stringResource(R.string.networks_unreadable)
     HostDraftError.NETWORK_MISSING -> stringResource(R.string.network_missing_error)

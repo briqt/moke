@@ -14,6 +14,9 @@
     <string name="route_missing_key">Klucz SSH tego hosta został usunięty. Edytuj host, aby wybrać inny.</string>
     <string name="route_missing_jump_key">Klucz SSH hosta przesiadkowego został usunięty. Edytuj host przesiadkowy, aby wybrać inny.</string>
     <string name="badge_key_deleted">Klucz usunięty</string>
+    <string name="badge_key_unset">Nie wybrano klucza</string>
+    <string name="route_unset_key">Dla tego hosta nie wybrano klucza SSH. Edytuj host, aby wybrać klucz.</string>
+    <string name="route_unset_jump_key">Dla hosta przesiadkowego nie wybrano klucza SSH. Edytuj host przesiadkowy, aby wybrać klucz.</string>
     <string name="keys_empty_title">Brak kluczy SSH</string>
     <string name="keys_empty_hint">Wygeneruj lub zaimportuj klucz i używaj go z dowolnymi hostami.</string>
     <string name="key_action_generate">Wygeneruj nowy klucz</string>

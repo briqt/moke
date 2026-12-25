@@ -11,6 +11,9 @@
     <string name="route_missing_key">此主機的 SSH 金鑰已刪除。編輯主機以選擇其他金鑰。</string>
     <string name="route_missing_jump_key">跳板機的 SSH 金鑰已刪除。編輯跳板機以選擇其他金鑰。</string>
     <string name="badge_key_deleted">金鑰已刪除</string>
+    <string name="badge_key_unset">需選擇金鑰</string>
+    <string name="route_unset_key">此主機尚未選擇金鑰。編輯主機以選擇金鑰。</string>
+    <string name="route_unset_jump_key">跳板機尚未選擇金鑰。編輯跳板機以選擇金鑰。</string>
     <string name="keys_empty_title">尚無 SSH 金鑰</string>
     <string name="keys_empty_hint">產生或匯入金鑰後，即可套用於多台主機。</string>
     <string name="key_action_generate">產生新金鑰</string>

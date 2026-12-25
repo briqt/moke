@@ -13,6 +13,9 @@
     <string name="route_missing_key">A chave SSH deste host foi excluída. Edite o host para escolher outra.</string>
     <string name="route_missing_jump_key">A chave SSH do host de salto foi excluída. Edite o host de salto para escolher outra.</string>
     <string name="badge_key_deleted">Chave excluída</string>
+    <string name="badge_key_unset">Chave não selecionada</string>
+    <string name="route_unset_key">Nenhuma chave SSH foi selecionada para este host. Edite o host para escolher uma.</string>
+    <string name="route_unset_jump_key">Nenhuma chave SSH foi selecionada para o host de salto. Edite o host de salto para escolher uma.</string>
     <string name="keys_empty_title">Nenhuma chave SSH</string>
     <string name="keys_empty_hint">Gere ou importe uma chave e use-a com qualquer um dos seus hosts.</string>
     <string name="key_action_generate">Gerar nova chave</string>

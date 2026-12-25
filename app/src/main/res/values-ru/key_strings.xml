@@ -14,6 +14,9 @@
     <string name="route_missing_key">Ключ SSH этого хоста удалён. Измените хост и выберите другой.</string>
     <string name="route_missing_jump_key">Ключ SSH jump-хоста удалён. Измените jump-хост и выберите другой.</string>
     <string name="badge_key_deleted">Ключ удалён</string>
+    <string name="badge_key_unset">Ключ не выбран</string>
+    <string name="route_unset_key">Для этого хоста не выбран ключ SSH. Измените хост и выберите ключ.</string>
+    <string name="route_unset_jump_key">Для jump-хоста не выбран ключ SSH. Измените jump-хост и выберите ключ.</string>
     <string name="keys_empty_title">Нет ключей SSH</string>
     <string name="keys_empty_hint">Создайте или импортируйте ключ и используйте его для любых хостов.</string>
     <string name="key_action_generate">Создать новый ключ</string>

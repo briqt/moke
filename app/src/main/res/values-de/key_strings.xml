@@ -12,6 +12,9 @@
     <string name="route_missing_key">Der SSH-Schlüssel dieses Hosts wurde gelöscht. Host bearbeiten, um einen anderen zu wählen.</string>
     <string name="route_missing_jump_key">Der SSH-Schlüssel des Jump-Hosts wurde gelöscht. Jump-Host bearbeiten, um einen anderen zu wählen.</string>
     <string name="badge_key_deleted">Schlüssel gelöscht</string>
+    <string name="badge_key_unset">Schlüssel nicht ausgewählt</string>
+    <string name="route_unset_key">Für diesen Host ist kein SSH-Schlüssel ausgewählt. Host bearbeiten, um einen zu wählen.</string>
+    <string name="route_unset_jump_key">Für den Jump-Host ist kein SSH-Schlüssel ausgewählt. Jump-Host bearbeiten, um einen zu wählen.</string>
     <string name="keys_empty_title">Keine SSH-Schlüssel</string>
     <string name="keys_empty_hint">Schlüssel erstellen oder importieren und für beliebige Hosts nutzen.</string>
     <string name="key_action_generate">Neuen Schlüssel erstellen</string>

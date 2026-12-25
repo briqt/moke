@@ -13,6 +13,9 @@
     <string name="route_missing_key">La chiave SSH di questo host è stata eliminata. Modifica l’host per sceglierne un’altra.</string>
     <string name="route_missing_jump_key">La chiave SSH dell’host di salto è stata eliminata. Modifica l’host di salto per sceglierne un’altra.</string>
     <string name="badge_key_deleted">Chiave eliminata</string>
+    <string name="badge_key_unset">Chiave non selezionata</string>
+    <string name="route_unset_key">Nessuna chiave SSH selezionata per questo host. Modifica l’host per sceglierne una.</string>
+    <string name="route_unset_jump_key">Nessuna chiave SSH selezionata per l’host di salto. Modifica l’host di salto per sceglierne una.</string>
     <string name="keys_empty_title">Nessuna chiave SSH</string>
     <string name="keys_empty_hint">Genera o importa una chiave e usala con qualsiasi host.</string>
     <string name="key_action_generate">Genera nuova chiave</string>

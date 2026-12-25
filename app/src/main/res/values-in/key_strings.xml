@@ -11,6 +11,9 @@
     <string name="route_missing_key">Kunci SSH host ini telah dihapus. Edit host untuk memilih yang lain.</string>
     <string name="route_missing_jump_key">Kunci SSH host perantara telah dihapus. Edit host perantara untuk memilih yang lain.</string>
     <string name="badge_key_deleted">Kunci dihapus</string>
+    <string name="badge_key_unset">Kunci belum dipilih</string>
+    <string name="route_unset_key">Kunci SSH host ini belum dipilih. Edit host untuk memilihnya.</string>
+    <string name="route_unset_jump_key">Kunci SSH host perantara belum dipilih. Edit host perantara untuk memilihnya.</string>
     <string name="keys_empty_title">Belum ada kunci SSH</string>
     <string name="keys_empty_hint">Buat atau impor kunci, lalu gunakan dengan host mana pun.</string>
     <string name="key_action_generate">Buat kunci baru</string>
