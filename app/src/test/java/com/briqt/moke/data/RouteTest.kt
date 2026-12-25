@@ -76,7 +76,7 @@ class RouteTest {
         )
 
         // Missing or blank keyId refuses without falling back.
-        assertEquals(Route.Missing(MissingKind.KEY), route("a", Host(id = "a", authType = AuthType.KEY, keyId = "")))
+        assertEquals(Route.Missing(MissingKind.KEY_UNSET), route("a", Host(id = "a", authType = AuthType.KEY, keyId = "")))
         assertEquals(Route.Missing(MissingKind.KEY), route("a", Host(id = "a", authType = AuthType.KEY, keyId = "deleted")))
         assertEquals(
             Route.Missing(MissingKind.JUMP_KEY, targetHostId = "j"),

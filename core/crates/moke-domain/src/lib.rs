@@ -118,8 +118,12 @@ pub enum MissingReference {
     JumpHost,
     JumpChain,
     Network,
+    /// It was deleted, or cannot be read.
     Key,
     JumpKey,
+    /// None has been chosen yet.
+    KeyUnset,
+    JumpKeyUnset,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

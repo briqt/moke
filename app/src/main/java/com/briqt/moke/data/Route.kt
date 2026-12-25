@@ -26,7 +26,7 @@ sealed interface Route {
     data object Loading : Route
 }
 
-enum class MissingKind { HOST, JUMP_HOST, NETWORK, JUMP_CHAIN, KEY, JUMP_KEY }
+enum class MissingKind { HOST, JUMP_HOST, NETWORK, JUMP_CHAIN, KEY, JUMP_KEY, KEY_UNSET, JUMP_KEY_UNSET }
 enum class UnreadableKind { HOSTS, NETWORKS, KEYS }
 
 internal fun HostSummary.usesKeyStore(): Boolean = routeUsesKeyStore(routeAuth(), isTelnet)
