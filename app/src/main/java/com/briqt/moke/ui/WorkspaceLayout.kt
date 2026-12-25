@@ -113,7 +113,7 @@ internal fun WorkspaceLayout(
             if (width <= SideMin.value) { width = WorkspaceRoom.SIDE.toFloat(); onDismissOver() }
         })
         val beside = if (byRail) Modifier.windowInsetsPadding(railInsets()).padding(start = WorkspaceRoom.RAIL.dp) else Modifier
-        Over(arrangement.list == Place.OVER, onDismissOver, beside, FilesWidth.dp, atEnd = false) { list() }
+        Over(arrangement.list == Place.OVER, onDismissOver, beside, WorkspaceRoom.LIST.dp, atEnd = false) { list() }
         Over(sideOver && arrangement.side == Place.OVER, onDismissOver, Modifier, if (byRail) WorkspaceRoom.SIDE.dp else 340.dp, atEnd = true) { side() }
     }
 }

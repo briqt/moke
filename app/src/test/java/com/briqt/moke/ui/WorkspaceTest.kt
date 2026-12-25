@@ -97,6 +97,30 @@ class WorkspaceTest {
     }
 
     @Test
+    fun leavingSettingsForAnotherTabOpensTheListWhenNotDocked() {
+        val narrow = open(fold).select(HomeTab.Settings, fold)
+        val narrowOther = narrow.select(HomeTab.Connections, fold)
+        assertEquals(Triple(Place.OVER, true, Place.NONE), narrowOther.places(fold))
+        assertEquals(HomeTab.Connections, narrowOther.tab)
+        assertEquals("back dismisses the overlaid list first", Triple(Place.NONE, true, Place.NONE), narrowOther.back(fold)!!.places(fold))
+        assertEquals("same tab restores without overlay", Triple(Place.NONE, true, Place.NONE), narrow.select(HomeTab.Sessions, fold).places(fold))
+
+        val yielded = open(small).open(SidePanel.FILES, small).select(HomeTab.Settings, small)
+        val yieldedOther = yielded.select(HomeTab.Connections, small)
+        assertEquals(Triple(Place.OVER, true, Place.BESIDE), yieldedOther.places(small))
+        assertEquals(Triple(Place.NONE, true, Place.BESIDE), yieldedOther.back(small)!!.places(small))
+
+        val docked = open(large).select(HomeTab.Settings, large).select(HomeTab.Connections, large)
+        assertEquals("docked list turns in place", Triple(Place.BESIDE, true, Place.NONE), docked.places(large))
+
+        val collapsed = open(large).toggleList(large).select(HomeTab.Settings, large)
+        val collapsedOther = collapsed.select(HomeTab.Connections, large)
+        assertEquals("collapsed list opens over the terminal", Triple(Place.OVER, true, Place.NONE), collapsedOther.places(large))
+        assertEquals(Triple(Place.NONE, true, Place.NONE), collapsedOther.back(large)!!.places(large))
+        assertEquals(Triple(Place.NONE, true, Place.NONE), collapsed.select(HomeTab.Sessions, large).places(large))
+    }
+
+    @Test
     fun eachSessionKeepsWhatItShows() {
         val terminal = Screen.Terminal("b")
         val document = Screen.FileViewer.FromPanel("host", terminal)

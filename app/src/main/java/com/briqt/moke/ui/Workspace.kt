@@ -191,14 +191,15 @@ data class Workspace(
             tab = next, beforeSettings = tab, settings = Screen.Home,
             list = list.copy(over = false), side = side.copy(over = false),
         ).fill(room)
-        // Back from the settings everything is as it was.
-        if (tab == HomeTab.Settings) return copy(tab = next, settings = Screen.Home).fill(room)
+        val fromSettings = tab == HomeTab.Settings
+        // Back from the settings everything is as it was; another entry opens its list when not docked.
+        val base = if (fromSettings) copy(tab = next, settings = Screen.Home).fill(room) else this
         // The files of a host take the place of the list.
-        val covers = room.panes && work != Screen.Home && !(list.docked && hostFiles(work) == null)
-        return copy(
+        val covers = room.panes && base.work != Screen.Home && !(base.list.docked && hostFiles(base.work) == null)
+        return base.copy(
             tab = next,
-            list = list.copy(over = covers && !(list.over && tab == next)),
-            side = if (covers) side.copy(over = false) else side,
+            list = base.list.copy(over = covers && if (fromSettings) next != beforeSettings else !(list.over && tab == next)),
+            side = if (covers) base.side.copy(over = false) else base.side,
         )
     }
 
