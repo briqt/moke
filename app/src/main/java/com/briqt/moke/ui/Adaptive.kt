@@ -44,7 +44,6 @@ data class WindowAdaptiveSpec(
     val heightDp: Int,
     val homeNavMode: HomeNavMode,
     val constrainReadableWidth: Boolean,
-    val twoPaneAppearance: Boolean,
     val wideTerminalOverlay: Boolean,
 )
 
@@ -61,7 +60,6 @@ internal fun windowAdaptiveSpec(widthDp: Int, heightDp: Int): WindowAdaptiveSpec
         heightDp = h,
         homeNavMode = navMode,
         constrainReadableWidth = w >= 600,
-        twoPaneAppearance = w >= 720 && w > h,
         wideTerminalOverlay = w >= 600,
     )
 }

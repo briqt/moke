@@ -25,7 +25,7 @@
 - **Terminal**: scrollback search, customizable shortcut keys and key combinations, input method support, a text box for longer input, clipboard and notification support, fonts and color schemes.
 - **Links and attachments**: open or copy web addresses and terminal hyperlinks (OSC 8), and preview remote files from their paths. Paste, share or pick images and files to upload them and insert their remote paths.
 - **Config backup**: upload end-to-end encrypted backups to a WebDAV server over HTTPS. Preview the changes, then merge or replace the categories you select.
-- **Interface**: light and dark themes in five tones, or in the colors of the wallpaper. Tablets and foldables show hosts, terminal and files side by side.
+- **Interface**: light and dark themes in five tones, or in the colors of the wallpaper from Android 12. Wide screens can show hosts, the terminal and files side by side.
 - **Languages**: English, Simplified and Traditional Chinese, Japanese, Korean, Spanish, Portuguese, French, German, Italian, Russian, Polish, Turkish and Indonesian. All but English and Simplified Chinese are machine-translated and have not been checked by native speakers yet. [Corrections are welcome](CONTRIBUTING.md#translations).
 
 Saved passwords, SSH private keys, network credentials and the Tailscale login state are encrypted with a key held in the Android Keystore. Crash reports stay on the device unless you choose to send them.
