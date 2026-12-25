@@ -88,6 +88,7 @@ object BackgroundKeepalive {
     private const val PERM_PREFS = "moke_perm_state"
     private const val KEY_NOTIF_RATIONALE_SEEN = "notif_rationale_seen"
     private const val KEY_RESTRAINT_EXPLAINED = "restraint_explained"
+    private const val KEY_TMUX_HINT_EXPLAINED = "tmux_hint_explained"
     private const val KEY_ALERTS_OFFERED = "alerts_offered"
 
     /** 设置「后台保持唤醒」的进程级镜像（默认开启）。 */
@@ -176,6 +177,16 @@ object BackgroundKeepalive {
     fun recordRestraintExplained(context: Context) {
         runCatching {
             context.getSharedPreferences(PERM_PREFS, Context.MODE_PRIVATE).edit { putBoolean(KEY_RESTRAINT_EXPLAINED, true) }
+        }
+    }
+
+    fun wasTmuxHintExplained(context: Context): Boolean = runCatching {
+        context.getSharedPreferences(PERM_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_TMUX_HINT_EXPLAINED, false)
+    }.getOrDefault(true)
+
+    fun recordTmuxHintExplained(context: Context) {
+        runCatching {
+            context.getSharedPreferences(PERM_PREFS, Context.MODE_PRIVATE).edit { putBoolean(KEY_TMUX_HINT_EXPLAINED, true) }
         }
     }
 

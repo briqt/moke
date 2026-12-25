@@ -148,6 +148,7 @@
     <string name="session_ended">Sesi berakhir</string>
     <string name="session_disconnected">Koneksi terputus</string>
     <string name="session_restrained">Sistem mungkin membatasi akses jaringan di latar belakang. Izinkan penggunaan latar belakang untuk mengurangi putus koneksi.</string>
+    <string name="session_tmux_hint">tmux tidak diaktifkan untuk host ini. Jika diaktifkan, program tetap berjalan saat koneksi terputus.</string>
     <string name="reconnect">Hubungkan ulang</string>
     <string name="offline">offline</string>
     <string name="font_size">Ukuran font</string>

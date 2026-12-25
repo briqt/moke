@@ -148,6 +148,7 @@
     <string name="session_ended">セッションが終了しました</string>
     <string name="session_disconnected">接続が切断されました</string>
     <string name="session_restrained">バックグラウンドでのネットワーク通信がシステムに制限された可能性があります。バックグラウンド実行を許可すると切断を減らせます。</string>
+    <string name="session_tmux_hint">このホストでは tmux が有効になっていません。有効にすると、切断後もプログラムは停止しません。</string>
     <string name="reconnect">再接続</string>
     <string name="offline">オフライン</string>
     <string name="font_size">フォントサイズ</string>

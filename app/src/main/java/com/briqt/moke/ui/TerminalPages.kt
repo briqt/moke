@@ -103,7 +103,16 @@ internal fun TerminalPage(app: AppPages, page: Screen.Terminal, ts: TermSession,
             app.editHost(host)
         }
     }
+    // Disconnected session with scrollback worth keeping: edit the saved host without closing the session.
+    val editKeepingSession = {
+        if (nav.screen === page) {
+            val current = (vm.hostsState.value as? com.briqt.moke.data.ListState.Ready)
+                ?.items?.firstOrNull { it.id == ts.host.id }
+            if (current != null) app.editHost(current, page)
+        }
+    }
     val hostsState by vm.hostsState.collectAsState()
+    val hostEligibleForTmuxHint = hostEligibleForTmuxHint(hostsState, ts.host.id)
     val networksState by vm.networksState.collectAsState()
     val keysState by vm.keysState.collectAsState()
     val previewable = remember(ts, hostsState, networksState, keysState, vm.sessions.networkEpoch(ts.network?.id)) {
@@ -153,6 +162,8 @@ internal fun TerminalPage(app: AppPages, page: Screen.Terminal, ts: TermSession,
         onReconnect = { reconnectWith(false) },
         onClose = { vm.closeSession(ts.id) },
         onEditHost = { edit(ts.host) },
+        onEditHostKeepingSession = editKeepingSession,
+        hostEligibleForTmuxHint = hostEligibleForTmuxHint,
         onRecover = { recovery ->
             when (recovery.kind) {
                 RecoveryKind.LOGIN_NETWORK, RecoveryKind.VIEW_NETWORK, RecoveryKind.EDIT_NETWORK -> app.editNetwork(recovery)

@@ -169,6 +169,7 @@
     <string name="session_ended">会话已结束</string>
     <string name="session_disconnected">连接已断开</string>
     <string name="session_restrained">系统可能限制了后台联网。忽略电池优化后可减少断线。</string>
+    <string name="session_tmux_hint">此主机未开启 tmux。开启后，程序不会随断线停止。</string>
     <string name="reconnect">重新连接</string>
     <string name="offline">离线</string>
     <string name="font_size">字号</string>

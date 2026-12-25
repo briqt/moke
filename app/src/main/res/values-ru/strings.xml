@@ -166,6 +166,7 @@
     <string name="session_ended">Сессия завершена</string>
     <string name="session_disconnected">Соединение прервано</string>
     <string name="session_restrained">Система могла ограничить доступ к сети в фоне. Разрешите работу в фоне, чтобы уменьшить обрывы.</string>
+    <string name="session_tmux_hint">Для этого хоста tmux не включён. Когда он включён, программы продолжают работу при обрыве соединения.</string>
     <string name="reconnect">Переподключить</string>
     <string name="offline">не в сети</string>
     <string name="font_size">Размер шрифта</string>

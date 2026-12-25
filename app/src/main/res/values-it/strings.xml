@@ -160,6 +160,7 @@
     <string name="session_ended">Sessione terminata</string>
     <string name="session_disconnected">Connessione persa</string>
     <string name="session_restrained">Il sistema potrebbe aver limitato la rete in background. Consenti l’uso in background per ridurre le disconnessioni.</string>
+    <string name="session_tmux_hint">tmux non è attivo per questo host. Quando è attivo, i programmi continuano a funzionare in caso di disconnessione.</string>
     <string name="reconnect">Riconnetti</string>
     <string name="offline">offline</string>
     <string name="font_size">Dimensione font</string>

@@ -154,6 +154,7 @@
     <string name="session_ended">Sitzung beendet</string>
     <string name="session_disconnected">Verbindung getrennt</string>
     <string name="session_restrained">Das System hat den Netzwerkzugriff im Hintergrund möglicherweise eingeschränkt. Hintergrundnutzung erlauben, um Abbrüche zu verringern.</string>
+    <string name="session_tmux_hint">tmux ist für diesen Host nicht aktiviert. Wenn es aktiviert ist, laufen Programme bei Verbindungsabbruch weiter.</string>
     <string name="reconnect">Neu verbinden</string>
     <string name="offline">offline</string>
     <string name="font_size">Schriftgröße</string>

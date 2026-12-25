@@ -160,6 +160,7 @@
     <string name="session_ended">Sesión finalizada</string>
     <string name="session_disconnected">Conexión perdida</string>
     <string name="session_restrained">Es posible que el sistema haya restringido la red en segundo plano. Permite el uso en segundo plano para reducir desconexiones.</string>
+    <string name="session_tmux_hint">tmux no está activado en este host. Si lo activas, los programas siguen ejecutándose si se pierde la conexión.</string>
     <string name="reconnect">Reconectar</string>
     <string name="offline">sin conexión</string>
     <string name="font_size">Tamaño de fuente</string>

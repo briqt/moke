@@ -187,6 +187,10 @@ fun TerminalScreen(
     onReconnect: () -> Unit,
     onClose: () -> Unit,
     onEditHost: () -> Unit,
+    /** Opens the host editor while keeping the disconnected session and its scrollback intact. */
+    onEditHostKeepingSession: () -> Unit = onEditHost,
+    /** Whether the host currently has tmux disabled and supports tmux. */
+    hostEligibleForTmuxHint: Boolean = false,
     /** 连接因网络需要登录而失败时去登录（登录完回到这里，由用户点重连）。 */
     onLoginNetwork: (com.briqt.moke.data.NetworkSummary) -> Unit = {},
     onFontSize: (Float) -> Unit,
@@ -1001,57 +1005,30 @@ fun TerminalScreen(
             }
 
             if (endNotice != null) {
-                Surface(Modifier.fillMaxWidth(), color = ground, contentColor = MaterialTheme.colorScheme.onSurface) { Column {
-                    HorizontalDivider()
-                    CenteredItem(
-                        maxWidth = MokeDimens.terminalControlsMaxWidth,
-                        modifier = Modifier.windowInsetsPadding(horizontalCutout),
-                    ) {
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            itemVerticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f).widthIn(min = 120.dp).padding(vertical = 6.dp)) {
-                                Text(
-                                    stringResource(when (endNotice) {
-                                        TerminalEndNotice.REMOTE_ENDED -> R.string.tmux_remote_ended
-                                        TerminalEndNotice.TARGET_CHANGED -> R.string.tmux_target_changed
-                                        TerminalEndNotice.LEFT_TMUX -> R.string.tmux_left
-                                        TerminalEndNotice.CONNECTION_FAILED -> R.string.session_connect_failed
-                                        TerminalEndNotice.DISCONNECTED -> R.string.session_disconnected
-                                        TerminalEndNotice.CONNECTION_ENDED -> R.string.session_ended
-                                    }),
-                                    style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium,
-                                )
-                                if (endedByRestraint && !ignoringBatteryOptimizations && canReconnectFromNotice(endNotice)) RestraintNote()
-                            }
-                            val action = recovery ?: loginNetwork?.let { NetworkRecovery(RecoveryKind.LOGIN_NETWORK, it) }
-                                ?: if (connectFailed) NetworkRecovery(RecoveryKind.EDIT_HOST) else null
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(onClick = { requestClose() }) { Text(stringResource(R.string.action_close)) }
-                                if (endNotice == TerminalEndNotice.TARGET_CHANGED) {
-                                    TextButton(onClick = onEditHost) { Text(stringResource(R.string.action_edit_host)) }
-                                    MokeButton(onClick = { openPanel(SidePanel.TMUX) }) { Text(stringResource(R.string.tmux_select_session)) }
-                                } else if (endNotice == TerminalEndNotice.REMOTE_ENDED) {
-                                    MokeButton(onClick = { showNewTmux = true }, enabled = canCreateTmuxFromEndNotice(tmuxShown.value)) {
-                                        Text(stringResource(R.string.tmux_new))
-                                    }
-                                } else if (canReconnectFromNotice(endNotice)) {
-                                    // Unknown connection loss is reconnectable, but is not proof of recovered work.
-                                    if (connectFailed && action != null && action.kind != RecoveryKind.RETRY) {
-                                        TextButton(onClick = { onRecover(action) }) { Text(stringResource(recoveryActionLabel(action, ts.host.id))) }
-                                    } else if (endedInBackground && !ignoringBatteryOptimizations) {
-                                        TextButton(onClick = { BackgroundKeepalive.requestIgnoreBatteryOptimizations(context) }) {
-                                            Text(stringResource(R.string.action_allow_background))
-                                        }
-                                    }
-                                    MokeButton(onClick = onReconnect) { Text(stringResource(R.string.reconnect)) }
-                                }
-                            }
-                        }
-                    }
-                } }
+                val action = recovery ?: loginNetwork?.let { NetworkRecovery(RecoveryKind.LOGIN_NETWORK, it) }
+                    ?: if (connectFailed) NetworkRecovery(RecoveryKind.EDIT_HOST) else null
+                TerminalEndBar(
+                    sessionKey = ts.id,
+                    endNotice = endNotice,
+                    ground = ground,
+                    horizontalCutout = horizontalCutout,
+                    connectFailed = connectFailed,
+                    endedInBackground = endedInBackground,
+                    endedByRestraint = endedByRestraint,
+                    ignoringBatteryOptimizations = ignoringBatteryOptimizations,
+                    hostEligibleForTmuxHint = hostEligibleForTmuxHint,
+                    recoveryAction = action,
+                    recoveryHostId = ts.host.id,
+                    canCreateTmux = canCreateTmuxFromEndNotice(tmuxShown.value),
+                    onClose = { requestClose() },
+                    onEditHost = onEditHost,
+                    onEditHostKeepingSession = onEditHostKeepingSession,
+                    onOpenTmux = { openPanel(SidePanel.TMUX) },
+                    onNewTmux = { showNewTmux = true },
+                    onRecover = onRecover,
+                    onAllowBackground = { BackgroundKeepalive.requestIgnoreBatteryOptimizations(context) },
+                    onReconnect = onReconnect,
+                )
             }
 
             // 底部：文本段展开时就地替换附加键行（同窗口，软键盘不收起再弹起）；否则显示附加键。
@@ -1154,6 +1131,140 @@ fun TerminalScreen(
                 onSuccess = { showNewTmux = false },
                 fromEndNotice = true,
             )
+        }
+    }
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+internal fun TerminalEndBar(
+    sessionKey: Any,
+    endNotice: TerminalEndNotice,
+    ground: Color,
+    horizontalCutout: WindowInsets,
+    connectFailed: Boolean,
+    endedInBackground: Boolean,
+    endedByRestraint: Boolean,
+    ignoringBatteryOptimizations: Boolean,
+    hostEligibleForTmuxHint: Boolean,
+    recoveryAction: NetworkRecovery?,
+    recoveryHostId: String,
+    canCreateTmux: Boolean,
+    onClose: () -> Unit,
+    onEditHost: () -> Unit,
+    onEditHostKeepingSession: () -> Unit,
+    onOpenTmux: () -> Unit,
+    onNewTmux: () -> Unit,
+    onRecover: (NetworkRecovery) -> Unit,
+    onAllowBackground: () -> Unit,
+    onReconnect: () -> Unit,
+) {
+    val restraintEligible = endedByRestraint && !ignoringBatteryOptimizations && canReconnectFromNotice(endNotice)
+    val restraintShowing = if (restraintEligible) rememberOneTimeShowing(RestraintSlot, sessionKey) else null
+    val tmuxHintEligible = shouldOfferTmuxHint(endNotice, endedInBackground, hostEligibleForTmuxHint)
+    val tmuxHintShowing = if (tmuxHintEligible) rememberOneTimeShowing(TmuxHintSlot, sessionKey) else null
+    val showTmuxHint = tmuxHintShowing?.held == true
+    val hasNote = restraintShowing?.held == true || showTmuxHint
+    Surface(Modifier.fillMaxWidth(), color = ground, contentColor = MaterialTheme.colorScheme.onSurface) { Column {
+        HorizontalDivider()
+        CenteredItem(
+            maxWidth = MokeDimens.terminalControlsMaxWidth,
+            modifier = Modifier.windowInsetsPadding(horizontalCutout),
+        ) {
+            EndBarLayout(
+                hasNote = hasNote,
+                modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                text = {
+                    Text(
+                        stringResource(when (endNotice) {
+                            TerminalEndNotice.REMOTE_ENDED -> R.string.tmux_remote_ended
+                            TerminalEndNotice.TARGET_CHANGED -> R.string.tmux_target_changed
+                            TerminalEndNotice.LEFT_TMUX -> R.string.tmux_left
+                            TerminalEndNotice.CONNECTION_FAILED -> R.string.session_connect_failed
+                            TerminalEndNotice.DISCONNECTED -> R.string.session_disconnected
+                            TerminalEndNotice.CONNECTION_ENDED -> R.string.session_ended
+                        }),
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    restraintShowing?.let { OneTimeNoteText(R.string.session_restrained, it) }
+                    tmuxHintShowing?.let { OneTimeNoteText(R.string.session_tmux_hint, it) }
+                },
+                actions = {
+                    TextButton(onClick = onClose) { Text(stringResource(R.string.action_close)) }
+                    if (endNotice == TerminalEndNotice.TARGET_CHANGED) {
+                        TextButton(onClick = onEditHost) { Text(stringResource(R.string.action_edit_host)) }
+                        MokeButton(onClick = onOpenTmux) { Text(stringResource(R.string.tmux_select_session)) }
+                    } else if (endNotice == TerminalEndNotice.REMOTE_ENDED) {
+                        MokeButton(onClick = onNewTmux, enabled = canCreateTmux) {
+                            Text(stringResource(R.string.tmux_new))
+                        }
+                    } else if (canReconnectFromNotice(endNotice)) {
+                        // Unknown connection loss is reconnectable, but is not proof of recovered work.
+                        if (connectFailed && recoveryAction != null && recoveryAction.kind != RecoveryKind.RETRY) {
+                            TextButton(onClick = { onRecover(recoveryAction) }) { Text(stringResource(recoveryActionLabel(recoveryAction, recoveryHostId))) }
+                        } else {
+                            if (endedInBackground && !ignoringBatteryOptimizations) {
+                                TextButton(onClick = onAllowBackground) {
+                                    Text(stringResource(R.string.action_allow_background))
+                                }
+                            }
+                            if (showTmuxHint) {
+                                TextButton(onClick = onEditHostKeepingSession) {
+                                    Text(stringResource(R.string.action_edit_host))
+                                }
+                            }
+                        }
+                        MokeButton(onClick = onReconnect) { Text(stringResource(R.string.reconnect)) }
+                    }
+                },
+            )
+        }
+    } }
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun EndBarLayout(
+    hasNote: Boolean,
+    modifier: Modifier = Modifier,
+    text: @Composable () -> Unit,
+    actions: @Composable () -> Unit,
+) {
+    Layout(
+        modifier = modifier,
+        content = {
+            Column(Modifier.padding(vertical = 6.dp)) { text() }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) { actions() }
+        },
+    ) { measurables, constraints ->
+        val maxWidth = constraints.maxWidth
+        val gap = 4.dp.roundToPx()
+        val minTextWidth = (if (hasNote) 200.dp else 120.dp).roundToPx()
+        val textMeasurable = measurables[0]
+        val actionsMeasurable = measurables[1]
+        val actionsSingleLineWidth = actionsMeasurable.maxIntrinsicWidth(Constraints.Infinity)
+        val actionsBudget = (maxWidth - gap - minTextWidth).coerceAtLeast(0)
+        if (actionsSingleLineWidth <= actionsBudget) {
+            val actionsPlaceable = actionsMeasurable.measure(Constraints(maxWidth = actionsBudget))
+            val textWidth = (maxWidth - gap - actionsPlaceable.width).coerceAtLeast(0)
+            val textPlaceable = textMeasurable.measure(Constraints(minWidth = textWidth, maxWidth = textWidth))
+            val height = maxOf(textPlaceable.height, actionsPlaceable.height)
+            layout(maxWidth, height) {
+                textPlaceable.placeRelative(0, (height - textPlaceable.height) / 2)
+                actionsPlaceable.placeRelative(maxWidth - actionsPlaceable.width, (height - actionsPlaceable.height) / 2)
+            }
+        } else {
+            val textPlaceable = textMeasurable.measure(Constraints(minWidth = maxWidth, maxWidth = maxWidth))
+            val actionsPlaceable = actionsMeasurable.measure(Constraints(minWidth = maxWidth, maxWidth = maxWidth))
+            val height = textPlaceable.height + actionsPlaceable.height
+            layout(maxWidth, height) {
+                textPlaceable.placeRelative(0, 0)
+                actionsPlaceable.placeRelative(0, textPlaceable.height)
+            }
         }
     }
 }

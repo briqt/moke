@@ -14,33 +14,71 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
+import com.briqt.moke.data.HostSummary
+import com.briqt.moke.data.ListState
+import com.briqt.moke.data.SessionPersistence
 import com.briqt.moke.terminal.BackgroundKeepalive
 
-/** The only showing there is: one note at a time holds it, and gives it back if it was never seen. Main thread. */
-private class Showing(context: Context) : RememberObserver {
-    val held = holder == null && !BackgroundKeepalive.wasRestraintExplained(context)
-    init { if (held) holder = this }
+/** A note that is made once per installation, counted when it is seen. One at a time holds it, and gives it back if it was never seen. Main thread. */
+internal class OneTimeSlot(
+    private val wasSeen: (Context) -> Boolean,
+    private val markSeen: (Context) -> Unit,
+) {
+    private var holder: Showing? = null
 
-    override fun onRemembered() = Unit
-    override fun onForgotten() { if (holder === this) holder = null }
-    override fun onAbandoned() = onForgotten()
+    inner class Showing(private val context: Context) : RememberObserver {
+        val held = holder == null && !wasSeen(context)
+        init { if (held) holder = this }
 
-    private companion object { var holder: Showing? = null }
+        fun seen() {
+            if (held) markSeen(context)
+        }
+
+        override fun onRemembered() = Unit
+        override fun onForgotten() { if (holder === this) holder = null }
+        override fun onAbandoned() = onForgotten()
+    }
 }
 
-/** Why the system may have ended a session in the background. Said once per installation, counted when it is seen. */
+/** Why the system may have ended a session in the background. */
+internal val RestraintSlot = OneTimeSlot(
+    wasSeen = BackgroundKeepalive::wasRestraintExplained,
+    markSeen = BackgroundKeepalive::recordRestraintExplained,
+)
+
+/** That tmux would have kept the programs of a session running. */
+internal val TmuxHintSlot = OneTimeSlot(
+    wasSeen = BackgroundKeepalive::wasTmuxHintExplained,
+    markSeen = BackgroundKeepalive::recordTmuxHintExplained,
+)
+
 @Composable
-internal fun RestraintNote() {
+internal fun rememberOneTimeShowing(slot: OneTimeSlot, key: Any = Unit): OneTimeSlot.Showing {
     val context = LocalContext.current.applicationContext
-    val showing = remember { Showing(context) }
+    return remember(slot, key) { slot.Showing(context) }
+}
+
+@Composable
+internal fun OneTimeNoteText(textRes: Int, showing: OneTimeSlot.Showing) {
     if (showing.held) Text(
-        stringResource(R.string.session_restrained),
+        stringResource(textRes),
         modifier = Modifier
             .onGloballyPositioned {
-                if (!it.boundsInWindow().isEmpty) BackgroundKeepalive.recordRestraintExplained(context)
+                if (!it.boundsInWindow().isEmpty) showing.seen()
             }
             .padding(top = 4.dp, end = 8.dp),
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
+
+internal fun hostEligibleForTmuxHint(hostsState: ListState<HostSummary>, hostId: String): Boolean {
+    val host = (hostsState as? ListState.Ready)?.items?.firstOrNull { it.id == hostId } ?: return false
+    return !host.isTelnet && host.persistence == SessionPersistence.NONE
+}
+
+internal fun shouldOfferTmuxHint(
+    notice: TerminalEndNotice,
+    endedInBackground: Boolean,
+    hostEligible: Boolean,
+): Boolean = notice == TerminalEndNotice.DISCONNECTED && endedInBackground && hostEligible

@@ -166,6 +166,7 @@
     <string name="session_ended">Sesja zakończona</string>
     <string name="session_disconnected">Utracono połączenie</string>
     <string name="session_restrained">System mógł ograniczyć dostęp do sieci w tle. Zezwól na działanie w tle, aby ograniczyć rozłączenia.</string>
+    <string name="session_tmux_hint">Dla tego hosta nie włączono tmux. Po włączeniu programy działają dalej mimo rozłączenia.</string>
     <string name="reconnect">Połącz ponownie</string>
     <string name="offline">offline</string>
     <string name="font_size">Rozmiar czcionki</string>

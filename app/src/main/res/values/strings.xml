@@ -175,6 +175,7 @@
     <string name="session_ended">Session ended</string>
     <string name="session_disconnected">Connection lost</string>
     <string name="session_restrained">The system may have restricted network access in the background. Allow background use to reduce disconnections.</string>
+    <string name="session_tmux_hint">tmux is not enabled for this host. When enabled, programs stay running if the connection drops.</string>
     <string name="reconnect">Reconnect</string>
     <string name="offline">offline</string>
     <string name="font_size">Font size</string>

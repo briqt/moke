@@ -154,6 +154,7 @@
     <string name="session_ended">Oturum sona erdi</string>
     <string name="session_disconnected">Bağlantı kesildi</string>
     <string name="session_restrained">Sistem arka planda ağ erişimini kısıtlamış olabilir. Kopmaları azaltmak için arka plan kullanımına izin verin.</string>
+    <string name="session_tmux_hint">Bu sunucu için tmux etkin değil. Etkinleştirildiğinde bağlantı kesilse bile programlar çalışmaya devam eder.</string>
     <string name="reconnect">Tekrar bağlan</string>
     <string name="offline">çevrimdışı</string>
     <string name="font_size">Yazı tipi boyutu</string>
