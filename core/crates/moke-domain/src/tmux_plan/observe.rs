@@ -55,20 +55,24 @@ fn owner(
     if !nonce(token) {
         return None;
     }
-    let mut probe = core(system) + "\ncase \"$moke_platform\" in\n";
+    // It ends its own shell, which has the functions of the core already.
+    let mut result = "moke_owner() {\ncase \"$moke_platform\" in\n".to_owned();
     for (of, name, script) in [
-        (TmuxSystem::Darwin, "Darwin", include_str!("scripts/darwin_probe.sh")),
+        (
+            TmuxSystem::Darwin,
+            "Darwin",
+            include_str!("scripts/darwin_probe.sh"),
+        ),
         (TmuxSystem::Linux, "Linux", include_str!("scripts/probe.sh")),
     ] {
         if system.is_none_or(|s| s == of) {
-            probe += &format!("{name})\n{script}\n;;\n");
+            result += &format!("{name})\n{script}\n;;\n");
         }
     }
-    probe += "*) printf 'UNKNOWN\\n';;\nesac";
+    result += "*) printf 'UNKNOWN\\n';;\nesac\n}\n";
     let otherwise = if required { failure } else { "moke_witness=''" };
-    let mut result = format!(
-        "moke_witness=$({}); case \"$moke_witness\" in WITNESS\\|*) :;; *) {otherwise};; esac\n",
-        shell(&probe, &[token])
+    result += &format!(
+        "moke_witness=$(moke_owner {token}); case \"$moke_witness\" in WITNESS\\|*) :;; *) {otherwise};; esac\n"
     );
     if observation {
         result.push_str(&format!("if [ -n \"$moke_witness\" ]; then printf '__MOKE_TMUX_V1__|OWNER|%s|%s\\n' {} \"${{moke_witness#WITNESS|}}\"; fi\n",quote(token)));
