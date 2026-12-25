@@ -203,6 +203,7 @@ class TmuxIdleTest {
         }
         private fun SemanticsNode.says(text: String) = config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true
         fun shows(text: String) = all().any { it.says(text) }
+        fun offers(what: String) = all().any { what in it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
         suspend fun tap(text: String) {
             fun target() = all().lastOrNull { node ->
                 SemanticsActions.OnClick in node.config && nodes(node).any {
@@ -295,6 +296,21 @@ class TmuxIdleTest {
             // The end of the connection is no look, and is there without one.
             app.sessions.tmux.fact(TmuxInput.Eof(ts.scopeKey.core()))
             until { shows(app.localized(R.string.tmux_left)) }
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun aHostWithoutTmuxHasAButtonForItOnlyWhileInThere(): Unit = runBlocking {
+        onPage {
+            val button = app.localized(R.string.tmux_open)
+            assertTrue(offers(button))
+            says = shell
+            look()
+            until { !offers(button) }
+            assertTrue(offers(app.localized(R.string.files_open)))
+            says = { attachedFrame(it) }
+            look()
+            until { offers(button) }
         }
     }
 

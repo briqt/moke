@@ -1,6 +1,7 @@
 package com.briqt.moke.ui
 
 import com.briqt.moke.R
+import com.briqt.moke.data.SessionPersistence
 import com.briqt.moke.terminal.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -41,6 +42,18 @@ class TmuxPresentationTest {
         assertTrue(isCurrentTmuxRow(state, b))
         assertEquals(b.ref(server), currentTmuxSelection(state)?.session)
         assertEquals(client, currentTmuxSelection(state)?.expectedClient)
+    }
+
+    @Test fun `tmux is offered only where it is used`() {
+        val shell = TmuxPresence.Shell(owner)
+        for ((persistence, state, used) in listOf(
+            Triple(SessionPersistence.TMUX, TmuxUiState(), true),
+            Triple(SessionPersistence.TMUX, ready().copy(presence = shell), true),
+            Triple(SessionPersistence.NONE, TmuxUiState(), false),
+            // Somebody else's sessions there are known, but this one is in none of them.
+            Triple(SessionPersistence.NONE, ready().copy(presence = shell), false),
+            Triple(SessionPersistence.NONE, ready(), true),
+        )) assertEquals("$persistence $state", used, usesTmux(persistence, state))
     }
 
     @Test fun `same name or dollar zero never proves current across scope or server`() {

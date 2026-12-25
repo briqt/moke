@@ -250,7 +250,7 @@ fun TerminalScreen(
     val tmuxShown = ts.tmuxShown.collectAsState()
     val observeCurrent = observesCurrentTmux(ts.usesMosh, ts.host.persistence == SessionPersistence.TMUX, ts.tmuxIntent)
     val endNotice = remember(ts) { derivedStateOf { terminalEndNotice(tmuxShown.value, alive, connectFailed, disconnected) } }.value
-    val tmuxCount by remember(ts) { derivedStateOf { tmuxShown.value.sessions.size } }
+    val tmuxCount by remember(ts) { derivedStateOf { tmuxShown.value.takeIf { usesTmux(ts.host.persistence, it) }?.sessions?.size } }
     val tmuxRoute = if (ts.jumpHost != null) {
         stringResource(R.string.tmux_via_jump, ts.jumpHost.displayName)
     } else {
@@ -1306,7 +1306,8 @@ private fun TerminalTopBar(
     alive: Boolean,
     fontSizeSp: Float,
     extraKeysVisible: Boolean,
-    tmuxCount: Int,
+    /** The number of sessions that are known, or null where tmux is not used. */
+    tmuxCount: Int?,
     forwardCount: Int,
     ground: Color,
     panes: Boolean,
@@ -1351,7 +1352,7 @@ private fun TerminalTopBar(
         BarTool(MokeIcons.FolderFill, stringResource(R.string.files_open)) { onOpenPanel(SidePanel.FILES) }
         // Keep discovery/retry and the known list count stable. Read feedback belongs to the
         // sheet, and the count is never proof of this terminal's current attachment.
-        BarTool(MokeIcons.DashboardFill, stringResource(R.string.tmux_open), tmuxCount) { onOpenPanel(SidePanel.TMUX) }
+        if (tmuxCount != null) BarTool(MokeIcons.DashboardFill, stringResource(R.string.tmux_open), tmuxCount) { onOpenPanel(SidePanel.TMUX) }
         if (panes) BarTool(MokeIcons.SwapHoriz, stringResource(R.string.menu_port_forward), forwardCount) { onOpenPanel(SidePanel.FORWARDS) }
     }
     Surface(color = ground, contentColor = MaterialTheme.colorScheme.onSurface) {
