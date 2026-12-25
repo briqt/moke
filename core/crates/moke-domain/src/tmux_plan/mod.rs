@@ -8,17 +8,43 @@ mod observe;
 mod scroll;
 
 use crate::tmux_wire::{name, session_id, term, text};
-use crate::{TmuxSessionRef, TmuxWireServer, tmux_strong_server};
+use crate::{TmuxSessionRef, TmuxSystem, TmuxWireServer, tmux_strong_server};
 pub use observe::{capability, guard_peer, launch, observe, shell_cwd};
 pub use scroll::scroll_setup;
 
 const CORE: &str = concat!(
+    include_str!("scripts/common.sh"),
     include_str!("scripts/linux.sh"),
     "moke_platform=$(uname -s 2>/dev/null) || moke_platform=\n",
     "case \"$moke_platform\" in\n    Linux) :;;\n    Darwin)\n",
     include_str!("scripts/darwin.sh"),
     ";;\n*) moke_boot() { return 1; };;\nesac\n",
 );
+
+/// The core with nothing for other systems than the one that the connection
+/// was found on. Anywhere else it proves nothing.
+fn core(system: Option<TmuxSystem>) -> String {
+    let (name, own) = match system {
+        None => return CORE.into(),
+        Some(TmuxSystem::Linux) => ("Linux", include_str!("scripts/linux.sh")),
+        Some(TmuxSystem::Darwin) => ("Darwin", include_str!("scripts/darwin.sh")),
+    };
+    let common = include_str!("scripts/common.sh");
+    format!(
+        r#"{common}{own}moke_platform=$(uname -s 2>/dev/null) || moke_platform=
+[ "$moke_platform" = {name} ] || {{ moke_platform=changed; moke_boot() {{ return 1; }}; }}
+"#
+    )
+}
+
+/// Without what only a reader of the source needs: comments, indentation and
+/// blank lines. No script given to it has a quote that goes on over any.
+fn lean(script: &str) -> String {
+    let lines = script.lines().map(str::trim_start);
+    let needed = lines.filter(|l| !(l.is_empty() || l.starts_with('#') || l.starts_with("//")));
+    needed.flat_map(|line| [line, "\n"]).collect()
+}
+
 const STALE: &str = "display-message -p '__MOKE_TMUX_V1__|STALE'";
 
 // Expand only the static template, never substituted text. The shell and tmux

@@ -36,6 +36,21 @@ fn capability_matches_golden_cases() {
 }
 
 #[test]
+fn the_probe_names_the_system() {
+    use TmuxCapability::*;
+    for (said, expected) in [
+        ("SUPPORTED|Linux", (Supported, Some(TmuxSystem::Linux))),
+        ("SUPPORTED|Darwin", (Supported, Some(TmuxSystem::Darwin))),
+        ("SUPPORTED", (Supported, None)),
+        ("SUPPORTED|Other", (Failure, None)),
+        ("UNSUPPORTED|Linux", (Failure, None)),
+    ] {
+        let output = format!("__MOKE_TMUX_V1__|CAPABILITY|{said}\n");
+        assert_eq!(tmux_probed(&output), expected, "{said}");
+    }
+}
+
+#[test]
 fn length_bound_counts_utf16_units() {
     let record = "__MOKE_TMUX_V1__|CAPABILITY|SUPPORTED\n";
     let pad = format!(

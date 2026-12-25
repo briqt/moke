@@ -373,13 +373,15 @@ pub struct TmuxBatch {
 }
 
 impl TmuxReadPlan {
-    pub fn command(&self) -> Option<String> {
+    /// For the `system` that the connection was found on, or for any.
+    pub fn command(&self, system: Option<TmuxSystem>) -> Option<String> {
         tmux_plan::observe(
             &self.request_id,
             self.ready.nonce.as_deref(),
             self.ready.require_owner,
             self.socket.as_deref(),
             self.previous.as_ref(),
+            system,
         )
     }
 }

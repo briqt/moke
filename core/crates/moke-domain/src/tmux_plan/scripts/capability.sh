@@ -1,6 +1,6 @@
 case "$moke_platform" in
     Darwin) moke_cap=$(moke_darwin_capability)
-        case "$moke_cap" in SUPPORTED|UNSUPPORTED|FAILURE) :;; *) moke_cap=FAILURE;; esac
+        case "$moke_cap" in SUPPORTED) moke_cap='SUPPORTED|Darwin';; UNSUPPORTED|FAILURE) :;; *) moke_cap=FAILURE;; esac
         printf '__MOKE_TMUX_V1__|CAPABILITY|%s\n' "$moke_cap"; exit 0;;
     Linux) :;;
     *) printf '__MOKE_TMUX_V1__|CAPABILITY|UNSUPPORTED\n'; exit 0;;
@@ -27,4 +27,4 @@ moke_hex=$(stat -c '%t:%T' -- /dev/null 2>/dev/null)
 case "$moke_hex" in ''|*[!0-9a-fA-F:]*|:|:*|*:) printf '__MOKE_TMUX_V1__|CAPABILITY|UNSUPPORTED\n'; exit 0;; esac
 [ -x /bin/bash ] && BASH_ENV=/dev/null /bin/bash --noprofile --norc -c \
     'exec -a moke-capability /bin/bash --noprofile --norc -c '\''[ "$0" = moke-capability ]'\''' || { printf '__MOKE_TMUX_V1__|CAPABILITY|UNSUPPORTED\n'; exit 0; }
-printf '__MOKE_TMUX_V1__|CAPABILITY|SUPPORTED\n'
+printf '__MOKE_TMUX_V1__|CAPABILITY|SUPPORTED|Linux\n'

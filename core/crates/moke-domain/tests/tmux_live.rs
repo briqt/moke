@@ -37,6 +37,7 @@ fn sh(command: &str) -> String {
 struct Place {
     dir: String,
     socket: String,
+    system: Option<TmuxSystem>,
     reads: std::cell::Cell<u32>,
 }
 
@@ -45,11 +46,16 @@ impl Place {
         let made = sh("command -v tmux >/dev/null 2>&1 || exit 0
             cd -P \"$(mktemp -d /tmp/moke-live-XXXXXX)\" && mkdir 'a|b%7C é' && printf '%s %s' \"$PWD\" \"$(id -u)\"");
         let (dir, uid) = made.split_once(' ')?;
-        Some(Self {
+        let mut place = Self {
             dir: dir.into(),
             socket: format!("{dir}/tmux-{uid}/default"),
+            system: None,
             reads: Default::default(),
-        })
+        };
+        let (found, system) = tmux_probed(&place.run(&capability()));
+        assert_eq!(found, TmuxCapability::Supported);
+        place.system = Some(system.unwrap());
+        Some(place)
     }
     fn environment(&self) -> String {
         let dir = &self.dir;
@@ -70,9 +76,21 @@ impl Place {
         ))
     }
     fn read(&self, token: Option<&str>, prior: Option<&TmuxWireServer>) -> TmuxWireObservation {
-        let id = format!("r{}", self.reads.replace(self.reads.get() + 1));
+        // The scripts of this system alone, and now and then those of all.
+        let number = self.reads.replace(self.reads.get() + 1);
+        let system = self.system.filter(|_| number % 4 != 3);
+        self.read_on(system, token, prior, number)
+    }
+    fn read_on(
+        &self,
+        system: Option<TmuxSystem>,
+        token: Option<&str>,
+        prior: Option<&TmuxWireServer>,
+        number: u32,
+    ) -> TmuxWireObservation {
+        let id = format!("r{number}");
         let path = Some(self.socket.as_str());
-        let read = observe(&id, token, token.is_some(), path, prior).unwrap();
+        let read = observe(&id, token, token.is_some(), path, prior, system).unwrap();
         let out = self.run(&read);
         // No more than this is taken from a connection.
         assert!(out.len() <= 262_144, "{} bytes", out.len());
@@ -230,6 +248,14 @@ fn every_command_does_its_work_and_no_other_starts_a_server() {
     assert!(o.clients.iter().all(|c| c.pane.is_none()));
     place.tmux(&format!("select-pane -t '{id}' -T short"));
 
+    // The scripts of another system find nothing here.
+    let wrong = match place.system.unwrap() {
+        TmuxSystem::Linux => TmuxSystem::Darwin,
+        TmuxSystem::Darwin => TmuxSystem::Linux,
+    };
+    let nothing = place.read_on(Some(wrong), Some(TOKENS[0]), Some(&target.server), 0);
+    assert_eq!(nothing.kind, TmuxWireKind::Unknown);
+
     // Changes reach the session that was looked at, and no other.
     let guarded =
         |command: Option<String>| guard_peer(Some(TOKENS[0]), true, Some(&peer), &command.unwrap());
@@ -293,7 +319,7 @@ fn every_command_does_its_work_and_no_other_starts_a_server() {
     assert!(shows("#{alternate_on}", "1\n"));
     wheel(64);
     if bound {
-        let key = |_| place.run("od -An -c ../keys") == " 033   [   A\n";
+        let key = |_| place.run("tr '\\033' E < ../keys") == "E[A";
         assert!((0..100).any(key));
     } else {
         assert!(shows("#{pane_in_mode}", "1\n"));

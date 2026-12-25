@@ -367,7 +367,7 @@ mod tests {
             let args = ["display-message", "-p", "-t", pane, "#{pane_tty}"];
             servers.tmux("outer", &args).trim_end().to_string()
         };
-        let read = observe("r1", None, false, Some(&servers.socket("inner")), None);
+        let read = observe("r1", None, false, Some(&servers.socket("inner")), None, None);
         let read = servers.run(read.unwrap());
         let seen = tmux_parse_observation(&read, "r1").expect(&read);
         let client = |pane: &str| {

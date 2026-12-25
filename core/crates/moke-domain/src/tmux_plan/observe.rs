@@ -1,9 +1,9 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::{CORE, negotiate, quote, render, server_row, shell, socket};
+use super::{CORE, core, lean, negotiate, quote, render, server_row, shell, socket};
 use crate::tmux_wire::{boot, nonce, request};
-use crate::{TmuxWireServer, tmux_strong_server};
+use crate::{TmuxSystem, TmuxWireServer, tmux_strong_server};
 
 pub fn capability() -> String {
     shell(
@@ -34,7 +34,12 @@ pub fn launch(token: &str, command: Option<&str>) -> Option<String> {
     ))
 }
 
-fn owner(token: Option<&str>, required: bool, observation: bool) -> Option<String> {
+fn owner(
+    token: Option<&str>,
+    required: bool,
+    observation: bool,
+    system: Option<TmuxSystem>,
+) -> Option<String> {
     let failure = if observation {
         r#"case "$moke_witness" in PENDING) moke_finish PENDING;; *) moke_finish UNKNOWN;; esac"#
     } else {
@@ -50,11 +55,16 @@ fn owner(token: Option<&str>, required: bool, observation: bool) -> Option<Strin
     if !nonce(token) {
         return None;
     }
-    let darwin = include_str!("scripts/darwin_probe.sh");
-    let linux = include_str!("scripts/probe.sh");
-    let probe = format!(
-        "{CORE}\ncase \"$moke_platform\" in\nDarwin)\n{darwin};;\nLinux)\n{linux}\n;;\n*) printf 'UNKNOWN\\n';;\nesac"
-    );
+    let mut probe = core(system) + "\ncase \"$moke_platform\" in\n";
+    for (of, name, script) in [
+        (TmuxSystem::Darwin, "Darwin", include_str!("scripts/darwin_probe.sh")),
+        (TmuxSystem::Linux, "Linux", include_str!("scripts/probe.sh")),
+    ] {
+        if system.is_none_or(|s| s == of) {
+            probe += &format!("{name})\n{script}\n;;\n");
+        }
+    }
+    probe += "*) printf 'UNKNOWN\\n';;\nesac";
     let otherwise = if required { failure } else { "moke_witness=''" };
     let mut result = format!(
         "moke_witness=$({}); case \"$moke_witness\" in WITNESS\\|*) :;; *) {otherwise};; esac\n",
@@ -76,7 +86,7 @@ pub fn guard_peer(
     let Some(peer) = peer.filter(|p| boot(p)) else {
         return Some(shell(&format!("{CORE}\nmoke_result UNKNOWN"), &[]));
     };
-    let proof = owner(token, required, false)?;
+    let proof = owner(token, required, false, None)?;
     Some(shell(
         &format!(
             r#"{CORE}
@@ -91,7 +101,7 @@ moke_restore_locale
 }
 
 // A vanished socket alone is insufficient evidence that the old server died.
-fn previous(s: &TmuxWireServer) -> String {
+fn previous(s: &TmuxWireServer, system: Option<TmuxSystem>) -> String {
     let linux = render(
         include_str!("scripts/prior.sh.in"),
         &[
@@ -101,6 +111,9 @@ fn previous(s: &TmuxWireServer) -> String {
             ("pid", &s.pid.to_string()),
         ],
     );
+    if system == Some(TmuxSystem::Linux) {
+        return linux + "\n";
+    }
     let darwin = if s.started_ticks >= 0 {
         "moke_prior_gone() { return 2; }".to_owned()
     } else {
@@ -165,6 +178,7 @@ pub fn observe(
     required: bool,
     path: Option<&str>,
     prior: Option<&TmuxWireServer>,
+    system: Option<TmuxSystem>,
 ) -> Option<String> {
     if !request(request_id) {
         return None;
@@ -174,7 +188,7 @@ pub fn observe(
             return None;
         }
         (
-            previous(s),
+            previous(s, system),
             r#"case "$?" in 0) [ "$moke_server_row" = "$moke_prior_row" ] || { moke_prior_gone || moke_finish UNKNOWN; };; 2) moke_prior_gone || moke_finish UNKNOWN; moke_finish NO_SERVER;; 3) moke_finish UNKNOWN;; 4) moke_finish OUTDATED;; *) moke_finish ERROR;; esac"#,
         )
     } else {
@@ -189,7 +203,7 @@ pub fn observe(
         include_str!("scripts/observe.sh.in"),
         &[
             ("request", request_id),
-            ("owner", &owner(token, required, true)?),
+            ("owner", &owner(token, required, true, system)?),
             ("prior", &prior_guard),
             ("socket", &selected),
             ("outcome", outcome),
@@ -198,11 +212,10 @@ pub fn observe(
             ("tab", "\t"),
         ],
     );
+    let core = core(system);
+    let term = negotiate(None, true);
     Some(shell(
-        &format!(
-            "{CORE}\n{body}\n{}\nmoke_finish READY",
-            negotiate(None, true)
-        ),
+        &lean(&format!("{core}\n{body}\n{term}\nmoke_finish READY")),
         &[],
     ))
 }

@@ -764,6 +764,7 @@ async fn serve(
             lender,
             openings: Arc::new(tokio::sync::Semaphore::new(borrow::OPENINGS)),
             scope: seed.scope(),
+            system: live.system,
         }
     });
     d.extension = live.extension.take();

@@ -27,6 +27,7 @@ pub fn tmux_plan_observe(
         require_owner,
         socket_path.as_deref(),
         previous_server.as_ref(),
+        None,
     )
 }
 

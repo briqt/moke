@@ -113,7 +113,7 @@ class TmuxDarwinShellTest {
         fun production(command: String, socketBase: File? = null): Pair<Int, String> =
             execute(adapt(command), socketBase = socketBase)
 
-        val core = "moke_uint() { case \"\$1\" in ''|*[!0-9]*) return 1;; esac; }\n" +
+        val core = tmuxResource("common.sh") +
             "moke_restore_locale() { :; }\n" + tmuxResource("darwin.sh")
                 .replace("/usr/bin/stat", stat.path).replace("/usr/bin/osascript", native.path)
 

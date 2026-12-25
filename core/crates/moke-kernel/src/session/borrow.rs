@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
-use moke_domain::{TmuxScope, tmux_machine::TmuxReadPlan};
+use moke_domain::{TmuxScope, TmuxSystem, tmux_machine::TmuxReadPlan};
 use tokio::sync::Semaphore;
 
 /// Observations of one terminal that may wait for their channel to open. An
@@ -16,6 +16,8 @@ pub(super) struct Access {
     pub(super) lender: Lender,
     pub(super) openings: Arc<Semaphore>,
     pub(super) scope: TmuxScope,
+    /// What the probe of this very connection found.
+    pub(super) system: Option<TmuxSystem>,
 }
 impl Session {
     pub(crate) async fn observe(
@@ -24,25 +26,26 @@ impl Session {
         plan: TmuxReadPlan,
     ) -> Result<String, Unreached> {
         let failed = Unreached::Failed;
-        let script = plan.command().ok_or(failed)?;
-        let (lender, openings) = self
+        let ready = plan.ready.clone();
+        let (lender, openings, system) = self
             .turn(move |d| {
                 let access = d.access.as_ref()?;
                 (d.stage == Stage::Ready
                     && access.scope == scope
-                    && d.ready.as_ref() == Some(&plan.ready))
+                    && d.ready.as_ref() == Some(&ready))
                 .then(|| {
                     let lender = match &access.lender {
                         Lender::Route(route) => Lender::Route(route.clone()),
                         Lender::Pool(pool) => Lender::Pool(pool.clone()),
                     };
-                    (lender, access.openings.clone())
+                    (lender, access.openings.clone(), access.system)
                 })
             })
             .await
             .ok()
             .flatten()
             .ok_or(failed)?;
+        let script = plan.command(system).ok_or(failed)?;
         let route = match lender {
             Lender::Route(route) => route,
             Lender::Pool(pool) => {

@@ -40,6 +40,7 @@ impl Local {
                         origin: Origin::Rendered,
                         login: Login::default(),
                         tmux: None,
+                        system: None,
                         lend: None,
                         dial: None,
                         server: None,

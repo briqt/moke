@@ -3,7 +3,7 @@
 
 //! The secure shell link: one interactive channel on an owned connection.
 use super::*;
-use moke_domain::{TmuxCapability, tmux_capability, tmux_machine::TmuxReady, tmux_plan};
+use moke_domain::{TmuxCapability, tmux_machine::TmuxReady, tmux_plan, tmux_probed};
 use moke_ssh::{
     ChannelRead, ConnectOptions, ExecChannel, ExecOutcome, ShellChannel, SshConnect, Target,
     hooks::Expecting, runtime::SshExecutor,
@@ -178,6 +178,7 @@ async fn connect_shell(
     let original = override_command.cloned().or(startup);
     let mut nonce = None;
     let mut capability = None;
+    let mut system = None;
     let window = || pty(*size.borrow());
     let observer = options
         .observer
@@ -185,11 +186,11 @@ async fn connect_shell(
         .filter(|_| options.observe_default || override_command.is_some());
     let channel = if let Some(token) = observer {
         let choose = |answer: Option<String>| {
-            let result = answer
+            let (result, found) = answer
                 .as_deref()
-                .map(tmux_capability)
-                .unwrap_or(TmuxCapability::Failure);
+                .map_or((TmuxCapability::Failure, None), tmux_probed);
             capability = Some(result);
+            system = found;
             let wrapper = (result == TmuxCapability::Supported)
                 .then(|| tmux_plan::launch(token, original.as_deref()))
                 .flatten();
@@ -218,6 +219,7 @@ async fn connect_shell(
             capability,
             require_owner: false,
         }),
+        system,
         server: Some(route.host_keys()),
         lend: Some(Lender::Route(route)),
         dial: None,

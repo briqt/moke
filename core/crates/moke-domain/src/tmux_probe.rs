@@ -15,15 +15,29 @@ pub enum TmuxCapability {
     Failure,
 }
 
+/// The systems the scripts know their way around.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TmuxSystem {
+    Linux,
+    Darwin,
+}
+
+pub fn tmux_capability(output: &str) -> TmuxCapability {
+    tmux_probed(output).0
+}
+
+/// What the probe found, and on which system if it said so.
+///
 /// Exactly one complete capability record must be present. Truncated, conflicting or
 /// control-character output is a failure, never "unsupported".
-pub fn tmux_capability(output: &str) -> TmuxCapability {
+pub fn tmux_probed(output: &str) -> (TmuxCapability, Option<TmuxSystem>) {
+    use TmuxCapability::*;
     if output.encode_utf16().count() > TMUX_PROBE_OUTPUT_LIMIT {
-        return TmuxCapability::Failure;
+        return (Failure, None);
     }
     let normalized = output.replace("\r\n", "\n");
     if normalized.chars().any(|c| c.is_control() && c != '\n') {
-        return TmuxCapability::Failure;
+        return (Failure, None);
     }
     let lines: Vec<&str> = normalized.split('\n').collect();
     // The final element is not a complete line.
@@ -34,14 +48,16 @@ pub fn tmux_capability(output: &str) -> TmuxCapability {
         .iter()
         .filter(|line| line.starts_with(RECORD_PREFIX));
     let (Some(record), None) = (records.next(), records.next()) else {
-        return TmuxCapability::Failure;
+        return (Failure, None);
     };
     if last.starts_with(RECORD_PREFIX) {
-        return TmuxCapability::Failure;
+        return (Failure, None);
     }
     match *record {
-        "__MOKE_TMUX_V1__|CAPABILITY|SUPPORTED" => TmuxCapability::Supported,
-        "__MOKE_TMUX_V1__|CAPABILITY|UNSUPPORTED" => TmuxCapability::Unsupported,
-        _ => TmuxCapability::Failure,
+        "__MOKE_TMUX_V1__|CAPABILITY|SUPPORTED" => (Supported, None),
+        "__MOKE_TMUX_V1__|CAPABILITY|SUPPORTED|Linux" => (Supported, Some(TmuxSystem::Linux)),
+        "__MOKE_TMUX_V1__|CAPABILITY|SUPPORTED|Darwin" => (Supported, Some(TmuxSystem::Darwin)),
+        "__MOKE_TMUX_V1__|CAPABILITY|UNSUPPORTED" => (Unsupported, None),
+        _ => (Failure, None),
     }
 }

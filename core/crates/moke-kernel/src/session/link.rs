@@ -6,7 +6,7 @@
 //! state stay inside the link implementation.
 use super::*;
 use crate::rules::Login;
-use moke_domain::tmux_machine::TmuxReady;
+use moke_domain::{TmuxSystem, tmux_machine::TmuxReady};
 use moke_ssh::HostKeys;
 use std::any::Any;
 
@@ -138,6 +138,8 @@ pub struct Live {
     pub login: Login,
     /// Multiplexer facts reported once the terminal is ready. `None` reports none.
     pub tmux: Option<TmuxReady>,
+    /// The system the server was found to run, if anything had to know.
+    pub system: Option<TmuxSystem>,
     /// Secure shell access that observation and forwarding may borrow.
     pub lend: Option<Lender>,
     /// The address actually dialed for the target when it differs from its

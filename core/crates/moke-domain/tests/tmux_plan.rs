@@ -1,7 +1,7 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use moke_domain::{TmuxSessionRef, TmuxWireClientId, TmuxWireServer, tmux_plan::*};
+use moke_domain::{TmuxSessionRef, TmuxSystem, TmuxWireClientId, TmuxWireServer, tmux_plan::*};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
@@ -45,11 +45,11 @@ fn command_bytes_match_reference() {
     record("shell", launch(NONCE, None));
     record("empty", launch(NONCE, Some("")));
     record("command", launch(NONCE, Some("printf '你好'\necho $1")));
-    record("observe", observe("r1", None, false, None, None));
-    record("pending", observe("r1", None, true, None, None));
+    record("observe", observe("r1", None, false, None, None, None));
+    record("pending", observe("r1", None, true, None, None, None));
     record(
         "optional",
-        observe("r1", Some(NONCE), false, Some(SOCKET), None),
+        observe("r1", Some(NONCE), false, Some(SOCKET), None, None),
     );
     record("create", create(NAME, None));
     record("pinned", create(NAME, Some(SOCKET)));
@@ -73,9 +73,18 @@ fn command_bytes_match_reference() {
             tty: tty.into(),
         };
         let mut case = |id: &str, value| record(&format!("{os}-{id}"), value);
+        let system = Some(match os {
+            "linux" => TmuxSystem::Linux,
+            _ => TmuxSystem::Darwin,
+        });
+        case("alone", observe("r1", None, false, None, None, system));
+        case(
+            "read",
+            observe("r2", Some(NONCE), true, None, Some(&t.server), system),
+        );
         case(
             "prior",
-            observe("r2", Some(NONCE), true, None, Some(&t.server)),
+            observe("r2", Some(NONCE), true, None, Some(&t.server), None),
         );
         case("rename", rename(&t, NAME));
         case("detach", detach(&t));
@@ -111,7 +120,7 @@ fn only_creation_gives_a_command_that_can_start_a_server() {
     let plans = [
         capability(),
         launch(NONCE, None).unwrap(),
-        observe("r1", Some(NONCE), true, None, Some(&t.server)).unwrap(),
+        observe("r1", Some(NONCE), true, None, Some(&t.server), None).unwrap(),
         rename(&t, NAME).unwrap(),
         detach(&t).unwrap(),
         kill(&t).unwrap(),
@@ -168,9 +177,9 @@ fn reject_invalid_inputs_before_execution() {
         assert!(rename(&t, name).is_none());
         assert!(restore(name, None, None, false).is_none());
     }
-    assert!(observe("r\n1", None, false, None, None).is_none());
-    assert!(observe("r1", Some("bad"), false, None, None).is_none());
-    assert!(observe("r1", None, false, Some("/other"), Some(&t.server)).is_none());
+    assert!(observe("r\n1", None, false, None, None, None).is_none());
+    assert!(observe("r1", Some("bad"), false, None, None, None).is_none());
+    assert!(observe("r1", None, false, Some("/other"), Some(&t.server), None).is_none());
     assert!(launch("bad", None).is_none());
     assert!(launch("x;bad", None).is_none());
     assert!(shell_cwd("bad").is_none());
@@ -179,7 +188,7 @@ fn reject_invalid_inputs_before_execution() {
             .is_some_and(|s| !s.contains("UNREACHABLE"))
     );
     for path in ["relative", "/bad\npath"] {
-        assert!(observe("r1", None, false, Some(path), None).is_none());
+        assert!(observe("r1", None, false, Some(path), None, None).is_none());
         assert!(create(NAME, Some(path)).is_none());
         assert!(restore(NAME, None, Some(path), false).is_none());
     }
@@ -210,7 +219,7 @@ fn reject_invalid_inputs_before_execution() {
         let mut bad = t.clone();
         weaken(&mut bad.server);
         assert!(
-            observe("r1", None, false, None, Some(&bad.server)).is_none(),
+            observe("r1", None, false, None, Some(&bad.server), None).is_none(),
             "{bad:?}"
         );
         assert!(open(&bad, false, None, false).is_none(), "{bad:?}");

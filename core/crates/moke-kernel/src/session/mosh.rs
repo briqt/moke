@@ -18,7 +18,7 @@ use crate::executor::Pools;
 use crate::platform::{DialApproval, Progress};
 use client::{ClientError, Launch, Launcher, Lifecycle, Reclaim};
 use guard::{Effect, Event, Guard};
-use moke_domain::{tmux_capability, tmux_machine::TmuxReady, tmux_plan};
+use moke_domain::{tmux_machine::TmuxReady, tmux_plan, tmux_probed};
 use moke_ssh::{ConnectOptions, ExecOutcome, IoKind, SshConnect, hooks::Expecting};
 pub use remote::MoshText;
 use slot::Slot;
@@ -587,13 +587,14 @@ impl Start {
         let mut command = original.clone();
         let mut nonce = None;
         let mut capability = None;
+        let mut system = None;
         if let Some(token) = &self.options.observer {
             let probe = ssh::command(&route, &tmux_plan::capability()).await;
-            let result = probe
+            let (result, found) = probe
                 .as_deref()
-                .map(tmux_capability)
-                .unwrap_or(TmuxCapability::Failure);
+                .map_or((TmuxCapability::Failure, None), tmux_probed);
             capability = Some(result);
+            system = found;
             if result == TmuxCapability::Supported
                 && let Some(wrapper) = tmux_plan::launch(token, original.as_deref())
             {
@@ -734,6 +735,7 @@ impl Start {
                 capability,
                 require_owner: true,
             }),
+            system,
             lend: Some(Lender::Pool(self.slot.clone())),
             dial: self.dial.lock().unwrap().clone(),
             server: self.server.get().cloned(),

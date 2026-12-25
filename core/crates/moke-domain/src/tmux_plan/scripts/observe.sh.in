@@ -4,6 +4,7 @@ case "$moke_platform" in
     Darwin) moke_cap=$(moke_darwin_capability)
         case "$moke_cap" in SUPPORTED) :;; UNSUPPORTED) moke_finish UNSUPPORTED;; *) moke_finish ERROR;; esac;;
     Linux) :;;
+    changed) moke_finish UNKNOWN;;
     *) moke_finish UNSUPPORTED;;
 esac
 moke_boot || moke_finish UNKNOWN

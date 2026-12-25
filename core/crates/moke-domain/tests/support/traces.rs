@@ -545,7 +545,7 @@ impl Replay {
                         assert_eq!(k, "observe");
                         self.count("read");
                         assert!(
-                            plan.command()
+                            plan.command(None)
                                 .unwrap()
                                 .contains(&format!("BEGIN|{}", plan.request_id))
                         );
