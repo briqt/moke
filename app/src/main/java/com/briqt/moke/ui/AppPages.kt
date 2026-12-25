@@ -43,17 +43,21 @@ internal class AppPages(
     /** The visit of a terminal whose keyboard was put away for something that covers it, and comes back after that. */
     var keyboardAway by mutableStateOf<Any?>(null)
 
-    /** Connects to a host, from the list or from its form once it is saved. Another page or tab ends it, as does putting the list away. */
-    val connector = HostConnector(scope, vm::preflight, { Triple(nav.visit, nav.workspace.tab, nav.workspace.list.over) }) { host ->
+    /** Connects to a host, from the list or from its form once it is saved. Another page or tab ends it, as does dismissing a list that lies over the page. */
+    val connector: HostConnector = HostConnector(scope, vm::preflight, { Triple(nav.visit, nav.workspace.tab, nav.workspace.list.over) }) { host ->
         val tab = nav.workspace.tab
-        nav.ask { if (nav.workspace.tab == tab) launchSessionRequest("host:${host.id}", nav.screen, context) { vm.openSession(host) } }
+        nav.ask { if (nav.workspace.tab == tab) launchSessionRequest("host:${host.id}", nav.screen, context, ::showHost) { vm.openSession(host) } }
     }
+
+    /** Beside the list this is not the user going elsewhere: a host that was tapped since is still to be connected to. */
+    private fun showHost(page: Screen) =
+        if (nav.room.panes && nav.workspace.list.docked) connector.keep { nav.go(page) } else nav.go(page)
 
     /**
      * Opens a session and shows it, unless the user went on meanwhile. Returns whether there is one. A draft in [source]
      * is asked for before, and again if there is one by the time the session is there.
      */
-    suspend fun requestSession(key: String, source: Screen, open: suspend () -> String?): Boolean {
+    suspend fun requestSession(key: String, source: Screen, show: (Screen) -> Unit = nav::go, open: suspend () -> String?): Boolean {
         if (key in pending || nav.screen !== source) return false
         val visit = nav.visit
         pending = pending + key
@@ -68,7 +72,7 @@ internal class AppPages(
             else nav.ask(kept = stay) {
                 val target = Screen.Terminal(id)
                 vm.tmuxSessionOpened(id, target.visit.takeIf { lifecycle.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) })
-                nav.go(target)
+                show(target)
             }
             currentCoroutineContext().ensureActive()
             true
@@ -77,7 +81,7 @@ internal class AppPages(
         }
     }
 
-    fun launchSessionRequest(key: String, source: Screen, context: Context, open: suspend () -> String?) {
+    fun launchSessionRequest(key: String, source: Screen, context: Context, show: (Screen) -> Unit = nav::go, open: suspend () -> String?) {
         if (key in pending || nav.screen !== source) return
         val visit = nav.visit
         fun failed() {
@@ -85,7 +89,7 @@ internal class AppPages(
         }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                if (!requestSession(key, source, open)) failed()
+                if (!requestSession(key, source, show, open)) failed()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

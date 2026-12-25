@@ -31,10 +31,12 @@ internal class HostConnector(
     var prompt by mutableStateOf<Pair<HostSummary, MokeViewModel.Preflight>?>(null)
         private set
     private var job: Job? = null
+    /** 正在检查的这台是在哪里点的。 */
+    private var from: Any? = null
 
     fun open(host: HostSummary, again: Boolean = false) {
         cancel()
-        val from = place()
+        from = place()
         job = scope.launch {
             val left = launch {
                 snapshotFlow(place).first { it != from }
@@ -47,6 +49,13 @@ internal class HostConnector(
                 else -> prompt = host to answer
             }
         }
+    }
+
+    /** [step] 换了页面，但不是用户离开：正在检查的这台照常继续。 */
+    fun keep(step: () -> Unit) {
+        val here = place() == from
+        step()
+        if (here) from = place()
     }
 
     /** 作废等待中的检查，收起提示。 */
