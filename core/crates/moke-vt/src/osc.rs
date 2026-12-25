@@ -175,6 +175,10 @@ impl Osc {
                     events.push(Signal::Program(status::progress(progress)));
                 }
             }
+            // The states and needs of the first version, which need no list.
+            Some(7501) if body == "?" => {
+                events.push(Signal::Host(Effect::Reply(b"\x1b]7501;?\x1b\\".to_vec())));
+            }
             Some(7501) => events.extend(status::report(body).map(Signal::Program)),
             Some(133) if body.split(';').next() == Some("A") => {
                 events.push(Signal::Program(status::ProgramSignal::Prompt));
