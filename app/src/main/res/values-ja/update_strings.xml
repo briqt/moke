@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="about_changelog">更新履歴</string>
+    <string name="update_download_install">ダウンロードしてインストール</string>
+    <string name="update_notes">すべてのリリースノートを見る</string>
+    <string name="update_browser">ブラウザでダウンロード</string>
+    <string name="update_downloading_title">%1$s をダウンロード中</string>
+    <string name="update_downloaded">%1$s / %2$s（%3$d%%）</string>
+    <string name="update_downloaded_unknown">%1$s ダウンロード済み</string>
+    <string name="update_background_note">閉じてもダウンロードは続きます。「このアプリについて」から戻れます。</string>
+    <string name="update_hide">閉じる</string>
+    <string name="update_verifying">パッケージを確認中…</string>
+    <string name="update_download_failed_title">%1$s をダウンロードできません</string>
+    <string name="update_install_failed_title">%1$s をインストールできません</string>
+    <string name="update_interrupts_transfers">更新をインストールするとアプリが再起動し、進行中の転送は中断されます。</string>
+    <string name="update_install">インストール</string>
+    <string name="update_permission_title">アプリのインストールを許可</string>
+    <string name="update_permission_text">システム設定で Moke Terminal にアプリのインストールを許可してから、戻って更新を続けてください。</string>
+    <string name="update_permission_restart">この権限を許可するとアプリが終了し、使用中のセッションと転送は切断されます。</string>
+    <string name="update_open_settings">設定を開く</string>
+    <string name="update_confirming">システムのダイアログでインストールを確認してください。</string>
+    <string name="update_no_package">このリリースはアプリ内からインストールできません。</string>
+    <string name="update_kept">ダウンロード済みの部分は保持され、再試行時はその続きから始まります。</string>
+    <string name="update_err_server">サーバーエラーです。</string>
+    <string name="update_err_verify">パッケージがこのアプリと一致しません。</string>
+    <string name="update_err_space">ストレージの空き容量が不足しています。</string>
+    <string name="update_err_missing">このリリースにはインストールできるパッケージがありません。</string>
+    <string name="update_err_install">更新をインストールできませんでした。</string>
+    <string name="update_other_installed_title">新しいアプリをインストールしました</string>
+    <string name="update_other_installed_text">新しいアプリを開き、画面の案内に従ってホスト、鍵、ネットワーク、設定を移行してください。</string>
+    <string name="update_open_other">新しいアプリを開く</string>
+    <plurals name="update_interrupts_sessions">
+        <item quantity="other">%1$d 件のセッションが接続中です。更新をインストールするとアプリが再起動し、これらのセッションは切断されます。</item>
+    </plurals>
+</resources>

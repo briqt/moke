@@ -72,6 +72,8 @@ import com.briqt.moke.diag.CrashUploader
 import com.briqt.moke.diag.ExitInfoCollector
 import com.briqt.moke.update.UpdateChecker
 import com.briqt.moke.update.UpdateInfo
+import com.briqt.moke.update.UpdateRelease
+import com.briqt.moke.update.WorkInUse
 import com.briqt.moke.update.UpdateStatus
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
@@ -332,12 +334,19 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun dismissHostKeyChange(request: HostKeyChangePrompt.Request) = HostKeyChangePrompt.dismiss(request.id)
+    internal val updates get() = getApplication<MokeApplication>().updates
+
+    internal fun workInUse(): WorkInUse = getApplication<MokeApplication>().workInUse()
+
+    internal fun openUpdate(release: UpdateRelease) = updates.openPanel(release)
+
     /** 检查更新是否包含预发布版（关于页开关）。 */
     val includePrerelease: StateFlow<Boolean> = settings.includePrerelease
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     fun setIncludePrerelease(enabled: Boolean) = viewModelScope.launch {
         settings.setIncludePrerelease(enabled)
+        if (!enabled) updates.cancel()
         checkUpdateSilently()   // 节流已被清零，这里立刻按新口径重查一次
     }
 
@@ -370,7 +379,10 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         if (now - last < 6 * 60 * 60 * 1000L) return@launchStartupTask
         val includeRc = settings.includePrerelease.first()
         when (val r = UpdateChecker.check(appVersion, getApplication(), includeRc)) {
-            is UpdateStatus.Available -> settings.recordUpdateCheck(now, r.latest, r.url)
+            is UpdateStatus.Available -> {
+                updates.offered(r.latest)
+                settings.recordUpdateCheck(now, r.latest, r.url)
+            }
             is UpdateStatus.UpToDate -> settings.recordUpdateCheck(now, "")
             else -> Unit   // 失败/超时：不记时间戳，下次启动再试；绝不打扰用户
         }

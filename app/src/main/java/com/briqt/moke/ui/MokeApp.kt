@@ -172,6 +172,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
         )
         AppSheets(app)
         AppDialogs(app)
+        AppUpdate(vm.updates, work = vm::workInUse)
     }
 }
 

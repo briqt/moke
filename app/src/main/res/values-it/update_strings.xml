@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="about_changelog">Registro delle modifiche</string>
+    <string name="update_download_install">Scarica e installa</string>
+    <string name="update_notes">Vedi le note di rilascio complete</string>
+    <string name="update_browser">Scarica nel browser</string>
+    <string name="update_downloading_title">Download di %1$s</string>
+    <string name="update_downloaded">%1$s di %2$s (%3$d%%)</string>
+    <string name="update_downloaded_unknown">%1$s scaricati</string>
+    <string name="update_background_note">Il download continua anche se nascondi il pannello. Puoi tornarci da Informazioni.</string>
+    <string name="update_hide">Nascondi</string>
+    <string name="update_verifying">Controllo del pacchetto…</string>
+    <string name="update_download_failed_title">Impossibile scaricare %1$s</string>
+    <string name="update_install_failed_title">Impossibile installare %1$s</string>
+    <string name="update_interrupts_transfers">L\'installazione riavvia l\'app e interrompe i trasferimenti in corso.</string>
+    <string name="update_install">Installa</string>
+    <string name="update_permission_title">Consenti l\'installazione di app</string>
+    <string name="update_permission_text">Nelle impostazioni di sistema consenti a Moke Terminal di installare app, poi torna per continuare l\'aggiornamento.</string>
+    <string name="update_permission_restart">Concedendo questa autorizzazione l\'app si chiude e le sessioni e i trasferimenti in uso vengono disconnessi.</string>
+    <string name="update_open_settings">Apri impostazioni</string>
+    <string name="update_confirming">Conferma l\'installazione nella finestra di sistema.</string>
+    <string name="update_no_package">Questa versione non può essere installata dall\'app.</string>
+    <string name="update_kept">La parte scaricata viene conservata e un nuovo tentativo riprende da lì.</string>
+    <string name="update_err_server">Errore del server.</string>
+    <string name="update_err_verify">Il pacchetto non corrisponde a questa app.</string>
+    <string name="update_err_space">Spazio di archiviazione insufficiente.</string>
+    <string name="update_err_missing">Questa versione non ha un pacchetto da installare.</string>
+    <string name="update_err_install">Il sistema non è riuscito a installare l\'aggiornamento.</string>
+    <string name="update_other_installed_title">Nuova app installata</string>
+    <string name="update_other_installed_text">Apri la nuova app e segui le indicazioni per trasferire host, chiavi, reti e impostazioni.</string>
+    <string name="update_open_other">Apri la nuova app</string>
+    <plurals name="update_interrupts_sessions">
+        <item quantity="one">%1$d sessione è connessa. L\'installazione riavvia l\'app e la disconnette.</item>
+        <item quantity="many">%1$d di sessioni sono connesse. L\'installazione riavvia l\'app e le disconnette.</item>
+        <item quantity="other">%1$d sessioni sono connesse. L\'installazione riavvia l\'app e le disconnette.</item>
+    </plurals>
+</resources>

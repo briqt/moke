@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="about_changelog">Log perubahan</string>
+    <string name="update_download_install">Unduh dan pasang</string>
+    <string name="update_notes">Lihat catatan rilis lengkap</string>
+    <string name="update_browser">Unduh di browser</string>
+    <string name="update_downloading_title">Mengunduh %1$s</string>
+    <string name="update_downloaded">%1$s dari %2$s (%3$d%%)</string>
+    <string name="update_downloaded_unknown">%1$s terunduh</string>
+    <string name="update_background_note">Unduhan tetap berjalan setelah disembunyikan. Kembali lewat Tentang.</string>
+    <string name="update_hide">Sembunyikan</string>
+    <string name="update_verifying">Memeriksa paket…</string>
+    <string name="update_download_failed_title">Tidak dapat mengunduh %1$s</string>
+    <string name="update_install_failed_title">Tidak dapat memasang %1$s</string>
+    <string name="update_interrupts_transfers">Memasang pembaruan akan memulai ulang aplikasi dan menghentikan transfer yang berjalan.</string>
+    <string name="update_install">Pasang</string>
+    <string name="update_permission_title">Izinkan pemasangan aplikasi</string>
+    <string name="update_permission_text">Di setelan sistem, izinkan Moke Terminal memasang aplikasi, lalu kembali untuk melanjutkan pembaruan.</string>
+    <string name="update_permission_restart">Memberikan izin ini akan menutup aplikasi serta memutus sesi dan transfer yang sedang dipakai.</string>
+    <string name="update_open_settings">Buka setelan</string>
+    <string name="update_confirming">Konfirmasi pemasangan di dialog sistem.</string>
+    <string name="update_no_package">Rilis ini tidak dapat dipasang dari aplikasi.</string>
+    <string name="update_kept">Bagian yang terunduh disimpan, dan mencoba lagi akan melanjutkannya.</string>
+    <string name="update_err_server">Kesalahan server.</string>
+    <string name="update_err_verify">Paket tidak cocok dengan aplikasi ini.</string>
+    <string name="update_err_space">Ruang penyimpanan tidak cukup.</string>
+    <string name="update_err_missing">Rilis ini tidak memiliki paket untuk dipasang.</string>
+    <string name="update_err_install">Sistem tidak dapat memasang pembaruan.</string>
+    <string name="update_other_installed_title">Aplikasi baru terpasang</string>
+    <string name="update_other_installed_text">Buka aplikasi baru dan ikuti petunjuk untuk memindahkan host, kunci, jaringan, dan setelan.</string>
+    <string name="update_open_other">Buka aplikasi baru</string>
+    <plurals name="update_interrupts_sessions">
+        <item quantity="other">%1$d sesi sedang terhubung. Memasang pembaruan akan memulai ulang aplikasi dan memutus sesi tersebut.</item>
+    </plurals>
+</resources>

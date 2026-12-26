@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="about_changelog">更新日志</string>
+    <string name="update_download_install">下载并安装</string>
+    <string name="update_notes">查看完整说明</string>
+    <string name="update_browser">在浏览器中下载</string>
+    <string name="update_downloading_title">正在下载 %1$s</string>
+    <string name="update_downloaded">已下载 %1$s / %2$s（%3$d%%）</string>
+    <string name="update_downloaded_unknown">已下载 %1$s</string>
+    <string name="update_background_note">收起后会在后台继续下载，可随时从「关于」页返回查看。</string>
+    <string name="update_hide">收起</string>
+    <string name="update_verifying">正在检查安装包…</string>
+    <string name="update_download_failed_title">无法下载 %1$s</string>
+    <string name="update_install_failed_title">无法安装 %1$s</string>
+    <string name="update_interrupts_transfers">安装更新时应用会重启，进行中的传输将中断。</string>
+    <string name="update_install">安装</string>
+    <string name="update_permission_title">允许安装应用</string>
+    <string name="update_permission_text">请在系统设置中允许 Moke Terminal 安装应用，再返回继续安装更新。</string>
+    <string name="update_permission_restart">授予此权限时应用会关闭，正在使用的会话与传输将断开。</string>
+    <string name="update_open_settings">前往设置</string>
+    <string name="update_confirming">请在系统弹窗中确认安装。</string>
+    <string name="update_no_package">此版本无法在应用内安装。</string>
+    <string name="update_kept">已下载的部分会保留，重试时可接着下载。</string>
+    <string name="update_err_server">服务器出错。</string>
+    <string name="update_err_verify">安装包与此应用不匹配。</string>
+    <string name="update_err_space">存储空间不足。</string>
+    <string name="update_err_missing">此版本没有可安装的安装包。</string>
+    <string name="update_err_install">无法安装更新。</string>
+    <string name="update_other_installed_title">新版应用已安装</string>
+    <string name="update_other_installed_text">打开新版应用，按提示迁入主机、密钥、网络与设置。</string>
+    <string name="update_open_other">打开新版应用</string>
+    <plurals name="update_interrupts_sessions">
+        <item quantity="other">当前有 %1$d 个会话运行中。安装更新时应用会重启，这些会话将断开。</item>
+    </plurals>
+</resources>

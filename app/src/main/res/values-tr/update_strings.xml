@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="about_changelog">Değişiklik günlüğü</string>
+    <string name="update_download_install">İndir ve yükle</string>
+    <string name="update_notes">Tüm sürüm notlarını görüntüle</string>
+    <string name="update_browser">Tarayıcıda indir</string>
+    <string name="update_downloading_title">%1$s indiriliyor</string>
+    <string name="update_downloaded">%1$s / %2$s (%%%3$d)</string>
+    <string name="update_downloaded_unknown">%1$s indirildi</string>
+    <string name="update_background_note">Gizleseniz de indirme sürer. Hakkında ekranından geri dönebilirsiniz.</string>
+    <string name="update_hide">Gizle</string>
+    <string name="update_verifying">Paket denetleniyor…</string>
+    <string name="update_download_failed_title">%1$s indirilemedi</string>
+    <string name="update_install_failed_title">%1$s yüklenemedi</string>
+    <string name="update_interrupts_transfers">Güncelleme yüklenirken uygulama yeniden başlar ve süren aktarımlar kesilir.</string>
+    <string name="update_install">Yükle</string>
+    <string name="update_permission_title">Uygulama yüklemeye izin verin</string>
+    <string name="update_permission_text">Sistem ayarlarında Moke Terminal\'in uygulama yüklemesine izin verin, ardından güncellemeye devam etmek için geri dönün.</string>
+    <string name="update_permission_restart">Bu izin verildiğinde uygulama kapanır; kullanımdaki oturumlar ve aktarımlar kesilir.</string>
+    <string name="update_open_settings">Ayarları aç</string>
+    <string name="update_confirming">Yüklemeyi sistem iletişim kutusunda onaylayın.</string>
+    <string name="update_no_package">Bu sürüm uygulama içinden yüklenemez.</string>
+    <string name="update_kept">İndirilen kısım saklanır; yeniden denendiğinde oradan devam edilir.</string>
+    <string name="update_err_server">Sunucu hatası.</string>
+    <string name="update_err_verify">Paket bu uygulamayla eşleşmiyor.</string>
+    <string name="update_err_space">Yeterli depolama alanı yok.</string>
+    <string name="update_err_missing">Bu sürümde yüklenecek paket yok.</string>
+    <string name="update_err_install">Sistem güncellemeyi yükleyemedi.</string>
+    <string name="update_other_installed_title">Yeni uygulama yüklendi</string>
+    <string name="update_other_installed_text">Ana makineleri, anahtarları, ağları ve ayarları taşımak için yeni uygulamayı açıp yönergeleri izleyin.</string>
+    <string name="update_open_other">Yeni uygulamayı aç</string>
+    <plurals name="update_interrupts_sessions">
+        <item quantity="one">%1$d oturum bağlı. Güncelleme yüklenirken uygulama yeniden başlar ve oturum kesilir.</item>
+        <item quantity="other">%1$d oturum bağlı. Güncelleme yüklenirken uygulama yeniden başlar ve oturumlar kesilir.</item>
+    </plurals>
+</resources>

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="about_changelog">更新記錄</string>
+    <string name="update_download_install">下載並安裝</string>
+    <string name="update_notes">查看完整說明</string>
+    <string name="update_browser">在瀏覽器中下載</string>
+    <string name="update_downloading_title">正在下載 %1$s</string>
+    <string name="update_downloaded">已下載 %1$s / %2$s（%3$d%%）</string>
+    <string name="update_downloaded_unknown">已下載 %1$s</string>
+    <string name="update_background_note">收合後會繼續下載，可從「關於」頁面返回查看。</string>
+    <string name="update_hide">收合</string>
+    <string name="update_verifying">正在檢查安裝檔…</string>
+    <string name="update_download_failed_title">無法下載 %1$s</string>
+    <string name="update_install_failed_title">無法安裝 %1$s</string>
+    <string name="update_interrupts_transfers">安裝更新時應用程式會重新啟動，進行中的傳輸將中斷。</string>
+    <string name="update_install">安裝</string>
+    <string name="update_permission_title">允許安裝應用程式</string>
+    <string name="update_permission_text">請在系統設定中允許 Moke Terminal 安裝應用程式，再返回繼續更新。</string>
+    <string name="update_permission_restart">授予此權限時應用程式會關閉，使用中的工作階段與傳輸將中斷。</string>
+    <string name="update_open_settings">前往設定</string>
+    <string name="update_confirming">請在系統對話框中確認安裝。</string>
+    <string name="update_no_package">此版本無法在應用程式內安裝。</string>
+    <string name="update_kept">已下載的部分會保留，重試時從中斷處繼續。</string>
+    <string name="update_err_server">伺服器發生錯誤。</string>
+    <string name="update_err_verify">安裝檔與此應用程式不符。</string>
+    <string name="update_err_space">儲存空間不足。</string>
+    <string name="update_err_missing">此版本沒有可安裝的安裝檔。</string>
+    <string name="update_err_install">無法安裝更新。</string>
+    <string name="update_other_installed_title">新版應用程式已安裝</string>
+    <string name="update_other_installed_text">開啟新版應用程式，依提示移入主機、金鑰、網路與設定。</string>
+    <string name="update_open_other">開啟新版應用程式</string>
+    <plurals name="update_interrupts_sessions">
+        <item quantity="other">目前有 %1$d 個工作階段執行中。安裝更新時應用程式會重新啟動，這些工作階段將中斷。</item>
+    </plurals>
+</resources>

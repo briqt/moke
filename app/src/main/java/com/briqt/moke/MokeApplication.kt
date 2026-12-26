@@ -25,6 +25,7 @@ import com.briqt.moke.terminal.sftp.FileHost
 import com.briqt.moke.terminal.sftp.KernelTransfers
 import com.briqt.moke.terminal.sftp.Transfers
 import com.briqt.moke.terminal.sftp.ViewerFiles
+import com.briqt.moke.terminal.sftp.TransferState
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -74,6 +75,16 @@ class MokeApplication : Application() {
         })
     }
 
+    internal val updates by lazy {
+        com.briqt.moke.update.UpdateInstaller(this, appScope, interrupts = { workInUse().any })
+    }
+
+    /** What would be cut if this process ended now. */
+    internal fun workInUse() = com.briqt.moke.update.WorkInUse(
+        sessions = sessions.sessions.value.count { it.keepAliveEligible && it.alive.value },
+        transfers = transfers.tasks.value.count { it.state == TransferState.QUEUED || it.state == TransferState.RUNNING },
+    )
+
     /** 网络（tailnet / 代理）运行时：第一次有连接走网络时才加载 Go。 */
     val networks: com.briqt.moke.net.NetworkManager by lazy { com.briqt.moke.net.NetworkManager(this) }
 
@@ -96,6 +107,7 @@ class MokeApplication : Application() {
         cleanLegacyTempKeys()
         com.briqt.moke.terminal.TerminalAlerts.cancelStale(this)
         maintainStores()
+        updates.startUp()
     }
 
     internal fun isCrashProcess(): Boolean =

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="about_changelog">Änderungsprotokoll</string>
+    <string name="update_download_install">Herunterladen und installieren</string>
+    <string name="update_notes">Vollständige Versionshinweise ansehen</string>
+    <string name="update_browser">Im Browser herunterladen</string>
+    <string name="update_downloading_title">%1$s wird heruntergeladen</string>
+    <string name="update_downloaded">%1$s von %2$s (%3$d %%)</string>
+    <string name="update_downloaded_unknown">%1$s heruntergeladen</string>
+    <string name="update_background_note">Der Download läuft nach dem Ausblenden weiter. Unter „Über“ gelangen Sie zurück.</string>
+    <string name="update_hide">Ausblenden</string>
+    <string name="update_verifying">Paket wird geprüft…</string>
+    <string name="update_download_failed_title">%1$s konnte nicht heruntergeladen werden</string>
+    <string name="update_install_failed_title">%1$s konnte nicht installiert werden</string>
+    <string name="update_interrupts_transfers">Bei der Installation startet die App neu; laufende Übertragungen werden abgebrochen.</string>
+    <string name="update_install">Installieren</string>
+    <string name="update_permission_title">App-Installation erlauben</string>
+    <string name="update_permission_text">Erlauben Sie Moke Terminal in den Systemeinstellungen, Apps zu installieren, und kehren Sie dann zurück.</string>
+    <string name="update_permission_restart">Beim Erteilen dieser Berechtigung wird die App geschlossen; laufende Sitzungen und Übertragungen werden getrennt.</string>
+    <string name="update_open_settings">Einstellungen öffnen</string>
+    <string name="update_confirming">Bestätigen Sie die Installation im Systemdialog.</string>
+    <string name="update_no_package">Diese Version kann nicht aus der App installiert werden.</string>
+    <string name="update_kept">Der heruntergeladene Teil bleibt erhalten; ein neuer Versuch setzt dort fort.</string>
+    <string name="update_err_server">Serverfehler.</string>
+    <string name="update_err_verify">Das Paket passt nicht zu dieser App.</string>
+    <string name="update_err_space">Nicht genügend Speicherplatz.</string>
+    <string name="update_err_missing">Diese Version enthält kein installierbares Paket.</string>
+    <string name="update_err_install">Das System konnte das Update nicht installieren.</string>
+    <string name="update_other_installed_title">Neue App installiert</string>
+    <string name="update_other_installed_text">Öffnen Sie die neue App und folgen Sie den Hinweisen, um Hosts, Schlüssel, Netzwerke und Einstellungen zu übernehmen.</string>
+    <string name="update_open_other">Neue App öffnen</string>
+    <plurals name="update_interrupts_sessions">
+        <item quantity="one">%1$d Sitzung ist verbunden. Bei der Installation startet die App neu und die Sitzung wird getrennt.</item>
+        <item quantity="other">%1$d Sitzungen sind verbunden. Bei der Installation startet die App neu und sie werden getrennt.</item>
+    </plurals>
+</resources>

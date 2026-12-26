@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="about_changelog">Journal des modifications</string>
+    <string name="update_download_install">Télécharger et installer</string>
+    <string name="update_notes">Voir toutes les notes de version</string>
+    <string name="update_browser">Télécharger dans le navigateur</string>
+    <string name="update_downloading_title">Téléchargement de %1$s</string>
+    <string name="update_downloaded">%1$s sur %2$s (%3$d%%)</string>
+    <string name="update_downloaded_unknown">%1$s téléchargés</string>
+    <string name="update_background_note">Le téléchargement continue si vous masquez ce panneau. Retrouvez-le dans À propos.</string>
+    <string name="update_hide">Masquer</string>
+    <string name="update_verifying">Vérification du paquet…</string>
+    <string name="update_download_failed_title">Impossible de télécharger %1$s</string>
+    <string name="update_install_failed_title">Impossible d\'installer %1$s</string>
+    <string name="update_interrupts_transfers">L\'installation redémarre l\'application et interrompt les transferts en cours.</string>
+    <string name="update_install">Installer</string>
+    <string name="update_permission_title">Autoriser l\'installation d\'applications</string>
+    <string name="update_permission_text">Dans les paramètres système, autorisez Moke Terminal à installer des applications, puis revenez pour continuer la mise à jour.</string>
+    <string name="update_permission_restart">Accorder cette autorisation ferme l\'application et déconnecte les sessions et transferts en cours.</string>
+    <string name="update_open_settings">Ouvrir les paramètres</string>
+    <string name="update_confirming">Confirmez l\'installation dans la boîte de dialogue du système.</string>
+    <string name="update_no_package">Cette version ne peut pas être installée depuis l\'application.</string>
+    <string name="update_kept">La partie téléchargée est conservée et une nouvelle tentative reprend à partir de là.</string>
+    <string name="update_err_server">Erreur du serveur.</string>
+    <string name="update_err_verify">Le paquet ne correspond pas à cette application.</string>
+    <string name="update_err_space">Espace de stockage insuffisant.</string>
+    <string name="update_err_missing">Cette version ne contient aucun paquet à installer.</string>
+    <string name="update_err_install">Le système n\'a pas pu installer la mise à jour.</string>
+    <string name="update_other_installed_title">Nouvelle application installée</string>
+    <string name="update_other_installed_text">Ouvrez la nouvelle application et suivez les indications pour transférer vos hôtes, clés, réseaux et paramètres.</string>
+    <string name="update_open_other">Ouvrir la nouvelle application</string>
+    <plurals name="update_interrupts_sessions">
+        <item quantity="one">%1$d session est connectée. L\'installation redémarre l\'application et la déconnecte.</item>
+        <item quantity="many">%1$d de sessions sont connectées. L\'installation redémarre l\'application et les déconnecte.</item>
+        <item quantity="other">%1$d sessions sont connectées. L\'installation redémarre l\'application et les déconnecte.</item>
+    </plurals>
+</resources>

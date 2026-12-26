@@ -38,6 +38,7 @@ import com.briqt.moke.ui.theme.MokeIcons
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.update.UpdateChecker
 import com.briqt.moke.update.UpdateInfo
+import com.briqt.moke.update.UpdateRelease
 import com.briqt.moke.update.UpdateStatus
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.Image
@@ -53,6 +54,11 @@ import androidx.compose.ui.draw.clip
 fun AboutScreen(
     updateInfo: UpdateInfo? = null,
     includePrerelease: Boolean = false,
+    onUpdate: (UpdateRelease) -> Unit = {},
+    /** How far the update of the given tag has come, where it has; null offers it. */
+    updateStep: (String) -> String? = { null },
+    /** A check found this release on offer. */
+    onOffered: (String) -> Unit = {},
     onIncludePrerelease: (Boolean) -> Unit = {},
     crashReportCount: Int = 0,
     onOpenDiagnostics: () -> Unit = {},
@@ -103,7 +109,10 @@ fun AboutScreen(
             }
             fun check() {
                 update = UpdateStatus.Checking
-                scope.launch { update = UpdateChecker.check(version, context, includePrerelease) }
+                scope.launch {
+                    update = UpdateChecker.check(version, context, includePrerelease)
+                    (update as? UpdateStatus.Available)?.let { onOffered(it.latest) }
+                }
             }
             SettingsGroup {
                 ListRow(
@@ -117,9 +126,9 @@ fun AboutScreen(
                             UpdateStatus.Checking -> CircularProgressIndicator(modifier = Modifier.padding(end = 12.dp).size(20.dp), strokeWidth = 2.dp)
                             is UpdateStatus.UpToDate -> Text(stringResource(R.string.up_to_date), color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(end = 12.dp))
-                            is UpdateStatus.Available -> MokeButton(onClick = {
-                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u.url))) }
-                            }) { Text(stringResource(R.string.new_version, u.latest)) }
+                            is UpdateStatus.Available -> MokeButton(onClick = { onUpdate(UpdateRelease(u.latest, u.url)) }) {
+                                Text(updateStep(u.latest) ?: stringResource(R.string.new_version, u.latest))
+                            }
                             is UpdateStatus.Failed -> TextButton(onClick = ::check) { Text(stringResource(R.string.action_retry)) }
                         }
                     },
@@ -135,6 +144,12 @@ fun AboutScreen(
                     },
                 )
 
+                NavRow(
+                    MokeIcons.History,
+                    stringResource(R.string.about_changelog),
+                    "",
+                    onClick = { openWebUrl(context, "${UpdateChecker.REPO_URL}/releases") },
+                )
                 NavRow(
                     MokeIcons.BugReport,
                     stringResource(R.string.diag_title),

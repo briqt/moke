@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="about_changelog">Список изменений</string>
+    <string name="update_download_install">Скачать и установить</string>
+    <string name="update_notes">Все изменения версии</string>
+    <string name="update_browser">Скачать в браузере</string>
+    <string name="update_downloading_title">Загрузка %1$s</string>
+    <string name="update_downloaded">%1$s из %2$s (%3$d%%)</string>
+    <string name="update_downloaded_unknown">Загружено %1$s</string>
+    <string name="update_background_note">Если скрыть панель, загрузка продолжится. Вернуться к ней можно из раздела «О приложении».</string>
+    <string name="update_hide">Скрыть</string>
+    <string name="update_verifying">Проверка пакета…</string>
+    <string name="update_download_failed_title">Не удалось скачать %1$s</string>
+    <string name="update_install_failed_title">Не удалось установить %1$s</string>
+    <string name="update_interrupts_transfers">При установке обновления приложение перезапустится, и текущие передачи будут прерваны.</string>
+    <string name="update_install">Установить</string>
+    <string name="update_permission_title">Разрешите установку приложений</string>
+    <string name="update_permission_text">Разрешите Moke Terminal устанавливать приложения в настройках системы, затем вернитесь, чтобы продолжить обновление.</string>
+    <string name="update_permission_restart">При выдаче этого разрешения приложение закроется, а используемые сеансы и передачи будут прерваны.</string>
+    <string name="update_open_settings">Открыть настройки</string>
+    <string name="update_confirming">Подтвердите установку в системном диалоге.</string>
+    <string name="update_no_package">Эту версию нельзя установить из приложения.</string>
+    <string name="update_kept">Загруженная часть сохранена, при повторе загрузка продолжится с неё.</string>
+    <string name="update_err_server">Ошибка сервера.</string>
+    <string name="update_err_verify">Пакет не соответствует этому приложению.</string>
+    <string name="update_err_space">Недостаточно места в хранилище.</string>
+    <string name="update_err_missing">В этой версии нет пакета для установки.</string>
+    <string name="update_err_install">Системе не удалось установить обновление.</string>
+    <string name="update_other_installed_title">Новое приложение установлено</string>
+    <string name="update_other_installed_text">Откройте новое приложение и следуйте подсказкам, чтобы перенести хосты, ключи, сети и настройки.</string>
+    <string name="update_open_other">Открыть новое приложение</string>
+    <plurals name="update_interrupts_sessions">
+        <item quantity="one">Подключён %1$d сеанс. При установке обновления приложение перезапустится, и он будет прерван.</item>
+        <item quantity="few">Подключено %1$d сеанса. При установке обновления приложение перезапустится, и они будут прерваны.</item>
+        <item quantity="many">Подключено %1$d сеансов. При установке обновления приложение перезапустится, и они будут прерваны.</item>
+        <item quantity="other">Подключено %1$d сеанса. При установке обновления приложение перезапустится, и они будут прерваны.</item>
+    </plurals>
+</resources>

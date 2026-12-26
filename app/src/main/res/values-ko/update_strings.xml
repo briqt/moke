@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="about_changelog">변경 내역</string>
+    <string name="update_download_install">다운로드 및 설치</string>
+    <string name="update_notes">전체 릴리스 노트 보기</string>
+    <string name="update_browser">브라우저에서 다운로드</string>
+    <string name="update_downloading_title">%1$s 다운로드 중</string>
+    <string name="update_downloaded">%1$s / %2$s (%3$d%%)</string>
+    <string name="update_downloaded_unknown">%1$s 다운로드됨</string>
+    <string name="update_background_note">숨겨도 다운로드는 계속됩니다. 정보 화면에서 다시 볼 수 있습니다.</string>
+    <string name="update_hide">숨기기</string>
+    <string name="update_verifying">패키지 확인 중…</string>
+    <string name="update_download_failed_title">%1$s을(를) 다운로드할 수 없습니다</string>
+    <string name="update_install_failed_title">%1$s을(를) 설치할 수 없습니다</string>
+    <string name="update_interrupts_transfers">업데이트를 설치하면 앱이 다시 시작되고 진행 중인 전송이 중단됩니다.</string>
+    <string name="update_install">설치</string>
+    <string name="update_permission_title">앱 설치 허용</string>
+    <string name="update_permission_text">시스템 설정에서 Moke Terminal의 앱 설치를 허용한 다음 돌아와 업데이트를 계속하세요.</string>
+    <string name="update_permission_restart">이 권한을 허용하면 앱이 종료되고 사용 중인 세션과 전송이 끊깁니다.</string>
+    <string name="update_open_settings">설정 열기</string>
+    <string name="update_confirming">시스템 대화상자에서 설치를 확인하세요.</string>
+    <string name="update_no_package">이 릴리스는 앱에서 설치할 수 없습니다.</string>
+    <string name="update_kept">다운로드한 부분은 유지되며 다시 시도하면 이어서 받습니다.</string>
+    <string name="update_err_server">서버 오류입니다.</string>
+    <string name="update_err_verify">패키지가 이 앱과 일치하지 않습니다.</string>
+    <string name="update_err_space">저장 공간이 부족합니다.</string>
+    <string name="update_err_missing">이 릴리스에는 설치할 패키지가 없습니다.</string>
+    <string name="update_err_install">업데이트를 설치할 수 없습니다.</string>
+    <string name="update_other_installed_title">새 앱이 설치되었습니다</string>
+    <string name="update_other_installed_text">새 앱을 열고 안내에 따라 호스트, 키, 네트워크, 설정을 옮기세요.</string>
+    <string name="update_open_other">새 앱 열기</string>
+    <plurals name="update_interrupts_sessions">
+        <item quantity="other">세션 %1$d개가 연결되어 있습니다. 업데이트를 설치하면 앱이 다시 시작되고 이 세션이 끊깁니다.</item>
+    </plurals>
+</resources>

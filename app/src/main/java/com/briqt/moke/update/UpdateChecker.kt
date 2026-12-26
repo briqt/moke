@@ -43,6 +43,8 @@ object UpdateChecker {
     // 含预发布时必须用列表接口：/releases/latest 按 GitHub 定义只返回正式版。
     private const val LIST_API = "https://api.github.com/repos/briqt/moke-terminal/releases?per_page=20"
 
+    private const val TAG_API = "https://api.github.com/repos/briqt/moke-terminal/releases/tags"
+
     suspend fun check(
         current: String,
         context: Context,
@@ -52,13 +54,7 @@ object UpdateChecker {
         withTimeoutOrNull(12_000) {
             var conn: HttpURLConnection? = null
             try {
-                conn = (URL(if (includePrerelease) LIST_API else LATEST_API).openConnection() as HttpURLConnection).apply {
-                    setRequestProperty("Accept", "application/vnd.github+json")
-                    setRequestProperty("User-Agent", "moke-terminal")
-                    connectTimeout = 8_000
-                    readTimeout = 8_000
-                    instanceFollowRedirects = true
-                }
+                conn = open(if (includePrerelease) LIST_API else LATEST_API)
                 val code = conn.responseCode
                 // 404 = 仓库私有或尚无 Release（公开 REST API 不可见）——给出可读提示而非裸 HTTP 码。
                 if (code == 404) return@withTimeoutOrNull UpdateStatus.Failed(context.localized(R.string.update_none))
@@ -79,6 +75,32 @@ object UpdateChecker {
                 runCatching { conn?.disconnect() }
             }
         } ?: UpdateStatus.Failed(context.localized(R.string.update_timeout))
+    }
+
+    /** Notes and files of the release [tag]; null when they cannot be read. */
+    suspend fun details(tag: String): ReleaseDetails? = withContext(Dispatchers.IO) {
+        withTimeoutOrNull(12_000) {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = open("$TAG_API/$tag")
+                if (conn.responseCode !in 200..299) null
+                else parseReleaseDetails(conn.inputStream.bufferedReader().use { it.readText() }, tag)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                null
+            } finally {
+                runCatching { conn?.disconnect() }
+            }
+        }
+    }
+
+    private fun open(url: String): HttpURLConnection = (URL(url).openConnection() as HttpURLConnection).apply {
+        setRequestProperty("Accept", "application/vnd.github+json")
+        setRequestProperty("User-Agent", "moke-terminal")
+        connectTimeout = 8_000
+        readTimeout = 8_000
+        instanceFollowRedirects = true
     }
 
     private fun parseOne(o: JSONObject) = ReleaseEntry(

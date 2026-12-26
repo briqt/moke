@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="about_changelog">Changelog</string>
+    <string name="update_download_install">Download and install</string>
+    <string name="update_notes">View full release notes</string>
+    <string name="update_browser">Download in browser</string>
+    <string name="update_downloading_title">Downloading %1$s</string>
+    <string name="update_downloaded">%1$s of %2$s (%3$d%%)</string>
+    <string name="update_downloaded_unknown">%1$s downloaded</string>
+    <string name="update_background_note">The download continues after you hide this. Return to it from About.</string>
+    <string name="update_hide">Hide</string>
+    <string name="update_verifying">Checking the package…</string>
+    <string name="update_download_failed_title">Couldn\'t download %1$s</string>
+    <string name="update_install_failed_title">Couldn\'t install %1$s</string>
+    <string name="update_interrupts_transfers">Installing the update restarts the app and stops the transfers under way.</string>
+    <string name="update_install">Install</string>
+    <string name="update_permission_title">Allow app installs</string>
+    <string name="update_permission_text">Allow Moke Terminal to install apps in system settings, then return to continue the update.</string>
+    <string name="update_permission_restart">Granting this permission closes the app and disconnects sessions and transfers in use.</string>
+    <string name="update_open_settings">Open settings</string>
+    <string name="update_confirming">Confirm the installation in the system dialog.</string>
+    <string name="update_no_package">This release can\'t be installed from the app.</string>
+    <string name="update_kept">The downloaded part is kept, and retrying continues from it.</string>
+    <string name="update_err_server">Server error.</string>
+    <string name="update_err_verify">The package doesn\'t match this app.</string>
+    <string name="update_err_space">Not enough storage space.</string>
+    <string name="update_err_missing">This release has no package to install.</string>
+    <string name="update_err_install">The system couldn\'t install the update.</string>
+    <string name="update_other_installed_title">New app installed</string>
+    <string name="update_other_installed_text">Open the new app and follow the prompts to move your hosts, keys, networks and settings.</string>
+    <string name="update_open_other">Open the new app</string>
+    <plurals name="update_interrupts_sessions">
+        <item quantity="one">%1$d session is connected. Installing the update restarts the app and disconnects it.</item>
+        <item quantity="other">%1$d sessions are connected. Installing the update restarts the app and disconnects them.</item>
+    </plurals>
+</resources>

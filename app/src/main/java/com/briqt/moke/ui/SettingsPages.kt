@@ -213,6 +213,9 @@ internal fun SettingsPage(app: AppPages, page: Screen, onBack: () -> Unit) {
             AboutScreen(
                 updateInfo = updateInfo,
                 includePrerelease = includePrerelease,
+                onUpdate = vm::openUpdate,
+                updateStep = updateStep(vm.updates),
+                onOffered = vm.updates::offered,
                 onIncludePrerelease = { vm.setIncludePrerelease(it) },
                 crashReportCount = crashReports.size,
                 onOpenDiagnostics = { nav.go(Screen.Diagnostics(back = Screen.About)) },

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="about_changelog">Dziennik zmian</string>
+    <string name="update_download_install">Pobierz i zainstaluj</string>
+    <string name="update_notes">Pełne informacje o wydaniu</string>
+    <string name="update_browser">Pobierz w przeglądarce</string>
+    <string name="update_downloading_title">Pobieranie %1$s</string>
+    <string name="update_downloaded">%1$s z %2$s (%3$d%%)</string>
+    <string name="update_downloaded_unknown">Pobrano %1$s</string>
+    <string name="update_background_note">Po ukryciu pobieranie trwa dalej. Wrócisz do niego z ekranu „O aplikacji”.</string>
+    <string name="update_hide">Ukryj</string>
+    <string name="update_verifying">Sprawdzanie pakietu…</string>
+    <string name="update_download_failed_title">Nie udało się pobrać %1$s</string>
+    <string name="update_install_failed_title">Nie udało się zainstalować %1$s</string>
+    <string name="update_interrupts_transfers">Instalacja aktualizacji uruchamia aplikację ponownie i przerywa trwające transfery.</string>
+    <string name="update_install">Zainstaluj</string>
+    <string name="update_permission_title">Zezwól na instalowanie aplikacji</string>
+    <string name="update_permission_text">Zezwól aplikacji Moke Terminal na instalowanie aplikacji w ustawieniach systemu, a potem wróć, aby dokończyć aktualizację.</string>
+    <string name="update_permission_restart">Przyznanie tego uprawnienia zamyka aplikację i rozłącza używane sesje i transfery.</string>
+    <string name="update_open_settings">Otwórz ustawienia</string>
+    <string name="update_confirming">Potwierdź instalację w oknie systemowym.</string>
+    <string name="update_no_package">Tego wydania nie można zainstalować z aplikacji.</string>
+    <string name="update_kept">Pobrana część zostaje zachowana, a ponowna próba zacznie od niej.</string>
+    <string name="update_err_server">Błąd serwera.</string>
+    <string name="update_err_verify">Pakiet nie pasuje do tej aplikacji.</string>
+    <string name="update_err_space">Za mało miejsca w pamięci.</string>
+    <string name="update_err_missing">To wydanie nie zawiera pakietu do zainstalowania.</string>
+    <string name="update_err_install">System nie mógł zainstalować aktualizacji.</string>
+    <string name="update_other_installed_title">Nowa aplikacja została zainstalowana</string>
+    <string name="update_other_installed_text">Otwórz nową aplikację i postępuj zgodnie ze wskazówkami, aby przenieść hosty, klucze, sieci i ustawienia.</string>
+    <string name="update_open_other">Otwórz nową aplikację</string>
+    <plurals name="update_interrupts_sessions">
+        <item quantity="one">Połączona jest %1$d sesja. Instalacja aktualizacji uruchamia aplikację ponownie i ją rozłącza.</item>
+        <item quantity="few">Połączone są %1$d sesje. Instalacja aktualizacji uruchamia aplikację ponownie i je rozłącza.</item>
+        <item quantity="many">Połączonych jest %1$d sesji. Instalacja aktualizacji uruchamia aplikację ponownie i je rozłącza.</item>
+        <item quantity="other">Połączone: %1$d sesji. Instalacja aktualizacji uruchamia aplikację ponownie i je rozłącza.</item>
+    </plurals>
+</resources>
