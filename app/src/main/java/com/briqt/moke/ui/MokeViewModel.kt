@@ -59,6 +59,9 @@ import com.briqt.moke.net.settledConnectCheck
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.net.recovery
+import com.briqt.moke.move.Leaving
+import com.briqt.moke.move.Mover
+import com.briqt.moke.move.restartApp
 import com.briqt.moke.net.describe
 import com.briqt.moke.net.refusalText
 import com.briqt.moke.terminal.FontCatalog
@@ -374,6 +377,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
      * 查到的 tag 落库，UI 只以小圆点提示。
      */
     private fun checkUpdateSilently() = launchStartupTask {
+        if (application.movedOut.moved) return@launchStartupTask
         val last = settings.lastUpdateCheckAt.first()
         val now = System.currentTimeMillis()
         if (now - last < 6 * 60 * 60 * 1000L) return@launchStartupTask
@@ -1126,7 +1130,10 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         val before = _downloadStates.getAndUpdate { if (it[id] is FontInstallState.Downloading) it else it + (id to FontInstallState.Downloading(0f)) }
         if (before[id] is FontInstallState.Downloading) return
         viewModelScope.launch(Dispatchers.IO) {
-            val result = fonts.download(spec) { p -> _downloadStates.update { it + (id to FontInstallState.Downloading(p)) } }
+            // Only the last step counts as a change: the download itself may take as long as it takes.
+            val result = fonts.download(spec, { place -> application.changes.ask(false) { place(); true } }) { p ->
+                _downloadStates.update { it + (id to FontInstallState.Downloading(p)) }
+            }
             _downloadStates.update { m ->
                 result.fold(
                     onSuccess = { m - id },   // 装好后移除瞬时态 → 由文件存在推导为「已装」
@@ -1137,7 +1144,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 从系统文件选择器导入本地 TTF/OTF 字体。 */
-    fun importFont(uri: android.net.Uri) = viewModelScope.launch {
+    fun importFont(uri: android.net.Uri) = change {
         val name = displayNameOf(uri)
         _importing.value = true
         _importError.value = null
@@ -1162,7 +1169,10 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         return raw.substringAfterLast('/').substringBeforeLast('.').ifBlank { str(R.string.font_default_name) }
     }
 
-    fun deleteFont(id: String) = viewModelScope.launch {
+    /** For what is written in several steps. */
+    private fun change(steps: suspend () -> Unit) = viewModelScope.launch { application.changes.ask(Unit) { steps() } }
+
+    fun deleteFont(id: String) = change {
         fonts.delete(id)
         settings.removeUserFont(id)              // 若是用户字体则移除记录（对内置无副作用）
         _downloadStates.update { it - id }
@@ -1172,7 +1182,18 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // 放在类末尾：init 里要用到上面声明的 settings / appVersion / places，Kotlin 按声明顺序初始化，提前放会 NPE。
+    /** Whether the app with the other package name takes over from this one. */
+    internal val leaving: StateFlow<Leaving> = application.movedOut.state
+
+    /** See [com.briqt.moke.move.MovedOut.recover]. */
+    internal fun recoverIfAlone() = application.recoverIfAlone()
+
+    /** Only the app with the new package name takes anything over, so the other one has nothing to do it with. */
+    internal val moving: StateFlow<Mover.State> = if (application.legacy) MutableStateFlow(Mover.State.Idle) else application.mover.state
+    internal fun restartMoved() = application.restartApp()
+
     init {
+        if (!application.legacy) application.mover.begin()
         application.kernelHost.networkActions.register(viewModelScope) { id ->
             networks.value.firstOrNull { it.id == id }?.let {
                 _networkNotice.value = str(R.string.network_logout_offline, it.name)

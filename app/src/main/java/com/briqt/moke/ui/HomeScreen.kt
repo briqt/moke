@@ -80,6 +80,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.PaddingValues
 import com.briqt.moke.Language
 import com.briqt.moke.LocaleManager
+import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.projectHosts
 import com.briqt.moke.data.GroupBy
@@ -118,6 +119,8 @@ fun HomeScreen(
     bar: Boolean = true,
     /** The page in the middle, whose entry is marked. */
     shown: Screen = Screen.Home,
+    /** In place of the hosts and of the settings once another app has taken those over, and of the sessions if there are none. */
+    moved: (@Composable (PaddingValues) -> Unit)? = null,
     /** 存量凭据解不开（Keystore 密钥失效）：连接页要说明原因，而不是显示成空列表。 */
     credentialsUnreadable: Boolean,
     sessions: List<TermSession>,
@@ -173,7 +176,7 @@ fun HomeScreen(
     val closeRequest = rememberSessionCloser(sessions, confirmClose, remoteCloseAction, onCloseSession, onEndTmux, onTmuxRefresh)
     // 删除主机无法恢复：一律二次确认（危险操作不走"撤销"），连带删掉的东西见 [removedWithHost]。
     var pendingDeleteHost by remember { mutableStateOf<HostSummary?>(null) }
-    val canAddHost = tab == HomeTab.Connections && hostsState is ListState.Ready
+    val canAddHost = moved == null && tab == HomeTab.Connections && hostsState is ListState.Ready
     val showAddHostFab = canAddHost && bar
     var addHostFabTop by remember { mutableStateOf<Float?>(null) }
     LaunchedEffect(showAddHostFab) {
@@ -282,7 +285,7 @@ fun HomeScreen(
             modifier = Modifier.fillMaxSize(),
             label = "homeTab",
         ) { currentTab ->
-            when (currentTab) {
+            if (moved != null && (currentTab != HomeTab.Sessions || sessions.isEmpty())) moved(padding) else when (currentTab) {
                 HomeTab.Connections -> ConnectionsContent(padding, (hostsState as? ListState.Ready)?.items ?: hosts, hostGroupOrder, hostCollapsedGroups, onToggleHostGroupCollapse, onReorderHostGroups, onReorderHosts, onEditHost, onOpenHostFiles, onDuplicateHost, { pendingDeleteHost = it }, onConnectHost, networks, networkLive, hostsState, networkState, keys, keyState, onRetryReads, addHostFabTop.takeIf { showAddHostFab }, sessions, shown.takeIf { place != Place.WHOLE })
                 HomeTab.Sessions -> SessionsContent(padding, sessions, sessionGroupBy, sessionSortBy, onSessionSortBy, sessionGroupOrder, sessionCollapsedGroups, onToggleSessionGroupCollapse, onReorderSessionGroups, onOpenSession, onOpenSessionFiles, closeRequest, onDuplicateSession, onReorderSessions, shown.sessionId.takeIf { place != Place.WHOLE }, RemoteActions(onListRemote))
                 HomeTab.Settings -> SettingsMenuContent(
@@ -1071,6 +1074,7 @@ private fun SettingsMenuContent(
                 TextButton(onClick = onConfirmStartedOver) { Text(stringResource(R.string.action_close)) }
             }
         }
+        MoveSettingsEntry()
         SectionHeader(stringResource(R.string.section_preferences))
         SettingsGroup {
             NavRow(
@@ -1114,7 +1118,7 @@ private fun SettingsMenuContent(
             onDismiss = { langDialog = false },
             onPick = { tag ->
                 langDialog = false
-                if (tag != langTag) {
+                if (tag != langTag && (context.applicationContext as? MokeApplication)?.changes?.open != false) {
                     LocaleManager.select(context, tag) {
                         (context as? Activity)?.takeUnless { it.isFinishing || it.isDestroyed }?.recreate()
                     }

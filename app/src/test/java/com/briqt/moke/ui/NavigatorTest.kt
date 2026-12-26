@@ -1,5 +1,6 @@
 package com.briqt.moke.ui
 
+import com.briqt.moke.data.NetworkKind
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -77,5 +78,51 @@ class NavigatorTest {
         assertTrue(nav.screen is Screen.Edit)
         answers.getValue("host")(true)
         assertEquals(Screen.Home, nav.screen)
+    }
+
+    @Test
+    fun onceAnotherAppHasTakenOverNoWayLeadsToAChange() {
+        val wide = WorkspaceRoom.of(1280, 800, 80 * 6.9f)
+        val terminal = Screen.Terminal("a")
+        fun forms(back: Screen) = listOf(Screen.Edit("h", back), Screen.NetworkEdit(NetworkKind.PROXY, null, back), Screen.KeyEdit(null, KeyCreateMode.GENERATE, back),
+            Screen.SshImport(back))
+        for (back in listOf(terminal, Screen.Home)) for (form in forms(back)) {
+            nav.moved = false
+            nav.change { Workspace() }
+            nav.go(form)
+            assertEquals(form, nav.screen)
+            nav.moved = true
+            assertEquals("one that is open is left", back, nav.screen)
+            nav.go(form)
+            assertEquals("and does not open again", back, nav.screen)
+        }
+        nav.moved = false
+        nav.change { Workspace() }
+        nav.go(terminal)
+        nav.go(Screen.SshImport(Screen.Edit(null, terminal)))
+        nav.moved = true
+        assertEquals(terminal, nav.screen)
+        // The keys that imported hosts still need are asked for on a page that leads back to no other.
+        nav.moved = false
+        nav.change { Workspace() }
+        nav.go(Screen.SshImportKeys(1, emptyList()))
+        nav.moved = true
+        assertEquals(Screen.Home, nav.screen)
+        // A wide window fills the middle with a page of the settings by itself.
+        nav.resize(wide)
+        nav.change { select(HomeTab.Settings, wide) }
+        assertEquals(HomeTab.Settings to Screen.Home, nav.workspace.tab to nav.screen)
+        for (page in listOf(Screen.Networks, Screen.Keys, Screen.Sync, Screen.SyncSetup, Screen.Appearance, Screen.Fonts, Screen.TerminalSettings)) {
+            nav.go(page)
+            assertEquals(Screen.Home, nav.screen)
+        }
+        // What was open goes on.
+        val document = Screen.FileViewer.FromPanel("h", terminal)
+        nav.go(terminal)
+        nav.go(document)
+        assertEquals(document, nav.screen)
+        nav.moved = false
+        nav.go(forms(terminal).first())
+        assertEquals(forms(terminal).first(), nav.screen)
     }
 }

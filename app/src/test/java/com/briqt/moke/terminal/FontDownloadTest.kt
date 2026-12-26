@@ -42,7 +42,8 @@ class FontDownloadTest {
     }.toByteArray().let { it.copyOf(it.size / 2) }
 
     /** Downloads what a server on this machine answers with: the headers after the status, and the body. */
-    private fun download(headers: String, body: ByteArray, archive: Boolean = false, sha256: String? = null, onProgress: (Job) -> Unit = {}): Result<Unit> =
+    private fun download(headers: String, body: ByteArray, archive: Boolean = false, sha256: String? = null,
+        refused: Boolean = false, onProgress: (Job) -> Unit = {}): Result<Unit> =
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
             thread(isDaemon = true) {
                 runCatching {
@@ -56,14 +57,16 @@ class FontDownloadTest {
                     }
                 }
             }
-            download(server.localPort, archive, sha256, onProgress)
+            download(server.localPort, archive, sha256, refused, onProgress)
         }
 
     /** [onProgress] gets the job of the download. */
-    private fun download(port: Int, archive: Boolean = false, sha256: String? = null, onProgress: (Job) -> Unit = {}): Result<Unit> = runBlocking {
+    private fun download(port: Int, archive: Boolean = false, sha256: String? = null, refused: Boolean = false,
+        onProgress: (Job) -> Unit = {}): Result<Unit> = runBlocking {
         val job = coroutineContext.job
         fonts.download(FontSpec(id = "font", name = "Font", license = "", cjk = false, bundled = false,
-            url = "http://127.0.0.1:$port/font", archive = archive, entryHint = "Font", approxBytes = 1, sha256 = sha256)) { onProgress(job) }
+            url = "http://127.0.0.1:$port/font", archive = archive, entryHint = "Font", approxBytes = 1, sha256 = sha256),
+            commit = { place -> if (!refused) place(); !refused }) { onProgress(job) }
     }
 
     private val closedPort get() = ServerSocket(0).use { it.localPort }
@@ -71,6 +74,13 @@ class FontDownloadTest {
     private fun import(name: String) = runBlocking { fonts.importFont(Uri.fromFile(File(app.cacheDir, name))) }
 
     private fun assertFailed(reason: Int, result: Result<*>) = assertEquals(app.localized(reason), result.exceptionOrNull()?.message)
+
+    /** While the data is being read as a whole, or once another app has it. */
+    @Test fun nothingIsPutInPlaceWhenThatIsRefused() {
+        folder.deleteRecursively()
+        assertFailed(R.string.font_save_failed, download(whole, font, refused = true))
+        assertEquals(emptyList<String>(), folder.list().orEmpty().toList())
+    }
 
     @Test fun onlyTheRequestIsBlamedOnTheNetwork() {
         assertFailed(R.string.sync_err_network, download(closedPort))

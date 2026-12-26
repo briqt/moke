@@ -267,6 +267,17 @@ data class Workspace(
         return if (room.panes) next.show(next.recent.lastOrNull() ?: ids.last()).copy(tab = tab, settings = settings) else next
     }
 
+    /**
+     * Without the pages that change what the app keeps, once the app with the other package name has taken over.
+     * Sessions go on, and so do the files opened from them.
+     */
+    fun afterMoving(): Workspace = copy(
+        settings = Screen.Home,
+        work = generateSequence(work, ::openedFrom).firstOrNull {
+            it !is Screen.Edit && it !is Screen.NetworkEdit && it !is Screen.KeyEdit && it !is Screen.SshImport && it !is Screen.SshImportKeys
+        } ?: Screen.Home,
+    )
+
     /** One step back, or null to leave the app. Pages with a draft ask first, so they never get here. */
     fun back(room: WorkspaceRoom): Workspace? {
         if (list.over) return dismissList()

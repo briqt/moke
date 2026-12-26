@@ -29,9 +29,16 @@ internal class Navigator {
 
     val screen: Screen get() = workspace.screen
 
+    /** While set, whatever way leads to a page that changes something ends before it, and one that is open is left. */
+    var moved = false
+        set(value) {
+            field = value
+            change { this }
+        }
+
     fun change(step: Workspace.() -> Workspace) {
         val before = workspace
-        val next = before.step()
+        val next = before.step().let { if (moved) it.afterMoving() else it }
         if (next.screen !== before.screen || next.screen == Screen.Home && next.tab != before.tab) visit = Any()
         workspace = next
     }

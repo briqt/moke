@@ -35,6 +35,7 @@ import com.briqt.moke.data.StoreFailure
 import com.briqt.moke.data.StoreResult
 import com.briqt.moke.diag.Breadcrumb
 import com.briqt.moke.diag.CrashBreadcrumbs
+import com.briqt.moke.move.Leaving
 import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.terminal.BackgroundKeepalive
 import com.briqt.moke.terminal.HostKeyChangePrompt
@@ -53,6 +54,20 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
     val letterSpacing by vm.letterSpacing.collectAsState()
     val window = rememberWindowAdaptiveSpec()
     val room = WorkspaceRoom.of(window.widthDp, window.heightDp, terminalColumnsDp(fontSizeSp, letterSpacing))
+    val movedOut = vm.leaving.collectAsState().value != Leaving.NOT
+    // Before a page that may no longer be there is drawn.
+    remember(movedOut) {
+        nav.moved = movedOut
+        if (movedOut) {
+            app.networkOver = null
+            // A host that is being checked, or a question about it, belongs to the list that goes.
+            app.connector.cancel()
+            // Nothing is updated here any more.
+            vm.updates.cancel()
+            vm.updates.closePanel()
+        }
+        movedOut
+    }
     // Before anything is drawn for the new size, so that no page is built for the old one.
     remember(window.widthDp, window.heightDp) { room.also(nav::resize) }
     LaunchedEffect(room) { nav.measure(room) }
@@ -236,7 +251,8 @@ private fun GoneSession(app: AppPages, id: String) {
 @Composable
 private fun navEntries(vm: MokeViewModel, sessions: List<com.briqt.moke.terminal.TermSession>): List<NavEntry> {
     val update by vm.updateInfo.collectAsState()
-    return navEntries(sessions, update)
+    val leaving by vm.leaving.collectAsState()
+    return navEntries(sessions, update.takeUnless { leaving != Leaving.NOT })
 }
 
 /** Hosts, sessions or the menu of the settings: beside the page, over it, or alone. */
@@ -259,7 +275,9 @@ private fun ListPage(app: AppPages, arrangement: PaneLayout, sessions: List<com.
     val keyboardMode by vm.keyboardMode.collectAsState()
     val confirmClose by vm.confirmCloseSession.collectAsState()
     val remoteCloseAction by vm.remoteCloseAction.collectAsState()
-    val updateInfo by vm.updateInfo.collectAsState()
+    val leaving by vm.leaving.collectAsState()
+    val movedOut = leaving != Leaving.NOT
+    val updateInfo = vm.updateInfo.collectAsState().value.takeUnless { movedOut }
     val networks by vm.networks.collectAsState()
     val networkLive by vm.networkLive.collectAsState()
     val networksState by vm.networksState.collectAsState()
@@ -267,12 +285,14 @@ private fun ListPage(app: AppPages, arrangement: PaneLayout, sessions: List<com.
     val keysState by vm.keysState.collectAsState()
     val settingsStartedOver by vm.settingsStartedOver.collectAsState()
     val syncSettings by vm.syncSettings.collectAsState()
-    HomeScreen(
+    // With what it had open, such as a question whether to delete a host.
+    key(movedOut) { HomeScreen(
         tab = tab,
         place = arrangement.list,
         panes = nav.room.panes,
         bar = arrangement.nav == Nav.BAR,
         shown = page,
+        moved = if (movedOut) ({ padding -> MovedPage(vm, leaving, padding) }) else null,
         onTab = { next -> nav.leave { select(next, nav.room) } },
         hosts = hosts,
         credentialsUnreadable = credentialsUnreadable,
@@ -334,7 +354,7 @@ private fun ListPage(app: AppPages, arrangement: PaneLayout, sessions: List<com.
         onRetryReads = vm::retryNetworkReads,
         onEndTmux = { id, selection, onlyIfAlone -> vm.sessions.get(id)?.let { vm.tmuxEndCurrent(it, selection, onlyIfAlone) } ?: false },
         onTmuxRefresh = { id -> vm.sessions.get(id)?.let { vm.refreshTmux(it) } },
-    )
+    ) }
 }
 
 /** Where a form that is opened from the list leads back to: what was in the middle, but not another form. */
@@ -443,6 +463,7 @@ private fun AppDialogs(app: AppPages) {
             onCancel = { vm.dismissHostKeyChange(req) },
         )
     }
+    MoveDialogs(app)
 }
 
 /** 首次连接新主机时的指纹确认弹窗（默认行为；可在设置里改为自动信任）。 */

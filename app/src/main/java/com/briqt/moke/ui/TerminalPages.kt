@@ -97,7 +97,7 @@ internal fun TerminalPage(app: AppPages, page: Screen.Terminal, ts: TermSession,
     }
     // 连接失败 → 改配置：失败的会话只有一行报错，关掉它，编辑的是主机的**最新**配置（ts.host 是打开那一刻的快照）。
     val edit = { host: com.briqt.moke.data.HostSummary ->
-        if (nav.screen === page) {
+        if (nav.screen === page) app.change(context) {
             vm.closeSession(ts.id)
             nav.change { retain(vm.sessions.sessions.value.map { it.id }, nav.room) }
             app.editHost(host)
@@ -105,7 +105,7 @@ internal fun TerminalPage(app: AppPages, page: Screen.Terminal, ts: TermSession,
     }
     // Disconnected session with scrollback worth keeping: edit the saved host without closing the session.
     val editKeepingSession = {
-        if (nav.screen === page) {
+        if (nav.screen === page) app.change(context) {
             val current = (vm.hostsState.value as? com.briqt.moke.data.ListState.Ready)
                 ?.items?.firstOrNull { it.id == ts.host.id }
             if (current != null) app.editHost(current, page)
@@ -166,7 +166,7 @@ internal fun TerminalPage(app: AppPages, page: Screen.Terminal, ts: TermSession,
         hostEligibleForTmuxHint = hostEligibleForTmuxHint,
         onRecover = { recovery ->
             when (recovery.kind) {
-                RecoveryKind.LOGIN_NETWORK, RecoveryKind.VIEW_NETWORK, RecoveryKind.EDIT_NETWORK -> app.editNetwork(recovery)
+                RecoveryKind.LOGIN_NETWORK, RecoveryKind.VIEW_NETWORK, RecoveryKind.EDIT_NETWORK -> app.change(context) { app.editNetwork(recovery) }
                 RecoveryKind.EDIT_HOST -> edit(app.recoveryHost(ts.host, recovery))
                 RecoveryKind.RETRY -> reconnectWith(false)
                 RecoveryKind.USE_SSH -> reconnectWith(true)

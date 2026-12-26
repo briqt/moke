@@ -41,7 +41,12 @@ class FontRepository(private val context: Context) {
     }
 
     /** 下载（archive 则解压提取 Regular ttf）。onProgress 报告 0f..1f。 */
-    suspend fun download(spec: FontSpec, onProgress: (Float) -> Unit): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun download(
+        spec: FontSpec,
+        /** Runs the step that puts the file in place, or returns false without running it. */
+        commit: suspend (place: () -> Unit) -> Boolean = { it(); true },
+        onProgress: (Float) -> Unit,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
         attempt(R.string.download_failed) {
             val url = spec.url ?: throw failure(R.string.font_no_url)
             temporary(context.cacheDir) { fetched ->
@@ -58,7 +63,9 @@ class FontRepository(private val context: Context) {
                 conn.disconnect()
                 // 完整性校验：HTTPS 已保证传输，sha256 再防损坏/篡改。
                 if (spec.sha256?.equals(sha256Of(fetched), ignoreCase = true) == false) throw failure(R.string.font_checksum_failed)
-                install(spec.id) { if (spec.archive) extractTtf(fetched, spec.entryHint, it) else fetched.copyTo(it, overwrite = true) }
+                install(spec.id, { place -> if (!commit(place)) throw failure(R.string.font_save_failed) }) {
+                    if (spec.archive) extractTtf(fetched, spec.entryHint, it) else fetched.copyTo(it, overwrite = true)
+                }
             }
             onProgress(1f)
         }
@@ -72,10 +79,11 @@ class FontRepository(private val context: Context) {
     }
 
     /** Puts what [write] made in place of the font [id] in one step. A font installed before stays whole until then. */
-    private inline fun install(id: String, write: (File) -> Unit) = temporary(fontsDir) { made ->
-        write(made)
-        Files.move(made.toPath(), fileFor(id).toPath(), StandardCopyOption.ATOMIC_MOVE)
-    }
+    private inline fun install(id: String, commit: (place: () -> Unit) -> Unit = { it() }, write: (File) -> Unit) =
+        temporary(fontsDir) { made ->
+            write(made)
+            commit { Files.move(made.toPath(), fileFor(id).toPath(), StandardCopyOption.ATOMIC_MOVE) }
+        }
 
     /** Connects to [url] and returns once the server has answered with the file. */
     private fun open(url: String): HttpURLConnection {

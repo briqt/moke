@@ -51,13 +51,13 @@ internal fun FilesPage(
     var recovering by remember(files) { mutableStateOf(false) }
     val page = nav.screen
     val recover: (NetworkRecovery) -> Unit = { recovery ->
-        if (!recovering) {
+        if (!recovering) app.change(context, recovery.kind) {
             recovering = true
             scope.launch {
                 try {
                     // Release the old SFTP lease before login can start a replacement identity.
                     if (!files.pauseForRecovery(recovery.network?.id) || nav.screen !== page) return@launch
-                    when (recovery.kind) {
+                    app.change(context, recovery.kind) { when (recovery.kind) {
                         RecoveryKind.LOGIN_NETWORK, RecoveryKind.VIEW_NETWORK, RecoveryKind.EDIT_NETWORK -> nav.ask { app.editNetwork(recovery) }
                         RecoveryKind.EDIT_HOST -> files.state.value.host?.let { nav.ask { app.editHost(app.recoveryHost(it, recovery)) } }
                         RecoveryKind.RETRY -> {
@@ -65,7 +65,7 @@ internal fun FilesPage(
                             if (nav.screen === page) files.refresh()
                         }
                         RecoveryKind.USE_SSH -> Unit
-                    }
+                    } }
                 } finally { recovering = false }
             }
         }
@@ -164,6 +164,8 @@ internal fun DocumentPage(app: AppPages, page: Screen.FileViewer) {
     val recover: (NetworkRecovery) -> Unit = { recovery ->
         once {
             if (!files.pauseForRecovery(recovery.network?.id) || nav.screen !== page) return@once
+            // The app may have been taken over from meanwhile.
+            if (nav.moved) return@once files.recoveryClosed()
             val document = files.viewer.value
             if (document.content != null) {
                 // A save started meanwhile has a connection of its own again.
@@ -221,7 +223,7 @@ internal fun DocumentPage(app: AppPages, page: Screen.FileViewer) {
         onClearSaveError = { files.clearSaveError() },
         onDownload = { files.downloadViewed(it, treeUri.takeIf(String::isNotBlank)?.toUri()) },
         onDownloadExternal = { files.downloadForExternalApp(it.snapshot.path, it.snapshot.name, it.origin) },
-        onRecover = recover,
+        onRecover = { recovery -> app.change(context, recovery.kind) { recover(recovery) } },
         onBack = {
             app.leave(page, page.back)
             if (direct == null) files.closeDocument() else vm.closeFiles(page.place)

@@ -1,5 +1,6 @@
 package com.briqt.moke.ui
 
+import com.briqt.moke.move.openOtherApp
 import android.content.Context
 import android.content.Intent
 import androidx.core.net.toUri
@@ -43,7 +44,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.briqt.moke.R
 import com.briqt.moke.update.ReleaseDetails
-import com.briqt.moke.update.TERMINAL_PACKAGE
 import com.briqt.moke.update.UpdateChecker
 import com.briqt.moke.update.UpdateInstaller
 import com.briqt.moke.update.UpdateRelease
@@ -216,7 +216,7 @@ internal fun UpdateSheet(
                 }
                 UpdateInstaller.State.Installed -> {
                     Note(R.string.update_other_installed_text)
-                    Primary(R.string.update_open_other) { openTerminalPackage(context) }
+                    Primary(R.string.update_open_other) { context.openOtherApp() }
                     Quiet(R.string.action_close, installer::closePanel)
                 }
                 is UpdateInstaller.State.Failed -> {
@@ -308,9 +308,4 @@ private fun openInstallSettings(context: Context) {
     val own = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, "package:${context.packageName}".toUri())
     runCatching { context.startActivity(own) }
         .onFailure { runCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)) } }
-}
-
-private fun openTerminalPackage(context: Context) {
-    val start = context.packageManager.getLaunchIntentForPackage(TERMINAL_PACKAGE) ?: return
-    runCatching { context.startActivity(start.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
 }

@@ -21,6 +21,7 @@ import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.summary
 import com.briqt.moke.net.NetworkRecovery
+import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.terminal.TermSession
 import com.briqt.moke.terminal.TmuxSession
 import com.briqt.moke.terminal.selectionFor
@@ -48,7 +49,10 @@ internal class AppPages(
         private set
 
     /** The network that is shown over an open document, which keeps its draft underneath. */
-    var networkOver by mutableStateOf<NetworkSummary?>(null)
+    var networkOver: NetworkSummary?
+        get() = _networkOver
+        set(value) { _networkOver = value.takeUnless { nav.moved } }
+    private var _networkOver by mutableStateOf<NetworkSummary?>(null)
 
     private var raised by mutableStateOf<Pair<Any, AppSheet>?>(null)
 
@@ -130,6 +134,16 @@ internal class AppPages(
                 failed()
             }
         }
+    }
+
+    /**
+     * Runs [then], unless the app with the other package name has taken over: changes are made there from then on. Asked
+     * before anything is closed or let go for the change.
+     */
+    inline fun change(context: Context, recovery: RecoveryKind = RecoveryKind.EDIT_HOST, then: () -> Unit) {
+        if (nav.moved && recovery != RecoveryKind.RETRY && recovery != RecoveryKind.USE_SSH) {
+            Toast.makeText(context, R.string.move_moved_body, Toast.LENGTH_LONG).show()
+        } else then()
     }
 
     /** Leaves [page] for where it was opened from, if it is still the one shown. */
