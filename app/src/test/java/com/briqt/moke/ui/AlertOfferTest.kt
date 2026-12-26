@@ -3,10 +3,13 @@ package com.briqt.moke.ui
 import android.Manifest
 import android.os.Looper
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
@@ -21,6 +24,11 @@ import com.briqt.moke.data.summary
 import com.briqt.moke.terminal.BackgroundKeepalive
 import com.briqt.moke.terminal.TermSession
 import com.briqt.moke.terminal.TerminalAlerts
+import java.time.Duration
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -44,26 +52,44 @@ class AlertOfferTest {
     private lateinit var root: RootForTest
     private lateinit var ts: TermSession
     private val pages = mutableListOf<ActivityController<ComponentActivity>>()
+    // A recomposer of its own: what the one of the process still does depends on the tests that ran before.
+    private val frames = BroadcastFrameClock()
+    private val scope = CoroutineScope(Dispatchers.Main.immediate + frames)
+    private val recomposer = Recomposer(scope.coroutineContext)
+    private var time = 0L
 
     @Before fun open() {
         TerminalAlerts.resetVisibilityForTest()
         TerminalAlerts.enabled = true
+        scope.launch { recomposer.runRecomposeAndApplyChanges() }
         ts = app.sessions.open(Host(label = "Box", host = "box.example", username = "u").summary(), refusal = "unavailable", networkEpoch = 0, ephemeral = true)
     }
 
     @After fun finish() {
+        recomposer.cancel()
+        scope.cancel()
         pages.forEach { it.pause().stop().destroy() }
         finishTerminalApplication()
     }
 
     private fun visit(): ComponentActivity {
         val page = Robolectric.buildActivity(ComponentActivity::class.java).setup().also { pages += it }
-        page.get().setContent { root = LocalView.current as RootForTest; AlertOffer(ts, clear, { answers += it }) }
+        page.get().setContentView(ComposeView(page.get()).apply {
+            setParentCompositionContext(recomposer)
+            setContent { root = LocalView.current as RootForTest; AlertOffer(ts, clear, { answers += it }) }
+        })
         return page.get()
     }
 
     private fun button(text: Int): SemanticsNode? {
-        shadowOf(Looper.getMainLooper()).idle()
+        repeat(4) {
+            Snapshot.sendApplyNotifications()
+            time += 16_000_000L
+            frames.sendFrame(time)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+        }
+        root.measureAndLayoutForTest()
+        root.updateSemanticsForTest()
         fun all(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::all)
         return all(root.semanticsOwner.rootSemanticsNode).firstOrNull { node ->
             node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == app.getString(text) } && SemanticsActions.OnClick in node.config
