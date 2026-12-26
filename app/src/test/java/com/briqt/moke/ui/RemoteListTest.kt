@@ -141,7 +141,9 @@ class RemoteListTest {
             until { ts.displayTitle.value.startsWith(name ?: "shell") }
         }
         suspend fun look(ts: TermSession) {
-            vm.refreshTmux(ts)
+            val asked = vm.refreshTmux(ts)
+            // Its read must be over too, or it may answer with what the test makes up next.
+            until { asked.isCompleted }
             until { ts.tmuxState.value.snapshot?.verified == true && ts.tmuxState.value.sessions.map { it.name } == ServerWithSessions.names }
         }
         suspend fun open(host: Host, name: String?) = app.sessions.open(host.summary(), networkEpoch = 0, observeTmux = true).also { connect(it, name) }
