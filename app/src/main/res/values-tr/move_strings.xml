@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="move_old_title">Yeni uygulamaya geç</string>
+    <string name="move_old_installed_body">Yeni uygulama zaten yüklü. Sunucularınızı, anahtarlarınızı, ağlarınızı ve ayarlarınızı taşımak için açın.</string>
+
+    <string name="move_action_download">Yeni uygulamayı indir</string>
+    <string name="move_action_later">Sonra</string>
+    <string name="move_action_open_new">Yeni uygulamayı aç</string>
+    <string name="move_action_uninstall_old">Eski uygulamayı kaldır</string>
+    <string name="move_action_allow">İzin ver</string>
+    <string name="move_action_open_old">Eski uygulamayı aç</string>
+    <string name="move_action_replace_import">Değiştir ve aktar</string>
+    <string name="move_action_update_old">Eskisini güncelle ve taşı</string>
+
+    <string name="move_handed_title">Bir adım kaldı</string>
+    <string name="move_handed_body">Veriler yeni uygulamaya aktarıldı. Tamamlamak için yeni uygulamayı açın. O zamana kadar eski uygulamayı kaldırmayın.</string>
+    <string name="move_moved_title">Veriler yeni uygulamaya taşındı</string>
+    <string name="move_moved_body">Eski uygulama artık kullanılamaz, yeni uygulamayı kullanın. Eski uygulamayı kaldırmadan önce verilerinizin yeni uygulamada eksiksiz olduğunu kontrol edin.</string>
+    <plurals name="move_moved_sessions">
+        <item quantity="one">%1$d oturum hâlâ çalışıyor. Eski uygulamayı kaldırmak bu oturumu sonlandırır.</item>
+        <item quantity="other">%1$d oturum hâlâ çalışıyor. Eski uygulamayı kaldırmak bu oturumları sonlandırır.</item>
+    </plurals>
+    <plurals name="move_moved_transfers">
+        <item quantity="one">%1$d aktarım sürüyor. Tamamlanmamış aktarımlar kaldırmadan sonra devam edemez.</item>
+        <item quantity="other">%1$d aktarım sürüyor. Tamamlanmamış aktarımlar kaldırmadan sonra devam edemez.</item>
+    </plurals>
+
+    <string name="move_new_entry_import">Eski uygulamadan içe aktar</string>
+    <string name="move_new_entry_subtitle">Sunucuları, anahtarları, ağları ve ayarları taşı</string>
+    <string name="move_start_title">Eski uygulamadan taşı</string>
+    <string name="move_start_body">Taşınacaklar: %1$s.</string>
+    <string name="move_start_after">Bundan sonra eski uygulama kullanılamaz ve ona geri dönemezsiniz. Eski uygulamadaki veriler korunur.</string>
+    <string name="move_start_update_old">Eski uygulamanın verilerini aktarabilmesi için önce güncellenmesi gerekir. Güncelleme, içinde süren oturumları ve aktarımları keser.</string>
+    <string name="move_action_start">Taşımayı başlat</string>
+    <string name="move_action_not_now">Şimdi değil</string>
+    <string name="move_reinstall_title">Yeni uygulamayı yeniden yükleyin</string>
+    <string name="move_reinstall_body">Verileriniz yeni uygulamaya taşındı, ancak uygulama bu cihazda artık yüklü değil. Verileri tekrar taşımak için yeniden yükleyin.</string>
+    <string name="move_importing_title">Eski uygulamadan veriler taşınıyor</string>
+    <string name="move_done_title">Veriler taşındı</string>
+    <string name="move_done_summary">Taşınan: %1$s.</string>
+    <string name="move_perm_heading">Yeni uygulama için şu izinleri yeniden verin:</string>
+    <string name="move_perm_notifications">Bildirimler</string>
+    <string name="move_done_uninstall_hint">Her şey doğru görünüyorsa eski uygulamayı kaldırabilirsiniz. Sistem onayında bu uygulamayla aynı ad görünür; buradan kaldırmak bu uygulamayı etkilemez.</string>
+    <string name="move_partial_title">Bazı veriler taşınamadı</string>
+    <string name="move_partial_body">Eski uygulamadan şunlar okunamadı: %1$s. Eski uygulamadaki veriler değiştirilmedi.</string>
+    <string name="move_partial_logins">Yeni uygulamada tekrar oturum açın: %1$s.</string>
+    <string name="move_cat_tailscale_login">Yerleşik Tailscale oturumu</string>
+    <string name="move_failed_title">Veriler taşınamadı</string>
+    <string name="move_err_tailscale_busy">Eski uygulama yerleşik Tailscale kullanıyor. Önce o oturumları ve aktarımları sonlandırın, ardından Tekrar dene düğmesine dokunun.</string>
+    <string name="move_err_changed">Eski uygulamadaki veriler sürekli değişti. Kısa bir süre bekleyip Tekrar dene düğmesine dokunun.</string>
+    <string name="move_err_read_old">Eski uygulamadan veriler okunamadı. Tekrar deneyin.</string>
+    <string name="move_err_newer">Eski uygulama daha yeni bir sürüm. Önce yeni uygulamayı güncelleyin, ardından tekrar deneyin.</string>
+
+    <string name="move_replace_title">Mevcut veriler değiştirilsin mi?</string>
+    <string name="move_replace_body">Eski uygulamadan içe aktarma, yeni uygulamadaki mevcut sunucuları, anahtarları, ağları ve ayarları değiştirir. Bu işlem geri alınamaz.</string>
+    <string name="move_end_sessions_title">Önce oturumları sonlandırın</string>
+    <string name="move_end_sessions_body">İçe aktarma yeni uygulamayı yeniden başlatır. Önce oturumlarını ve aktarımlarını sonlandırın.</string>
+    <string name="move_wake_failed_title">Eski uygulamaya ulaşılamadı</string>
+    <string name="move_wake_failed_body">Sistem eski uygulamadan okumayı engelledi. Önce eski uygulamayı açın, ardından buraya dönüp Tekrar dene düğmesine dokunun.</string>
+    <string name="move_stuck_title">Taşıma tamamlanmadı</string>
+    <string name="move_stuck_body">Depolama alanına yazılamadı. Yer açın ve tekrar deneyin. Tamamlanmadan yeni uygulama kullanılamaz.</string>
+
+    <plurals name="move_count_hosts">
+        <item quantity="one">%1$d sunucu</item>
+        <item quantity="other">%1$d sunucu</item>
+    </plurals>
+    <plurals name="move_count_keys">
+        <item quantity="one">%1$d anahtar</item>
+        <item quantity="other">%1$d anahtar</item>
+    </plurals>
+    <plurals name="move_count_networks">
+        <item quantity="one">%1$d ağ</item>
+        <item quantity="other">%1$d ağ</item>
+    </plurals>
+    <plurals name="move_count_fonts">
+        <item quantity="one">%1$d yazı tipi</item>
+        <item quantity="other">%1$d yazı tipi</item>
+    </plurals>
+</resources>

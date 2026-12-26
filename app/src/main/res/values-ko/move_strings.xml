@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="move_old_title">새 앱으로 이전</string>
+    <string name="move_old_installed_body">새 앱이 이미 설치되어 있습니다. 새 앱을 열면 호스트, 키, 네트워크 및 설정을 이전할 수 있습니다.</string>
+
+    <string name="move_action_download">새 앱 다운로드</string>
+    <string name="move_action_later">나중에</string>
+    <string name="move_action_open_new">새 앱 열기</string>
+    <string name="move_action_uninstall_old">이전 앱 삭제</string>
+    <string name="move_action_allow">허용</string>
+    <string name="move_action_open_old">이전 앱 열기</string>
+    <string name="move_action_replace_import">덮어쓰고 가져오기</string>
+    <string name="move_action_update_old">이전 앱 업데이트 후 이전</string>
+
+    <string name="move_handed_title">한 단계 남았습니다</string>
+    <string name="move_handed_body">데이터를 새 앱에 전달했습니다. 새 앱을 열면 이전이 완료됩니다. 그 전에는 이전 앱을 삭제하지 마세요.</string>
+    <string name="move_moved_title">데이터를 새 앱으로 이전함</string>
+    <string name="move_moved_body">이전 앱은 더 이상 사용할 수 없으므로 새 앱을 사용하세요. 이전 앱을 삭제하기 전에 새 앱에서 데이터에 이상이 없는지 먼저 확인하세요.</string>
+    <plurals name="move_moved_sessions">
+        <item quantity="other">세션 %1$d개가 실행 중입니다. 이전 앱을 삭제하면 종료됩니다.</item>
+    </plurals>
+    <plurals name="move_moved_transfers">
+        <item quantity="other">전송 %1$d건이 진행 중입니다. 완료되지 않은 전송은 삭제 후 이어갈 수 없습니다.</item>
+    </plurals>
+
+    <string name="move_new_entry_import">이전 앱에서 데이터 가져오기</string>
+    <string name="move_new_entry_subtitle">호스트, 키, 네트워크 및 설정 이전</string>
+    <string name="move_start_title">이전 앱에서 데이터 이전</string>
+    <string name="move_start_body">이전할 항목: %1$s.</string>
+    <string name="move_start_after">완료되면 이전 앱은 더 이상 사용할 수 없으며 되돌릴 수 없습니다. 이전 앱의 데이터는 그대로 남습니다.</string>
+    <string name="move_start_update_old">데이터를 내보내려면 이전 앱을 먼저 업데이트해야 합니다. 업데이트하면 이전 앱에서 진행 중인 세션과 전송이 끊깁니다.</string>
+    <string name="move_action_start">이전 시작</string>
+    <string name="move_action_not_now">지금은 안 함</string>
+    <string name="move_reinstall_title">새 앱을 다시 설치하세요</string>
+    <string name="move_reinstall_body">데이터가 새 앱으로 이전되었지만 이 기기에 설치되어 있지 않습니다. 다시 설치하면 데이터를 다시 이전할 수 있습니다.</string>
+    <string name="move_importing_title">이전 앱에서 데이터 가져오는 중</string>
+    <string name="move_done_title">데이터 이전 완료</string>
+    <string name="move_done_summary">이전됨: %1$s.</string>
+    <string name="move_perm_heading">새 앱에 다음 권한을 다시 허용하세요:</string>
+    <string name="move_perm_notifications">알림</string>
+    <string name="move_done_uninstall_hint">데이터에 이상이 없으면 이전 앱을 삭제할 수 있습니다. 시스템 확인 창에는 새 앱과 같은 이름이 표시되지만, 여기서 삭제하면 새 앱에는 영향이 없습니다.</string>
+    <string name="move_partial_title">일부 데이터를 이전하지 못함</string>
+    <string name="move_partial_body">이전 앱에서 다음 항목을 읽지 못했습니다: %1$s. 이전 앱의 데이터는 변경되지 않았습니다.</string>
+    <string name="move_partial_logins">새 앱에서 다시 로그인해야 하는 네트워크: %1$s.</string>
+    <string name="move_cat_tailscale_login">내장 Tailscale 로그인 상태</string>
+    <string name="move_failed_title">데이터를 이전하지 못함</string>
+    <string name="move_err_tailscale_busy">이전 앱이 내장 Tailscale을 사용 중입니다. 관련 세션과 전송을 먼저 종료한 뒤 다시 시도를 탭하세요.</string>
+    <string name="move_err_changed">이전 앱의 데이터가 계속 변경되어 이전할 수 없습니다. 잠시 후 다시 시도를 탭하세요.</string>
+    <string name="move_err_read_old">이전 앱에서 데이터를 읽지 못했습니다. 다시 시도하세요.</string>
+    <string name="move_err_newer">이전 앱이 더 최신 버전입니다. 새 앱을 먼저 업데이트한 뒤 다시 시도하세요.</string>
+
+    <string name="move_replace_title">현재 데이터를 덮어쓸까요?</string>
+    <string name="move_replace_body">이전 앱에서 가져오면 새 앱의 기존 호스트, 키, 네트워크 및 설정이 덮어씌워집니다. 이 작업은 되돌릴 수 없습니다.</string>
+    <string name="move_end_sessions_title">먼저 세션을 종료하세요</string>
+    <string name="move_end_sessions_body">데이터를 가져오려면 새 앱을 다시 시작해야 합니다. 먼저 새 앱의 세션과 전송을 종료하세요.</string>
+    <string name="move_wake_failed_title">이전 앱에 연결할 수 없음</string>
+    <string name="move_wake_failed_body">시스템이 앱 간 읽기를 차단했습니다. 먼저 이전 앱을 연 뒤 여기로 돌아와 다시 시도를 탭하세요.</string>
+    <string name="move_stuck_title">이전이 완료되지 않음</string>
+    <string name="move_stuck_body">저장소에 쓸 수 없습니다. 공간을 확보한 뒤 다시 시도하세요. 완료되기 전까지 새 앱을 사용할 수 없습니다.</string>
+
+    <plurals name="move_count_hosts">
+        <item quantity="other">호스트 %1$d개</item>
+    </plurals>
+    <plurals name="move_count_keys">
+        <item quantity="other">키 %1$d개</item>
+    </plurals>
+    <plurals name="move_count_networks">
+        <item quantity="other">네트워크 %1$d개</item>
+    </plurals>
+    <plurals name="move_count_fonts">
+        <item quantity="other">글꼴 %1$d개</item>
+    </plurals>
+</resources>

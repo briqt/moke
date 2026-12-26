@@ -9,6 +9,7 @@ import com.briqt.moke.core.uniffi.NetCall
 import com.briqt.moke.core.uniffi.NetReply
 import com.briqt.moke.go.netbridge.Netbridge
 import com.briqt.moke.go.netbridge.StateStore
+import com.briqt.moke.move.Identities
 import java.io.File
 import java.io.IOException
 import java.nio.file.FileAlreadyExistsException
@@ -24,6 +25,9 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -139,7 +143,9 @@ internal class NetHost(
         app.getSystemService(ConnectivityManager::class.java)?.let { watchDefaultNetwork(it, report = report) }
     },
     private val evicted: suspend (String, ULong) -> Boolean = { _, _ -> false },
-) {
+    /** Whether the identities belonged to the app with the other package name already when this process began. */
+    givenAway: Boolean = false,
+) : Identities {
     private val files by lazy { IdentityFiles(home().toPath()) }
     private val paths = Dispatchers.IO.limitedParallelism(1)
     private class SnapshotUnavailable(cause: Throwable) : IOException("Interface snapshot unavailable", cause)
@@ -178,6 +184,71 @@ internal class NetHost(
     /** Reports path changes from now on, without loading the bridge. Safe to call repeatedly. */
     suspend fun watchPaths() = withContext(Dispatchers.IO) { watch }
 
+    /**
+     * The app with the other package name has the identities, and uses the same keys: two nodes with one key keep each
+     * other from working, and a logout would end both. A network that is on its way out was not handed over.
+     */
+    @Volatile private var given = givenAway
+    /** The nodes there are, each with what starts it again. */
+    private val nodes = ConcurrentHashMap<String, String>()
+    /** Those that stopped without the kernel, which still counts on them. */
+    private val stopped = ConcurrentHashMap<String, String>()
+    /** Shared by the calls that use an identity, and held alone while that changes hands. */
+    internal val identities = ReentrantReadWriteLock()
+
+    /**
+     * Leaves the identities to the app with the other package name. False if a tailnet still carries connections or is
+     * just being started, and then they stay ours. A network that is on its way out was not handed over and still logs out.
+     */
+    override suspend fun giveAway(): Boolean = withContext(Dispatchers.IO) {
+        if (!identities.writeLock().tryLock(GIVE_AWAY_MS, TimeUnit.MILLISECONDS)) return@withContext false
+        try {
+            check(!given)
+            val leaving = files.retiring().toSet()
+            for ((node, config) in nodes - leaving) {
+                // This checks for connections and stops the node in one step.
+                try {
+                    bridge.stop(node)
+                } catch (failure: Exception) {
+                    if (codeOf(failure) == BUSY) return@withContext false
+                    throw failure
+                }
+                stopped[node] = config
+                nodes -= node
+            }
+            given = true
+            true
+        } finally {
+            identities.writeLock().unlock()
+        }
+    }
+
+    /** The identities stay ours, as in the end nothing was handed over. */
+    override fun keep() = identities.write { given = false }
+
+    /** Starts a node again that the kernel still counts on. If that fails, so does the call, and the next one tries again. */
+    private fun running(instance: String): NetworkBridge = initialized.also { ready ->
+        if (stopped.isNotEmpty()) identities.read {
+            synchronized(stopped) {
+                if (!given) stopped[instance]?.let { config ->
+                    ready.startNode(config)
+                    nodes[instance] = config
+                    stopped -= instance
+                }
+            }
+        }
+    }
+
+    private fun withIdentity(network: String, otherwise: NetReply, use: () -> Unit): NetReply = identities.read {
+        if (given && !files.isRetiring(network)) return otherwise
+        use()
+        NetReply.Done
+    }
+
+    /** Of a structured failure of the bridge. */
+    private fun codeOf(failure: Throwable): String? =
+        runCatching { JSONObject(failure.message.orEmpty()).optString("code") }.getOrNull()?.takeIf { it.isNotBlank() }
+
     suspend fun answer(instance: ULong, call: NetCall, deadline: ULong = ULong.MAX_VALUE): NetReply = withContext(NetworkLanes.forCall(call)) {
         try {
             execute(instance, call, deadline)
@@ -187,10 +258,7 @@ internal class NetHost(
             NetReply.Error("""{"code":"INVALID_ARGUMENT","detail":"invalid network id"}""")
         } catch (failure: Throwable) {
             // Only the bridge's structured failure is suitable for the kernel.
-            val raw = failure.message?.takeIf {
-                runCatching { JSONObject(it).optString("code").isNotBlank() }.getOrDefault(false)
-            }
-            NetReply.Error(raw ?: INTERNAL)
+            NetReply.Error(failure.message.takeIf { codeOf(failure) != null } ?: INTERNAL)
         }
     }
 
@@ -202,22 +270,34 @@ internal class NetHost(
                 files.path("tailnet-state", call.instance, requireDirectory = true)
                 // Without a bridge no node was started, and a later request may start it.
                 val ready = try { initialized } catch (_: Throwable) { return NetReply.NotExecuted }
-                ready.startNode(JSONObject()
-                    .put("id", call.instance).put("dir", dir.toString())
-                    .put("controlURL", call.control).put("hostname", call.hostname)
-                    .put("authKey", call.authKey).toString())
+                return withIdentity(call.network, NetReply.NotExecuted) {
+                    val config = JSONObject()
+                        .put("id", call.instance).put("dir", dir.toString())
+                        .put("controlURL", call.control).put("hostname", call.hostname)
+                    // Also if this fails: the bridge may have come as far as a node. A key is good for the first login only.
+                    nodes[call.instance] = config.put("authKey", "").toString()
+                    stopped -= call.instance
+                    ready.startNode(config.put("authKey", call.authKey).toString())
+                }
             }
             is NetCall.StartProxy -> initialized.startProxy(JSONObject()
                 .put("id", call.instance).put("type", call.kind)
                 .put("host", call.host).put("port", call.port.toInt())
                 .put("username", call.username).put("password", call.password)
                 .apply { if (call.ca.isNotEmpty()) put("tlsRootsPEM", call.ca) }.toString())
-            is NetCall.Stop -> initialized.stop(call.instance)
-            is NetCall.Logout -> initialized.logout(call.instance)
-            is NetCall.LoginUrl -> return NetReply.Text(initialized.loginUrl(call.instance))
-            is NetCall.Status -> return NetReply.Json(initialized.status(call.instance))
-            is NetCall.Peers -> return NetReply.Json(initialized.peers(call.instance))
-            is NetCall.Resolve -> return NetReply.Text(initialized.resolve(call.instance, call.target))
+            is NetCall.Stop -> initialized.let { ready ->
+                identities.read {
+                    ready.stop(call.instance)
+                    nodes -= call.instance
+                    stopped -= call.instance
+                }
+            }
+            // The instance of a tailnet bears the name of its network. A failed logout still ends with the identity gone here.
+            is NetCall.Logout -> return withIdentity(call.instance, NetReply.Error(INTERNAL)) { running(call.instance).logout(call.instance) }
+            is NetCall.LoginUrl -> return NetReply.Text(running(call.instance).loginUrl(call.instance))
+            is NetCall.Status -> return NetReply.Json(running(call.instance).status(call.instance))
+            is NetCall.Peers -> return NetReply.Json(running(call.instance).peers(call.instance))
+            is NetCall.Resolve -> return NetReply.Text(running(call.instance).resolve(call.instance, call.target))
             is NetCall.Leases -> {
                 val count = initialized.leases(call.instance)
                 check(count in 0L..UInt.MAX_VALUE.toLong())
@@ -227,7 +307,7 @@ internal class NetHost(
             is NetCall.DialError -> return NetReply.Text(initialized.dialError(call.username))
             is NetCall.OpenDial -> {
                 val root = call.fileRoot?.let { "$instance:$it" }
-                val ticket = JSONObject(initialized.openDial(call.instance, root))
+                val ticket = JSONObject(running(call.instance).openDial(call.instance, root))
                 val address = ticket.getString("addr")
                 val host = address.substringBeforeLast(':', "").removeSurrounding("[", "]")
                 val port = address.substringAfterLast(':').toUShort()
@@ -238,7 +318,7 @@ internal class NetHost(
             is NetCall.OpenRelay -> {
                 val config = JSONObject().put("id", call.relay).put("networkID", call.instance)
                     .put("targetHost", call.target)
-                val port = JSONObject(initialized.openRelay(config.toString())).getInt("localPort")
+                val port = JSONObject(running(call.instance).openRelay(config.toString())).getInt("localPort")
                 check(port in 1..65535)
                 return NetReply.Port(port.toUShort())
             }
@@ -256,20 +336,22 @@ internal class NetHost(
             }
             is NetCall.CloseRelay -> initialized.closeRelay(call.relay)
             is NetCall.MarkerRead -> return NetReply.Exists(files.markerExists(call.network))
-            is NetCall.MarkerWrite -> files.writeMarker("tailnet-login", call.network)
-            is NetCall.MarkerClear -> files.clearMarker("tailnet-login", call.network)
+            is NetCall.MarkerWrite -> return withIdentity(call.network, NetReply.NotExecuted) { files.writeMarker("tailnet-login", call.network) }
+            is NetCall.MarkerClear -> return withIdentity(call.network, NetReply.NotExecuted) { files.clearMarker("tailnet-login", call.network) }
             is NetCall.StateExists -> return NetReply.Exists(files.hasState(call.network))
-            is NetCall.StateDelete -> files.deleteState(call.network)
+            is NetCall.StateDelete -> return withIdentity(call.network, NetReply.NotExecuted) { files.deleteState(call.network) }
             NetCall.RetireList -> return NetReply.Ids(files.retiring())
             NetCall.IdentityList -> return NetReply.Ids(files.identities())
-            is NetCall.RetireWrite -> files.writeMarker("tailnet-retire", call.network)
-            is NetCall.RetireClear -> files.clearMarker("tailnet-retire", call.network)
+            is NetCall.RetireWrite -> return withIdentity(call.network, NetReply.NotExecuted) { files.writeMarker("tailnet-retire", call.network) }
+            is NetCall.RetireClear -> return withIdentity(call.network, NetReply.NotExecuted) { files.clearMarker("tailnet-retire", call.network) }
             is NetCall.Evicted -> if (!evicted(call.network, call.epoch)) return NetReply.NotExecuted
         }
         return NetReply.Done
     }
 
     companion object {
+        private const val GIVE_AWAY_MS = 5_000L
+        private const val BUSY = "BUSY"
         const val INTERNAL = """{"code":"INTERNAL","detail":"network operation failed"}"""
     }
 }
@@ -350,6 +432,8 @@ private class IdentityFiles(private val home: Path) {
         attributes(file)?.let { check(it.isRegularFile) }
         Files.deleteIfExists(file)
     }
+
+    fun isRetiring(id: String): Boolean = attributes(path("tailnet-retire", id)) != null
 
     fun retiring(): List<String> {
         val dir = directory("tailnet-retire")

@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="move_old_title">Przejdź do nowej aplikacji</string>
+    <string name="move_old_installed_body">Nowa aplikacja jest już zainstalowana. Otwórz ją, aby przenieść hosty, klucze, sieci i ustawienia.</string>
+
+    <string name="move_action_download">Pobierz nową aplikację</string>
+    <string name="move_action_later">Później</string>
+    <string name="move_action_open_new">Otwórz nową aplikację</string>
+    <string name="move_action_uninstall_old">Odinstaluj starą aplikację</string>
+    <string name="move_action_allow">Zezwól</string>
+    <string name="move_action_open_old">Otwórz starą aplikację</string>
+    <string name="move_action_replace_import">Zastąp i zaimportuj</string>
+    <string name="move_action_update_old">Zaktualizuj starą i przenieś</string>
+
+    <string name="move_handed_title">Jeszcze jeden krok</string>
+    <string name="move_handed_body">Dane przekazano nowej aplikacji. Otwórz ją, aby dokończyć. Nie odinstalowuj wcześniej starej aplikacji.</string>
+    <string name="move_moved_title">Dane przeniesiono do nowej aplikacji</string>
+    <string name="move_moved_body">Ze starej aplikacji nie można już korzystać. Korzystaj z nowej aplikacji i zanim odinstalujesz starą, sprawdź w nowej, czy dane są kompletne.</string>
+    <plurals name="move_moved_sessions">
+        <item quantity="one">Nadal działa %1$d sesja. Odinstalowanie starej aplikacji ją zakończy.</item>
+        <item quantity="few">Nadal działają %1$d sesje. Odinstalowanie starej aplikacji je zakończy.</item>
+        <item quantity="many">Nadal działa %1$d sesji. Odinstalowanie starej aplikacji je zakończy.</item>
+        <item quantity="other">Nadal działa %1$d sesji. Odinstalowanie starej aplikacji je zakończy.</item>
+    </plurals>
+    <plurals name="move_moved_transfers">
+        <item quantity="one">Trwa %1$d transfer. Nieukończone transfery nie będą mogły być kontynuowane po odinstalowaniu.</item>
+        <item quantity="few">Trwają %1$d transfery. Nieukończone transfery nie będą mogły być kontynuowane po odinstalowaniu.</item>
+        <item quantity="many">Trwa %1$d transferów. Nieukończone transfery nie będą mogły być kontynuowane po odinstalowaniu.</item>
+        <item quantity="other">Trwa %1$d transferów. Nieukończone transfery nie będą mogły być kontynuowane po odinstalowaniu.</item>
+    </plurals>
+
+    <string name="move_new_entry_import">Importuj ze starej aplikacji</string>
+    <string name="move_new_entry_subtitle">Przenieś hosty, klucze, sieci i ustawienia</string>
+    <string name="move_start_title">Przenoszenie ze starej aplikacji</string>
+    <string name="move_start_body">Zostaną przeniesione: %1$s.</string>
+    <string name="move_start_after">Po przeniesieniu ze starej aplikacji nie będzie już można korzystać ani do niej wrócić. Jej dane pozostaną zachowane.</string>
+    <string name="move_start_update_old">Starą aplikację trzeba najpierw zaktualizować, aby mogła przekazać dane. Aktualizacja przerywa jej trwające sesje i transfery.</string>
+    <string name="move_action_start">Rozpocznij przenoszenie</string>
+    <string name="move_action_not_now">Nie teraz</string>
+    <string name="move_reinstall_title">Zainstaluj ponownie nową aplikację</string>
+    <string name="move_reinstall_body">Dane przeniesiono do nowej aplikacji, której nie ma już na tym urządzeniu. Zainstaluj ją ponownie, aby jeszcze raz przenieść dane.</string>
+    <string name="move_importing_title">Przenoszenie danych ze starej aplikacji</string>
+    <string name="move_done_title">Dane przeniesiono</string>
+    <string name="move_done_summary">Przeniesiono: %1$s.</string>
+    <string name="move_perm_heading">Przyznaj ponownie te uprawnienia nowej aplikacji:</string>
+    <string name="move_perm_notifications">Powiadomienia</string>
+    <string name="move_done_uninstall_hint">Gdy wszystko się zgadza, możesz odinstalować starą aplikację. W oknie systemowym widnieje ta sama nazwa co tej aplikacji; odinstalowanie stąd jej nie dotyczy.</string>
+    <string name="move_partial_title">Części danych nie przeniesiono</string>
+    <string name="move_partial_body">Nie udało się odczytać ze starej aplikacji: %1$s. Dane w starej aplikacji nie zostały zmienione.</string>
+    <string name="move_partial_logins">Zaloguj się ponownie w nowej aplikacji: %1$s.</string>
+    <string name="move_cat_tailscale_login">Logowanie wbudowanego Tailscale</string>
+    <string name="move_failed_title">Danych nie przeniesiono</string>
+    <string name="move_err_tailscale_busy">Stara aplikacja używa wbudowanego Tailscale. Najpierw zakończ te sesje i transfery, potem stuknij Ponów.</string>
+    <string name="move_err_changed">Dane w starej aplikacji cały czas się zmieniały. Poczekaj chwilę i stuknij Ponów.</string>
+    <string name="move_err_read_old">Nie udało się odczytać danych ze starej aplikacji. Spróbuj ponownie.</string>
+    <string name="move_err_newer">Stara aplikacja jest w nowszej wersji. Najpierw zaktualizuj nową aplikację, a potem ponów próbę.</string>
+
+    <string name="move_replace_title">Zastąpić bieżące dane?</string>
+    <string name="move_replace_body">Import ze starej aplikacji zastąpi hosty, klucze, sieci i ustawienia w nowej aplikacji. Tej operacji nie można cofnąć.</string>
+    <string name="move_end_sessions_title">Najpierw zakończ sesje</string>
+    <string name="move_end_sessions_body">Import uruchamia ponownie nową aplikację. Najpierw zakończ jej sesje i transfery.</string>
+    <string name="move_wake_failed_title">Nie można połączyć ze starą aplikacją</string>
+    <string name="move_wake_failed_body">System zablokował odczyt ze starej aplikacji. Najpierw otwórz starą aplikację, potem wróć tutaj i stuknij Ponów.</string>
+    <string name="move_stuck_title">Przenoszenie nie zostało ukończone</string>
+    <string name="move_stuck_body">Nie udało się zapisać w pamięci. Zwolnij miejsce i spróbuj ponownie. Do czasu ukończenia nie można korzystać z nowej aplikacji.</string>
+
+    <plurals name="move_count_hosts">
+        <item quantity="one">%1$d host</item>
+        <item quantity="few">%1$d hosty</item>
+        <item quantity="many">%1$d hostów</item>
+        <item quantity="other">%1$d hostów</item>
+    </plurals>
+    <plurals name="move_count_keys">
+        <item quantity="one">%1$d klucz</item>
+        <item quantity="few">%1$d klucze</item>
+        <item quantity="many">%1$d kluczy</item>
+        <item quantity="other">%1$d kluczy</item>
+    </plurals>
+    <plurals name="move_count_networks">
+        <item quantity="one">%1$d sieć</item>
+        <item quantity="few">%1$d sieci</item>
+        <item quantity="many">%1$d sieci</item>
+        <item quantity="other">%1$d sieci</item>
+    </plurals>
+    <plurals name="move_count_fonts">
+        <item quantity="one">%1$d czcionka</item>
+        <item quantity="few">%1$d czcionki</item>
+        <item quantity="many">%1$d czcionek</item>
+        <item quantity="other">%1$d czcionek</item>
+    </plurals>
+</resources>

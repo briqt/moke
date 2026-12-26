@@ -16,6 +16,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.briqt.moke.data.ThemeMode
+import com.briqt.moke.move.EXTRA_MOVE
+import com.briqt.moke.move.Mover
+import com.briqt.moke.move.UnsettledActivity
 import com.briqt.moke.terminal.MokeSessionService
 import com.briqt.moke.terminal.TerminalAlerts
 import com.briqt.moke.terminal.attach.Attachments
@@ -41,6 +44,10 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+        if ((application as MokeApplication).unsettled) {
+            startActivity(Intent(this, UnsettledActivity::class.java))
+            return finish()
+        }
         // 只处理首次创建：重建（如切换语言）时 intent 还是那一个，不能再跳一次。
         if (savedInstanceState == null) handleIntent(intent)
         setContent {
@@ -73,6 +80,9 @@ class MainActivity : ComponentActivity() {
                     ).reset()
                 }
             }
+            val moving by vm.moving.collectAsState()
+            // Runs while the window is shown, so what arrives in the background waits for the user to come back.
+            LaunchedEffect(moving) { if (moving == Mover.State.Arrived) vm.restartMoved() }
             MokeTheme(darkTheme = dark, tone = tone) {
                 MokeApp(vm)
             }
@@ -103,6 +113,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
+        if (runCatching { intent?.getBooleanExtra(EXTRA_MOVE, false) }.getOrNull() == true) (application as MokeApplication).takeUnless { it.legacy }?.mover?.sent()
         when (intent?.action) {
             ACTION_OPEN_SESSIONS -> vm.requestOpenSessions(intent.getStringExtra(EXTRA_SESSION_ID))
             ACTION_UPLOAD_FILES -> {

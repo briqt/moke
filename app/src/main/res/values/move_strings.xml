@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="move_old_title">Move to the new app</string>
+    <string name="move_old_installed_body">The new app is already installed. Open it to move your hosts, keys, networks, and settings.</string>
+
+    <string name="move_action_download">Download new app</string>
+    <string name="move_action_later">Later</string>
+    <string name="move_action_open_new">Open new app</string>
+    <string name="move_action_uninstall_old">Uninstall old app</string>
+    <string name="move_action_allow">Allow</string>
+    <string name="move_action_open_old">Open old app</string>
+    <string name="move_action_replace_import">Replace and import</string>
+    <string name="move_action_update_old">Update old app and move</string>
+
+    <string name="move_handed_title">One more step</string>
+    <string name="move_handed_body">Your data has been sent to the new app. Open it to finish moving. Don\'t uninstall the old app before then.</string>
+    <string name="move_moved_title">Data moved to the new app</string>
+    <string name="move_moved_body">The old app can no longer be used. Use the new app instead. Check that your data is complete in the new app before uninstalling the old app.</string>
+    <plurals name="move_moved_sessions">
+        <item quantity="one">%1$d session is still running. Uninstalling the old app will end it.</item>
+        <item quantity="other">%1$d sessions are still running. Uninstalling the old app will end them.</item>
+    </plurals>
+    <plurals name="move_moved_transfers">
+        <item quantity="one">%1$d transfer is in progress. Unfinished transfers can\'t continue after uninstalling.</item>
+        <item quantity="other">%1$d transfers are in progress. Unfinished transfers can\'t continue after uninstalling.</item>
+    </plurals>
+
+    <string name="move_new_entry_import">Import from the old app</string>
+    <string name="move_new_entry_subtitle">Move hosts, keys, networks, and settings</string>
+    <string name="move_start_title">Move from the old app</string>
+    <string name="move_start_body">This will move: %1$s.</string>
+    <string name="move_start_after">Once moving finishes, the old app can no longer be used and you can\'t switch back. Its data stays in the old app.</string>
+    <string name="move_start_update_old">The old app has to be updated before it can pass its data on. Updating it ends the sessions and transfers running in it.</string>
+    <string name="move_action_start">Start moving</string>
+    <string name="move_action_not_now">Not now</string>
+    <string name="move_reinstall_title">Reinstall the new app</string>
+    <string name="move_reinstall_body">Your data was moved to the new app, which is no longer on this device. Reinstall it to move the data again.</string>
+    <string name="move_importing_title">Moving data from the old app</string>
+    <string name="move_done_title">Data moved</string>
+    <string name="move_done_summary">Moved: %1$s.</string>
+    <string name="move_perm_heading">Allow these permissions again for the new app:</string>
+    <string name="move_perm_notifications">Notifications</string>
+    <string name="move_done_uninstall_hint">Once everything looks right, you can uninstall the old app. The system\'s prompt shows the same name as this app; uninstalling from here doesn\'t affect this one.</string>
+    <string name="move_partial_title">Some data wasn\'t moved</string>
+    <string name="move_partial_body">Couldn\'t read the following from the old app: %1$s. Data in the old app wasn\'t changed.</string>
+    <string name="move_partial_logins">Log in again in the new app: %1$s.</string>
+    <string name="move_cat_tailscale_login">Built-in Tailscale login</string>
+    <string name="move_failed_title">Data wasn\'t moved</string>
+    <string name="move_err_tailscale_busy">The old app is using built-in Tailscale. End those sessions and transfers first, then tap Retry.</string>
+    <string name="move_err_changed">Data in the old app kept changing. Wait a moment and tap Retry.</string>
+    <string name="move_err_read_old">Couldn\'t read data from the old app. Try again.</string>
+    <string name="move_err_newer">The old app is a later version. Update the new app, then try again.</string>
+
+    <string name="move_replace_title">Replace current data?</string>
+    <string name="move_replace_body">Importing from the old app replaces the hosts, keys, networks, and settings in the new app. This can\'t be undone.</string>
+    <string name="move_end_sessions_title">End your sessions first</string>
+    <string name="move_end_sessions_body">Importing restarts the new app. End its sessions and transfers first.</string>
+    <string name="move_wake_failed_title">Couldn\'t reach the old app</string>
+    <string name="move_wake_failed_body">The system blocked reading from the old app. Open the old app first, then return here and tap Retry.</string>
+    <string name="move_stuck_title">Moving isn\'t finished</string>
+    <string name="move_stuck_body">Couldn\'t write to storage. Free up space and try again. The new app can\'t be used until this is done.</string>
+
+    <plurals name="move_count_hosts">
+        <item quantity="one">%1$d host</item>
+        <item quantity="other">%1$d hosts</item>
+    </plurals>
+    <plurals name="move_count_keys">
+        <item quantity="one">%1$d key</item>
+        <item quantity="other">%1$d keys</item>
+    </plurals>
+    <plurals name="move_count_networks">
+        <item quantity="one">%1$d network</item>
+        <item quantity="other">%1$d networks</item>
+    </plurals>
+    <plurals name="move_count_fonts">
+        <item quantity="one">%1$d font</item>
+        <item quantity="other">%1$d fonts</item>
+    </plurals>
+</resources>

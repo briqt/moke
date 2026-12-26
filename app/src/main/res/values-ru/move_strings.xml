@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="move_old_title">Переход на новое приложение</string>
+    <string name="move_old_installed_body">Новое приложение уже установлено. Откройте его, чтобы перенести хосты, ключи, сети и настройки.</string>
+
+    <string name="move_action_download">Скачать новое приложение</string>
+    <string name="move_action_later">Позже</string>
+    <string name="move_action_open_new">Открыть новое приложение</string>
+    <string name="move_action_uninstall_old">Удалить старое приложение</string>
+    <string name="move_action_allow">Разрешить</string>
+    <string name="move_action_open_old">Открыть старое приложение</string>
+    <string name="move_action_replace_import">Заменить и перенести</string>
+    <string name="move_action_update_old">Обновить старое и перенести</string>
+
+    <string name="move_handed_title">Остался один шаг</string>
+    <string name="move_handed_body">Данные переданы новому приложению. Откройте его, чтобы завершить перенос. До этого не удаляйте старое приложение.</string>
+    <string name="move_moved_title">Данные перенесены в новое приложение</string>
+    <string name="move_moved_body">Старое приложение отключено. Используйте новое приложение и, прежде чем удалять старое, проверьте в новом, что все данные на месте.</string>
+    <plurals name="move_moved_sessions">
+        <item quantity="one">Активна %1$d сессия. Удаление старого приложения завершит её.</item>
+        <item quantity="few">Активны %1$d сессии. Удаление старого приложения завершит их.</item>
+        <item quantity="many">Активны %1$d сессий. Удаление старого приложения завершит их.</item>
+        <item quantity="other">Активны %1$d сессий. Удаление старого приложения завершит их.</item>
+    </plurals>
+    <plurals name="move_moved_transfers">
+        <item quantity="one">Идёт %1$d передача. Незавершённые передачи не продолжатся после удаления.</item>
+        <item quantity="few">Идут %1$d передачи. Незавершённые передачи не продолжатся после удаления.</item>
+        <item quantity="many">Идут %1$d передач. Незавершённые передачи не продолжатся после удаления.</item>
+        <item quantity="other">Идут %1$d передач. Незавершённые передачи не продолжатся после удаления.</item>
+    </plurals>
+
+    <string name="move_new_entry_import">Перенести из старого приложения</string>
+    <string name="move_new_entry_subtitle">Перенести хосты, ключи, сети и настройки</string>
+    <string name="move_start_title">Перенос из старого приложения</string>
+    <string name="move_start_body">Будут перенесены: %1$s.</string>
+    <string name="move_start_after">После этого старое приложение будет отключено, и вернуться к нему будет нельзя. Данные в нём сохранятся.</string>
+    <string name="move_start_update_old">Чтобы передать данные, старое приложение нужно сначала обновить. При обновлении его активные сеансы и передачи прервутся.</string>
+    <string name="move_action_start">Начать перенос</string>
+    <string name="move_action_not_now">Не сейчас</string>
+    <string name="move_reinstall_title">Установите новое приложение снова</string>
+    <string name="move_reinstall_body">Данные перенесены в новое приложение, но его больше нет на этом устройстве. Установите его снова, чтобы повторить перенос.</string>
+    <string name="move_importing_title">Перенос данных из старого приложения</string>
+    <string name="move_done_title">Данные перенесены</string>
+    <string name="move_done_summary">Перенесено: %1$s.</string>
+    <string name="move_perm_heading">Выдайте эти разрешения заново для нового приложения:</string>
+    <string name="move_perm_notifications">Уведомления</string>
+    <string name="move_done_uninstall_hint">Убедившись, что данные на месте, старое приложение можно удалить. В системном запросе показано то же имя, что и у этого приложения; удаление отсюда его не затронет.</string>
+    <string name="move_partial_title">Часть данных не перенесена</string>
+    <string name="move_partial_body">Не удалось прочитать из старого приложения: %1$s. Данные в старом приложении не изменены.</string>
+    <string name="move_partial_logins">Войдите снова в новом приложении: %1$s.</string>
+    <string name="move_cat_tailscale_login">Вход во встроенный Tailscale</string>
+    <string name="move_failed_title">Данные не перенесены</string>
+    <string name="move_err_tailscale_busy">Старое приложение использует встроенный Tailscale. Сначала завершите эти сессии и передачи, затем нажмите Повторить.</string>
+    <string name="move_err_changed">Данные в старом приложении постоянно менялись. Подождите немного и нажмите Повторить.</string>
+    <string name="move_err_read_old">Не удалось прочитать данные из старого приложения. Повторите попытку.</string>
+    <string name="move_err_newer">Версия старого приложения выше. Сначала обновите новое приложение, затем повторите попытку.</string>
+
+    <string name="move_replace_title">Заменить текущие данные?</string>
+    <string name="move_replace_body">Перенос из старого приложения заменит хосты, ключи, сети и настройки в новом приложении. Это действие нельзя отменить.</string>
+    <string name="move_end_sessions_title">Сначала завершите сессии</string>
+    <string name="move_end_sessions_body">Перенос перезапустит новое приложение. Сначала завершите его сессии и передачи.</string>
+    <string name="move_wake_failed_title">Не удалось подключиться к старому приложению</string>
+    <string name="move_wake_failed_body">Система заблокировала чтение из старого приложения. Сначала откройте старое приложение, затем вернитесь сюда и нажмите Повторить.</string>
+    <string name="move_stuck_title">Перенос не завершён</string>
+    <string name="move_stuck_body">Не удалось записать в хранилище. Освободите место и повторите попытку. До завершения новым приложением нельзя пользоваться.</string>
+
+    <plurals name="move_count_hosts">
+        <item quantity="one">%1$d хост</item>
+        <item quantity="few">%1$d хоста</item>
+        <item quantity="many">%1$d хостов</item>
+        <item quantity="other">%1$d хостов</item>
+    </plurals>
+    <plurals name="move_count_keys">
+        <item quantity="one">%1$d ключ</item>
+        <item quantity="few">%1$d ключа</item>
+        <item quantity="many">%1$d ключей</item>
+        <item quantity="other">%1$d ключей</item>
+    </plurals>
+    <plurals name="move_count_networks">
+        <item quantity="one">%1$d сеть</item>
+        <item quantity="few">%1$d сети</item>
+        <item quantity="many">%1$d сетей</item>
+        <item quantity="other">%1$d сетей</item>
+    </plurals>
+    <plurals name="move_count_fonts">
+        <item quantity="one">%1$d шрифт</item>
+        <item quantity="few">%1$d шрифта</item>
+        <item quantity="many">%1$d шрифтов</item>
+        <item quantity="other">%1$d шрифтов</item>
+    </plurals>
+</resources>

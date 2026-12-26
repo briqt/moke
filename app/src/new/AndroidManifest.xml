@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only under the new package name. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- To offer removing the earlier app once everything is here. -->
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <!-- To take over what the app with the other package name has. -->
+    <uses-permission android:name="${otherPackage}.permission.HANDOVER" />
+</manifest>

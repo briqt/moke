@@ -1,3 +1,5 @@
+import com.android.build.api.variant.BuildConfigField
+import com.android.build.api.variant.TestComponent
 import java.security.MessageDigest
 
 plugins {
@@ -12,7 +14,27 @@ val rustCoreDir = file("libs/rust-core")
 
 // Opt-in profiling builds always use the local debug signature.
 val validation = providers.gradleProperty("moke.validation").orNull.toBoolean()
+val currentApplicationId = "com.mokelabs.terminal"
+val legacyApplicationId = "com.briqt.moke"
+// Which of the two package names to build. Both builds can pass data to each other.
+val legacy = when (val edition = providers.gradleProperty("moke.edition").orNull ?: "legacy") {
+    "legacy" -> true
+    "new" -> false
+    else -> throw GradleException("Unknown moke.edition '$edition' (pass 'legacy' or 'new')")
+}
+// The version that is offered under the new package name when the installed app is too old to pass its data on.
+val lastLegacyVersion = providers.gradleProperty("moke.lastLegacyVersion").orNull ?: "0.3.0"
 val releaseKeyPath = if (validation) null else System.getenv("MOKE_KEYSTORE")
+
+fun otherPackageFor(appId: String, legacy: Boolean): String {
+    val selfBase = if (legacy) legacyApplicationId else currentApplicationId
+    val otherBase = if (legacy) currentApplicationId else legacyApplicationId
+    return if (appId == selfBase || appId.startsWith("$selfBase.")) {
+        otherBase + appId.removePrefix(selfBase)
+    } else {
+        "$appId.none"
+    }
+}
 
 android {
     namespace = "com.briqt.moke"
@@ -23,7 +45,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.briqt.moke"
+        applicationId = if (legacy) legacyApplicationId else currentApplicationId
         minSdk = 30
         targetSdk = 36
         versionCode = 92
@@ -41,6 +63,7 @@ android {
                 .trim()
                 .replace("\\", "\\\\")
                 .replace("\"", "\\\"")
+        buildConfigField("String", "LAST_LEGACY_VERSION", "\"$lastLegacyVersion\"")
         buildConfigField("String", "CRASH_REPORT_URL", "\"${escapedBuildConfig("MOKE_CRASH_REPORT_URL")}\"")
         buildConfigField("String", "CRASH_REPORT_TOKEN", "\"${escapedBuildConfig("MOKE_CRASH_REPORT_TOKEN")}\"")
     }
@@ -96,7 +119,6 @@ android {
         val profilingManifest = "src/validation/AndroidManifest.xml"
         getByName("debug").manifest.srcFile(profilingManifest)
         if (validation) getByName("release").manifest.srcFile(profilingManifest)
-
         // Fixtures both the host tests and the device tests use.
         getByName("test").kotlin.directories.add("src/sharedTest/java")
         getByName("androidTest").kotlin.directories.add("src/sharedTest/java")
@@ -166,6 +188,19 @@ android {
                 "META-INF/*.kotlin_module"
             )
         }
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        val otherPackage = variant.applicationId.map { otherPackageFor(it, legacy) }
+        variant.manifestPlaceholders.put("otherPackage", otherPackage)
+        for (test in variant.nestedComponents.filterIsInstance<TestComponent>()) {
+            test.manifestPlaceholders.put("otherPackage", otherPackage)
+        }
+        variant.buildConfigFields?.put("LEGACY", BuildConfigField("boolean", legacy, null))
+        variant.buildConfigFields?.put("OTHER_PACKAGE", otherPackage.map { BuildConfigField("String", "\"$it\"", null) })
+        variant.sources.manifests.addStaticManifestFile("src/${if (legacy) "legacy" else "new"}/AndroidManifest.xml")
     }
 }
 

@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="move_old_title">新版アプリへ移行</string>
+    <string name="move_old_installed_body">新版アプリはすでにインストールされています。開くとホスト、鍵、ネットワーク、設定を移行できます。</string>
+
+    <string name="move_action_download">新版アプリをダウンロード</string>
+    <string name="move_action_later">あとで</string>
+    <string name="move_action_open_new">新版アプリを開く</string>
+    <string name="move_action_uninstall_old">旧版アプリをアンインストール</string>
+    <string name="move_action_allow">許可</string>
+    <string name="move_action_open_old">旧版アプリを開く</string>
+    <string name="move_action_replace_import">置き換えて移行</string>
+    <string name="move_action_update_old">旧版を更新して移行</string>
+
+    <string name="move_handed_title">あと一歩で完了します</string>
+    <string name="move_handed_body">データを新版アプリに渡しました。新版アプリを開くと移行が完了します。それまで旧版アプリをアンインストールしないでください。</string>
+    <string name="move_moved_title">データを新版アプリへ移行しました</string>
+    <string name="move_moved_body">旧版アプリは使えなくなったため、新版アプリをご利用ください。旧版アプリをアンインストールする前に、新版アプリでデータに問題がないことを確認してください。</string>
+    <plurals name="move_moved_sessions">
+        <item quantity="other">%1$d 件のセッションが実行中です。旧版アプリをアンインストールすると終了します。</item>
+    </plurals>
+    <plurals name="move_moved_transfers">
+        <item quantity="other">%1$d 件の転送が進行中です。未完了の転送はアンインストール後に続行できません。</item>
+    </plurals>
+
+    <string name="move_new_entry_import">旧版アプリからデータを移行</string>
+    <string name="move_new_entry_subtitle">ホスト、鍵、ネットワーク、設定を移行</string>
+    <string name="move_start_title">旧版アプリから移行</string>
+    <string name="move_start_body">移行する内容：%1$s。</string>
+    <string name="move_start_after">移行が完了すると旧版アプリは使えなくなり、元に戻すことはできません。旧版アプリのデータは残ります。</string>
+    <string name="move_start_update_old">データを書き出すには、先に旧版アプリの更新が必要です。更新すると、旧版アプリで実行中のセッションと転送は切断されます。</string>
+    <string name="move_action_start">移行を開始</string>
+    <string name="move_action_not_now">今はしない</string>
+    <string name="move_reinstall_title">新版アプリを再インストールしてください</string>
+    <string name="move_reinstall_body">データは新版アプリへ移行済みですが、この端末にインストールされていません。再インストールすると、もう一度移行できます。</string>
+    <string name="move_importing_title">旧版アプリからデータを移行中</string>
+    <string name="move_done_title">データを移行しました</string>
+    <string name="move_done_summary">移行済み：%1$s。</string>
+    <string name="move_perm_heading">新版アプリで次の権限を再度許可してください：</string>
+    <string name="move_perm_notifications">通知</string>
+    <string name="move_done_uninstall_hint">データに問題がないことを確認したら、旧版アプリをアンインストールできます。システムの確認画面には新版と同じ名前が表示されますが、ここから操作すれば新版に影響はありません。</string>
+    <string name="move_partial_title">一部のデータを移行できませんでした</string>
+    <string name="move_partial_body">旧版アプリから次のデータを読み込めませんでした：%1$s。旧版アプリのデータは変更されていません。</string>
+    <string name="move_partial_logins">新版アプリで再ログインが必要なネットワーク：%1$s。</string>
+    <string name="move_cat_tailscale_login">内蔵 Tailscale のログイン状態</string>
+    <string name="move_failed_title">データを移行できませんでした</string>
+    <string name="move_err_tailscale_busy">旧版アプリが内蔵 Tailscale を使用中です。関連するセッションと転送を終了してから再試行をタップしてください。</string>
+    <string name="move_err_changed">旧版アプリのデータが変更され続けたため移行できませんでした。少し待ってから再試行をタップしてください。</string>
+    <string name="move_err_read_old">旧版アプリからデータを読み込めませんでした。再試行してください。</string>
+    <string name="move_err_newer">旧版アプリの方が新しいバージョンです。先に新版アプリを更新してから再試行してください。</string>
+
+    <string name="move_replace_title">現在のデータを置き換えますか？</string>
+    <string name="move_replace_body">旧版アプリから移行すると、新版アプリのホスト、鍵、ネットワーク、設定が上書きされます。この操作は取り消せません。</string>
+    <string name="move_end_sessions_title">先にセッションを終了してください</string>
+    <string name="move_end_sessions_body">データ移行では新版アプリを再起動します。先に新版アプリのセッションと転送を終了してください。</string>
+    <string name="move_wake_failed_title">旧版アプリに接続できません</string>
+    <string name="move_wake_failed_body">システムによりアプリ間の読み込みがブロックされました。先に旧版アプリを開いてからここに戻り、再試行をタップしてください。</string>
+    <string name="move_stuck_title">移行が完了していません</string>
+    <string name="move_stuck_body">ストレージに書き込めませんでした。空き容量を確保して再試行してください。完了するまで新版アプリは使用できません。</string>
+
+    <plurals name="move_count_hosts">
+        <item quantity="other">ホスト %1$d 件</item>
+    </plurals>
+    <plurals name="move_count_keys">
+        <item quantity="other">鍵 %1$d 件</item>
+    </plurals>
+    <plurals name="move_count_networks">
+        <item quantity="other">ネットワーク %1$d 件</item>
+    </plurals>
+    <plurals name="move_count_fonts">
+        <item quantity="other">フォント %1$d 件</item>
+    </plurals>
+</resources>

@@ -406,6 +406,10 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
+      # The package under the other name is not released yet, and has to stay sound. After the upload: it shares app/build.
+      - name: Lint the other package name
+        run: ./gradlew -Pmoke.edition=new lintDebug --stacktrace --console=plain --dependency-verification strict
+
       - name: Prepare Gradle caches for saving
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.gradle_deps.outputs.cache-hit != 'true' || steps.gradle_build.outputs.cache-hit != 'true')
         run: |

@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="move_old_title">Pindah ke aplikasi baru</string>
+    <string name="move_old_installed_body">Aplikasi baru sudah terpasang. Buka aplikasi baru untuk memindahkan host, kunci, jaringan, dan pengaturan Anda.</string>
+
+    <string name="move_action_download">Unduh aplikasi baru</string>
+    <string name="move_action_later">Nanti</string>
+    <string name="move_action_open_new">Buka aplikasi baru</string>
+    <string name="move_action_uninstall_old">Hapus aplikasi lama</string>
+    <string name="move_action_allow">Izinkan</string>
+    <string name="move_action_open_old">Buka aplikasi lama</string>
+    <string name="move_action_replace_import">Ganti dan impor</string>
+    <string name="move_action_update_old">Perbarui yang lama dan pindahkan</string>
+
+    <string name="move_handed_title">Tinggal satu langkah</string>
+    <string name="move_handed_body">Data telah dikirim ke aplikasi baru. Buka aplikasi baru untuk menyelesaikan pemindahan. Jangan hapus aplikasi lama sebelum selesai.</string>
+    <string name="move_moved_title">Data dipindahkan ke aplikasi baru</string>
+    <string name="move_moved_body">Aplikasi lama tidak dapat digunakan lagi. Gunakan aplikasi baru, dan pastikan data Anda sudah lengkap di aplikasi baru sebelum menghapus aplikasi lama.</string>
+    <plurals name="move_moved_sessions">
+        <item quantity="other">%1$d sesi masih berjalan. Menghapus aplikasi lama akan mengakhirinya.</item>
+    </plurals>
+    <plurals name="move_moved_transfers">
+        <item quantity="other">%1$d transfer sedang berlangsung. Transfer yang belum selesai tidak dapat dilanjutkan setelah dihapus.</item>
+    </plurals>
+
+    <string name="move_new_entry_import">Impor dari aplikasi lama</string>
+    <string name="move_new_entry_subtitle">Pindahkan host, kunci, jaringan, dan pengaturan</string>
+    <string name="move_start_title">Pindahkan dari aplikasi lama</string>
+    <string name="move_start_body">Yang akan dipindahkan: %1$s.</string>
+    <string name="move_start_after">Setelah pemindahan selesai, aplikasi lama tidak dapat digunakan lagi dan Anda tidak dapat kembali menggunakannya. Datanya tetap tersimpan.</string>
+    <string name="move_start_update_old">Aplikasi lama harus diperbarui sebelum dapat menyerahkan datanya. Pembaruan memutus sesi dan transfer yang sedang berjalan di dalamnya.</string>
+    <string name="move_action_start">Mulai pemindahan</string>
+    <string name="move_action_not_now">Tidak sekarang</string>
+    <string name="move_reinstall_title">Pasang ulang aplikasi baru</string>
+    <string name="move_reinstall_body">Data Anda telah dipindahkan ke aplikasi baru, tetapi aplikasi baru sudah tidak terpasang di perangkat ini. Pasang ulang untuk memindahkan data lagi.</string>
+    <string name="move_importing_title">Memindahkan data dari aplikasi lama</string>
+    <string name="move_done_title">Data dipindahkan</string>
+    <string name="move_done_summary">Dipindahkan: %1$s.</string>
+    <string name="move_perm_heading">Izinkan kembali izin berikut untuk aplikasi baru:</string>
+    <string name="move_perm_notifications">Notifikasi</string>
+    <string name="move_done_uninstall_hint">Setelah semuanya tampak benar, Anda dapat menghapus aplikasi lama. Konfirmasi sistem menampilkan nama yang sama dengan aplikasi ini; menghapus dari sini tidak memengaruhi aplikasi ini.</string>
+    <string name="move_partial_title">Sebagian data tidak dipindahkan</string>
+    <string name="move_partial_body">Tidak dapat membaca data berikut dari aplikasi lama: %1$s. Data di aplikasi lama tidak diubah.</string>
+    <string name="move_partial_logins">Masuk lagi ke jaringan ini di aplikasi baru: %1$s.</string>
+    <string name="move_cat_tailscale_login">Login Tailscale bawaan</string>
+    <string name="move_failed_title">Data tidak dipindahkan</string>
+    <string name="move_err_tailscale_busy">Aplikasi lama sedang menggunakan Tailscale bawaan. Akhiri sesi dan transfer tersebut terlebih dahulu, lalu ketuk Coba lagi.</string>
+    <string name="move_err_changed">Data di aplikasi lama terus berubah. Tunggu sebentar lalu ketuk Coba lagi.</string>
+    <string name="move_err_read_old">Tidak dapat membaca data dari aplikasi lama. Coba lagi.</string>
+    <string name="move_err_newer">Aplikasi lama menggunakan versi lebih baru. Perbarui aplikasi baru terlebih dahulu, lalu coba lagi.</string>
+
+    <string name="move_replace_title">Ganti data saat ini?</string>
+    <string name="move_replace_body">Mengimpor dari aplikasi lama akan mengganti host, kunci, jaringan, dan pengaturan di aplikasi baru. Tindakan ini tidak dapat dibatalkan.</string>
+    <string name="move_end_sessions_title">Akhiri sesi terlebih dahulu</string>
+    <string name="move_end_sessions_body">Mengimpor akan memulai ulang aplikasi baru. Akhiri sesi dan transfernya terlebih dahulu.</string>
+    <string name="move_wake_failed_title">Tidak dapat menjangkau aplikasi lama</string>
+    <string name="move_wake_failed_body">Sistem memblokir pembacaan dari aplikasi lama. Buka aplikasi lama terlebih dahulu, lalu kembali ke sini dan ketuk Coba lagi.</string>
+    <string name="move_stuck_title">Pemindahan belum selesai</string>
+    <string name="move_stuck_body">Tidak dapat menulis ke penyimpanan. Kosongkan ruang lalu coba lagi. Aplikasi baru tidak dapat digunakan hingga selesai.</string>
+
+    <plurals name="move_count_hosts">
+        <item quantity="other">%1$d host</item>
+    </plurals>
+    <plurals name="move_count_keys">
+        <item quantity="other">%1$d kunci</item>
+    </plurals>
+    <plurals name="move_count_networks">
+        <item quantity="other">%1$d jaringan</item>
+    </plurals>
+    <plurals name="move_count_fonts">
+        <item quantity="other">%1$d font</item>
+    </plurals>
+</resources>

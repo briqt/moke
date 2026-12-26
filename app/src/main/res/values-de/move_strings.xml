@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="move_old_title">Zur neuen App wechseln</string>
+    <string name="move_old_installed_body">Die neue App ist bereits installiert. Öffne sie, um Hosts, Schlüssel, Netzwerke und Einstellungen zu übernehmen.</string>
+
+    <string name="move_action_download">Neue App herunterladen</string>
+    <string name="move_action_later">Später</string>
+    <string name="move_action_open_new">Neue App öffnen</string>
+    <string name="move_action_uninstall_old">Alte App deinstallieren</string>
+    <string name="move_action_allow">Erlauben</string>
+    <string name="move_action_open_old">Alte App öffnen</string>
+    <string name="move_action_replace_import">Ersetzen und importieren</string>
+    <string name="move_action_update_old">Alte App aktualisieren und übernehmen</string>
+
+    <string name="move_handed_title">Noch ein Schritt</string>
+    <string name="move_handed_body">Die Daten wurden an die neue App übergeben. Öffne sie, um den Vorgang abzuschließen. Deinstalliere die alte App vorher nicht.</string>
+    <string name="move_moved_title">Daten in die neue App übernommen</string>
+    <string name="move_moved_body">Die alte App lässt sich nicht mehr verwenden. Verwende stattdessen die neue App und prüfe dort, ob deine Daten vollständig sind, bevor du die alte App deinstallierst.</string>
+    <plurals name="move_moved_sessions">
+        <item quantity="one">%1$d Sitzung läuft noch. Beim Deinstallieren der alten App wird sie beendet.</item>
+        <item quantity="other">%1$d Sitzungen laufen noch. Beim Deinstallieren der alten App werden sie beendet.</item>
+    </plurals>
+    <plurals name="move_moved_transfers">
+        <item quantity="one">%1$d Übertragung läuft noch. Unvollständige Übertragungen können nach dem Deinstallieren nicht fortgesetzt werden.</item>
+        <item quantity="other">%1$d Übertragungen laufen noch. Unvollständige Übertragungen können nach dem Deinstallieren nicht fortgesetzt werden.</item>
+    </plurals>
+
+    <string name="move_new_entry_import">Aus alter App importieren</string>
+    <string name="move_new_entry_subtitle">Hosts, Schlüssel, Netzwerke und Einstellungen übernehmen</string>
+    <string name="move_start_title">Aus der alten App übernehmen</string>
+    <string name="move_start_body">Übernommen werden: %1$s.</string>
+    <string name="move_start_after">Danach lässt sich die alte App nicht mehr verwenden, und du kannst nicht zu ihr zurückkehren. Ihre Daten bleiben erhalten.</string>
+    <string name="move_start_update_old">Die alte App muss aktualisiert werden, bevor sie ihre Daten übergeben kann. Dabei werden ihre laufenden Sitzungen und Übertragungen beendet.</string>
+    <string name="move_action_start">Übernahme starten</string>
+    <string name="move_action_not_now">Jetzt nicht</string>
+    <string name="move_reinstall_title">Neue App erneut installieren</string>
+    <string name="move_reinstall_body">Deine Daten wurden in die neue App übernommen, die nicht mehr auf diesem Gerät installiert ist. Installiere sie erneut, um die Daten noch einmal zu übernehmen.</string>
+    <string name="move_importing_title">Daten werden aus der alten App übernommen</string>
+    <string name="move_done_title">Daten übernommen</string>
+    <string name="move_done_summary">Übernommen: %1$s.</string>
+    <string name="move_perm_heading">Erteile diese Berechtigungen für die neue App erneut:</string>
+    <string name="move_perm_notifications">Benachrichtigungen</string>
+    <string name="move_done_uninstall_hint">Sobald alles stimmt, kannst du die alte App deinstallieren. Die Systemabfrage zeigt denselben Namen wie diese App; die Deinstallation von hier aus betrifft diese App nicht.</string>
+    <string name="move_partial_title">Einige Daten wurden nicht übernommen</string>
+    <string name="move_partial_body">Folgende Daten konnten nicht aus der alten App gelesen werden: %1$s. Die Daten in der alten App wurden nicht verändert.</string>
+    <string name="move_partial_logins">Melde dich in der neuen App erneut an: %1$s.</string>
+    <string name="move_cat_tailscale_login">Anmeldung für integriertes Tailscale</string>
+    <string name="move_failed_title">Daten nicht übernommen</string>
+    <string name="move_err_tailscale_busy">Die alte App nutzt derzeit integriertes Tailscale. Beende zuerst diese Sitzungen und Übertragungen und tippe auf Erneut versuchen.</string>
+    <string name="move_err_changed">Die Daten in der alten App haben sich laufend geändert. Warte kurz und tippe auf Erneut versuchen.</string>
+    <string name="move_err_read_old">Daten konnten nicht aus der alten App gelesen werden. Versuche es erneut.</string>
+    <string name="move_err_newer">Die alte App hat eine neuere Version. Aktualisiere zuerst die neue App und versuche es erneut.</string>
+
+    <string name="move_replace_title">Aktuelle Daten ersetzen?</string>
+    <string name="move_replace_body">Beim Import aus der alten App werden bestehende Hosts, Schlüssel, Netzwerke und Einstellungen der neuen App überschrieben. Dies kann nicht rückgängig gemacht werden.</string>
+    <string name="move_end_sessions_title">Sitzungen zuerst beenden</string>
+    <string name="move_end_sessions_body">Für den Import startet die neue App neu. Beende zuerst ihre Sitzungen und Übertragungen.</string>
+    <string name="move_wake_failed_title">Alte App nicht erreichbar</string>
+    <string name="move_wake_failed_body">Das System hat das Lesen aus der alten App blockiert. Öffne zuerst die alte App, kehre dann hierher zurück und tippe auf Erneut versuchen.</string>
+    <string name="move_stuck_title">Übernahme nicht abgeschlossen</string>
+    <string name="move_stuck_body">Speicher konnte nicht beschrieben werden. Gib Speicherplatz frei und versuche es erneut. Bis dahin kann die neue App nicht verwendet werden.</string>
+
+    <plurals name="move_count_hosts">
+        <item quantity="one">%1$d Host</item>
+        <item quantity="other">%1$d Hosts</item>
+    </plurals>
+    <plurals name="move_count_keys">
+        <item quantity="one">%1$d Schlüssel</item>
+        <item quantity="other">%1$d Schlüssel</item>
+    </plurals>
+    <plurals name="move_count_networks">
+        <item quantity="one">%1$d Netzwerk</item>
+        <item quantity="other">%1$d Netzwerke</item>
+    </plurals>
+    <plurals name="move_count_fonts">
+        <item quantity="one">%1$d Schriftart</item>
+        <item quantity="other">%1$d Schriftarten</item>
+    </plurals>
+</resources>

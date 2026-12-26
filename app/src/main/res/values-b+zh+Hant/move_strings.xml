@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="move_old_title">遷移至新版應用程式</string>
+    <string name="move_old_installed_body">本機已安裝新版應用程式。開啟新版應用程式即可遷入主機、金鑰、網路與設定。</string>
+
+    <string name="move_action_download">下載新版應用程式</string>
+    <string name="move_action_later">稍後</string>
+    <string name="move_action_open_new">開啟新版應用程式</string>
+    <string name="move_action_uninstall_old">解除安裝舊版應用程式</string>
+    <string name="move_action_allow">允許</string>
+    <string name="move_action_open_old">開啟舊版應用程式</string>
+    <string name="move_action_replace_import">取代並遷入</string>
+    <string name="move_action_update_old">更新舊版並遷移</string>
+
+    <string name="move_handed_title">還差最後一步</string>
+    <string name="move_handed_body">資料已交給新版應用程式。開啟新版應用程式即可完成遷入，完成前請勿解除安裝舊版應用程式。</string>
+    <string name="move_moved_title">資料已遷入新版應用程式</string>
+    <string name="move_moved_body">舊版應用程式已停用，請使用新版應用程式。解除安裝舊版應用程式前，請先在新版應用程式中確認資料無誤。</string>
+    <plurals name="move_moved_sessions">
+        <item quantity="other">仍有 %1$d 個工作階段執行中，解除安裝舊版應用程式會將其結束。</item>
+    </plurals>
+    <plurals name="move_moved_transfers">
+        <item quantity="other">仍有 %1$d 個傳輸進行中，未完成的傳輸在解除安裝後無法繼續。</item>
+    </plurals>
+
+    <string name="move_new_entry_import">從舊版應用程式遷入資料</string>
+    <string name="move_new_entry_subtitle">遷入主機、金鑰、網路與設定</string>
+    <string name="move_start_title">從舊版應用程式遷移</string>
+    <string name="move_start_body">將遷入：%1$s。</string>
+    <string name="move_start_after">遷移完成後舊版應用程式將停用，無法再切換回去。舊版應用程式中的資料會保留。</string>
+    <string name="move_start_update_old">舊版應用程式需先更新才能匯出資料。更新時，舊版應用程式中正在進行的工作階段與傳輸會中斷。</string>
+    <string name="move_action_start">開始遷移</string>
+    <string name="move_action_not_now">暫不遷移</string>
+    <string name="move_reinstall_title">請重新安裝新版應用程式</string>
+    <string name="move_reinstall_body">資料已遷入新版應用程式，但本機未安裝新版應用程式。重新安裝後可再次遷入。</string>
+    <string name="move_importing_title">正在從舊版應用程式遷入資料</string>
+    <string name="move_done_title">資料已遷入</string>
+    <string name="move_done_summary">已遷入：%1$s。</string>
+    <string name="move_perm_heading">新版應用程式需重新允許以下系統權限：</string>
+    <string name="move_perm_notifications">通知</string>
+    <string name="move_done_uninstall_hint">確認資料無誤後，可解除安裝舊版應用程式。系統確認視窗中的名稱與新版相同，從此處操作不會影響新版。</string>
+    <string name="move_partial_title">部分資料未遷入</string>
+    <string name="move_partial_body">無法從舊版應用程式讀取以下資料：%1$s。舊版應用程式中的資料未被更動。</string>
+    <string name="move_partial_logins">需在新版應用程式中重新登入的網路：%1$s。</string>
+    <string name="move_cat_tailscale_login">內建 Tailscale 登入狀態</string>
+    <string name="move_failed_title">資料未遷入</string>
+    <string name="move_err_tailscale_busy">舊版應用程式正在使用內建 Tailscale。請先結束相關工作階段與傳輸，再輕觸重試。</string>
+    <string name="move_err_changed">舊版應用程式中的資料正在變動，無法完成遷入。請稍候再輕觸重試。</string>
+    <string name="move_err_read_old">無法從舊版應用程式讀取資料，請重試。</string>
+    <string name="move_err_newer">舊版應用程式的版本較高。請先更新新版應用程式，再重試。</string>
+
+    <string name="move_replace_title">取代目前資料？</string>
+    <string name="move_replace_body">從舊版應用程式遷入資料會覆蓋新版應用程式中現有的主機、金鑰、網路與設定。此操作無法復原。</string>
+    <string name="move_end_sessions_title">請先結束工作階段</string>
+    <string name="move_end_sessions_body">遷入資料需要重新啟動新版應用程式。請先結束新版應用程式中的工作階段與傳輸。</string>
+    <string name="move_wake_failed_title">無法連線至舊版應用程式</string>
+    <string name="move_wake_failed_body">系統阻擋跨應用程式讀取。請先開啟舊版應用程式，再返回此處輕觸重試。</string>
+    <string name="move_stuck_title">資料尚未遷入完成</string>
+    <string name="move_stuck_body">無法寫入儲存空間。請清理空間後重試，完成前無法使用新版應用程式。</string>
+
+    <plurals name="move_count_hosts">
+        <item quantity="other">%1$d 台主機</item>
+    </plurals>
+    <plurals name="move_count_keys">
+        <item quantity="other">%1$d 把金鑰</item>
+    </plurals>
+    <plurals name="move_count_networks">
+        <item quantity="other">%1$d 個網路</item>
+    </plurals>
+    <plurals name="move_count_fonts">
+        <item quantity="other">%1$d 個字型</item>
+    </plurals>
+</resources>

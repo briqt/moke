@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="move_old_title">迁移到新版应用</string>
+    <string name="move_old_installed_body">本机已安装新版应用。打开新版应用即可迁入主机、密钥、网络与设置。</string>
+
+    <string name="move_action_download">下载新版应用</string>
+    <string name="move_action_later">稍后</string>
+    <string name="move_action_open_new">打开新版应用</string>
+    <string name="move_action_uninstall_old">卸载旧版应用</string>
+    <string name="move_action_allow">允许</string>
+    <string name="move_action_open_old">打开旧版应用</string>
+    <string name="move_action_replace_import">替换并迁入</string>
+    <string name="move_action_update_old">更新旧版并迁移</string>
+
+    <string name="move_handed_title">还差最后一步</string>
+    <string name="move_handed_body">数据已交给新版应用。打开新版应用即可完成迁入，完成前请勿卸载旧版应用。</string>
+    <string name="move_moved_title">数据已迁入新版应用</string>
+    <string name="move_moved_body">旧版应用已停用，请使用新版应用。卸载旧版应用前，请先在新版应用中确认数据无误。</string>
+    <plurals name="move_moved_sessions">
+        <item quantity="other">仍有 %1$d 个会话运行中，卸载旧版应用会将其结束。</item>
+    </plurals>
+    <plurals name="move_moved_transfers">
+        <item quantity="other">仍有 %1$d 个传输进行中，未完成的传输卸载后无法继续。</item>
+    </plurals>
+
+    <string name="move_new_entry_import">从旧版应用迁入数据</string>
+    <string name="move_new_entry_subtitle">迁入主机、密钥、网络与设置</string>
+    <string name="move_start_title">从旧版应用迁移</string>
+    <string name="move_start_body">将迁入：%1$s。</string>
+    <string name="move_start_after">迁移完成后旧版应用将停用，不能再切换回去。旧版应用中的数据会保留。</string>
+    <string name="move_start_update_old">旧版应用需先更新才能导出数据。更新时，旧版应用中正在进行的会话与传输会断开。</string>
+    <string name="move_action_start">开始迁移</string>
+    <string name="move_action_not_now">暂不迁移</string>
+    <string name="move_reinstall_title">请重新安装新版应用</string>
+    <string name="move_reinstall_body">数据已迁入新版应用，但本机未安装新版应用。重新安装后可再次迁入。</string>
+    <string name="move_importing_title">正在从旧版应用迁入数据</string>
+    <string name="move_done_title">数据已迁入</string>
+    <string name="move_done_summary">已迁入：%1$s。</string>
+    <string name="move_perm_heading">新版应用需重新允许以下系统权限：</string>
+    <string name="move_perm_notifications">通知</string>
+    <string name="move_done_uninstall_hint">确认数据无误后，可卸载旧版应用。系统确认框中名称与新版相同，从此处操作不会影响新版。</string>
+    <string name="move_partial_title">部分数据未迁入</string>
+    <string name="move_partial_body">无法从旧版应用读取以下数据：%1$s。旧版应用中的数据未被改动。</string>
+    <string name="move_partial_logins">需在新版应用中重新登录的网络：%1$s。</string>
+    <string name="move_cat_tailscale_login">内置 Tailscale 登录状态</string>
+    <string name="move_failed_title">数据未迁入</string>
+    <string name="move_err_tailscale_busy">旧版应用正在使用内置 Tailscale。请先结束相关会话与传输，再点按重试。</string>
+    <string name="move_err_changed">旧版应用中的数据正在变动，无法完成迁入。请稍候再点按重试。</string>
+    <string name="move_err_read_old">无法从旧版应用读取数据，请重试。</string>
+    <string name="move_err_newer">旧版应用的版本更高。请先更新新版应用，再重试。</string>
+
+    <string name="move_replace_title">替换当前数据？</string>
+    <string name="move_replace_body">从旧版应用迁入数据会覆盖新版应用中现有的主机、密钥、网络与设置。此操作无法撤销。</string>
+    <string name="move_end_sessions_title">请先结束会话</string>
+    <string name="move_end_sessions_body">迁入数据需要重新启动新版应用。请先结束新版应用中的会话与传输。</string>
+    <string name="move_wake_failed_title">无法连接旧版应用</string>
+    <string name="move_wake_failed_body">系统阻止跨应用读取。请先打开旧版应用，再返回此处点按重试。</string>
+    <string name="move_stuck_title">数据还未迁入完成</string>
+    <string name="move_stuck_body">无法写入存储。请清理空间后重试，完成前无法使用新版应用。</string>
+
+    <plurals name="move_count_hosts">
+        <item quantity="other">%1$d 台主机</item>
+    </plurals>
+    <plurals name="move_count_keys">
+        <item quantity="other">%1$d 把密钥</item>
+    </plurals>
+    <plurals name="move_count_networks">
+        <item quantity="other">%1$d 个网络</item>
+    </plurals>
+    <plurals name="move_count_fonts">
+        <item quantity="other">%1$d 个字体</item>
+    </plurals>
+</resources>

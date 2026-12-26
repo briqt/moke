@@ -15,6 +15,7 @@ import com.briqt.moke.terminal.KernelHost
 import com.briqt.moke.ui.PreviewTestStorage
 import com.briqt.moke.ui.finishTerminalApplication
 import java.io.File
+import java.io.IOException
 import java.net.SocketException
 import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
@@ -560,6 +561,126 @@ class NetHostTest {
             }
             assertEquals(0, bridge.setups.get())
         }
+    }
+
+    /** Knows its nodes like the real one. */
+    private class Nodes : Bridge() {
+        val running: MutableSet<String> = ConcurrentHashMap.newKeySet()
+        val loggedOut: MutableSet<String> = ConcurrentHashMap.newKeySet()
+        var starting: (() -> Unit)? = null
+        /** The how manieth stop finds a connection. */
+        var busy = 0
+        private val stops = AtomicInteger()
+        override fun startNode(config: String) {
+            starting?.invoke()
+            running += JSONObject(config).getString("id")
+        }
+        override fun stop(instance: String) {
+            if (stops.incrementAndGet() == busy) throw Exception(raw)
+            running -= instance
+        }
+        override fun status(instance: String): String {
+            if (instance !in running) throw Exception("""{"code":"NOT_STARTED"}""")
+            return super.status(instance)
+        }
+        override fun logout(instance: String) { loggedOut += instance }
+    }
+
+    private fun identity(id: String) {
+        for (name in listOf("tailnet-state/$id/key", "tailnet-login/$id", "tailnet/$id/log")) {
+            File(temporary.root, name).apply { parentFile!!.mkdirs() }.writeText("1")
+        }
+    }
+
+    private fun nodeHost(bridge: Bridge, givenAway: Boolean = false) = NetHost(
+        ApplicationProvider.getApplicationContext(), CoroutineScope(Dispatchers.Default), {}, bridge,
+        { temporary.root }, { "interfaces" }, {}, givenAway = givenAway,
+    )
+
+    private suspend fun NetHost.startNode(id: String) = answer(1uL, NetCall.StartNode(id, id, "control", "device", ""))
+    private suspend fun NetHost.logout(id: String) = answer(1uL, NetCall.Logout(id))
+
+    private suspend fun NetHost.runs(id: String) = answer(1uL, NetCall.Status(id)) is NetReply.Json
+
+    @Test(timeout = 30_000)
+    fun identitiesGivenAwayAreNeitherStartedNorLoggedOut(): Unit = runBlocking {
+        for (id in listOf("ours", "leaving")) identity(id)
+        File(temporary.root, "tailnet-retire/leaving").apply { parentFile!!.mkdirs() }.writeText("1")
+        val bridge = Nodes()
+        val host = nodeHost(bridge)
+        for (id in listOf("ours", "leaving")) assertEquals(NetReply.Done, host.startNode(id))
+        assertTrue(host.giveAway())
+        assertEquals("the one on its way out finishes that", setOf("leaving"), bridge.running.toSet())
+        assertEquals(NetReply.NotExecuted, host.startNode("ours"))
+        assertFalse("not even if the kernel counts on it", host.runs("ours"))
+        assertTrue(host.logout("ours") is NetReply.Error)
+        assertEquals(NetReply.Done, host.logout("leaving"))
+        assertEquals(setOf("leaving"), bridge.loggedOut.toSet())
+        assertEquals("nothing is gone yet", NetReply.Ids(listOf("leaving", "ours")), host.answer(1uL, NetCall.IdentityList))
+        // The next process knows it from the start.
+        assertEquals(NetReply.NotExecuted, nodeHost(bridge, givenAway = true).startNode("ours"))
+    }
+
+    @Test(timeout = 30_000)
+    fun theFilesOfIdentitiesGivenAwayAreLeftAlone(): Unit = runBlocking {
+        for (id in listOf("ours", "leaving")) identity(id)
+        File(temporary.root, "tailnet-retire/leaving").apply { parentFile!!.mkdirs() }.writeText("1")
+        val host = nodeHost(Nodes())
+        assertTrue(host.giveAway())
+        fun files() = temporary.root.walkTopDown().filter { "ours" in it.path }.map { it.path }.toSet()
+        val before = files()
+        for (one in listOf(host, nodeHost(Nodes(), givenAway = true))) {
+            for (call in listOf(NetCall.MarkerWrite("ours"), NetCall.MarkerClear("ours"), NetCall.StateDelete("ours"),
+                NetCall.RetireWrite("ours"), NetCall.RetireClear("ours"))) {
+                assertEquals("$call", NetReply.NotExecuted, one.answer(1uL, call))
+            }
+            assertEquals(NetReply.NotExecuted, one.answer(1uL, NetCall.StartNode("ours", "another", "control", "device", "")))
+            assertEquals(before, files())
+        }
+        for (call in listOf(NetCall.MarkerClear("leaving"), NetCall.StateDelete("leaving"), NetCall.RetireClear("leaving"))) {
+            assertEquals("$call", NetReply.Done, host.answer(1uL, call))
+        }
+        host.keep()
+        assertEquals(NetReply.Done, host.answer(1uL, NetCall.RetireWrite("ours")))
+    }
+
+    @Test(timeout = 30_000)
+    fun aNodeStoppedInVainRunsAgainWhenItIsNeeded(): Unit = runBlocking {
+        val bridge = Nodes()
+        val host = nodeHost(bridge)
+        for (id in listOf("a", "b")) assertEquals(NetReply.Done, host.startNode(id))
+        bridge.busy = 2
+        assertFalse(host.giveAway())
+        val stopped = (setOf("a", "b") - bridge.running).single()
+        bridge.starting = { throw Exception("not now") }
+        assertFalse(host.runs(stopped))
+        bridge.starting = null
+        assertTrue("the next one tries again", host.runs(stopped))
+        assertEquals(setOf("a", "b"), bridge.running.toSet())
+
+        assertTrue(host.giveAway())
+        assertEquals("the kernel does not count on it any more", NetReply.Done, host.answer(1uL, NetCall.Stop("a")))
+        host.keep()
+        assertFalse(host.runs("a"))
+        assertTrue(host.runs("b"))
+        assertEquals(NetReply.Done, host.logout("b"))
+    }
+
+    @Test(timeout = 30_000)
+    fun aNodeThatIsJustStartingIsStoppedBeforeItsIdentityGoes(): Unit = runBlocking {
+        val bridge = Nodes()
+        val host = nodeHost(bridge)
+        val entered = CompletableDeferred<Unit>()
+        val go = CountDownLatch(1)
+        bridge.starting = { entered.complete(Unit); check(go.await(10, TimeUnit.SECONDS)) }
+        val start = async(Dispatchers.IO) { host.startNode("node") }
+        entered.await()
+        val gone = async(Dispatchers.IO) { host.giveAway() }
+        withTimeout(10_000) { while (!host.identities.hasQueuedThreads()) yield() }
+        go.countDown()
+        assertEquals(NetReply.Done, start.await())
+        assertTrue(gone.await())
+        assertTrue(bridge.running.isEmpty())
     }
 
     @Test(timeout = 65_000)

@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="move_old_title">Passa alla nuova app</string>
+    <string name="move_old_installed_body">La nuova app è già installata. Aprila per spostare host, chiavi, reti e impostazioni.</string>
+
+    <string name="move_action_download">Scarica nuova app</string>
+    <string name="move_action_later">Più tardi</string>
+    <string name="move_action_open_new">Apri nuova app</string>
+    <string name="move_action_uninstall_old">Disinstalla vecchia app</string>
+    <string name="move_action_allow">Consenti</string>
+    <string name="move_action_open_old">Apri vecchia app</string>
+    <string name="move_action_replace_import">Sostituisci e importa</string>
+    <string name="move_action_update_old">Aggiorna la vecchia e sposta</string>
+
+    <string name="move_handed_title">Manca un passaggio</string>
+    <string name="move_handed_body">I dati sono stati inviati alla nuova app. Aprila per completare lo spostamento. Non disinstallare la vecchia app prima del completamento.</string>
+    <string name="move_moved_title">Dati spostati nella nuova app</string>
+    <string name="move_moved_body">La vecchia app non è più utilizzabile. Usa la nuova app e verifica che i tuoi dati siano completi prima di disinstallare la vecchia app.</string>
+    <plurals name="move_moved_sessions">
+        <item quantity="one">%1$d sessione è ancora attiva. Disinstallare la vecchia app la terminerà.</item>
+        <item quantity="many">%1$d sessioni sono ancora attive. Disinstallare la vecchia app le terminerà.</item>
+        <item quantity="other">%1$d sessioni sono ancora attive. Disinstallare la vecchia app le terminerà.</item>
+    </plurals>
+    <plurals name="move_moved_transfers">
+        <item quantity="one">%1$d trasferimento è in corso. I trasferimenti non completati non potranno continuare dopo la disinstallazione.</item>
+        <item quantity="many">%1$d trasferimenti sono in corso. I trasferimenti non completati non potranno continuare dopo la disinstallazione.</item>
+        <item quantity="other">%1$d trasferimenti sono in corso. I trasferimenti non completati non potranno continuare dopo la disinstallazione.</item>
+    </plurals>
+
+    <string name="move_new_entry_import">Importa dalla vecchia app</string>
+    <string name="move_new_entry_subtitle">Sposta host, chiavi, reti e impostazioni</string>
+    <string name="move_start_title">Sposta dalla vecchia app</string>
+    <string name="move_start_body">Verranno spostati: %1$s.</string>
+    <string name="move_start_after">Al termine la vecchia app non sarà più utilizzabile e non potrai tornare a usarla. I suoi dati restano al suo interno.</string>
+    <string name="move_start_update_old">La vecchia app va aggiornata prima che possa consegnare i dati. L’aggiornamento interrompe le sessioni e i trasferimenti in corso al suo interno.</string>
+    <string name="move_action_start">Inizia lo spostamento</string>
+    <string name="move_action_not_now">Non ora</string>
+    <string name="move_reinstall_title">Reinstalla la nuova app</string>
+    <string name="move_reinstall_body">I tuoi dati sono stati spostati nella nuova app, che non è più installata su questo dispositivo. Reinstallala per spostarli di nuovo.</string>
+    <string name="move_importing_title">Spostamento dati dalla vecchia app</string>
+    <string name="move_done_title">Dati spostati</string>
+    <string name="move_done_summary">Spostati: %1$s.</string>
+    <string name="move_perm_heading">Concedi di nuovo questi permessi alla nuova app:</string>
+    <string name="move_perm_notifications">Notifiche</string>
+    <string name="move_done_uninstall_hint">Dopo aver verificato che sia tutto a posto, puoi disinstallare la vecchia app. La conferma di sistema mostra lo stesso nome di questa app; disinstallando da qui questa non viene toccata.</string>
+    <string name="move_partial_title">Alcuni dati non sono stati spostati</string>
+    <string name="move_partial_body">Impossibile leggere questi dati dalla vecchia app: %1$s. I dati nella vecchia app non sono stati modificati.</string>
+    <string name="move_partial_logins">Accedi di nuovo nella nuova app: %1$s.</string>
+    <string name="move_cat_tailscale_login">Accesso Tailscale integrato</string>
+    <string name="move_failed_title">Dati non spostati</string>
+    <string name="move_err_tailscale_busy">La vecchia app sta usando Tailscale integrato. Termina prima quelle sessioni e trasferimenti, poi tocca Riprova.</string>
+    <string name="move_err_changed">I dati nella vecchia app hanno continuato a cambiare. Attendi un momento e tocca Riprova.</string>
+    <string name="move_err_read_old">Impossibile leggere i dati dalla vecchia app. Riprova.</string>
+    <string name="move_err_newer">La vecchia app ha una versione più recente. Aggiorna prima la nuova app e riprova.</string>
+
+    <string name="move_replace_title">Sostituire i dati attuali?</string>
+    <string name="move_replace_body">L’importazione dalla vecchia app sostituisce host, chiavi, reti e impostazioni della nuova app. Questa azione non può essere annullata.</string>
+    <string name="move_end_sessions_title">Termina prima le sessioni</string>
+    <string name="move_end_sessions_body">L’importazione riavvia la nuova app. Termina prima le sue sessioni e trasferimenti.</string>
+    <string name="move_wake_failed_title">Impossibile raggiungere la vecchia app</string>
+    <string name="move_wake_failed_body">Il sistema ha bloccato la lettura dalla vecchia app. Aprila prima, poi torna qui e tocca Riprova.</string>
+    <string name="move_stuck_title">Spostamento non completato</string>
+    <string name="move_stuck_body">Impossibile scrivere nell’archivio. Libera spazio e riprova. La nuova app non può essere usata fino al completamento.</string>
+
+    <plurals name="move_count_hosts">
+        <item quantity="one">%1$d host</item>
+        <item quantity="many">%1$d host</item>
+        <item quantity="other">%1$d host</item>
+    </plurals>
+    <plurals name="move_count_keys">
+        <item quantity="one">%1$d chiave</item>
+        <item quantity="many">%1$d chiavi</item>
+        <item quantity="other">%1$d chiavi</item>
+    </plurals>
+    <plurals name="move_count_networks">
+        <item quantity="one">%1$d rete</item>
+        <item quantity="many">%1$d reti</item>
+        <item quantity="other">%1$d reti</item>
+    </plurals>
+    <plurals name="move_count_fonts">
+        <item quantity="one">%1$d font</item>
+        <item quantity="many">%1$d font</item>
+        <item quantity="other">%1$d font</item>
+    </plurals>
+</resources>

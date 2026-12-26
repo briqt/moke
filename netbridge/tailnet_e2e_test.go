@@ -8,10 +8,13 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -403,4 +406,49 @@ func TestUserspaceTailnetDataPlane(t *testing.T) {
 				afterClassicOK-beforeClassicOK, afterHybridTX-beforeHybridTX)
 		}
 	})
+}
+
+// What the store holds is all a node is known by: it goes on with a copy of it in another app and another folder, as the
+// same device and without a login.
+func TestIdentityIsWhatTheStoreHolds(t *testing.T) {
+	t.Setenv("NO_PROXY", "127.0.0.1,localhost")
+	t.Setenv("no_proxy", "127.0.0.1,localhost")
+	controlURL, control := startInProcessTailnetLab(t, 0, false)
+	control.RequireAuth = true
+
+	run := func(store *memStore) (page string, ips []netip.Addr) {
+		b := newRealNodeBridge(t, controlURL)
+		b.store = store
+		if err := b.startNode(fmt.Sprintf(`{"id":"n","dir":%q,"controlURL":"https://control.example","hostname":"phone"}`,
+			filepath.Join(t.TempDir(), "node"))); err != nil {
+			t.Fatal(err)
+		}
+		for deadline := time.Now().Add(15 * time.Second); len(ips) == 0; time.Sleep(50 * time.Millisecond) {
+			st, err := b.nodeStatus("n")
+			if err == nil && st.State == "NeedsLogin" && page == "" {
+				if page, _ = b.loginURL("n"); page != "" && !control.CompleteAuth(page) {
+					t.Fatal("login not completed")
+				}
+			}
+			if err == nil && st.State == "Running" {
+				ips = st.IPs
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("never reached Running: %+v %v", st, err)
+			}
+		}
+		if err := b.stop("n"); err != nil {
+			t.Fatal(err)
+		}
+		return page, ips
+	}
+	first := &memStore{}
+	page, before := run(first)
+	if page == "" {
+		t.Fatal("a new device has to log in")
+	}
+	page, after := run(&memStore{m: maps.Clone(first.m)})
+	if page != "" || !slices.Equal(before, after) || control.NumNodes() != 1 {
+		t.Fatalf("another device: login page %q, %v then %v, %d nodes", page, before, after, control.NumNodes())
+	}
 }
