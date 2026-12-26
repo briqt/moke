@@ -19,18 +19,20 @@ internal data class ApkIdentity(
 )
 
 /**
- * Whether a downloaded APK may be installed: this app or [TERMINAL_PACKAGE], in the version of the chosen
- * release, signed solely by the same certificate as this app.
+ * Whether a downloaded APK may be installed: this app or [TERMINAL_PACKAGE], or only [target] if one is given, in the
+ * version of the chosen release, signed solely by the same certificate as this app.
  */
 internal fun isInstallableUpdate(
     apk: ApkIdentity?,
     ownPackage: String,
     expectedVersion: String,
     ownSigners: List<String>,
+    target: String? = null,
 ): Boolean {
     if (apk == null || expectedVersion.isBlank()) return false
     if (ownSigners.size != 1 || ownSigners[0].isBlank()) return false
-    if (apk.packageName != ownPackage && apk.packageName != TERMINAL_PACKAGE) return false
+    val wanted = if (target != null) apk.packageName == target else apk.packageName == ownPackage || apk.packageName == TERMINAL_PACKAGE
+    if (!wanted) return false
     if (apk.versionName != expectedVersion) return false
     if (apk.hasMultipleSigners || apk.signerDigests.size != 1) return false
     return apk.signerDigests[0] == ownSigners[0]

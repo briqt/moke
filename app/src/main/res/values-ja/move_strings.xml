@@ -28,6 +28,7 @@
     <string name="move_start_title">旧版アプリから移行</string>
     <string name="move_start_body">移行する内容：%1$s。</string>
     <string name="move_start_after">移行が完了すると旧版アプリは使えなくなり、元に戻すことはできません。旧版アプリのデータは残ります。</string>
+    <string name="move_update_old_title">旧版アプリを更新しています</string>
     <string name="move_start_update_old">データを書き出すには、先に旧版アプリの更新が必要です。更新すると、旧版アプリで実行中のセッションと転送は切断されます。</string>
     <string name="move_action_start">移行を開始</string>
     <string name="move_action_not_now">今はしない</string>

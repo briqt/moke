@@ -19,6 +19,8 @@ import com.briqt.moke.move.Moved
 import com.briqt.moke.move.Mover
 import com.briqt.moke.move.Part
 import com.briqt.moke.ui.theme.MokeTheme
+import com.briqt.moke.update.UpdateInstaller
+import com.briqt.moke.update.releasePackageUrl
 import java.time.Duration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -115,7 +117,7 @@ class MoveDialogsTest {
         assertEquals(1, started)
     }
 
-    @Test fun failureMappingsAndTheOfferedPage() {
+    @Test fun failureMappingsAndTheOfferedRelease() {
         assertEquals(R.string.move_err_tailscale_busy, moverFailureMessageRes(Mover.Failure.BUSY))
         assertEquals(R.string.move_err_changed, moverFailureMessageRes(Mover.Failure.CHANGING))
         assertEquals(R.string.move_err_read_old, moverFailureMessageRes(Mover.Failure.UNREADABLE))
@@ -123,7 +125,9 @@ class MoveDialogsTest {
         assertEquals(R.string.move_err_newer, moverFailureMessageRes(Mover.Failure.NEWER))
         assertEquals(R.string.move_wake_failed_body, moverFailureMessageRes(Mover.Failure.UNREACHABLE))
 
-        assertEquals("https://github.com/briqt/moke-terminal/releases/tag/v0.3.0", LAST_LEGACY_RELEASE_URL)
+        assertEquals("v0.3.0", lastLegacyRelease.tag)
+        assertEquals("https://github.com/briqt/moke-terminal/releases/download/v0.3.0/moke-terminal-v0.3.0.apk",
+            releasePackageUrl(lastLegacyRelease.tag))
     }
 
     @Test fun screen4bShowsSummaryOnlyMissingPermissionsAndUninstall() {
@@ -251,6 +255,34 @@ class MoveDialogsTest {
             all.tap(R.string.move_action_later)
         }
         assertEquals(listOf("open", "later"), pressed)
+    }
+
+    @Test fun updatingTheOldAppSaysHowFarItIs() {
+        val pressed = mutableListOf<String>()
+        fun show(state: UpdateInstaller.State, check: (List<SemanticsNode>, List<String>) -> Unit) = renderDialog({
+            UpdateOldDialog(state, endsSessions = false, onOpenSettings = { pressed += "settings" },
+                onRetry = { pressed += "retry" }, onBrowser = { pressed += "browser" }, onCancel = { pressed += "cancel" })
+        }) { all -> check(all, all.mapNotNull { it.text() }) }
+        show(UpdateInstaller.State.Downloading(512L * 1024L, 1024L * 1024L)) { all, texts ->
+            assertTrue(app.getString(R.string.move_update_old_title) in texts)
+            assertTrue(texts.any { "50%" in it })
+            all.tap(R.string.update_browser)
+            all.tap(R.string.action_cancel)
+        }
+        show(UpdateInstaller.State.NeedsPermission) { all, texts ->
+            assertTrue(app.getString(R.string.update_permission_text) in texts)
+            assertFalse(app.getString(R.string.update_permission_restart) in texts)
+            all.tap(R.string.update_open_settings)
+        }
+        show(UpdateInstaller.State.Failed(UpdateInstaller.Failure.VERIFY, installing = true)) { all, texts ->
+            assertTrue(app.getString(R.string.update_err_verify) in texts)
+            all.tap(R.string.action_retry)
+        }
+        // Declined at the system's question, or not begun: the screen behind it is enough.
+        for (quiet in listOf(UpdateInstaller.State.Idle, UpdateInstaller.State.Ready(false))) show(quiet) { all, _ ->
+            assertTrue(all.none { SemanticsActions.OnClick in it.config })
+        }
+        assertEquals(listOf("browser", "cancel", "settings", "retry"), pressed)
     }
 
     @Test fun remainingDialogsRenderExpectedTitlesAndActions() {

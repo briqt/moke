@@ -28,6 +28,7 @@
     <string name="move_start_title">從舊版應用程式遷移</string>
     <string name="move_start_body">將遷入：%1$s。</string>
     <string name="move_start_after">遷移完成後舊版應用程式將停用，無法再切換回去。舊版應用程式中的資料會保留。</string>
+    <string name="move_update_old_title">正在更新舊版應用程式</string>
     <string name="move_start_update_old">舊版應用程式需先更新才能匯出資料。更新時，舊版應用程式中正在進行的工作階段與傳輸會中斷。</string>
     <string name="move_action_start">開始遷移</string>
     <string name="move_action_not_now">暫不遷移</string>

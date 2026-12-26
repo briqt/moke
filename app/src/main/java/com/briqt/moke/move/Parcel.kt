@@ -46,6 +46,8 @@ internal val LEFT_BEHIND = setOf(
     "no_backup/move-remind",
     "no_backup/update",
     "no_backup/update-resume.json",
+    "no_backup/update-earlier",
+    "no_backup/update-earlier-resume.json",
 )
 
 /**

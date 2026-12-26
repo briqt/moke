@@ -487,4 +487,12 @@ class UpdateInstallerTest {
             awaitGone(dir)
         }
     }
+
+    @Test fun whenOnePackageIsWantedNoOtherPasses() {
+        fun apk(name: String) = ApkIdentity(name, "0.3.0", listOf(ownCert), false)
+        val wanted = "com.briqt.moke"
+        assertTrue(isInstallableUpdate(apk(wanted), TERMINAL_PACKAGE, "0.3.0", listOf(ownCert), wanted))
+        assertFalse(isInstallableUpdate(apk(TERMINAL_PACKAGE), TERMINAL_PACKAGE, "0.3.0", listOf(ownCert), wanted))
+        assertFalse("not without being asked for", isInstallableUpdate(apk(wanted), TERMINAL_PACKAGE, "0.3.0", listOf(ownCert)))
+    }
 }

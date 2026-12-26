@@ -32,6 +32,7 @@
     <string name="move_start_title">Mover do app antigo</string>
     <string name="move_start_body">Serão movidos: %1$s.</string>
     <string name="move_start_after">Depois disso, o app antigo não poderá mais ser usado e não será possível voltar a ele. Os dados dele são mantidos.</string>
+    <string name="move_update_old_title">Atualizando o app antigo</string>
     <string name="move_start_update_old">O app antigo precisa ser atualizado antes de entregar os dados. A atualização encerra as sessões e transferências em andamento nele.</string>
     <string name="move_action_start">Começar a mover</string>
     <string name="move_action_not_now">Agora não</string>

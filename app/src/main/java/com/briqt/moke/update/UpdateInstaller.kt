@@ -56,6 +56,11 @@ internal class UpdateInstaller(
     private val canInstallPackages: () -> Boolean = { runCatching { app.packageManager.canRequestPackageInstalls() }.getOrDefault(false) },
     private val sessionInstaller: ApkSessionInstaller = PlatformApkSessionInstaller(app),
     private val writeChunk: (RandomAccessFile, ByteArray, Int) -> Unit = { raf, buf, len -> raf.write(buf, 0, len) },
+    /** The only package that may be installed, when it is neither of the two an update can be. */
+    private val target: String? = null,
+    /** Where this one keeps its files; another one beside it has its own. */
+    private val place: () -> File = { File(app.noBackupFilesDir, "update") },
+    private val marker: () -> File = { File(app.noBackupFilesDir, "update-resume.json") },
 ) {
     enum class Failure { NETWORK, TIMEOUT, CERTIFICATE, HTTP, MISSING, VERIFY, NO_SPACE, OTHER }
 
@@ -74,11 +79,11 @@ internal class UpdateInstaller(
 
     /** Built for the first download: most launches never make one. */
     private val client by lazy(::defaultClient)
-    private val dir by lazy { File(app.noBackupFilesDir, "update") }
+    private val dir by lazy(place)
     private val partial by lazy { File(dir, "update.apk.part") }
     private val verified by lazy { File(dir, "update.apk") }
     /** Outlasts the process: Android 11 ends it when the permission to install is granted. */
-    private val resumeMarker by lazy { File(app.noBackupFilesDir, "update-resume.json") }
+    private val resumeMarker by lazy(marker)
 
     /** What the files hold, kept in memory only: a download is continued within one run of the app. */
     private data class Kept(val tag: String, val validator: String?, val total: Long)
@@ -289,7 +294,7 @@ internal class UpdateInstaller(
 
     /** The identity of [file] if it may be installed as [of]. */
     private fun check(file: File, of: UpdateRelease): ApkIdentity? = readApk(file)?.takeIf {
-        isInstallableUpdate(it, app.packageName, of.version, readOwnSigners())
+        isInstallableUpdate(it, app.packageName, of.version, readOwnSigners(), target)
     }
 
     private suspend fun download(gen: Long, of: UpdateRelease) {

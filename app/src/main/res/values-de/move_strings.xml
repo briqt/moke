@@ -30,6 +30,7 @@
     <string name="move_start_title">Aus der alten App übernehmen</string>
     <string name="move_start_body">Übernommen werden: %1$s.</string>
     <string name="move_start_after">Danach lässt sich die alte App nicht mehr verwenden, und du kannst nicht zu ihr zurückkehren. Ihre Daten bleiben erhalten.</string>
+    <string name="move_update_old_title">Alte App wird aktualisiert</string>
     <string name="move_start_update_old">Die alte App muss aktualisiert werden, bevor sie ihre Daten übergeben kann. Dabei werden ihre laufenden Sitzungen und Übertragungen beendet.</string>
     <string name="move_action_start">Übernahme starten</string>
     <string name="move_action_not_now">Jetzt nicht</string>

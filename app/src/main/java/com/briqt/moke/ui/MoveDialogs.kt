@@ -48,6 +48,13 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.briqt.moke.BuildConfig
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.withResumed
+import androidx.lifecycle.repeatOnLifecycle
+import com.briqt.moke.update.UpdateRelease
+import com.briqt.moke.update.UpdateInstaller
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import com.briqt.moke.data.ListState
@@ -70,8 +77,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Where the last version under the earlier package name that can pass its data on is downloaded. */
-internal val LAST_LEGACY_RELEASE_URL: String = "${UpdateChecker.REPO_URL}/releases/tag/v${BuildConfig.LAST_LEGACY_VERSION}"
+/** The release that is offered when the earlier app is too old to pass its data on. */
+internal val lastLegacyRelease: UpdateRelease =
+    "v${BuildConfig.LAST_LEGACY_VERSION}".let { UpdateRelease(it, "${UpdateChecker.REPO_URL}/releases/tag/$it") }
 
 private const val SILENT_PERM_DENY_MS = 300L
 
@@ -216,8 +224,9 @@ private fun NewMoveDialogs(app: AppPages, application: MokeApplication) {
     val resultUnseen by mover.resultUnseen.collectAsState()
     var failureDismissed by rememberSaveable { mutableStateOf(false) }
     val offered by mover.offered.collectAsState()
+    var looks by remember { mutableIntStateOf(0) }
     var question by remember { mutableStateOf<NewQuestion?>(null) }
-    val other = rememberSystemState { mover.other() }
+    val other = rememberSystemState(looks) { mover.other() }
 
     if (moverState is Mover.State.Taking || moverState is Mover.State.Arrived) {
         ImportingDialog()
@@ -266,9 +275,20 @@ private fun NewMoveDialogs(app: AppPages, application: MokeApplication) {
     FullScreenLayer {
         MoveStartPage(
             updatesOld = tooOld,
-            onStart = { if (tooOld) openWebUrl(context, LAST_LEGACY_RELEASE_URL) else start(replace = false) },
+            onStart = {
+                if (!tooOld) start(replace = false) else application.earlierUpdates.run {
+                    // Only with its panel open does the system's question come up.
+                    openPanel(lastLegacyRelease)
+                    start(lastLegacyRelease)
+                }
+            },
             onNotNow = { mover.decline() },
         )
+    }
+    UpdateOldApp(application, tooOld) {
+        // Installed: what the user asked for goes on.
+        looks++
+        start(replace = false)
     }
     when (question) {
         NewQuestion.REPLACE -> ReplaceDataDialog(onConfirm = { start(replace = true) }, onDismiss = { question = null })
@@ -282,6 +302,127 @@ private fun NewMoveDialogs(app: AppPages, application: MokeApplication) {
         if (failed.reason == Mover.Failure.UNREACHABLE) WakeOldAppDialog({ context.openOtherApp() }, retry, dismiss)
         else MoveFailedDialog(failed.reason, { context.openOtherApp() }, retry, dismiss)
     }
+}
+
+/**
+ * The download and installation of the version of the earlier app that can pass its data on. [installed] runs once that
+ * one is there.
+ */
+@Composable
+private fun UpdateOldApp(application: MokeApplication, needed: Boolean, installed: () -> Unit) {
+    // Still looked after once the earlier app is new enough, to tell that it has just become so.
+    var watched by remember { mutableStateOf(false) }
+    if (needed) watched = true
+    if (!watched) return
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current
+    val updates = application.earlierUpdates
+    val state by updates.state.collectAsState()
+    val panel by updates.panel.collectAsState()
+    val scope = rememberCoroutineScope()
+    val whenInstalled by rememberUpdatedState(installed)
+    fun close() {
+        updates.cancel()
+        updates.closePanel()
+    }
+
+    LaunchedEffect(lifecycle, updates) { lifecycle.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { updates.onForeground() } }
+    val confirm = (state as? UpdateInstaller.State.Installing)?.confirmIntent
+    LaunchedEffect(confirm, lifecycle) {
+        if (confirm == null) return@LaunchedEffect
+        lifecycle.lifecycle.withResumed {
+            updates.consumeConfirmIntent(confirm)
+            runCatching { context.startActivity(confirm) }.onFailure { updates.declined() }
+        }
+    }
+    LaunchedEffect(state) {
+        if (state == UpdateInstaller.State.Installed) {
+            close()
+            whenInstalled()
+        }
+    }
+    // Without a panel there is nothing the user asked for.
+    if (panel == null) return
+    UpdateOldDialog(
+        state,
+        endsSessions = Build.VERSION.SDK_INT == Build.VERSION_CODES.R && application.workInUse().any,
+        onOpenSettings = {
+            scope.launch {
+                updates.markOpeningPermissionSettings()
+                openInstallSettings(context)
+            }
+        },
+        onRetry = { updates.start(lastLegacyRelease) },
+        onBrowser = {
+            close()
+            openWebUrl(context, lastLegacyRelease.pageUrl)
+        },
+        onCancel = ::close,
+    )
+}
+
+/** Nothing for the states in which the page behind it says enough. */
+@Composable
+internal fun UpdateOldDialog(
+    state: UpdateInstaller.State,
+    endsSessions: Boolean,
+    onOpenSettings: () -> Unit,
+    onRetry: () -> Unit,
+    onBrowser: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val context = LocalContext.current
+    if (state == UpdateInstaller.State.Idle || state is UpdateInstaller.State.Ready || state == UpdateInstaller.State.Installed) return
+    val failed = state as? UpdateInstaller.State.Failed
+    val permission = state == UpdateInstaller.State.NeedsPermission
+    MokeDialog(
+        onDismissRequest = onCancel,
+        properties = DialogProperties(dismissOnClickOutside = false),
+        title = {
+            Text(stringResource(
+                when {
+                    permission -> R.string.update_permission_title
+                    failed == null -> R.string.move_update_old_title
+                    failed.installing -> R.string.update_install_failed_title
+                    else -> R.string.update_download_failed_title
+                },
+                lastLegacyRelease.tag,
+            ))
+        },
+        text = {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                when (state) {
+                    is UpdateInstaller.State.Downloading -> {
+                        if (state.totalBytes > 0) LinearProgressIndicator({ state.downloadedBytes.toFloat() / state.totalBytes }, Modifier.fillMaxWidth())
+                        else LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text(downloaded(context, state))
+                    }
+                    UpdateInstaller.State.Verifying -> {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text(stringResource(R.string.update_verifying))
+                    }
+                    is UpdateInstaller.State.Installing -> Text(stringResource(R.string.update_confirming))
+                    UpdateInstaller.State.NeedsPermission -> {
+                        Text(stringResource(R.string.update_permission_text))
+                        if (endsSessions) Text(stringResource(R.string.update_permission_restart))
+                    }
+                    is UpdateInstaller.State.Failed -> Text(failureText(state))
+                    else -> Unit
+                }
+            }
+        },
+        dismissButton = {
+            if (state !is UpdateInstaller.State.Installing) TextButton(onClick = onBrowser) { Text(stringResource(R.string.update_browser)) }
+            if (permission || failed != null) TextButton(onClick = onCancel) { Text(stringResource(R.string.action_cancel)) }
+        },
+        confirmButton = {
+            when {
+                permission -> TextButton(onClick = onOpenSettings) { Text(stringResource(R.string.update_open_settings)) }
+                failed != null -> TextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
+                else -> TextButton(onClick = onCancel) { Text(stringResource(R.string.action_cancel)) }
+            }
+        },
+    )
 }
 
 /** What comes over and what becomes of the other app, before anything happens: there is no way back afterwards. */

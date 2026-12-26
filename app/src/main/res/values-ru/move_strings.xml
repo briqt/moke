@@ -34,6 +34,7 @@
     <string name="move_start_title">Перенос из старого приложения</string>
     <string name="move_start_body">Будут перенесены: %1$s.</string>
     <string name="move_start_after">После этого старое приложение будет отключено, и вернуться к нему будет нельзя. Данные в нём сохранятся.</string>
+    <string name="move_update_old_title">Обновление старого приложения</string>
     <string name="move_start_update_old">Чтобы передать данные, старое приложение нужно сначала обновить. При обновлении его активные сеансы и передачи прервутся.</string>
     <string name="move_action_start">Начать перенос</string>
     <string name="move_action_not_now">Не сейчас</string>

@@ -34,6 +34,7 @@
     <string name="move_start_title">Przenoszenie ze starej aplikacji</string>
     <string name="move_start_body">Zostaną przeniesione: %1$s.</string>
     <string name="move_start_after">Po przeniesieniu ze starej aplikacji nie będzie już można korzystać ani do niej wrócić. Jej dane pozostaną zachowane.</string>
+    <string name="move_update_old_title">Aktualizowanie starej aplikacji</string>
     <string name="move_start_update_old">Starą aplikację trzeba najpierw zaktualizować, aby mogła przekazać dane. Aktualizacja przerywa jej trwające sesje i transfery.</string>
     <string name="move_action_start">Rozpocznij przenoszenie</string>
     <string name="move_action_not_now">Nie teraz</string>

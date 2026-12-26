@@ -32,6 +32,7 @@
     <string name="move_start_title">Transférer depuis l’ancienne app</string>
     <string name="move_start_body">Éléments transférés : %1$s.</string>
     <string name="move_start_after">Ensuite, l’ancienne app ne sera plus utilisable et vous ne pourrez pas y revenir. Elle conserve ses données.</string>
+    <string name="move_update_old_title">Mise à jour de l’ancienne app</string>
     <string name="move_start_update_old">L’ancienne app doit être mise à jour avant de pouvoir transmettre ses données. La mise à jour interrompt les sessions et les transferts en cours dans celle-ci.</string>
     <string name="move_action_start">Commencer le transfert</string>
     <string name="move_action_not_now">Pas maintenant</string>

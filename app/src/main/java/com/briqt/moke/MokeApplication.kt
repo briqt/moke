@@ -91,6 +91,19 @@ class MokeApplication : Application() {
         com.briqt.moke.update.UpdateInstaller(this, appScope, interrupts = { workInUse().any })
     }
 
+    /** Downloads and installs the last version under the earlier package name, so that it can hand over what it has. */
+    internal val earlierUpdates by lazy {
+        com.briqt.moke.update.UpdateInstaller(
+            this, appScope,
+            // It replaces another app.
+            interrupts = { false },
+            otherInstalled = { mover.other() == Mover.Other.READY },
+            target = BuildConfig.OTHER_PACKAGE,
+            place = { File(noBackupFilesDir, "update-earlier") },
+            marker = { File(noBackupFilesDir, "update-earlier-resume.json") },
+        )
+    }
+
     internal fun openWork(): Pair<Int, Int> = workInUse().let { it.sessions to it.transfers }
 
     /** What would be cut if this process ended now. */
@@ -128,6 +141,8 @@ class MokeApplication : Application() {
         com.briqt.moke.terminal.TerminalAlerts.cancelStale(this)
         maintainStores()
         updates.startUp()
+        // Android 11 ends the process when installing is allowed, and the download goes on in the next one.
+        if (!legacy) earlierUpdates.startUp()
         if (legacy) {
             appScope.launch(Dispatchers.IO) { movedOut.matchSharing() }
             recoverIfAlone()

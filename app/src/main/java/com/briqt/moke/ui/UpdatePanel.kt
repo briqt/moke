@@ -280,7 +280,7 @@ private fun TwoQuiet(first: Int, onFirst: () -> Unit, second: Int, onSecond: () 
 }
 
 @Composable
-private fun downloaded(context: Context, state: UpdateInstaller.State.Downloading): String {
+internal fun downloaded(context: Context, state: UpdateInstaller.State.Downloading): String {
     val done = Formatter.formatShortFileSize(context, state.downloadedBytes)
     if (state.totalBytes <= 0) return stringResource(R.string.update_downloaded_unknown, done)
     val total = Formatter.formatShortFileSize(context, state.totalBytes)
@@ -292,7 +292,7 @@ private val UpdateInstaller.Failure.keepsDownload: Boolean
     get() = this == UpdateInstaller.Failure.NETWORK || this == UpdateInstaller.Failure.TIMEOUT
 
 @Composable
-private fun failureText(state: UpdateInstaller.State.Failed): String = when (state.reason) {
+internal fun failureText(state: UpdateInstaller.State.Failed): String = when (state.reason) {
     UpdateInstaller.Failure.NETWORK -> stringResource(R.string.sync_err_network)
     UpdateInstaller.Failure.TIMEOUT -> stringResource(R.string.update_timeout)
     UpdateInstaller.Failure.CERTIFICATE -> stringResource(R.string.sync_err_certificate)
@@ -304,7 +304,7 @@ private fun failureText(state: UpdateInstaller.State.Failed): String = when (sta
     UpdateInstaller.Failure.OTHER -> stringResource(if (state.installing) R.string.update_err_install else R.string.error_unexpected)
 }
 
-private fun openInstallSettings(context: Context) {
+internal fun openInstallSettings(context: Context) {
     val own = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, "package:${context.packageName}".toUri())
     runCatching { context.startActivity(own) }
         .onFailure { runCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)) } }
