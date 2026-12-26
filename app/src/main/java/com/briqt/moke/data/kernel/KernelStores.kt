@@ -10,6 +10,7 @@ import com.briqt.moke.data.SessionPersistence
 import com.briqt.moke.data.StoreFailure
 import com.briqt.moke.data.StoreResult as EditResult
 import com.briqt.moke.data.routeSpec
+import com.briqt.moke.move.Changes
 import com.briqt.moke.sync.SyncSettings
 import com.briqt.moke.sync.WebDavConfig
 import com.briqt.moke.sync.configJson
@@ -27,11 +28,20 @@ import org.json.JSONObject
 /** Captures the binding together with the operation so a late observer cannot cross a rebind. */
 internal class KernelStores(
     private val host: KernelHost,
+    private val changes: Changes = Changes(),
     private val updateEpoch: (OperationId, String, Long) -> Boolean,
 ) {
     private fun failed(status: StoreStatus) = StoreResult(null, null, emptyList(), status, null, null)
 
     suspend fun submit(edit: StoreEdit, expectedRoot: OperationId? = null): StoreResult {
+        // These come with a session, or put something in order.
+        val follows = edit is StoreEdit.HostTouch || edit is StoreEdit.TmuxRemember || edit is StoreEdit.TrustSet ||
+            edit is StoreEdit.Maintain || edit is StoreEdit.KeysMigrate
+        return if (follows) changes.follow { send(edit, expectedRoot) }
+        else changes.ask(failed(StoreStatus.CANCELLED)) { send(edit, expectedRoot) }
+    }
+
+    private suspend fun send(edit: StoreEdit, expectedRoot: OperationId?): StoreResult {
         val flow = (edit is StoreEdit.NetworkPut && edit.editing) ||
             edit is StoreEdit.HostDelete || edit is StoreEdit.KeysMigrate || edit is StoreEdit.Maintain ||
             edit is StoreEdit.SshConfigImport ||
@@ -41,9 +51,14 @@ internal class KernelStores(
 
     suspend fun backup(
         command: BackupCommand, root: OperationId, admitted: (ULong) -> Unit = {},
-    ): StoreResult = execute(root, true, null) { kernel, binding, id ->
-        if (command is BackupCommand.Apply) host.networkActions.beginRestore(id.serial)
-        kernel.storeBackup(binding, id, command).also { if (it == Admission.ACCEPTED) admitted(id.serial) }
+    ): StoreResult {
+        suspend fun run() = execute(root, true, null) { kernel, binding, id ->
+            if (command is BackupCommand.Apply) host.networkActions.beginRestore(id.serial)
+            kernel.storeBackup(binding, id, command).also { if (it == Admission.ACCEPTED) admitted(id.serial) }
+        }
+        // The others change nothing here, and may take as long as the server does.
+        val changing = command is BackupCommand.Configure || command is BackupCommand.Apply || command is BackupCommand.Clear
+        return if (changing) changes.ask(failed(StoreStatus.CANCELLED), ::run) else run()
     }
 
     /** Asks a running [backup] to stop. Its own result tells whether it did, or was already past that. */
@@ -112,6 +127,13 @@ internal class KernelStores(
         return value
     }
 
+    /**
+     * Returns after every write that was begun before. False if it is not known of one of them whether it is saved, or if
+     * that cannot be told.
+     */
+    suspend fun settled(): Boolean =
+        view(*(Block.entries - Block.TRANSFERS).toTypedArray())?.blocks?.none { it.state == ReadState.PENDING } == true
+
     suspend fun refresh(name: Block): BlockView? {
         val (kernel, root) = host.storeBinding()
         val value = kernel.storeRefresh(root, name) ?: return null
@@ -124,10 +146,11 @@ internal class KernelStores(
         submit(StoreEdit.NetworkPut(entry.toJson().bytes(), editing)).record(NetworkEntry::fromJson)
 
     /** Saves a tailnet and logs in to it. Returns with the save; the kernel carries the login on by itself. */
-    suspend fun loginNetwork(entry: NetworkEntry, editing: Boolean, authKey: String): EditResult<NetworkEntry> {
-        val (kernel, source) = host.networkBinding()
-        return kernel.networkLogin(source, entry.toJson().bytes(), editing, authKey).record(NetworkEntry::fromJson)
-    }
+    suspend fun loginNetwork(entry: NetworkEntry, editing: Boolean, authKey: String): EditResult<NetworkEntry> =
+        changes.ask(failed(StoreStatus.CANCELLED)) {
+            val (kernel, source) = host.networkBinding()
+            kernel.networkLogin(source, entry.toJson().bytes(), editing, authKey)
+        }.record(NetworkEntry::fromJson)
 
     suspend fun retireNetwork(
         entry: NetworkSummary, delete: Boolean,

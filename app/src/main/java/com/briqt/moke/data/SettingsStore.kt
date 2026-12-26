@@ -25,6 +25,16 @@ import java.io.IOException
 
 internal val Context.settingsDataStore: DataStore<Preferences> by recoverablePreferences("moke_settings")
 
+/**
+ * Leaves out what only holds for the installation the settings come from: a folder only that one may write to, when it
+ * looked for updates and what it found, and the notice of a damaged file it has put aside.
+ */
+internal fun MutablePreferences.settingsOfThisInstallation() {
+    for (name in listOf("download_tree_uri", "latest_seen_tag", "latest_seen_url")) remove(stringPreferencesKey(name))
+    remove(androidx.datastore.preferences.core.longPreferencesKey("last_update_check_at"))
+    clearStartedOver()
+}
+
 /** 用户上传的本地字体记录（文件存于 filesDir/fonts/<id>.ttf）。 */
 data class UserFont(val id: String, val name: String)
 

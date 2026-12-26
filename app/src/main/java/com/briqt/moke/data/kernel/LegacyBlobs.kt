@@ -25,6 +25,10 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** The one key of each store that holds a sealed document. */
+internal val documentKeys = mapOf(Block.HOSTS to "hosts_json", Block.NETWORKS to "networks_json",
+    Block.KEYS to "keys_json", Block.SYNC to "config").mapValues { stringPreferencesKey(it.value) }
+
 /** Physical file mapping. Only the caller decides which records to change. */
 internal class LegacyBlobs(
     internal val stores: Map<Block, DataStore<Preferences>>,
@@ -127,8 +131,6 @@ internal class LegacyBlobs(
         }
     }
 
-    private val keys = mapOf(Block.HOSTS to "hosts_json", Block.NETWORKS to "networks_json",
-        Block.KEYS to "keys_json", Block.SYNC to "config").mapValues { stringPreferencesKey(it.value) }
     private val order = stringPreferencesKey("host_group_order")
     private val collapsed = stringPreferencesKey("host_collapsed_groups")
 
@@ -143,9 +145,9 @@ internal class LegacyBlobs(
 
     private fun physical(name: Block, prefs: Preferences): ULong =
         if (name == Block.LAYOUT) physicalVersion(prefs[order], prefs[collapsed])
-        else physicalVersion(prefs[keys.getValue(name)])
+        else physicalVersion(prefs[documentKeys.getValue(name)])
 
-    private fun read(name: Block, prefs: Preferences): StoreReply {
+    internal fun read(name: Block, prefs: Preferences): StoreReply {
         val v = physical(name, prefs)
         if (name == Block.LAYOUT) {
             if (prefs[order] == null && prefs[collapsed] == null) return StoreReply.Missing(v)
@@ -153,7 +155,7 @@ internal class LegacyBlobs(
             val doc = JSONObject().put("groupOrder", list(prefs[order])).put("collapsedGroups", list(prefs[collapsed]))
             return StoreReply.Present(v, doc.toString().encodeToByteArray())
         }
-        val raw = prefs[keys.getValue(name)] ?: return StoreReply.Missing(v)
+        val raw = prefs[documentKeys.getValue(name)] ?: return StoreReply.Missing(v)
         val plain = if (name == Block.SYNC) {
             // Present without content: the kernel reads it again, or replaces this version.
             try { decrypt(raw) } catch (_: Exception) { return StoreReply.Present(v, ByteArray(0)) }
@@ -176,7 +178,7 @@ internal class LegacyBlobs(
                 prefs[order] = (layout.optJSONArray("groupOrder") ?: JSONArray()).toString()
                 prefs[collapsed] = (layout.optJSONArray("collapsedGroups") ?: JSONArray()).toString()
             } else {
-                val key = keys.getValue(name)
+                val key = documentKeys.getValue(name)
                 if (name != Block.SYNC && decodeHosts(prefs[key], decrypt).unreadable) {
                     result = StoreReply.Unreadable
                     return@edit

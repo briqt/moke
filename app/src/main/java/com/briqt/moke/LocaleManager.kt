@@ -6,6 +6,8 @@ import androidx.annotation.StringRes
 import java.util.Locale
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 
@@ -92,6 +94,9 @@ object LocaleManager {
 
     internal suspend fun restore(context: Context, tag: String?, expected: String): LanguageWrite =
         queue(context).submit(tag?.takeIf { it == SYSTEM || Language.of(it) != null }, expected).await()
+
+    /** Returns after every choice made before. */
+    internal suspend fun settled() = withContext(writer.asCoroutineDispatcher()) {}
 
     internal suspend fun setTag(context: Context, tag: String) {
         check(queue(context).submit(tag).await() != LanguageWrite.FAILED)

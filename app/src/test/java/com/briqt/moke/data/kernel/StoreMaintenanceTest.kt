@@ -101,11 +101,13 @@ class StoreMaintenanceTest {
                 val pending = checkNotNull(stores.view(Block.NETWORKS)).blocks.single()
                 assertEquals(ReadState.PENDING, pending.state)
                 assertNull(pending.bytes)
+                assertFalse("nobody knows what became of it", stores.settled())
                 assertEquals(StoreResult.Failed(StoreFailure.UNKNOWN), stores.putNetwork(network, true))
             } finally {
                 recover.complete(Unit)
             }
             assertEquals(ReadState.VALUES, checkNotNull(stores.view(Block.NETWORKS, wait = true)).blocks.single().state)
+            assertTrue(stores.settled())
             assertEquals(network, (app.networkStore.state.first() as ListState.Ready).items.single { it.id == network.id })
         }
     }
