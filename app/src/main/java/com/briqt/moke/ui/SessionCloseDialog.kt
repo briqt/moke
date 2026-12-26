@@ -119,8 +119,16 @@ internal fun SessionCloseDialog(
             }
             // Request inside the dialog composition once Cancel is enabled.
             LaunchedEffect(target, submitting) { if (!submitting) cancelFocus.requestFocus() }
-            if (selection == null && target.unknown) {
-                TextButton(onClick = { onRefresh?.invoke() }, enabled = onRefresh != null && !submitting && !state.busy) {
+            val showRefresh = target.unknown || (selection != null && !submitting && (!state.canManage || state.message != null))
+            if (showRefresh) {
+                TextButton(
+                    onClick = {
+                        autoEndStopped = false
+                        manualFailed = false
+                        onRefresh?.invoke()
+                    },
+                    enabled = onRefresh != null && !submitting && !state.busy && !state.refreshing,
+                ) {
                     Text(stringResource(R.string.action_refresh))
                 }
             }

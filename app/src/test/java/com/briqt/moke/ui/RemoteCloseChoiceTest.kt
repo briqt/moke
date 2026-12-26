@@ -588,4 +588,147 @@ class RemoteCloseChoiceTest {
             manualGate.cancel()
         }
     }
+
+    @Test fun selectionDialogOffersRefreshWhenProbeUnavailableAndRecoversAfterRefresh() {
+        val initial = readyAlone()
+        val offlineMessage = app.getString(R.string.tmux_control_unavailable)
+        val offlineState = initial.copy(
+            phase = TmuxPhase.ERROR,
+            canManage = false,
+            message = offlineMessage,
+            snapshot = initial.snapshot?.copy(verified = false),
+        )
+        var liveState by mutableStateOf(offlineState)
+        val target = freezeSessionCloseTarget(initial, "work", "mosh · dev@host", observeCurrent = true, autoEnd = false)
+        var refreshes = 0
+
+        withUi({
+            MokeTheme {
+                SessionCloseDialog(
+                    target = target,
+                    state = liveState,
+                    onDisconnect = {},
+                    onEnd = { _, _ -> false },
+                    onDismiss = {},
+                    onRefresh = {
+                        refreshes++
+                        liveState = liveState.copy(refreshing = true)
+                    },
+                )
+            }
+        }) { pump ->
+            val offlineNodes = pump()
+            assertEquals(1, nodesWithText(offlineNodes, offlineMessage).size)
+            val endBtn = nodesWithText(offlineNodes, app.getString(R.string.tmux_kill)).single()
+            assertTrue("End remote session must stay disabled when canManage is false", endBtn.config.contains(SemanticsProperties.Disabled))
+            val refreshBtn = nodesWithText(offlineNodes, app.getString(R.string.action_refresh)).singleOrNull()
+            assertNotNull("expected Refresh button when probe failed with a known selection", refreshBtn)
+            assertFalse("Refresh should be enabled when idle", refreshBtn!!.config.contains(SemanticsProperties.Disabled))
+
+            // Tapping Refresh invokes onRefresh and disables Refresh while refreshing.
+            assertEquals(true, refreshBtn.config[SemanticsActions.OnClick].action?.invoke())
+            val refreshingNodes = pump()
+            assertEquals(1, refreshes)
+            val refreshingBtn = nodesWithText(refreshingNodes, app.getString(R.string.action_refresh)).single()
+            assertTrue("Refresh should be disabled while refreshing", refreshingBtn.config.contains(SemanticsProperties.Disabled))
+
+            // Once refresh succeeds, Refresh hides and End remote session re-enables.
+            liveState = readyAlone()
+            val recoveredNodes = pump()
+            assertEquals(0, nodesWithText(recoveredNodes, app.getString(R.string.action_refresh)).size)
+            val endRecovered = nodesWithText(recoveredNodes, app.getString(R.string.tmux_kill)).single()
+            assertFalse("End remote session should re-enable once canManage is true", endRecovered.config.contains(SemanticsProperties.Disabled))
+        }
+    }
+
+    @Test fun autoEndOfflineFailureOffersRefreshAndClearsStaleFailureAfterRecovery() {
+        val initial = readyAlone()
+        val offlineMessage = app.getString(R.string.tmux_control_unavailable)
+        var liveState by mutableStateOf(initial)
+        val target = freezeSessionCloseTarget(initial, "work", "mosh · dev@host", observeCurrent = true, autoEnd = true)
+        val gate = CompletableDeferred<Boolean>()
+        var refreshes = 0
+
+        try {
+            withUi({
+                MokeTheme {
+                    SessionCloseDialog(
+                        target = target,
+                        state = liveState,
+                        onDisconnect = {},
+                        onEnd = { _, _ -> gate.await() },
+                        onDismiss = {},
+                        onRefresh = {
+                            refreshes++
+                            liveState = readyAlone()
+                        },
+                    )
+                }
+            }) { pump ->
+                // While submitting, Refresh is not shown even if kernel sets busy/!canManage.
+                liveState = initial.copy(busy = true, canManage = false)
+                val workingNodes = pump()
+                assertEquals(0, nodesWithText(workingNodes, app.getString(R.string.action_refresh)).size)
+
+                // Auto-end fails because the device went offline.
+                liveState = initial.copy(phase = TmuxPhase.ERROR, busy = false, canManage = false, message = offlineMessage)
+                gate.complete(false)
+                val failedNodes = pump()
+                val refreshBtn = nodesWithText(failedNodes, app.getString(R.string.action_refresh)).singleOrNull()
+                assertNotNull("expected Refresh after offline auto-end failure", refreshBtn)
+                assertTrue(nodesWithText(failedNodes, app.getString(R.string.tmux_kill)).single().config.contains(SemanticsProperties.Disabled))
+
+                // Refresh recovers -> error banner clears instead of falling back to generic failure.
+                assertEquals(true, refreshBtn!!.config[SemanticsActions.OnClick].action?.invoke())
+                val recoveredNodes = pump()
+                assertEquals(1, refreshes)
+                assertEquals(0, nodesWithText(recoveredNodes, offlineMessage).size)
+                assertEquals(0, nodesWithText(recoveredNodes, app.getString(R.string.tmux_action_failed)).size)
+                assertEquals(0, nodesWithText(recoveredNodes, app.getString(R.string.action_refresh)).size)
+                assertFalse(nodesWithText(recoveredNodes, app.getString(R.string.tmux_kill)).single().config.contains(SemanticsProperties.Disabled))
+            }
+        } finally {
+            gate.cancel()
+        }
+    }
+
+    @Test fun plainSessionAndHealthySelectionDoNotShowRefreshWhileUnknownDoes() {
+        val healthy = readyAlone()
+        val healthyTarget = freezeSessionCloseTarget(healthy, "work", "SSH · dev@host", observeCurrent = true)
+        withUi({
+            MokeTheme {
+                SessionCloseDialog(healthyTarget, healthy, onDisconnect = {}, onEnd = { _, _ -> false }, onDismiss = {}, onRefresh = {})
+            }
+        }) { pump ->
+            assertEquals(0, nodesWithText(pump(), app.getString(R.string.action_refresh)).size)
+        }
+
+        val plainTarget = SessionCloseTarget("host", "SSH · dev@host", selection = null, otherClients = 0, unknown = false)
+        withUi({
+            MokeTheme {
+                SessionCloseDialog(plainTarget, TmuxUiState(), onDisconnect = {}, onEnd = { _, _ -> false }, onDismiss = {}, onRefresh = {})
+            }
+        }) { pump ->
+            assertEquals(0, nodesWithText(pump(), app.getString(R.string.action_refresh)).size)
+        }
+
+        val unknownTarget = SessionCloseTarget("host", "mosh · dev@host", selection = null, otherClients = 0, unknown = true)
+        var unknownRefreshes = 0
+        withUi({
+            MokeTheme {
+                SessionCloseDialog(
+                    unknownTarget,
+                    TmuxUiState(phase = TmuxPhase.ERROR, message = app.getString(R.string.tmux_control_unavailable)),
+                    onDisconnect = {},
+                    onEnd = { _, _ -> false },
+                    onDismiss = {},
+                    onRefresh = { unknownRefreshes++ },
+                )
+            }
+        }) { pump ->
+            val refreshBtn = nodesWithText(pump(), app.getString(R.string.action_refresh)).single()
+            assertEquals(true, refreshBtn.config[SemanticsActions.OnClick].action?.invoke())
+            assertEquals(1, unknownRefreshes)
+        }
+    }
 }
