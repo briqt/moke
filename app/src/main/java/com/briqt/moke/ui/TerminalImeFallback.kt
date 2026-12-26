@@ -11,6 +11,13 @@ internal data class TerminalInputBudget(
         availableHeight.toLong() + imeInset.coerceAtLeast(0) >= reservedHeight.toLong() + minimumTerminalHeight
 }
 
+/**
+ * What the keyboard takes above the navigation bar. One on its way out takes nothing: the bars are back before it is
+ * gone, and the little room left between them is no reason to put it away.
+ */
+internal fun terminalImeInsetPx(imeBottom: Int, imeTargetBottom: Int, navBottom: Int): Int =
+    (minOf(imeBottom, imeTargetBottom) - navBottom).coerceAtLeast(0)
+
 internal enum class TerminalImeAction { NONE, HIDE, NOTICE }
 
 /** One hide per explicit input attempt; layout recovery never requests another show. */

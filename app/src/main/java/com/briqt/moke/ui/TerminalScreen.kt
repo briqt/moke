@@ -373,8 +373,13 @@ fun TerminalScreen(
         imeFallback.requestKeyboard().also { if (it) inputAttempt++ }
     }
     val imeVisible = WindowInsets.isImeVisible
-    val imeInset = (WindowInsets.ime.getBottom(LocalDensity.current) -
-        WindowInsets.navigationBars.getBottom(LocalDensity.current)).coerceAtLeast(0)
+    val imeInset = with(LocalDensity.current) {
+        terminalImeInsetPx(
+            imeBottom = WindowInsets.ime.getBottom(this),
+            imeTargetBottom = WindowInsets.imeAnimationTarget.getBottom(this),
+            navBottom = WindowInsets.navigationBars.getBottom(this),
+        )
+    }
     val dialogOpen = covered || showTitleDialog ||
         showInputDialog ||
         closeTarget != null || showNewTmux

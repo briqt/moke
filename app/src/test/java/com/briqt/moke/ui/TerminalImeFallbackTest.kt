@@ -123,6 +123,17 @@ class TerminalImeFallbackTest {
         assertEquals(TerminalImeAction.NOTICE, guard.update(0, true, restored, imeVisible = false))
     }
 
+    @Test fun `a keyboard on its way out is not put away for want of space`() {
+        val guard = TerminalImeFallback()
+        guard.requestKeyboard()
+        // Coming up it takes what it covers so far, and going away nothing from the start.
+        assertEquals(TerminalImeAction.NONE, guard.update(terminalImeInsetPx(300, 817, 63), true, restored))
+        assertEquals(TerminalImeAction.NONE, guard.update(terminalImeInsetPx(817, 0, 63), true, cramped, imeVisible = true))
+        assertEquals(TerminalImeAction.NONE, guard.update(terminalImeInsetPx(0, 0, 63), true, restored))
+        guard.requestKeyboard()
+        assertEquals(TerminalImeAction.HIDE, guard.update(terminalImeInsetPx(817, 817, 63), true, cramped))
+    }
+
     @Test fun `an old hide deadline cannot cancel a newer attempt`() {
         val guard = TerminalImeFallback()
         guard.requestKeyboard()
