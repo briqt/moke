@@ -13,13 +13,10 @@ import androidx.core.view.allViews
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.R
 import com.briqt.moke.ui.theme.MokeTheme
-import com.briqt.moke.update.ApkSessionInstaller
-import com.briqt.moke.update.InstallEvent
 import com.briqt.moke.update.ReleaseDetails
 import com.briqt.moke.update.UpdateInstaller
 import com.briqt.moke.update.UpdateRelease
 import com.briqt.moke.update.WorkInUse
-import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -45,11 +42,6 @@ class UpdatePanelTest {
 
     @After fun finish() = scope.cancel()
 
-    private object NoSessions : ApkSessionInstaller {
-        override fun commit(apkFile: File, expectedPackage: String, onEvent: (Int, InstallEvent) -> Unit) = 0
-        override fun abandon(sessionId: Int) = Unit
-    }
-
     private fun text(id: Int, vararg parts: Any) = app.getString(id, *parts)
 
     /** The texts of the panel in [state], where [details] is what was read of the release. */
@@ -58,7 +50,7 @@ class UpdatePanelTest {
     ): List<String> {
         val window = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         try {
-            val installer = UpdateInstaller(app, scope, interrupts = { false }, otherInstalled = { false }, sessionInstaller = NoSessions)
+            val installer = UpdateInstaller(app, scope, interrupts = { false }, otherInstalled = { false })
             window.get().setContent { MokeTheme { UpdateSheet(installer, release, state, { work }, details) } }
             shadowOf(Looper.getMainLooper()).idle()
             fun all(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::all)

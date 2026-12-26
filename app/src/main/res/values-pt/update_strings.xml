@@ -25,7 +25,6 @@
     <string name="update_err_verify">O pacote não corresponde a este app.</string>
     <string name="update_err_space">Espaço de armazenamento insuficiente.</string>
     <string name="update_err_missing">Esta versão não tem um pacote para instalar.</string>
-    <string name="update_err_install">O sistema não conseguiu instalar a atualização.</string>
     <string name="update_other_installed_title">Novo app instalado</string>
     <string name="update_other_installed_text">Abra o novo app e siga as instruções para trazer hosts, chaves, redes e configurações.</string>
     <string name="update_open_other">Abrir o novo app</string>

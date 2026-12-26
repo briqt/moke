@@ -25,7 +25,6 @@
     <string name="update_err_verify">Paket bu uygulamayla eşleşmiyor.</string>
     <string name="update_err_space">Yeterli depolama alanı yok.</string>
     <string name="update_err_missing">Bu sürümde yüklenecek paket yok.</string>
-    <string name="update_err_install">Sistem güncellemeyi yükleyemedi.</string>
     <string name="update_other_installed_title">Yeni uygulama yüklendi</string>
     <string name="update_other_installed_text">Ana makineleri, anahtarları, ağları ve ayarları taşımak için yeni uygulamayı açıp yönergeleri izleyin.</string>
     <string name="update_open_other">Yeni uygulamayı aç</string>

@@ -25,7 +25,6 @@
     <string name="update_err_verify">Pakiet nie pasuje do tej aplikacji.</string>
     <string name="update_err_space">Za mało miejsca w pamięci.</string>
     <string name="update_err_missing">To wydanie nie zawiera pakietu do zainstalowania.</string>
-    <string name="update_err_install">System nie mógł zainstalować aktualizacji.</string>
     <string name="update_other_installed_title">Nowa aplikacja została zainstalowana</string>
     <string name="update_other_installed_text">Otwórz nową aplikację i postępuj zgodnie ze wskazówkami, aby przenieść hosty, klucze, sieci i ustawienia.</string>
     <string name="update_open_other">Otwórz nową aplikację</string>

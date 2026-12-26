@@ -99,7 +99,7 @@ class MokeApplication : Application() {
             interrupts = { false },
             otherInstalled = { mover.other() == Mover.Other.READY },
             target = BuildConfig.OTHER_PACKAGE,
-            place = { File(noBackupFilesDir, "update-earlier") },
+            place = { File(cacheDir, "update-earlier") },
             marker = { File(noBackupFilesDir, "update-earlier-resume.json") },
         )
     }

@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Intent
 import android.system.ErrnoException
 import android.system.OsConstants
+import androidx.core.content.FileProvider
 import androidx.test.core.app.ApplicationProvider
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -25,8 +26,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -45,7 +47,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36], application = Application::class)
 class UpdateInstallerTest {
     private val app = ApplicationProvider.getApplicationContext<Application>()
-    private val dir = File(app.noBackupFilesDir, "update")
+    private val dir = File(app.cacheDir, "update")
     private val partial = File(dir, "update.apk.part")
     private val verified = File(dir, "update.apk")
     private val marker = File(app.noBackupFilesDir, "update-resume.json")
@@ -55,48 +57,19 @@ class UpdateInstallerTest {
     private val payload = ByteArray(196 * 1024) { i -> ((i * 31 + 7) and 0xff).toByte() }
     private val updatedPayload = ByteArray(160 * 1024) { i -> ((i * 17 + 3) and 0xff).toByte() }
     private lateinit var scope: CoroutineScope
-    private val sessions = FakeSessionInstaller()
 
     @Before fun setUp() {
         dir.deleteRecursively()
         marker.delete()
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        // The provider remembers its roots by authority, and every test here has a cache directory of its own.
+        (FileProvider::class.java.getDeclaredField("sCache").apply { isAccessible = true }.get(null) as MutableMap<*, *>).clear()
     }
 
     @After fun tearDown() {
-        scope.cancel()
+        // What is queued still runs, and must not find the directory going away under it.
+        runBlocking { withTimeout(10_000) { scope.coroutineContext.job.cancelAndJoin() } }
         dir.deleteRecursively()
-    }
-
-    private class FakeSessionInstaller : ApkSessionInstaller {
-        val committed = CopyOnWriteArrayList<Pair<Int, ByteArray>>()
-        val abandoned = CopyOnWriteArrayList<Int>()
-        private val nextId = AtomicInteger(10)
-        private val listeners = mutableMapOf<Int, (Int, InstallEvent) -> Unit>()
-
-        override fun commit(apkFile: File, expectedPackage: String, onEvent: (Int, InstallEvent) -> Unit): Int {
-            val id = nextId.incrementAndGet()
-            committed += id to apkFile.readBytes()
-            listeners[id] = onEvent
-            return id
-        }
-
-        var leftoversAbandoned = 0
-        /** Keeps the first piece of work on the files from ending. */
-        var held: CountDownLatch? = null
-
-        override fun abandonLeftovers() {
-            held?.await(5, TimeUnit.SECONDS)
-            leftoversAbandoned++
-        }
-
-        override fun abandon(sessionId: Int) {
-            abandoned += sessionId
-        }
-
-        fun send(sessionId: Int, event: InstallEvent) {
-            listeners[sessionId]?.invoke(sessionId, event)
-        }
     }
 
     private data class RecordedRequest(val headers: Map<String, String>)
@@ -160,10 +133,13 @@ class UpdateInstallerTest {
         permitted: () -> Boolean = { true },
         other: () -> Boolean = { false },
         busy: Boolean = false,
+        held: CountDownLatch? = null,
         write: (java.io.RandomAccessFile, ByteArray, Int) -> Unit = { raf, buf, len -> raf.write(buf, 0, len) },
     ) = UpdateInstaller(
         app = app, scope = scope, interrupts = { busy }, downloadUrl = { url() }, readApk = { apk() }, readOwnSigners = { listOf(ownCert) },
-        otherInstalled = other, canInstallPackages = permitted, sessionInstaller = sessions, writeChunk = write,
+        otherInstalled = other, canInstallPackages = permitted, writeChunk = write,
+        // Holding this keeps the first piece of work on the files from ending.
+        place = { held?.await(5, TimeUnit.SECONDS); dir },
     )
 
     /** Opens the panel and asks for the download, as the button does. */
@@ -174,6 +150,16 @@ class UpdateInstallerTest {
 
     private suspend inline fun <reified T : UpdateInstaller.State> UpdateInstaller.awaitState(): T =
         withTimeout(10_000) { state.first { it is T } } as T
+
+    /** Waits until the installer is to be opened, and opens it as the screen does. */
+    private suspend fun UpdateInstaller.openSystemInstaller(): Intent {
+        val intent = checkNotNull(awaitState<UpdateInstaller.State.Installing>().confirmIntent)
+        consumeConfirmIntent(intent)
+        return intent
+    }
+
+    /** What the system installer gets to read. */
+    private fun Intent.packageBytes() = app.contentResolver.openInputStream(checkNotNull(data))!!.use { it.readBytes() }
 
     /** The work on the files that follows a state change. */
     private suspend fun awaitGone(vararg files: File) = withTimeout(10_000) {
@@ -218,7 +204,6 @@ class UpdateInstallerTest {
             val installer = installer({ server.url }, apk = { own().copy(signerDigests = listOf(otherCert)) })
             installer.download()
             assertEquals(UpdateInstaller.Failure.VERIFY, installer.awaitState<UpdateInstaller.State.Failed>().reason)
-            assertTrue(sessions.committed.isEmpty())
             assertFalse(partial.exists() || verified.exists())
         }
     }
@@ -238,23 +223,26 @@ class UpdateInstallerTest {
             assertEquals(cut.toLong(), partial.length())
 
             installer.download()
-            installer.awaitState<UpdateInstaller.State.Installing>()
-            assertArrayEquals(payload, sessions.committed.single().second)
+            val confirm = checkNotNull(installer.awaitState<UpdateInstaller.State.Installing>().confirmIntent)
+            assertEquals(Intent.ACTION_VIEW, confirm.action)
+            assertEquals("application/vnd.android.package-archive", confirm.type)
+            assertEquals("content", confirm.data?.scheme)
+            assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, confirm.flags)
+            assertArrayEquals(payload, confirm.packageBytes())
 
-            val sid = sessions.committed.single().first
-            val confirm = Intent("confirm")
-            sessions.send(sid, InstallEvent.PendingUserAction(confirm))
+            // Not yet opened: coming to the front does not count as coming back from it.
+            installer.onForeground()
             assertEquals(UpdateInstaller.State.Installing(confirm), installer.state.value)
             installer.consumeConfirmIntent(confirm)
             assertEquals(UpdateInstaller.State.Installing(), installer.state.value)
-            // Declined at the system's question: the package stays for another try.
-            sessions.send(sid, InstallEvent.Aborted)
+            // Back, and still the same app: the package stays for another try.
+            installer.onForeground()
             assertEquals(UpdateInstaller.State.Ready(replacesThisApp = true), installer.state.value)
             assertTrue(verified.isFile)
 
             installer.install()
             installer.awaitState<UpdateInstaller.State.Installing>()
-            // The question that does not come up, or is left with the button, keeps it as well.
+            // The installer that does not come up, or is left with the button, keeps it as well.
             installer.declined()
             assertEquals(UpdateInstaller.State.Ready(replacesThisApp = true), installer.state.value)
             assertTrue(verified.isFile)
@@ -278,8 +266,7 @@ class UpdateInstallerTest {
             installer.download()
             installer.awaitState<UpdateInstaller.State.Failed>()
             installer.download()
-            installer.awaitState<UpdateInstaller.State.Installing>()
-            assertArrayEquals(updatedPayload, sessions.committed.single().second)
+            assertArrayEquals(updatedPayload, installer.openSystemInstaller().packageBytes())
         }
     }
 
@@ -292,8 +279,7 @@ class UpdateInstallerTest {
             installer.download()
             installer.awaitState<UpdateInstaller.State.Failed>()
             installer.download(UpdateRelease("v0.3.1", release.pageUrl))
-            installer.awaitState<UpdateInstaller.State.Installing>()
-            assertArrayEquals(updatedPayload, sessions.committed.single().second)
+            assertArrayEquals(updatedPayload, installer.openSystemInstaller().packageBytes())
         }
     }
 
@@ -317,66 +303,36 @@ class UpdateInstallerTest {
                     assertEquals(UpdateInstaller.State.Idle, installer.state.value)
                     awaitGone(dir)
                 }
-                assertTrue(sessions.committed.isEmpty())
             } finally {
                 finish.countDown()
             }
         }
     }
 
-    @Test fun theSystemIsNotAskedWhileThePanelIsClosed() = runBlocking {
+    @Test fun theInstallerIsNotOpenedWhileThePanelIsClosed() = runBlocking {
         val release = CountDownLatch(1)
         LocalHttpServer { _, _, socket ->
             release.await(5, TimeUnit.SECONDS)
             writeHttp(socket, "200 OK", mapOf("Content-Length" to payload.size.toString()), payload)
         }.use { server ->
-            // Closed while downloading: nothing is handed to the system.
             val installer = installer({ server.url })
             installer.download()
             installer.closePanel()
             release.countDown()
             assertTrue(installer.awaitState<UpdateInstaller.State.Ready>().replacesThisApp)
-            assertTrue(sessions.committed.isEmpty())
-
-            // Closed while the system was preparing its question: it is dropped when it arrives.
-            installer.openPanel(this@UpdateInstallerTest.release)
-            installer.install()
-            installer.awaitState<UpdateInstaller.State.Installing>()
-            installer.closePanel()
-            val sid = sessions.committed.single().first
-            sessions.send(sid, InstallEvent.PendingUserAction(Intent("confirm")))
-            assertEquals(UpdateInstaller.State.Ready(replacesThisApp = true), installer.state.value)
-            assertEquals(listOf(sid), sessions.abandoned)
         }
     }
 
-    @Test fun whatIsInUseStopsOnlyAnInstallThatWouldCutIt() = runBlocking {
+    @Test fun whatIsInUseStopsOnlyAnInstallThatWouldCutIt() = runBlocking<Unit> {
         serving(payload).use { server ->
             val own = installer({ server.url }, busy = true)
             own.download()
             assertTrue(own.awaitState<UpdateInstaller.State.Ready>().replacesThisApp)
-            assertTrue(sessions.committed.isEmpty())
             own.cancel()
 
             val other = installer({ server.url }, apk = { own().copy(packageName = TERMINAL_PACKAGE) }, busy = true)
             other.download()
             other.awaitState<UpdateInstaller.State.Installing>()
-            assertEquals(1, sessions.committed.size)
-        }
-    }
-
-    @Test fun afterAFailedInstallRetryingDownloadsAgain() = runBlocking {
-        serving(payload).use { server ->
-            val installer = installer({ server.url })
-            installer.download()
-            installer.awaitState<UpdateInstaller.State.Installing>()
-            sessions.send(sessions.committed.single().first, InstallEvent.Failed(UpdateInstaller.Failure.OTHER))
-            assertEquals(UpdateInstaller.State.Failed(UpdateInstaller.Failure.OTHER, installing = true), installer.state.value)
-            awaitGone(dir)
-            installer.download()
-            installer.awaitState<UpdateInstaller.State.Installing>()
-            assertEquals(2, server.requests.size)
-            assertNull(server.requests.last().headers["range"])
         }
     }
 
@@ -411,9 +367,9 @@ class UpdateInstallerTest {
     }
 
     @Test fun whatIsRememberedForTheSettingsKeepsItsPlaceAmongTheWorkOnTheFiles() = runBlocking {
-        val installer = installer({ error("nothing to download") }, permitted = { false })
         val hold = CountDownLatch(1)
-        sessions.held = hold
+        val installer = installer({ error("nothing to download") }, permitted = { false }, held = hold)
+        installer.cancel()
         installer.startUp()
         installer.download()
         val written = launch(start = CoroutineStart.UNDISPATCHED) { installer.markOpeningPermissionSettings() }
@@ -427,9 +383,9 @@ class UpdateInstallerTest {
 
     @Test fun aPanelTheUserOpenedIsNotTakenOverByWhatIsRemembered() = runBlocking {
         marker.writeText("""{"tag":"v0.3.0","page":"${release.pageUrl}"}""")
-        val installer = installer({ error("nothing to download") })
         val hold = CountDownLatch(1)
-        sessions.held = hold
+        val installer = installer({ error("nothing to download") }, held = hold)
+        installer.cancel()
         installer.startUp()
         val chosen = UpdateRelease("v0.3.1", release.pageUrl)
         installer.openPanel(chosen)
@@ -450,7 +406,6 @@ class UpdateInstallerTest {
             assertTrue(partial.isFile)
             installer({ server.url }).startUp()
             awaitGone(dir)
-            assertEquals(1, sessions.leftoversAbandoned)
         }
     }
 
@@ -462,6 +417,24 @@ class UpdateInstallerTest {
             installer.awaitState<UpdateInstaller.State.Failed>()
             installed = true
             installer.openPanel(release)
+            assertEquals(UpdateInstaller.State.Installed, installer.state.value)
+            awaitGone(dir)
+        }
+    }
+
+    @Test fun backFromTheInstallerTheNewAppIsThereOrThePackageWaits() = runBlocking {
+        serving(payload).use { server ->
+            var installed = false
+            val installer = installer({ server.url }, apk = { own().copy(packageName = TERMINAL_PACKAGE) }, other = { installed })
+            installer.download()
+            installer.openSystemInstaller()
+            installer.onForeground()
+            assertEquals(UpdateInstaller.State.Ready(replacesThisApp = false), installer.state.value)
+
+            installer.install()
+            installer.openSystemInstaller()
+            installed = true
+            installer.onForeground()
             assertEquals(UpdateInstaller.State.Installed, installer.state.value)
             awaitGone(dir)
         }

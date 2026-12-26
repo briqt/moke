@@ -52,18 +52,16 @@ import java.text.NumberFormat
 import kotlinx.coroutines.launch
 
 /**
- * The panel of an update, and what has to happen at the front whether it is open or not: the system's question
- * about installing is started from here, and coming back from system settings is noticed.
+ * Notices the app coming back to the front, then starts the system installer if there is something for it. In
+ * that order, so that one which was just started is not taken for one the user has come back from.
  */
 @Composable
-internal fun AppUpdate(installer: UpdateInstaller, work: () -> WorkInUse) {
+internal fun AtTheFront(installer: UpdateInstaller, state: UpdateInstaller.State, panelOpen: Boolean) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current
-    val state by installer.state.collectAsState()
-    val release by installer.panel.collectAsState()
     var resumed by remember { mutableStateOf(false) }
 
-    DisposableEffect(lifecycle) {
+    DisposableEffect(lifecycle, installer) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) installer.onForeground()
             resumed = lifecycle.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
@@ -72,12 +70,24 @@ internal fun AppUpdate(installer: UpdateInstaller, work: () -> WorkInUse) {
         onDispose { lifecycle.lifecycle.removeObserver(observer) }
     }
     val confirm = (state as? UpdateInstaller.State.Installing)?.confirmIntent
-    LaunchedEffect(confirm, resumed, release == null) {
+    LaunchedEffect(confirm, resumed, panelOpen) {
         if (confirm == null || !resumed) return@LaunchedEffect
-        if (release == null) return@LaunchedEffect installer.declined()
+        if (!panelOpen) return@LaunchedEffect installer.declined()
         installer.consumeConfirmIntent(confirm)
         runCatching { context.startActivity(confirm) }.onFailure { installer.declined() }
     }
+}
+
+/**
+ * The panel of an update, and what has to happen at the front whether it is open or not: the system installer
+ * is started from here, and coming back from system settings is noticed.
+ */
+@Composable
+internal fun AppUpdate(installer: UpdateInstaller, work: () -> WorkInUse) {
+    val state by installer.state.collectAsState()
+    val release by installer.panel.collectAsState()
+
+    AtTheFront(installer, state, panelOpen = release != null)
     release?.let {
         var details by remember(it.tag) { mutableStateOf<ReleaseDetails?>(null) }
         LaunchedEffect(it.tag) { details = UpdateChecker.details(it.tag) }
@@ -301,7 +311,7 @@ internal fun failureText(state: UpdateInstaller.State.Failed): String = when (st
     UpdateInstaller.Failure.MISSING -> stringResource(R.string.update_err_missing)
     UpdateInstaller.Failure.VERIFY -> stringResource(R.string.update_err_verify)
     UpdateInstaller.Failure.NO_SPACE -> stringResource(R.string.update_err_space)
-    UpdateInstaller.Failure.OTHER -> stringResource(if (state.installing) R.string.update_err_install else R.string.error_unexpected)
+    UpdateInstaller.Failure.OTHER -> stringResource(R.string.error_unexpected)
 }
 
 internal fun openInstallSettings(context: Context) {

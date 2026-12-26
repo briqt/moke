@@ -25,7 +25,6 @@
     <string name="update_err_verify">Das Paket passt nicht zu dieser App.</string>
     <string name="update_err_space">Nicht genügend Speicherplatz.</string>
     <string name="update_err_missing">Diese Version enthält kein installierbares Paket.</string>
-    <string name="update_err_install">Das System konnte das Update nicht installieren.</string>
     <string name="update_other_installed_title">Neue App installiert</string>
     <string name="update_other_installed_text">Öffnen Sie die neue App und folgen Sie den Hinweisen, um Hosts, Schlüssel, Netzwerke und Einstellungen zu übernehmen.</string>
     <string name="update_open_other">Neue App öffnen</string>

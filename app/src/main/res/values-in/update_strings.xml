@@ -25,7 +25,6 @@
     <string name="update_err_verify">Paket tidak cocok dengan aplikasi ini.</string>
     <string name="update_err_space">Ruang penyimpanan tidak cukup.</string>
     <string name="update_err_missing">Rilis ini tidak memiliki paket untuk dipasang.</string>
-    <string name="update_err_install">Sistem tidak dapat memasang pembaruan.</string>
     <string name="update_other_installed_title">Aplikasi baru terpasang</string>
     <string name="update_other_installed_text">Buka aplikasi baru dan ikuti petunjuk untuk memindahkan host, kunci, jaringan, dan setelan.</string>
     <string name="update_open_other">Buka aplikasi baru</string>

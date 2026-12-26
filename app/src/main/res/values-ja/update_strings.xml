@@ -25,7 +25,6 @@
     <string name="update_err_verify">パッケージがこのアプリと一致しません。</string>
     <string name="update_err_space">ストレージの空き容量が不足しています。</string>
     <string name="update_err_missing">このリリースにはインストールできるパッケージがありません。</string>
-    <string name="update_err_install">更新をインストールできませんでした。</string>
     <string name="update_other_installed_title">新しいアプリをインストールしました</string>
     <string name="update_other_installed_text">新しいアプリを開き、画面の案内に従ってホスト、鍵、ネットワーク、設定を移行してください。</string>
     <string name="update_open_other">新しいアプリを開く</string>

@@ -48,10 +48,6 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.briqt.moke.BuildConfig
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.withResumed
-import androidx.lifecycle.repeatOnLifecycle
 import com.briqt.moke.update.UpdateRelease
 import com.briqt.moke.update.UpdateInstaller
 import androidx.compose.runtime.rememberUpdatedState
@@ -315,7 +311,6 @@ private fun UpdateOldApp(application: MokeApplication, needed: Boolean, installe
     if (needed) watched = true
     if (!watched) return
     val context = LocalContext.current
-    val lifecycle = LocalLifecycleOwner.current
     val updates = application.earlierUpdates
     val state by updates.state.collectAsState()
     val panel by updates.panel.collectAsState()
@@ -326,15 +321,7 @@ private fun UpdateOldApp(application: MokeApplication, needed: Boolean, installe
         updates.closePanel()
     }
 
-    LaunchedEffect(lifecycle, updates) { lifecycle.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { updates.onForeground() } }
-    val confirm = (state as? UpdateInstaller.State.Installing)?.confirmIntent
-    LaunchedEffect(confirm, lifecycle) {
-        if (confirm == null) return@LaunchedEffect
-        lifecycle.lifecycle.withResumed {
-            updates.consumeConfirmIntent(confirm)
-            runCatching { context.startActivity(confirm) }.onFailure { updates.declined() }
-        }
-    }
+    AtTheFront(updates, state, panelOpen = panel != null)
     LaunchedEffect(state) {
         if (state == UpdateInstaller.State.Installed) {
             close()

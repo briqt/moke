@@ -25,7 +25,6 @@
     <string name="update_err_verify">Пакет не соответствует этому приложению.</string>
     <string name="update_err_space">Недостаточно места в хранилище.</string>
     <string name="update_err_missing">В этой версии нет пакета для установки.</string>
-    <string name="update_err_install">Системе не удалось установить обновление.</string>
     <string name="update_other_installed_title">Новое приложение установлено</string>
     <string name="update_other_installed_text">Откройте новое приложение и следуйте подсказкам, чтобы перенести хосты, ключи, сети и настройки.</string>
     <string name="update_open_other">Открыть новое приложение</string>

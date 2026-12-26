@@ -2,6 +2,7 @@ package com.briqt.moke.update
 
 import android.content.Context
 import android.content.Intent
+import androidx.core.content.FileProvider
 import com.briqt.moke.R
 import com.briqt.moke.net.outOfSpace
 import com.briqt.moke.net.requestFailure
@@ -39,9 +40,10 @@ data class UpdateRelease(val tag: String, val pageUrl: String) {
 /**
  * Downloads the package of one release, checks it and hands it to the system installer.
  *
- * The UI observes [state] and [panel]. A confirmation the system asks for is kept in [State.Installing]
- * so that only a foreground activity starts it, and only while the panel is open. Nothing that is downloaded
- * outlasts the process.
+ * The UI observes [state] and [panel]. The intent that opens the system installer is kept in [State.Installing]
+ * so that only a foreground activity starts it, and only while the panel is open. The installer says itself how
+ * the installation went; here it shows in what is installed when the app is back in front. Nothing that is
+ * downloaded outlasts the process for long: the next run removes it.
  */
 internal class UpdateInstaller(
     private val app: Context,
@@ -54,12 +56,11 @@ internal class UpdateInstaller(
     /** Whether [TERMINAL_PACKAGE] is installed beside this app, signed as this app is. */
     private val otherInstalled: () -> Boolean = { isOtherInstalled(app.packageManager, app.packageName) },
     private val canInstallPackages: () -> Boolean = { runCatching { app.packageManager.canRequestPackageInstalls() }.getOrDefault(false) },
-    private val sessionInstaller: ApkSessionInstaller = PlatformApkSessionInstaller(app),
     private val writeChunk: (RandomAccessFile, ByteArray, Int) -> Unit = { raf, buf, len -> raf.write(buf, 0, len) },
     /** The only package that may be installed, when it is neither of the two an update can be. */
     private val target: String? = null,
-    /** Where this one keeps its files; another one beside it has its own. */
-    private val place: () -> File = { File(app.noBackupFilesDir, "update") },
+    /** Where this one keeps its files, a directory the file provider serves; another one beside it has its own. */
+    private val place: () -> File = { File(app.cacheDir, "update") },
     private val marker: () -> File = { File(app.noBackupFilesDir, "update-resume.json") },
 ) {
     enum class Failure { NETWORK, TIMEOUT, CERTIFICATE, HTTP, MISSING, VERIFY, NO_SPACE, OTHER }
@@ -97,7 +98,6 @@ internal class UpdateInstaller(
     /** The last piece of work on the files; the next one starts when it has ended. */
     private var tail: Job? = null
     @Volatile private var call: Call? = null
-    private var sessionId: Int? = null
     private var replacingThisApp = false
 
     private val _state = MutableStateFlow<State>(State.Idle)
@@ -167,7 +167,7 @@ internal class UpdateInstaller(
         synchronized(lock) { discard() }
     }
 
-    /** The system's question was not answered or did not come up: the checked package waits for another try. */
+    /** The installer did not come up or is no longer waited for: the checked package waits for another try. */
     fun declined() {
         synchronized(lock) {
             if (_state.value !is State.Installing) return
@@ -191,7 +191,10 @@ internal class UpdateInstaller(
         written.join()
     }
 
-    /** Called when the app comes to the front: goes on once the permission has been given in system settings. */
+    /**
+     * Called when the app comes to the front: goes on once the permission has been given in system settings,
+     * and takes stock after the system installer.
+     */
     fun onForeground() {
         synchronized(lock) {
             val of = release
@@ -200,6 +203,9 @@ internal class UpdateInstaller(
                 queue { resumeMarker.delete() }
                 begin(of, confirmed = false)
             }
+            // Back from the installer with this process still here: nothing replaced it.
+            val current = _state.value
+            if (current is State.Installing && current.confirmIntent == null) _state.value = State.Ready(replacingThisApp)
             _panel.value?.let(::openPanel)
         }
     }
@@ -211,7 +217,6 @@ internal class UpdateInstaller(
     fun startUp() {
         synchronized(lock) {
             queue {
-                runCatching { sessionInstaller.abandonLeftovers() }
                 val marked = readMarker()
                 resumeMarker.delete()
                 clearDownloads()
@@ -228,7 +233,7 @@ internal class UpdateInstaller(
         }
     }
 
-    /** Clears [intent] once the foreground activity has started the system's confirmation. */
+    /** Clears [intent] once the foreground activity has started the installer with it. */
     fun consumeConfirmIntent(intent: Intent) {
         synchronized(lock) {
             val current = _state.value
@@ -241,8 +246,6 @@ internal class UpdateInstaller(
         active?.cancel()
         active = null
         call?.cancel()
-        sessionId?.let(sessionInstaller::abandon)
-        sessionId = null
     }
 
     private fun discard() {
@@ -400,56 +403,17 @@ internal class UpdateInstaller(
                 return
             }
             replacingThisApp = replacesThisApp
-        }
-        val committed = try {
-            sessionInstaller.commit(verified, apk.packageName) { id, event -> onInstallEvent(gen, id, event) }
-        } catch (t: Throwable) {
-            clearDownloads()
-            val reason = if (t.outOfSpace()) Failure.NO_SPACE else Failure.OTHER
-            updateIfCurrent(gen, State.Failed(reason, installing = true))
-            return
-        }
-        synchronized(lock) {
-            if (gen != generation) {
-                sessionInstaller.abandon(committed)
-            } else if (_state.value == State.Verifying || _state.value is State.Installing) {
-                sessionId = committed
-                if (_panel.value == null) {
-                    stop()
-                    _state.value = State.Ready(replacingThisApp)
-                } else if (_state.value == State.Verifying) {
-                    _state.value = State.Installing()
-                }
-            }
+            _state.value = State.Installing(installIntent())
         }
     }
 
-    private fun onInstallEvent(gen: Long, id: Int, event: InstallEvent) {
-        synchronized(lock) {
-            if (gen != generation) return
-            if (sessionId.let { it != null && it != id }) return
-            if (event !is InstallEvent.PendingUserAction) sessionId = null
-            when (event) {
-                is InstallEvent.PendingUserAction -> if (_panel.value != null) {
-                    _state.value = State.Installing(event.intent)
-                } else {
-                    sessionId = id
-                    stop()
-                    _state.value = State.Ready(replacingThisApp)
-                }
-                InstallEvent.Success -> {
-                    _state.value = State.Installed
-                    queue { clearDownloads() }
-                }
-                // Declined at the system's question: the checked package stays for another try.
-                InstallEvent.Aborted -> _state.value = State.Ready(replacingThisApp)
-                is InstallEvent.Failed -> {
-                    _state.value = State.Failed(event.reason, installing = true)
-                    queue { clearDownloads() }
-                }
-            }
-        }
-    }
+    /** Opens the system installer on the file that was checked; only the activity started with it may read it. */
+    private fun installIntent() = Intent(Intent.ACTION_VIEW)
+        .setDataAndType(
+            FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", verified),
+            "application/vnd.android.package-archive",
+        )
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 
     /** Returns when the work on the files that is queued by now has ended. */
     internal suspend fun settled() { synchronized(lock) { tail }?.join() }

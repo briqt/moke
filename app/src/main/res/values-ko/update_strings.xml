@@ -25,7 +25,6 @@
     <string name="update_err_verify">패키지가 이 앱과 일치하지 않습니다.</string>
     <string name="update_err_space">저장 공간이 부족합니다.</string>
     <string name="update_err_missing">이 릴리스에는 설치할 패키지가 없습니다.</string>
-    <string name="update_err_install">업데이트를 설치할 수 없습니다.</string>
     <string name="update_other_installed_title">새 앱이 설치되었습니다</string>
     <string name="update_other_installed_text">새 앱을 열고 안내에 따라 호스트, 키, 네트워크, 설정을 옮기세요.</string>
     <string name="update_open_other">새 앱 열기</string>

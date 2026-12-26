@@ -25,7 +25,6 @@
     <string name="update_err_verify">安装包与此应用不匹配。</string>
     <string name="update_err_space">存储空间不足。</string>
     <string name="update_err_missing">此版本没有可安装的安装包。</string>
-    <string name="update_err_install">无法安装更新。</string>
     <string name="update_other_installed_title">新版应用已安装</string>
     <string name="update_other_installed_text">打开新版应用，按提示迁入主机、密钥、网络与设置。</string>
     <string name="update_open_other">打开新版应用</string>

@@ -25,7 +25,6 @@
     <string name="update_err_verify">The package doesn\'t match this app.</string>
     <string name="update_err_space">Not enough storage space.</string>
     <string name="update_err_missing">This release has no package to install.</string>
-    <string name="update_err_install">The system couldn\'t install the update.</string>
     <string name="update_other_installed_title">New app installed</string>
     <string name="update_other_installed_text">Open the new app and follow the prompts to move your hosts, keys, networks and settings.</string>
     <string name="update_open_other">Open the new app</string>

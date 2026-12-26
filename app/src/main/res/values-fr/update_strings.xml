@@ -25,7 +25,6 @@
     <string name="update_err_verify">Le paquet ne correspond pas à cette application.</string>
     <string name="update_err_space">Espace de stockage insuffisant.</string>
     <string name="update_err_missing">Cette version ne contient aucun paquet à installer.</string>
-    <string name="update_err_install">Le système n\'a pas pu installer la mise à jour.</string>
     <string name="update_other_installed_title">Nouvelle application installée</string>
     <string name="update_other_installed_text">Ouvrez la nouvelle application et suivez les indications pour transférer vos hôtes, clés, réseaux et paramètres.</string>
     <string name="update_open_other">Ouvrir la nouvelle application</string>

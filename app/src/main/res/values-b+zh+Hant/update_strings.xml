@@ -25,7 +25,6 @@
     <string name="update_err_verify">安裝檔與此應用程式不符。</string>
     <string name="update_err_space">儲存空間不足。</string>
     <string name="update_err_missing">此版本沒有可安裝的安裝檔。</string>
-    <string name="update_err_install">無法安裝更新。</string>
     <string name="update_other_installed_title">新版應用程式已安裝</string>
     <string name="update_other_installed_text">開啟新版應用程式，依提示移入主機、金鑰、網路與設定。</string>
     <string name="update_open_other">開啟新版應用程式</string>
