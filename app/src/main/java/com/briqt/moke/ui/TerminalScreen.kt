@@ -1018,7 +1018,8 @@ fun TerminalScreen(
             }
 
             if (endNotice != null) {
-                val action = recovery ?: loginNetwork?.let { NetworkRecovery(RecoveryKind.LOGIN_NETWORK, it) }
+                val action = recovery?.takeIf { it.kind != RecoveryKind.RETRY }
+                    ?: loginNetwork?.let { NetworkRecovery(RecoveryKind.LOGIN_NETWORK, it) }
                     ?: if (connectFailed) NetworkRecovery(RecoveryKind.EDIT_HOST) else null
                 TerminalEndBar(
                     sessionKey = ts.id,
