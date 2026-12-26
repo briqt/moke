@@ -479,12 +479,16 @@ public final class TerminalView extends View {
                 }
             }
 
-            /** Some input methods send their Enter while a word is still open, and keep the word. */
+            /**
+             * Some input methods send their Enter while a word is still open, and keep the word. A key goes straight to
+             * the terminal: the window would queue it once more, and the text that comes next could overtake it there.
+             */
             @Override
             public boolean sendKeyEvent(KeyEvent event) {
-                if (event.getAction() != KeyEvent.ACTION_UP && !event.isSystem() && !KeyEvent.isModifierKey(event.getKeyCode()))
-                    mClient.submitComposition();
-                return super.sendKeyEvent(event);
+                if (event.isSystem()) return super.sendKeyEvent(event);
+                if (event.getAction() != KeyEvent.ACTION_UP && !KeyEvent.isModifierKey(event.getKeyCode())) mClient.submitComposition();
+                dispatchKeyEvent(event);
+                return true;
             }
 
             @Override
@@ -497,7 +501,7 @@ public final class TerminalView extends View {
                     // The stock Samsung keyboard with 'Auto check spelling' enabled sends leftLength > 1.
                     KeyEvent deleteKey = new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL);
                     // It deletes before a word that is open, which stays open.
-                    for (int i = 0; i < leftLength; i++) super.sendKeyEvent(deleteKey);
+                    for (int i = 0; i < leftLength; i++) dispatchKeyEvent(deleteKey);
                     return super.deleteSurroundingText(leftLength, rightLength);
                 } finally {
                     endBatchEdit();

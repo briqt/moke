@@ -48,6 +48,8 @@ class CompositionOrderTest {
     private lateinit var session: HostTerminalSession
     private lateinit var keyboard: Keyboard
     private var mods = Modifiers()
+    /** The keys that came down in the view. */
+    private val keys = mutableListOf<Int>()
 
     /**
      * Keeps the word being composed on its own side and sends all of it with every letter, as input
@@ -61,10 +63,10 @@ class CompositionOrderTest {
         fun type(text: String) = text.forEach { word += it; connection.setComposingText(word, 1) }
         fun confirm() { connection.commitText(word, 1); word = "" }
         /** Its own Enter. The word is still open then, and it has not forgotten it. */
-        fun enter() { connection.performEditorAction(EditorInfo.IME_ACTION_UNSPECIFIED); settle() }
-        fun key(code: Int, action: Int = KeyEvent.ACTION_DOWN) { connection.sendKeyEvent(KeyEvent(action, code)); settle() }
-        fun deleteBefore(count: Int) { connection.deleteSurroundingText(count, 0); settle() }
-        private fun settle() = shadowOf(Looper.getMainLooper()).idle()
+        fun enter() { connection.performEditorAction(EditorInfo.IME_ACTION_UNSPECIFIED) }
+        fun key(code: Int, action: Int = KeyEvent.ACTION_DOWN) { connection.sendKeyEvent(KeyEvent(action, code)) }
+        fun deleteBefore(count: Int) { connection.deleteSurroundingText(count, 0) }
+        fun correct(count: Int, text: String) { deleteBefore(count); connection.commitText(text, 1) }
         fun restart() {
             val old = connection
             restarts++
@@ -81,7 +83,7 @@ class CompositionOrderTest {
     }
 
     @Before fun setup() {
-        // Keys only reach a view in a window that has the focus.
+        // The window only hands keys on while it has the focus.
         val activity = Robolectric.buildActivity(Activity::class.java).setup().windowFocusChanged(true).get()
         controller = TerminalController(activity).apply { onModifiersConsumed = { mods = mods.consumeOnce() } }
         view = TerminalView(activity, null)
@@ -90,8 +92,8 @@ class CompositionOrderTest {
         val names = mapOf(KeyEvent.KEYCODE_ENTER to "ENTER", KeyEvent.KEYCODE_DEL to "DEL")
         view.setTerminalViewClient(object : TerminalViewClient by controller {
             override fun onKeyDown(keyCode: Int, e: KeyEvent, session: TerminalSession): Boolean {
-                names[keyCode]?.let { terminal.send(VtInput.Physical(it, 0u)) }
-                return true
+                keys += keyCode
+                return names[keyCode]?.let { terminal.send(VtInput.Physical(it, 0u)) } != null
             }
         })
         view.setTextSize(16)
@@ -223,6 +225,16 @@ class CompositionOrderTest {
         assertEquals("lss<DEL>x<ENTER>", sent())
     }
 
+    /** The main thread does nothing else in between here, as when it is busy: the text must not overtake the key. */
+    @Test fun textThatFollowsAKeyLandsAfterIt() {
+        keyboard.key(KeyEvent.KEYCODE_ENTER)
+        keyboard.type("ls")
+        keyboard.confirm()
+        assertEquals("<ENTER>ls", sent())
+        keyboard.correct(2, "cd")
+        assertEquals("<DEL><DEL>cd", sent())
+    }
+
     /** What it deletes is before the word, which stays open. */
     @Test fun textDeletedBeforeTheWordLeavesTheWordOpen() {
         keyboard.type("ls")
@@ -237,6 +249,11 @@ class CompositionOrderTest {
         keyboard.type("ls")
         keyboard.key(KeyEvent.KEYCODE_SHIFT_LEFT)
         keyboard.key(KeyEvent.KEYCODE_ENTER, KeyEvent.ACTION_UP)
+        keyboard.key(KeyEvent.KEYCODE_VOLUME_UP)
+        // One of the system's still goes by way of the window. The others are not handed on there a second time.
+        assertEquals(listOf(KeyEvent.KEYCODE_SHIFT_LEFT), keys)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf(KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_VOLUME_UP), keys)
         assertEquals("", sent())
         assertEquals(0, keyboard.restarts)
         keyboard.confirm()
