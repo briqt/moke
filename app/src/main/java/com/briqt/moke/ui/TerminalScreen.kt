@@ -24,13 +24,13 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.displayCutout
-import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.mandatorySystemGestures
@@ -43,7 +43,6 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -575,6 +574,7 @@ fun TerminalScreen(
             }
             openingContent?.cancel()
             view.mokeCancelScroll()
+            view.setMokeVisibleHeightPx(0)
             view.setMokeSearchTopOverlayPx(0)
             view.clearMokeSearch()
             view.mokeSearchListener = null
@@ -768,60 +768,81 @@ fun TerminalScreen(
     // A phone on its side: the text gets what the bars can spare, and with the keyboard up all but one row of keys.
     val window = LocalWindowInfo.current.containerDpSize
     val low = window.height < 480.dp && window.width > window.height
+    val imeInsets = WindowInsets.ime
+    val imeTargetInsets = WindowInsets.imeAnimationTarget
+    val systemBarsInsets = WindowInsets.systemBars
+    val gestureInsets = WindowInsets.mandatorySystemGestures
     HideStatusBar(low)
     val ground = terminalGround(schemeId)
     val openPanel = { panel: SidePanel -> if (!panelDocks) putKeyboardAway(); onOpenPanel(panel) }
     Scaffold(
-        contentWindowInsets = WindowInsets.systemBars,
+        contentWindowInsets = systemBarsInsets,
         containerColor = ground,
         topBar = {
-            if (!(low && imeVisible)) TerminalTopBar(
-                sessionKey = ts.id,
-                controller = controller,
-                canSendPaste = alive && !connectFailed && !dialogOpen && !showComposer && !searchOpen &&
-                    controller.view === view && view.currentSession === ts.session,
-                title = title,
-                protocol = ts.protocol,
-                isTelnet = ts.host.isTelnet,
-                alive = alive,
-                fontSizeSp = fontSizeSp,
-                extraKeysVisible = extraKeysVisible,
-                forwardCount = forwardEntries.size,
-                ground = ground,
-                panes = panes,
-                panelOpen = panelOpen,
-                onSwitch = onSwitchSession?.let { switch -> { putKeyboardAway(); switch() } },
-                othersWant = othersWant,
-                onOpenPanel = openPanel,
-                onOpenRemote = onOpenRemote.takeIf { withTmux && alive && dataReady && !ts.host.isTelnet },
-                onPaste = { expectedUpload, token ->
-                    if (alive && !connectFailed && !nonSelectionInputBlocked &&
-                        controller.view === view && view.currentSession === ts.session
-                    ) {
-                        boundSelectionOwner = null
-                        dropCard()
-                        if (view.isSelectingText) view.dismissTextSelectionMode()
-                        selectingText = view.isSelectingText
-                        ts.attachmentInputTracker.setBlocked(false)
-                        controller.pasteFromMenu(ts.session, expectedUpload, token)
+            Box(
+                Modifier.layout { measurable, constraints ->
+                    val show = !low || showTerminalTopBar(
+                        low = true,
+                        imeBottom = imeInsets.getBottom(this),
+                        imeTargetBottom = imeTargetInsets.getBottom(this),
+                        barHeightPx = MokeDimens.terminalTopBarHeight.roundToPx(),
+                    )
+                    if (!show) {
+                        layout(0, systemBarsInsets.getTop(this)) {}
+                    } else {
+                        val placeable = measurable.measure(constraints)
+                        layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
                     }
                 },
-                onUpload = if (ts.keepAliveEligible) ({ putKeyboardAway(); showAttachmentSources = true }) else null,
-                onOpenSearch = {
-                    keysOpen = false
-                    showComposer = false
-                    dropCard()
-                    searchOpen = true
-                    searchFocusToken++
-                },
-                onFontSize = onFontSize,
-                onInput = { view.mokeCancelScroll(); showInputDialog = true },
-                onToggleExtraKeys = onToggleExtraKeys,
-                onSetTitle = { showTitleDialog = true },
-                // 离开终端页前先收起软键盘（否则返回列表页键盘残留）。
-                onClose = { requestClose() },
-                onBack = { keyboard?.hide(); onBack() },
-            )
+            ) {
+                TerminalTopBar(
+                    sessionKey = ts.id,
+                    controller = controller,
+                    canSendPaste = alive && !connectFailed && !dialogOpen && !showComposer && !searchOpen &&
+                        controller.view === view && view.currentSession === ts.session,
+                    title = title,
+                    protocol = ts.protocol,
+                    isTelnet = ts.host.isTelnet,
+                    alive = alive,
+                    fontSizeSp = fontSizeSp,
+                    extraKeysVisible = extraKeysVisible,
+                    forwardCount = forwardEntries.size,
+                    ground = ground,
+                    panes = panes,
+                    panelOpen = panelOpen,
+                    onSwitch = onSwitchSession?.let { switch -> { putKeyboardAway(); switch() } },
+                    othersWant = othersWant,
+                    onOpenPanel = openPanel,
+                    onOpenRemote = onOpenRemote.takeIf { withTmux && alive && dataReady && !ts.host.isTelnet },
+                    onPaste = { expectedUpload, token ->
+                        if (alive && !connectFailed && !nonSelectionInputBlocked &&
+                            controller.view === view && view.currentSession === ts.session
+                        ) {
+                            boundSelectionOwner = null
+                            dropCard()
+                            if (view.isSelectingText) view.dismissTextSelectionMode()
+                            selectingText = view.isSelectingText
+                            ts.attachmentInputTracker.setBlocked(false)
+                            controller.pasteFromMenu(ts.session, expectedUpload, token)
+                        }
+                    },
+                    onUpload = if (ts.keepAliveEligible) ({ putKeyboardAway(); showAttachmentSources = true }) else null,
+                    onOpenSearch = {
+                        keysOpen = false
+                        showComposer = false
+                        dropCard()
+                        searchOpen = true
+                        searchFocusToken++
+                    },
+                    onFontSize = onFontSize,
+                    onInput = { view.mokeCancelScroll(); showInputDialog = true },
+                    onToggleExtraKeys = onToggleExtraKeys,
+                    onSetTitle = { showTitleDialog = true },
+                    // 离开终端页前先收起软键盘（否则返回列表页键盘残留）。
+                    onClose = { requestClose() },
+                    onBack = { keyboard?.hide(); onBack() },
+                )
+            }
         },
     ) { padding ->
         val horizontalCutout = WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
@@ -865,7 +886,31 @@ fun TerminalScreen(
                         .onSizeChanged { viewportHeightPx = it.height },
                     hasAttachment = hasAttachment,
                     terminal = {
-                        TerminalCanvas(view, controller, Modifier.fillMaxSize())
+                        val hasFooter = extraKeysVisible || showComposer
+                        Box(Modifier.fillMaxSize().clipToBounds()) {
+                            TerminalCanvas(
+                                view = view,
+                                controller = controller,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .layout { measurable, constraints ->
+                                        val w = constraints.maxWidth
+                                        val visH = constraints.maxHeight
+                                        val extra = closingImeExtraHeightPx(
+                                            visibleHeight = visH,
+                                            navBottom = systemBarsInsets.getBottom(this),
+                                            imeBottom = imeInsets.getBottom(this),
+                                            imeTargetBottom = imeTargetInsets.getBottom(this),
+                                            gestureBottom = gestureInsets.getBottom(this),
+                                            keyMarginPx = 5.dp.roundToPx(),
+                                            hasFooter = hasFooter,
+                                        )
+                                        view.setMokeVisibleHeightPx(if (extra > 0) visH else 0)
+                                        val placeable = measurable.measure(Constraints.fixed(w, visH + extra))
+                                        layout(w, visH) { placeable.placeRelative(0, 0) }
+                                    },
+                            )
+                        }
                         // 缩放提示浮层：字号 + 百分比，非默认给「恢复默认」。
                         if (!searchOpen && !hasAttachment) {
                             zoomHintSp?.let { sp ->
@@ -1087,7 +1132,20 @@ fun TerminalScreen(
                 )
             }
             // From the lowest part of the screen a swipe leads home, and the keys are swiped up too.
-            if (extraKeysVisible || showComposer) Spacer(Modifier.windowInsetsBottomHeight(homeGesture()))
+            if (extraKeysVisible || showComposer) {
+                Spacer(
+                    Modifier.layout { measurable, _ ->
+                        val height = homeGestureSpacePx(
+                            navBottom = systemBarsInsets.getBottom(this),
+                            imeBottom = imeInsets.getBottom(this),
+                            gestureBottom = gestureInsets.getBottom(this),
+                            keyMarginPx = 5.dp.roundToPx(),
+                        )
+                        val placeable = measurable.measure(Constraints.fixed(0, height))
+                        layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+                    },
+                )
+            }
         }
     }
 
@@ -1945,11 +2003,3 @@ private fun ZoomHint(sp: Float, onResetDefault: () -> Unit, modifier: Modifier =
         }
     }
 }
-
-/**
- * How much of the zone for the way home is left above the system bars and the space under the keys themselves. The keyboard
- * takes its place as it rises, so that the terminal is measured no further time.
- */
-@Composable
-private fun homeGesture(): WindowInsets = WindowInsets.mandatorySystemGestures
-    .exclude(WindowInsets.navigationBars.union(WindowInsets.ime)).exclude(WindowInsets(bottom = 5.dp))

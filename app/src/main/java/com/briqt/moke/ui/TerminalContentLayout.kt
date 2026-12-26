@@ -32,3 +32,52 @@ internal fun TerminalContentLayout(
         }
     }
 }
+
+/**
+ * Extra space below bottom controls for the home-swipe zone when the system leaves no
+ * navigation-bar height of its own; while the keyboard is up it takes the bottom edge.
+ */
+internal fun homeGestureSpacePx(navBottom: Int, imeBottom: Int, gestureBottom: Int, keyMarginPx: Int): Int =
+    if (navBottom > 0) 0 else (gestureBottom - imeBottom - keyMarginPx).coerceAtLeast(0)
+
+/** Total bottom inset taken by system bars, IME and optional home-gesture clearance. */
+internal fun terminalBottomInsetPx(
+    navBottom: Int,
+    imeBottom: Int,
+    gestureBottom: Int,
+    keyMarginPx: Int,
+    hasFooter: Boolean,
+): Int = maxOf(navBottom, imeBottom) + if (hasFooter) {
+    homeGestureSpacePx(navBottom, imeBottom, gestureBottom, keyMarginPx)
+} else 0
+
+/**
+ * In low landscape windows, hide the top bar only once the opening keyboard covers at least the
+ * bar's own height (or its full target when smaller), so opening never briefly grows the terminal;
+ * when closing, target drops to 0 and the bar returns in the same layout pass as the target resize.
+ */
+internal fun showTerminalTopBar(
+    low: Boolean,
+    imeBottom: Int,
+    imeTargetBottom: Int,
+    barHeightPx: Int,
+): Boolean = !(low && imeTargetBottom > 0 && imeBottom >= minOf(barHeightPx, imeTargetBottom))
+
+/**
+ * Extra height reserved for the terminal canvas while the IME is closing so it resizes once to
+ * its target height instead of stepping on each animation frame. Opening and steady state return 0.
+ */
+internal fun closingImeExtraHeightPx(
+    visibleHeight: Int,
+    navBottom: Int,
+    imeBottom: Int,
+    imeTargetBottom: Int,
+    gestureBottom: Int,
+    keyMarginPx: Int,
+    hasFooter: Boolean,
+): Int {
+    if (visibleHeight <= 0) return 0
+    val current = terminalBottomInsetPx(navBottom, imeBottom, gestureBottom, keyMarginPx, hasFooter)
+    val target = terminalBottomInsetPx(navBottom, imeTargetBottom, gestureBottom, keyMarginPx, hasFooter)
+    return (current - target).coerceAtLeast(0)
+}
