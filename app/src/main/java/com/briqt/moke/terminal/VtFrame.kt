@@ -96,8 +96,7 @@ internal class VtFrame(
             viewRow = maxOf(end - rows, 0)
             viewFraction = 0f
         } else if (reading == null && end == stamp.terminalRows) {
-            val last = (end - 1 downTo 0).firstOrNull { line(it).text().isNotEmpty() } ?: 0
-            val used = if (last > cy && flags and 32 == 0) minOf(last + 2, end) else maxOf(cy, last) + 1
+            val used = primaryUsedRows()
             viewRow = when {
                 rows <= end -> maxOf(used - rows, 0)
                 cy == end - 1 -> maxOf(end - rows, stamp.firstRow)
@@ -109,6 +108,18 @@ internal class VtFrame(
             viewFraction = fraction
         }
         viewRows = minOf(rows + if (viewFraction > 0f) 1 else 0, end - viewRow)
+    }
+
+    private fun primaryUsedRows(): Int {
+        val end = stamp.firstRow + stamp.rowCount
+        if (alternate() || end != stamp.terminalRows) return 0
+        val last = (end - 1 downTo 0).firstOrNull { line(it).text().isNotEmpty() } ?: 0
+        return if (last > cy && flags and 32 == 0) minOf(last + 2, end) else maxOf(cy, last) + 1
+    }
+
+    override fun usedRows(): Int {
+        val used = primaryUsedRows()
+        return if (used > 0) (used - viewRow).coerceIn(0, viewRows) else 0
     }
     /** It was set to another number of rows. */
     val fitted get() = viewRows != stamp.terminalRows + if (viewFraction > 0f) 1 else 0

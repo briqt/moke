@@ -2243,6 +2243,100 @@ class KernelScrollTest {
             window.pause().stop().destroy()
         }
     }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test(timeout = 60_000) fun closingShiftBlocksTapsWhileKeepingScrollAndAlternateTopAligned() = terminal(400) {
+        timed {
+            val finger = Pointer(this)
+            var keyboards = 0
+            var links = 0
+            session.controller.onKeyboardRequest = { keyboards++; false }
+            session.controller.onLinkTapped = { links++ }
+
+            // Full primary screen with links and mouse tracking.
+            all("\u001b[2J" + (1..20).joinToString("") { "\u001b[$it;1Hhttps://example.com/$it" } +
+                "\u001b[?1000h\u001b[?1006h")
+            height(20)
+            settled()
+            hand.mouse(::until)
+            val full = checkNotNull(screen.drawn)
+            assertEquals(20, full.usedRows())
+
+            // Draw with a smaller visible height so onDraw shifts the primary screen up.
+            val clippedH = view.getHeightForTerminalRows(10)
+            view.setMokeVisibleHeightPx(clippedH)
+            draw()
+            assertTrue(screen.isGridDrawn())
+
+            // While shifted: mouse tap, plain/link tap, and long press are ignored.
+            assertEquals(emptyList<String>(), heard(finger) {
+                finger.at(MotionEvent.ACTION_DOWN, 5.0)
+                finger.refresh()
+                finger.at(MotionEvent.ACTION_UP, 5.0)
+                repeat(20) { finger.refresh() }
+            })
+            assertEquals(0, keyboards)
+
+            all("\u001b[?1000l")
+            draw()
+            finger.at(MotionEvent.ACTION_DOWN, 5.0)
+            finger.refresh()
+            finger.at(MotionEvent.ACTION_UP, 5.0)
+            repeat(20) { finger.refresh() }
+            assertEquals(0, keyboards)
+            assertEquals(0, links)
+
+            finger.at(MotionEvent.ACTION_DOWN, 5.0)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(700))
+            finger.at(MotionEvent.ACTION_UP, 5.0)
+            repeat(5) { finger.refresh() }
+            assertFalse(view.isSelectingText)
+
+            // Local scrolling still works normally while shifted (and prefetches history rows).
+            val topBefore = view.topRow
+            finger.swipe(5.0, 5)
+            assertTrue("expected scroll while shifted: ${view.topRow} vs $topBefore", view.topRow < topBefore)
+            view.mokeScrollToBottom()
+            settled()
+
+            // A frame holding history above the screen includes borrowed rows in usedRows() when fitted taller.
+            screen.scroll(view.bindingGeneration, 0, 0f)
+            until("history margin") { draw(); (screen.drawn?.stamp?.firstRow ?: 0) <= -2 }
+            val withHistory = checkNotNull(screen.drawn)
+            withHistory.fit(22, null, 0f)
+            assertEquals(-2, withHistory.firstRow())
+            assertEquals(22, withHistory.usedRows())
+            withHistory.show(0, 0f)
+
+            // Clearing visible height restores normal taps immediately.
+            view.setMokeVisibleHeightPx(0)
+            draw()
+            finger.at(MotionEvent.ACTION_DOWN, 5.0)
+            finger.refresh()
+            finger.at(MotionEvent.ACTION_UP, 5.0)
+            until("tap after shift cleared") { finger.refresh(); links > 0 || keyboards > 0 }
+
+            // Sparse primary screen reports only its used rows.
+            all("\u001b[2J\u001b[Hprompt$ \r\nsecond")
+            settled()
+            assertEquals(2, checkNotNull(screen.drawn).usedRows())
+
+            // Real alternate screen (ESC[?1049h]) reports 0 used rows and stays top-aligned and clickable.
+            links = 0
+            keyboards = 0
+            all("\u001b[?1049h\u001b[Hhttps://example.com/alt")
+            settled()
+            val alt = checkNotNull(screen.drawn)
+            assertTrue(alt.alternate())
+            assertEquals(0, alt.usedRows())
+            view.setMokeVisibleHeightPx(clippedH)
+            draw()
+            finger.at(MotionEvent.ACTION_DOWN, 1.0)
+            finger.refresh()
+            finger.at(MotionEvent.ACTION_UP, 1.0)
+            until("alternate screen stays clickable while clipped") { finger.refresh(); links > 0 || keyboards > 0 }
+        }
+    }
 }
 
 /** A finger on this handle, [by] pixels below where it came down, and [fingers] in all. */

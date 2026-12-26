@@ -23,6 +23,8 @@ public interface DrawSource extends AutoCloseable {
     default int selectionEndColumn() { return 0; }
     /** First row in this window carrying the focused search match, or {@link Integer#MIN_VALUE} when none. */
     default int searchFocusRow() { return Integer.MIN_VALUE; }
+    /** Primary-screen rows in use from the first drawn row (0 for alternate screen or scrolled history). */
+    default int usedRows() { return 0; }
     long binding();
     long textVersion();
     long screenEpoch();

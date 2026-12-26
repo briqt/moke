@@ -96,6 +96,7 @@ public final class TerminalView extends View {
     /** The rows there were when the finger came down. */
     private int mTouchStartRows;
     private boolean mTouchBeganOnGrid;
+    private boolean mTouchBeganShifted;
     private boolean mMouseStopSequence;
     private int mMouseButton;
     private final ScrollMotion.WheelAccumulator mPhysicalWheel = new ScrollMotion.WheelAccumulator();
@@ -268,6 +269,7 @@ public final class TerminalView extends View {
                     return true;
                 }
                 if (!isSelectingText() && mEmulator.isMouseTrackingActive()) {
+                    if (mTouchBeganShifted || mClosingShiftPx != 0) return true;
                     followCurrentScreen();
                     clickMouse(event);
                     requestFocus();
@@ -282,6 +284,8 @@ public final class TerminalView extends View {
                 if (checkInputContext()) return true;
                 if (isSelectingText()) {
                     // A slow tap may be confirmed during UP, before onUp handles it.
+                } else if (mTouchBeganShifted || mClosingShiftPx != 0) {
+                    return true;
                 } else if (mEmulator.isMouseTrackingActive()) {
                     // Remote input and local keyboard activation share the tap, without link handling.
                     followCurrentScreen();
@@ -324,7 +328,8 @@ public final class TerminalView extends View {
             @Override public boolean onDown(float x, float y) {
                 boolean stopping = mMotion.isRunning() || mScrollBehind;
                 cancelScrollMotion();
-                mTouchBeganOnGrid = mEmulator != null && mEmulator.isGridDrawn();
+                mTouchBeganShifted = mClosingShiftPx != 0;
+                mTouchBeganOnGrid = isAlignedGridDrawn();
                 if (mTextSelectionCursorController != null) mTextSelectionCursorController.endDrag();
                 checkInputContext();
                 mTouchStartX = x;
@@ -344,7 +349,7 @@ public final class TerminalView extends View {
 
             @Override public void onLongPress(MotionEvent event) {
                 cancelScrollMotion();
-                if (!mGestureRecognizer.isInProgress() && isGridTouch(event)) mClient.onLongPress(event);
+                if (!mGestureRecognizer.isInProgress() && !mTouchBeganShifted && isGridTouch(event)) mClient.onLongPress(event);
             }
         });
         AccessibilityManager am = (AccessibilityManager) context.getSystemService(Context.ACCESSIBILITY_SERVICE);
@@ -387,6 +392,7 @@ public final class TerminalView extends View {
         mViewport = new ScrollViewport();
         mViewportBuffer = null;
         mInstalledFrame = mDrawnFrame = null;
+        mClosingShiftPx = 0;
         mMokeSearchResult = null;
         mMokeSearchPending = null;
         recordUserViewportAction();
@@ -657,8 +663,13 @@ public final class TerminalView extends View {
 
     public long getBindingGeneration() { return mBindingGeneration; }
 
+    /** Whether the drawn grid aligns with view coordinates (not mid-resize and not shifted above a closing IME). */
+    private boolean isAlignedGridDrawn() {
+        return mEmulator != null && mEmulator.isGridDrawn() && mClosingShiftPx == 0;
+    }
+
     public boolean isGridTouch(MotionEvent event) {
-        if (mEmulator == null || mRenderer == null) return false;
+        if (mEmulator == null || mRenderer == null || mClosingShiftPx != 0 || mTouchBeganShifted) return false;
         int col = getCursorX(event.getX()), row = getCursorY(event.getY());
         return event.getY() >= 0 && event.getY() < getHeight() && col >= 0 && col < mEmulator.getColumns()
             && row >= -mEmulator.getScreen().getActiveTranscriptRows() && row < mEmulator.getRows();
@@ -699,7 +710,7 @@ public final class TerminalView extends View {
 
     /** A program is told of cells of its own grid only: while another one is drawn, of no press and no move. */
     private void pressMouse(MotionEvent e) {
-        if (!mEmulator.isGridDrawn()) return;
+        if (!isAlignedGridDrawn()) return;
         releaseMouse(null);
         mMousePressed = mEmulator;
         mMouseScreen = mEmulator.getScreenEpoch();
@@ -707,7 +718,7 @@ public final class TerminalView extends View {
     }
 
     private void moveMouse(MotionEvent e) {
-        if (mMousePressed == mEmulator && mEmulator.isGridDrawn())
+        if (mMousePressed == mEmulator && isAlignedGridDrawn())
             sendMouse(e, TerminalEngine.MOUSE_LEFT_BUTTON_MOVED, true);
     }
 
@@ -720,7 +731,7 @@ public final class TerminalView extends View {
         if (pressed == null) return;
         mMousePressed = null;
         if (pressed.getScreenEpoch() != mMouseScreen || !pressed.isMouseTrackingActive()) return;
-        if (e != null && pressed == mEmulator && pressed.isGridDrawn()) sendMouse(e, TerminalEngine.MOUSE_LEFT_BUTTON, false);
+        if (e != null && pressed == mEmulator && isAlignedGridDrawn()) sendMouse(e, TerminalEngine.MOUSE_LEFT_BUTTON, false);
         else pressed.sendMouseEvent(TerminalEngine.MOUSE_LEFT_BUTTON, mMouseX, mMouseY, false);
     }
 
@@ -1852,9 +1863,33 @@ public final class TerminalView extends View {
         return false;
     }
 
+    private int mMokeVisibleHeightPx = 0;
+    /** Vertical canvas shift applied to the last drawn frame while the closing IME clips the view. */
+    private int mClosingShiftPx = 0;
+
+    /**
+     * Vertical pixels currently uncovered above the closing IME (0 when the full view is visible).
+     * While smaller than the view height, primary-screen draws shift up by whole rows so the active
+     * bottom lines stay above the controls instead of jumping under the receding keyboard.
+     */
+    public void setMokeVisibleHeightPx(int visibleHeightPx) {
+        if (visibleHeightPx <= 0) mClosingShiftPx = 0;
+        if (mMokeVisibleHeightPx != visibleHeightPx) {
+            mMokeVisibleHeightPx = visibleHeightPx;
+            invalidate();
+        }
+    }
+
+    /** Pixel shift needed to keep [usedRows] aligned to [visibleRows] whole rows without half-row jumps. */
+    public static int closingShiftPx(int usedRows, int visibleRows, int lineSpacing) {
+        if (usedRows <= 0 || visibleRows <= 0 || lineSpacing <= 0) return 0;
+        return Math.max(0, usedRows - visibleRows) * lineSpacing;
+    }
+
     @Override
     protected void onDraw(Canvas canvas) {
         if (mEmulator == null || mDetached) {
+            mClosingShiftPx = 0;
             canvas.drawColor(0XFF000000);
         } else {
             checkInputContext();
@@ -1872,6 +1907,7 @@ public final class TerminalView extends View {
                     frame = mEmulator.earlierFrame(mBindingGeneration);
                     if (frame == null) {
                         mInstalledFrame = mDrawnFrame = null;
+                        mClosingShiftPx = 0;
                         return;
                     }
                     renderer = rendererOf(frame);
@@ -1879,7 +1915,21 @@ public final class TerminalView extends View {
                 }
                 mInstalledFrame = frame;
                 updateSearchOverlayTranslation();
+                int visH = mMokeVisibleHeightPx;
+                int imeShiftPx = (visH > 0 && visH < getHeight() && !frame.alternate() && mTopRow == 0)
+                    ? closingShiftPx(frame.usedRows(), renderer.rows(visH), renderer.mFontLineSpacing)
+                    : 0;
+                boolean shifted = imeShiftPx > 0 && visH > renderer.mFontLineSpacingAndAscent;
+                mClosingShiftPx = shifted ? imeShiftPx : 0;
+                if (shifted) {
+                    canvas.save();
+                    canvas.clipRect(0, renderer.mFontLineSpacingAndAscent, getWidth(), visH);
+                    canvas.translate(0, -imeShiftPx);
+                }
                 renderer.render(frame, canvas, glyphPainter);
+                if (shifted) {
+                    canvas.restore();
+                }
                 mDrawnFrame = frame;
                 mDrawnRenderer = renderer;
                 mEmulator.displayed(frame);
@@ -2396,6 +2446,7 @@ public final class TerminalView extends View {
         super.onAttachedToWindow();
         mDetached = false;
         mInstalledFrame = mDrawnFrame = null;
+        mClosingShiftPx = 0;
         if (mEmulator != null) mEmulator.detachView(mBindingGeneration);
         mBindingGeneration = NEXT_BINDING.incrementAndGet();
         updateSearchOverlayTranslation();
@@ -2428,6 +2479,7 @@ public final class TerminalView extends View {
         stopTerminalCursorBlinker();
         mDetached = true;
         mInstalledFrame = mDrawnFrame = null;
+        mClosingShiftPx = 0;
         mMokeSearchResult = null;
         mMokeSearchPending = null;
         recordUserViewportAction();
