@@ -126,6 +126,7 @@ python3 -I scripts/verify-core-layering.py
 (cd netbridge && go test -race -count=1 ./...)
 bash scripts/test-verify-rust-core.sh
 bash scripts/test-verify-netbridge.sh
+python3 -I scripts/test-release-metadata.py
 ```
 
 The unqualified Gradle tasks cover all modules. Rust tests link the host library built by `scripts/build-rust-core.sh`, so run that first. Clippy needs `rustup component add clippy`, run in `core/`. Go race tests require a host C compiler.
@@ -167,7 +168,7 @@ A new language also has to be added to `Language` in `LocaleManager.kt`, to `lan
 - Stable tags use `vX.Y.Z`; pre-releases use a SemVer suffix such as `vX.Y.Z-rc.1`. `versionName` is the tag without the leading `v`.
 - Increase `versionCode` for every distributed APK, including a stable release following a pre-release of the same `X.Y.Z`.
 - Tags with a SemVer suffix are published as GitHub Pre-releases and never become Latest. In-app update checks use the latest stable release by default; users can opt into pre-releases in Settings.
-- Before tagging, update `CHANGELOG.md` and run the tests, debug build and lint checks above. The release workflow validates the tag against `versionName` and publishes the signed APK with that version's changelog section.
+- Before tagging, update `CHANGELOG.md` and run the tests, debug build and lint checks above. Start that version's changelog section with one to three highlights, each a single line beginning with `- `; nothing else but blank lines may precede the first `###` heading. The release workflow validates the tag against `versionName` and publishes the signed APK with a release page showing the highlights, the download link and the full section, collapsed.
 
 ## License
 

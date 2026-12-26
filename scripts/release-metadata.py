@@ -1,8 +1,44 @@
 #!/usr/bin/env python3
-"""Check a release tag against the app version and print its release notes."""
+"""Check a release tag against the app version and print its release page."""
 import re
 import sys
 from pathlib import Path
+
+DOWNLOADS = "https://github.com/briqt/moke-terminal/releases/download"
+
+
+def highlights(body, version):
+    """Return the one-line bullet points that precede the first ### heading."""
+    found = []
+    for line in body.splitlines():
+        if re.match(r" {0,3}###(?:[ \t]|$)", line):
+            break
+        # The lookahead keeps a "- - -" rule from counting as a bullet.
+        if re.match(r"- (?![- \t]*$)\S", line):
+            found.append(line.rstrip())
+        elif line.strip():
+            sys.exit(f"Only one-line '- ' highlights may precede the first ### heading "
+                     f"for {version}, found: {line!r}")
+    if not 1 <= len(found) <= 3:
+        sys.exit(f"Expected one to three highlights for {version}, found {len(found)}")
+    return found
+
+
+def release_page(tag, version, body):
+    # GitHub renders Markdown inside <details> only after a blank line.
+    return "\n".join([
+        *highlights(body, version),
+        "",
+        "| 平台 / Platform | 下载 / Download |",
+        "|---|---|",
+        f"| Android 11 及以上 / Android 11+ | [点击下载 / Download APK]({DOWNLOADS}/{tag}/moke-terminal-{tag}.apk) |",
+        "",
+        "<details><summary>完整更新说明 / Full release notes</summary>",
+        "",
+        body,
+        "",
+        "</details>",
+    ])
 
 
 def release_notes(tag, gradle, changelog):
@@ -30,7 +66,7 @@ def release_notes(tag, gradle, changelog):
     body = "\n".join(lines[start:end]).strip()
     if not body:
         sys.exit(f"Empty release notes for {version}")
-    return body
+    return release_page(tag, version, body)
 
 
 if __name__ == "__main__":

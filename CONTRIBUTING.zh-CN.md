@@ -126,6 +126,7 @@ python3 -I scripts/verify-core-layering.py
 (cd netbridge && go test -race -count=1 ./...)
 bash scripts/test-verify-rust-core.sh
 bash scripts/test-verify-netbridge.sh
+python3 -I scripts/test-release-metadata.py
 ```
 
 不带模块前缀的 Gradle 任务覆盖全部模块。Rust 测试链接 `scripts/build-rust-core.sh` 构建的宿主库，请先运行该脚本。Clippy 需在 `core/` 中执行 `rustup component add clippy` 安装。Go race 测试需要主机 C 编译器。
@@ -167,7 +168,7 @@ Android 仪器测试工作流每周在模拟器上运行一次，也可手动启
 - 正式版 tag 使用 `vX.Y.Z`，预发布使用 `vX.Y.Z-rc.1` 之类的 SemVer 后缀；`versionName` 等于去掉前导 `v` 的 tag。
 - 每个分发的 APK 都必须递增 `versionCode`，同一 `X.Y.Z` 的预发布转正式版也不例外。
 - 带 SemVer 后缀的 tag 发布为 GitHub Pre-release，不占用 Latest。应用内默认检查最新正式版，用户可在设置中开启包含预览版。
-- 打 tag 前更新 `CHANGELOG.md`，执行上述测试、Debug 构建与 lint。发布工作流校验 tag 与 `versionName`，并随签名 APK 发布对应版本的变更记录。
+- 打 tag 前更新 `CHANGELOG.md`，执行上述测试、Debug 构建与 lint。该版本的变更记录开头写一至三条要点，每条一行、以 `- ` 开头；第一个 `###` 标题之前除空行外不写其他内容。发布工作流校验 tag 与 `versionName`，随签名 APK 发布说明页：要点、下载链接和折叠的完整变更记录。
 
 ## 许可
 
